@@ -97,6 +97,21 @@ pub fn run(lines: Lines, stop: Stop, options: RunOptions) -> Outcome {
     }
 }
 
+/// Serves the MCP tools over stdin/stdout to the client that started this process (for
+/// example a Claude Code subagent's inline MCP server), until the client closes the pipe or
+/// `stop`. No port, no token. stdout carries the protocol: `lines` must write elsewhere.
+pub fn mcp_stdio(lines: Lines, stop: Stop) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::mcp_stdio(&lines, stop)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, stop);
+        Err(not_windows())
+    }
+}
+
 /// Whether a Motus server listens on the configured port: `Ok(0)` yes, `Ok(1)` no.
 pub fn status(lines: Lines) -> Outcome {
     #[cfg(windows)]

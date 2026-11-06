@@ -17,32 +17,7 @@ fn load() -> Result<(Paths, Config), Error> {
 pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
     let (paths, config) = load()?;
     let token = Token::load_or_create(&paths, seal_token, open_token)?;
-    win32::make_process_dpi_aware()?;
-    let activity = win32::activity::ActivityMonitor::start()?;
-    // The action border is a visual aid: if its windows cannot be created, Motus runs without
-    // it and says so in the banner.
-    let mut border_error = None;
-    let border = if config.indicator.border_pixels > 0 {
-        match win32::border::Border::start(config.indicator.border_pixels) {
-            Ok(b) => Some(b),
-            Err(e) => {
-                border_error = Some(e.to_string());
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let desktop = Arc::new(Desktop::new(
-        activity,
-        Duration::from_secs(config.activity.resume_after_seconds),
-        (config.idle.jiggle_after_seconds > 0).then(|| crate::idle::Jiggle {
-            after_ms: config.idle.jiggle_after_seconds.saturating_mul(1000),
-            pixels: config.idle.jiggle_pixels,
-        }),
-        crate::journal::Journal::open(Some(paths.journal.clone())),
-        border,
-    ));
+    let (desktop, border_error) = engine(&paths, &config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -81,6 +56,75 @@ pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
         Ok::<(), Error>(())
     })?;
     Ok(0)
+}
+
+/// Serves the same tools over stdin/stdout for the one client that started this process (a
+/// Claude Code subagent's inline MCP server). No port and no token: the pipe belongs to the
+/// parent alone. stdout carries the protocol, so `lines` must not write there.
+pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
+    use rmcp::ServiceExt;
+    let (paths, config) = load()?;
+    let (desktop, border_error) = engine(&paths, &config)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let lines = Arc::clone(lines);
+    runtime.block_on(async move {
+        lines(&format!(
+            "motus {} serving MCP on stdio; journal {}",
+            env!("CARGO_PKG_VERSION"),
+            paths.journal.display()
+        ));
+        if let Some(e) = border_error {
+            lines(&format!("action border unavailable: {e}"));
+        }
+        let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines)));
+        let service = crate::mcp::MotusMcp::new(Arc::clone(&desktop))
+            .serve(rmcp::transport::stdio())
+            .await
+            .map_err(|e| format!("MCP over stdio did not start: {e}"))?;
+        let cancel = service.cancellation_token();
+        tokio::select! {
+            r = service.waiting() => { r.map_err(|e| format!("MCP over stdio ended: {e}"))?; }
+            () = stop.stopped() => { cancel.cancel(); }
+        }
+        watcher.abort();
+        Ok::<(), Error>(())
+    })?;
+    Ok(0)
+}
+
+/// The engine both transports share: input hooks, the action border, the idle jiggle and the
+/// journal. Returns why the border is missing when it could not start.
+fn engine(paths: &Paths, config: &Config) -> Result<(Arc<Desktop>, Option<String>), Error> {
+    win32::make_process_dpi_aware()?;
+    let activity = win32::activity::ActivityMonitor::start()?;
+    // The action border is a visual aid: if its windows cannot be created, Motus runs without
+    // it and says so in the banner.
+    let mut border_error = None;
+    let border = if config.indicator.border_pixels > 0 {
+        match win32::border::Border::start(config.indicator.border_pixels) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                border_error = Some(e.to_string());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let desktop = Arc::new(Desktop::new(
+        activity,
+        Duration::from_secs(config.activity.resume_after_seconds),
+        (config.idle.jiggle_after_seconds > 0).then(|| crate::idle::Jiggle {
+            after_ms: config.idle.jiggle_after_seconds.saturating_mul(1000),
+            pixels: config.idle.jiggle_pixels,
+        }),
+        crate::journal::Journal::open(Some(paths.journal.clone())),
+        border,
+    ));
+    Ok((desktop, border_error))
 }
 
 fn banner(paths: &Paths, config: &Config, desktop: &Desktop, border_error: Option<&str>) -> Vec<String> {
