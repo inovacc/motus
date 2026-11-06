@@ -124,10 +124,16 @@ impl std::error::Error for ConfigError {}
 pub struct Paths {
     pub dir: PathBuf,
     pub config: PathBuf,
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     /// The bearer token, encrypted for this Windows user (DPAPI): `token.dpapi`.
     pub token: PathBuf,
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     /// Where earlier versions kept the token in plain text; migrated and removed on start.
     pub legacy_token: PathBuf,
     /// The operation journal (`operations.jsonl`).
@@ -223,18 +229,27 @@ impl Config {
         toml::to_string_pretty(self).map_err(|e| ConfigError::Invalid(e.to_string()))
     }
 
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn endpoint(&self) -> String {
         format!("http://127.0.0.1:{}/mcp", self.server.port)
     }
 }
 
-#[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 /// The MCP bearer token. Its `Debug` and `Display` never show the value.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Token(String);
 
-#[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 impl Token {
     /// Reads the sealed token, creating a fresh 256-bit token when there is none. A plain
     /// token left by an earlier version is sealed and its plain file removed, keeping the same

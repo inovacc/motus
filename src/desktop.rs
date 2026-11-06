@@ -203,13 +203,22 @@ pub struct Desktop {
     /// Serializes desktop-changing actions; held for an action's whole run.
     scheduler: tokio::sync::Mutex<()>,
     journal: Mutex<Journal>,
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     jiggle: Option<idle::Jiggle>,
     /// Tick at which the last agent action ended.
     last_action_ms: AtomicU64,
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     last_jiggle_ms: AtomicU64,
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     jiggles: AtomicU64,
     /// The red border around the monitor being acted on; `None` when turned off or when its
     /// windows could not be created.
@@ -240,13 +249,19 @@ impl Desktop {
         }
     }
 
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     /// How many idle jiggles ran since start.
     pub fn jiggles(&self) -> u64 {
         self.jiggles.load(Ordering::Relaxed)
     }
 
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     /// Whether the action border is on, and whether Windows keeps it out of captures.
     pub fn border_status(&self) -> Option<bool> {
         self.border
@@ -254,12 +269,18 @@ impl Desktop {
             .map(win32::border::Border::excluded_from_capture)
     }
 
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn jiggle_config(&self) -> Option<idle::Jiggle> {
         self.jiggle
     }
 
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     /// Runs one idle jiggle when it is due and nothing else wants the desktop. Returns whether
     /// it ran.
     pub async fn idle_tick(self: &Arc<Self>) -> bool {
@@ -293,7 +314,10 @@ impl Desktop {
         ran
     }
 
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     fn jiggle_once(&self, pixels: i32) -> bool {
         let epoch = self.activity.epoch();
         let Ok((x, y)) = input::cursor_pos() else {
@@ -334,7 +358,10 @@ impl Desktop {
         journal.by_id(operation_id).map(|e| e.report.clone())
     }
 
-    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn recent_reports(&self, n: usize) -> Vec<Value> {
         self.journal.lock().map(|j| j.recent(n)).unwrap_or_default()
     }

@@ -13,7 +13,10 @@ pub struct Jiggle {
     pub pixels: i32,
 }
 
-#[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 /// Whether a jiggle is due at `now`: the latest input of any kind is at least `after_ms` old.
 pub fn due(
     now: u64,
@@ -26,7 +29,10 @@ pub fn due(
     now.saturating_sub(latest) >= after_ms
 }
 
-#[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 /// The nudge target for a pointer at `x`: `pixels` to the right, or to the left when that would
 /// leave the virtual screen whose columns are `left..left + width`.
 pub fn nudge_x(x: i32, pixels: i32, left: i32, width: i32) -> i32 {

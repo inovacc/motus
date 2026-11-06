@@ -5,10 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::config::{Config, Paths, Token};
-use crate::engine::{engine, load};
 use crate::desktop::{self, Desktop, State};
+use crate::engine::{engine, load};
 use crate::{Error, Lines, Outcome, RunOptions, Stop};
-
 
 pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
     let (paths, config) = load()?;
@@ -91,8 +90,12 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
     Ok(0)
 }
 
-
-fn banner(paths: &Paths, config: &Config, desktop: &Desktop, border_error: Option<&str>) -> Vec<String> {
+fn banner(
+    paths: &Paths,
+    config: &Config,
+    desktop: &Desktop,
+    border_error: Option<&str>,
+) -> Vec<String> {
     let screen = win32::virtual_screen();
     let mut out = vec![
         format!("Motus {}", env!("CARGO_PKG_VERSION")),
@@ -226,13 +229,24 @@ pub(crate) fn setup(lines: &Lines) -> Outcome {
     let token = Token::load_or_create(&paths, seal_token, open_token)?;
     let header = format!("Authorization: Bearer {}", token.expose());
     let out = std::process::Command::new("claude")
-        .args(["mcp", "add", "--transport", "http", "--scope", "user", "motus"])
+        .args([
+            "mcp",
+            "add",
+            "--transport",
+            "http",
+            "--scope",
+            "user",
+            "motus",
+        ])
         .arg(config.endpoint())
         .args(["--header", &header])
         .output()
         .map_err(|e| format!("could not run `claude` (is Claude Code on PATH?): {e}"))?;
     let redact = |s: &[u8]| String::from_utf8_lossy(s).replace(token.expose(), "<token>");
-    for line in redact(&out.stdout).lines().chain(redact(&out.stderr).lines()) {
+    for line in redact(&out.stdout)
+        .lines()
+        .chain(redact(&out.stderr).lines())
+    {
         lines(line);
     }
     if out.status.success() {
