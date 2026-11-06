@@ -50,8 +50,8 @@ impl Hand {
     /// created with the defaults if missing). Fails when the input hooks cannot be installed,
     /// for example because another `Hand` or a Motus server already runs in this process.
     pub fn start() -> Result<Self, Error> {
-        let (paths, config) = crate::app::load()?;
-        let (desktop, border_error) = crate::app::engine(&paths, &config)?;
+        let (paths, config) = crate::engine::load()?;
+        let (desktop, border_error) = crate::engine::engine(&paths, &config)?;
         Ok(Self {
             desktop,
             border_error,

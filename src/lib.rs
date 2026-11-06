@@ -10,23 +10,27 @@
 
 mod config;
 mod idle;
+#[cfg(feature = "server")]
 mod image;
 mod journal;
 mod keyboard;
 mod keys;
+#[cfg(feature = "server")]
 mod limit;
 mod motion;
 mod rng;
 mod typing;
 mod verify;
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "server"))]
 mod app;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod engine;
+#[cfg(all(windows, feature = "server"))]
 mod mcp;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "server"))]
 mod server;
 
 /// The in-process API: the MCP tools' actions, called directly, with no port and no process.
@@ -89,6 +93,7 @@ impl Stop {
     }
 }
 
+#[cfg(feature = "server")]
 /// Runs the MCP server until `stop` (or Ctrl+C, per `options`), reporting the banner and state
 /// changes through `lines`.
 pub fn run(lines: Lines, stop: Stop, options: RunOptions) -> Outcome {
@@ -103,6 +108,7 @@ pub fn run(lines: Lines, stop: Stop, options: RunOptions) -> Outcome {
     }
 }
 
+#[cfg(feature = "server")]
 /// Serves the MCP tools over stdin/stdout to the client that started this process (for
 /// example a Claude Code subagent's inline MCP server), until the client closes the pipe or
 /// `stop`. No port, no token. stdout carries the protocol: `lines` must write elsewhere.
@@ -118,6 +124,7 @@ pub fn mcp_stdio(lines: Lines, stop: Stop) -> Outcome {
     }
 }
 
+#[cfg(feature = "server")]
 /// Whether a Motus server listens on the configured port: `Ok(0)` yes, `Ok(1)` no.
 pub fn status(lines: Lines) -> Outcome {
     #[cfg(windows)]
@@ -131,6 +138,7 @@ pub fn status(lines: Lines) -> Outcome {
     }
 }
 
+#[cfg(feature = "server")]
 /// Checks what Motus needs from this Windows session.
 pub fn doctor(lines: Lines) -> Outcome {
     #[cfg(windows)]
@@ -144,6 +152,7 @@ pub fn doctor(lines: Lines) -> Outcome {
     }
 }
 
+#[cfg(feature = "server")]
 /// Reports the configuration in effect and where it lives.
 pub fn show_config(lines: Lines) -> Outcome {
     #[cfg(windows)]
@@ -157,6 +166,7 @@ pub fn show_config(lines: Lines) -> Outcome {
     }
 }
 
+#[cfg(feature = "server")]
 /// Registers the endpoint with Claude Code (`claude mcp add`, user scope). The token goes to
 /// `claude` as an argument and never reaches `lines`.
 pub fn mcp_setup(lines: Lines) -> Outcome {
@@ -171,7 +181,7 @@ pub fn mcp_setup(lines: Lines) -> Outcome {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), feature = "server"))]
 fn not_windows() -> Error {
     "motus runs on Windows only".into()
 }

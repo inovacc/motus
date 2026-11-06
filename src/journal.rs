@@ -126,6 +126,7 @@ impl Journal {
             .find(|e| e.operation_id() == Some(operation_id))
     }
 
+    #[cfg_attr(not(feature = "server"), allow(dead_code, reason = "used by the MCP server only"))]
     pub fn recent(&self, n: usize) -> Vec<Value> {
         self.entries
             .iter()
