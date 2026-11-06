@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:001 (RFC 3339) 2026-11-06T06:33:42Z -->
+<!-- rev:002 (RFC 3339) 2026-11-06T14:09:12Z -->
 
 Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not go here.
 
@@ -11,11 +11,18 @@ Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not
   `typing::plan` allowed typos) reported `typos_corrected: 1` and its own verification `mismatch`. Notepad
   read back through UI Automation (independent of Motus): "Motus plugin: hello from the subagente."
   (39 chars, an extra `e` before the full stop).
-- **Not yet known:** whether the plan itself replays wrong (`typing::replay` on the plan) or a key event
-  was mis-delivered (a lost Backspace, a dead-key or layout effect on ABNT2). The seed was not recorded,
-  so the run cannot be replayed as is.
-- **Next:** record the plan's seed (or the ops) in the operation's report or journal so a mismatch can be
-  replayed; property test `replay(plan(text)) == text` over many seeds on the ABNT2 and US layouts; then a
-  live run with the seed shown.
+- **Ruled out (2026-11-06, reading the code):** the plan. `typing::tests::every_plan_replays_to_the_exact_text`
+  replays every plan for US, ABNT2 and ES, three profiles and 150 seeds per text, to the exact text; and no
+  typo kind (A-E), with or without a lost Backspace, produces a trailing `e`: each leaves a misplaced
+  consonant instead.
+- **Leading hypothesis, not yet tested:** Notepad's own autocorrect, not Motus. Notepad 11.2607.14.0 runs with a
+  Portuguese UI ("Bloco de notas") and the pt-BR input language; "subagent" is not a Portuguese word and
+  "subagente" is, one letter away, and the change appeared exactly where a word ends and "." follows, which is
+  where autocorrect fires. The earlier proof 59-ZH (English-only text) matched exactly.
+- **Next (needs the desktop, so only with the operator's go):** type the same sentence with Notepad's
+  autocorrect and spell check turned off, and once with a sentence whose words are not one letter from a
+  Portuguese word. Matching text there closes this as a Notepad effect; the read-back already reports
+  `mismatch`, which is the right answer either way. Useful regardless: record the plan's seed in the report so
+  a mismatch can be replayed.
 - **Impact:** the reported verification already says `mismatch`, so the caller is told; the text in the
-  field is still wrong.
+  field is wrong until the cause is known.
