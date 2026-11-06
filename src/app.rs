@@ -8,7 +8,7 @@ use crate::config::{Config, Paths, Token};
 use crate::desktop::{self, Desktop, State};
 use crate::{Error, Lines, Outcome, RunOptions, Stop};
 
-fn load() -> Result<(Paths, Config), Error> {
+pub(crate) fn load() -> Result<(Paths, Config), Error> {
     let paths = Paths::locate()?;
     let config = Config::load_or_create(&paths)?;
     Ok((paths, config))
@@ -97,7 +97,7 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
 
 /// The engine both transports share: input hooks, the action border, the idle jiggle and the
 /// journal. Returns why the border is missing when it could not start.
-fn engine(paths: &Paths, config: &Config) -> Result<(Arc<Desktop>, Option<String>), Error> {
+pub(crate) fn engine(paths: &Paths, config: &Config) -> Result<(Arc<Desktop>, Option<String>), Error> {
     win32::make_process_dpi_aware()?;
     let activity = win32::activity::ActivityMonitor::start()?;
     // The action border is a visual aid: if its windows cannot be created, Motus runs without

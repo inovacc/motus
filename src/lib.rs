@@ -29,6 +29,12 @@ mod mcp;
 #[cfg(windows)]
 mod server;
 
+/// The in-process API: the MCP tools' actions, called directly, with no port and no process.
+#[cfg(windows)]
+pub mod hand;
+#[cfg(windows)]
+pub use hand::{Button, Hand};
+
 use std::sync::Arc;
 
 /// Where a command's output goes, one line per call (no trailing newline).
