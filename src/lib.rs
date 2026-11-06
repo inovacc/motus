@@ -1,0 +1,185 @@
+//! Motus: Windows desktop automation for AI agents, served over a local MCP endpoint, with the
+//! person's own input always taking priority.
+//!
+//! This crate is the whole engine; a program embedding it (the `motus` CLI, or another
+//! application) only chooses a command and says where its output lines go. Nothing here prints:
+//! every command reports through a [`Lines`] sink, and the server stops on a [`Stop`] handle the
+//! caller holds (or on Ctrl+C when [`RunOptions::ctrl_c`] is set).
+
+#![forbid(unsafe_code)]
+
+mod config;
+mod idle;
+mod image;
+mod journal;
+mod keyboard;
+mod keys;
+mod limit;
+mod motion;
+mod rng;
+mod typing;
+mod verify;
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
+mod mcp;
+#[cfg(windows)]
+mod server;
+
+use std::sync::Arc;
+
+/// Where a command's output goes, one line per call (no trailing newline).
+pub type Lines = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// A command's failure, already worded for the person.
+pub type Error = Box<dyn std::error::Error>;
+
+/// What a command ended with: `Ok(0)` success, `Ok(n)` a checked "no" (for example
+/// [`status`] when nothing listens), `Err` a failure.
+pub type Outcome = Result<u8, Error>;
+
+/// How [`run`] behaves around its caller.
+#[derive(Debug, Clone, Copy)]
+pub struct RunOptions {
+    /// Stop on Ctrl+C as well as on the [`Stop`] handle.
+    pub ctrl_c: bool,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self { ctrl_c: true }
+    }
+}
+
+/// Stops a running [`run`]; clone it to whoever may end the server (a tray menu, a window).
+#[derive(Clone, Default)]
+pub struct Stop(Arc<tokio::sync::Notify>, Arc<std::sync::atomic::AtomicBool>);
+
+impl Stop {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks the server to stop; later calls do nothing more.
+    pub fn stop(&self) {
+        self.1.store(true, std::sync::atomic::Ordering::Release);
+        self.0.notify_waiters();
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.1.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Resolves once [`Stop::stop`] has been called (immediately if it already was).
+    pub async fn stopped(&self) {
+        let notified = self.0.notified();
+        if self.is_stopped() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+/// Runs the MCP server until `stop` (or Ctrl+C, per `options`), reporting the banner and state
+/// changes through `lines`.
+pub fn run(lines: Lines, stop: Stop, options: RunOptions) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::run(&lines, stop, options)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, stop, options);
+        Err(not_windows())
+    }
+}
+
+/// Whether a Motus server listens on the configured port: `Ok(0)` yes, `Ok(1)` no.
+pub fn status(lines: Lines) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::status(&lines)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lines;
+        Err(not_windows())
+    }
+}
+
+/// Checks what Motus needs from this Windows session.
+pub fn doctor(lines: Lines) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::doctor(&lines)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lines;
+        Err(not_windows())
+    }
+}
+
+/// Reports the configuration in effect and where it lives.
+pub fn show_config(lines: Lines) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::show_config(&lines)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lines;
+        Err(not_windows())
+    }
+}
+
+/// Registers the endpoint with Claude Code (`claude mcp add`, user scope). The token goes to
+/// `claude` as an argument and never reaches `lines`.
+pub fn mcp_setup(lines: Lines) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::setup(&lines)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lines;
+        Err(not_windows())
+    }
+}
+
+#[cfg(not(windows))]
+fn not_windows() -> Error {
+    "motus runs on Windows only".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stop_requested_before_waiting_is_not_missed() {
+        let stop = Stop::new();
+        stop.stop();
+        tokio::time::timeout(std::time::Duration::from_millis(200), stop.stopped())
+            .await
+            .expect("stopped() resolves after an earlier stop()");
+    }
+
+    #[tokio::test]
+    async fn a_stop_wakes_a_waiter() {
+        let stop = Stop::new();
+        let waiter = tokio::spawn({
+            let stop = stop.clone();
+            async move { stop.stopped().await }
+        });
+        tokio::task::yield_now().await;
+        stop.stop();
+        tokio::time::timeout(std::time::Duration::from_millis(500), waiter)
+            .await
+            .expect("waiter woke")
+            .expect("waiter task");
+    }
+}

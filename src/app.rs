@@ -1,0 +1,242 @@
+//! The commands behind the public functions in `lib.rs`: the server and the one-shot checks.
+//! Everything a command says goes through the caller's [`Lines`].
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::config::{Config, Paths, Token};
+use crate::desktop::{self, Desktop, State};
+use crate::{Error, Lines, Outcome, RunOptions, Stop};
+
+fn load() -> Result<(Paths, Config), Error> {
+    let paths = Paths::locate()?;
+    let config = Config::load_or_create(&paths)?;
+    Ok((paths, config))
+}
+
+pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
+    let (paths, config) = load()?;
+    let token = Token::load_or_create(&paths, seal_token, open_token)?;
+    win32::make_process_dpi_aware()?;
+    let activity = win32::activity::ActivityMonitor::start()?;
+    // The action border is a visual aid: if its windows cannot be created, Motus runs without
+    // it and says so in the banner.
+    let mut border_error = None;
+    let border = if config.indicator.border_pixels > 0 {
+        match win32::border::Border::start(config.indicator.border_pixels) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                border_error = Some(e.to_string());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let desktop = Arc::new(Desktop::new(
+        activity,
+        Duration::from_secs(config.activity.resume_after_seconds),
+        (config.idle.jiggle_after_seconds > 0).then(|| crate::idle::Jiggle {
+            after_ms: config.idle.jiggle_after_seconds.saturating_mul(1000),
+            pixels: config.idle.jiggle_pixels,
+        }),
+        crate::journal::Journal::open(Some(paths.journal.clone())),
+        border,
+    ));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let lines = Arc::clone(lines);
+    runtime.block_on(async move {
+        let listener = crate::server::bind(config.server.port).await.map_err(|e| {
+            format!(
+                "cannot listen on 127.0.0.1:{}: {e} (is another motus running?)",
+                config.server.port
+            )
+        })?;
+        for line in banner(&paths, &config, &desktop, border_error.as_deref()) {
+            lines(&line);
+        }
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let server = tokio::spawn(crate::server::serve(
+            listener,
+            Arc::clone(&desktop),
+            token,
+            stop_rx,
+        ));
+        let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines)));
+        if options.ctrl_c {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                () = stop.stopped() => {}
+            }
+        } else {
+            stop.stopped().await;
+        }
+        lines("stopping");
+        let _ = stop_tx.send(true);
+        watcher.abort();
+        let _ = server.await;
+        Ok::<(), Error>(())
+    })?;
+    Ok(0)
+}
+
+fn banner(paths: &Paths, config: &Config, desktop: &Desktop, border_error: Option<&str>) -> Vec<String> {
+    let screen = win32::virtual_screen();
+    let mut out = vec![
+        format!("Motus {}", env!("CARGO_PKG_VERSION")),
+        format!("  MCP endpoint   {}", config.endpoint()),
+        format!("  machine        {}", machine_name()),
+        format!(
+            "  desktop        {}x{} at ({}, {}), physical pixels",
+            screen.width, screen.height, screen.x, screen.y
+        ),
+        format!("  config         {}", paths.config.display()),
+        format!(
+            "  token          sealed for this Windows user (DPAPI) in {}",
+            paths.token.display()
+        ),
+        format!("  journal        {}", paths.journal.display()),
+        format!(
+            "  human priority physical input pauses agents for {} s",
+            config.activity.resume_after_seconds
+        ),
+    ];
+    out.push(if config.idle.jiggle_after_seconds > 0 {
+        format!(
+            "  idle jiggle    {} px and back after {} s with no input",
+            config.idle.jiggle_pixels, config.idle.jiggle_after_seconds
+        )
+    } else {
+        "  idle jiggle    off".into()
+    });
+    out.push(match (desktop.border_status(), border_error) {
+        (Some(true), _) => format!(
+            "  action border  {} px red around the monitor while an action runs (kept out of captures)",
+            config.indicator.border_pixels
+        ),
+        (Some(false), _) => format!(
+            "  action border  {} px red while an action runs; Windows does not keep it out of captures",
+            config.indicator.border_pixels
+        ),
+        (None, Some(e)) => format!("  action border  unavailable: {e}"),
+        (None, None) => "  action border  off".into(),
+    });
+    out.push("  Ctrl+C stops Motus.".into());
+    out
+}
+
+/// Reports the automation state when it changes and runs the idle jiggle when due; every 500 ms.
+async fn watch_state(desktop: Arc<Desktop>, lines: Lines) {
+    let mut last: Option<String> = None;
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tick.tick().await;
+        if desktop.idle_tick().await {
+            tracing::debug!(count = desktop.jiggles(), "idle jiggle");
+        }
+        let state = desktop.state();
+        let label = match &state {
+            State::PausedByHuman { .. } => "paused by human".to_owned(),
+            other => desktop::describe(other),
+        };
+        if last.as_deref() != Some(&label) {
+            lines(&format!("[state] {}", desktop::describe(&state)));
+            last = Some(label);
+        }
+    }
+}
+
+/// Bound into the DPAPI blob: the token file opens only for Motus's own purpose.
+const TOKEN_ENTROPY: &[u8] = b"motus bearer token v1";
+
+fn seal_token(plain: &[u8]) -> Result<Vec<u8>, String> {
+    win32::dpapi::protect(plain, TOKEN_ENTROPY).map_err(|e| e.to_string())
+}
+
+fn open_token(sealed: &[u8]) -> Result<Vec<u8>, String> {
+    win32::dpapi::unprotect(sealed, TOKEN_ENTROPY).map_err(|e| e.to_string())
+}
+
+fn machine_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".into())
+}
+
+pub(crate) fn status(lines: &Lines) -> Outcome {
+    let (_, config) = load()?;
+    let up = std::net::TcpStream::connect_timeout(
+        &([127, 0, 0, 1], config.server.port).into(),
+        Duration::from_millis(500),
+    )
+    .is_ok();
+    lines(&format!("endpoint  {}", config.endpoint()));
+    lines(&format!("listening {}", if up { "yes" } else { "no" }));
+    Ok(if up { 0 } else { 1 })
+}
+
+pub(crate) fn doctor(lines: &Lines) -> Outcome {
+    let dpi = win32::make_process_dpi_aware();
+    lines(&format!(
+        "per-monitor DPI awareness  {}",
+        dpi.as_ref()
+            .map_or_else(|e| e.to_string(), |()| "ok".into())
+    ));
+    let s = win32::virtual_screen();
+    lines(&format!(
+        "virtual desktop            {}x{} at ({}, {})",
+        s.width, s.height, s.x, s.y
+    ));
+    lines(&format!(
+        "input desktop              {:?}",
+        win32::session::input_desktop()
+    ));
+    lines(&match win32::activity::ActivityMonitor::start() {
+        Ok(_) => "input hooks                ok".to_owned(),
+        Err(e) => format!("input hooks                {e}"),
+    });
+    lines(&match win32::input::cursor_pos() {
+        Ok((x, y)) => format!("pointer                    ({x}, {y})"),
+        Err(e) => format!("pointer                    {e}"),
+    });
+    Ok(0)
+}
+
+pub(crate) fn show_config(lines: &Lines) -> Outcome {
+    let (paths, config) = load()?;
+    lines(&format!("# {}", paths.config.display()));
+    for line in config.to_toml()?.lines() {
+        lines(line);
+    }
+    Ok(0)
+}
+
+pub(crate) fn setup(lines: &Lines) -> Outcome {
+    let (paths, config) = load()?;
+    let token = Token::load_or_create(&paths, seal_token, open_token)?;
+    let header = format!("Authorization: Bearer {}", token.expose());
+    let out = std::process::Command::new("claude")
+        .args(["mcp", "add", "--transport", "http", "--scope", "user", "motus"])
+        .arg(config.endpoint())
+        .args(["--header", &header])
+        .output()
+        .map_err(|e| format!("could not run `claude` (is Claude Code on PATH?): {e}"))?;
+    let redact = |s: &[u8]| String::from_utf8_lossy(s).replace(token.expose(), "<token>");
+    for line in redact(&out.stdout).lines().chain(redact(&out.stderr).lines()) {
+        lines(line);
+    }
+    if out.status.success() {
+        lines(&format!(
+            "registered motus at {} (user scope)",
+            config.endpoint()
+        ));
+        Ok(0)
+    } else {
+        lines(
+            "`claude mcp add` failed; if an entry named motus exists, remove it with \
+             `claude mcp remove motus --scope user` and run setup again",
+        );
+        Ok(1)
+    }
+}

@@ -1,0 +1,46 @@
+# Its own workspace and Cargo.lock, like gate/ and codegraph/, so a consumer adding it never moves
+# another crate's dependency resolution. Consumed from the monorepo as crates/inovacc/motus.
+[workspace]
+members = [".", "crates/desktop/win32"]
+resolver = "3"
+
+[workspace.lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_op_in_unsafe_fn = "deny"
+unused_lifetimes = "deny"
+
+[package]
+name = "motus"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "BSD-3-Clause"
+description = "Windows desktop automation for AI agents over a local MCP server, with human-priority input. The engine; a program embedding it only chooses a command and where its lines go."
+
+[lints]
+workspace = true
+
+[dependencies]
+# MCP over Streamable HTTP; `server` + `macros` for the tool router. Same SDK the monorepo's
+# other MCP servers use (amber, hubblr, prumo).
+rmcp = { version = "3.5.1", default-features = false, features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net"] }
+# The HTTP listener in front of rmcp's tower service: bearer-token gate, then rmcp.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+# Events only; the embedding program installs the subscriber.
+tracing = "0.1"
+# Screenshot encoding for MCP image content.
+png = "0.18"
+base64 = "0.22"
+# Bearer token and operation ids.
+getrandom = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+win32 = { path = "crates/desktop/win32" }
