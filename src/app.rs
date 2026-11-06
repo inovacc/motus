@@ -36,6 +36,20 @@ pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
             stop_rx,
         ));
         let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines)));
+        let tray = if options.tray {
+            match start_tray(&desktop, &stop) {
+                Ok(tray) => Some(tray),
+                Err(e) => {
+                    lines(&format!("tray icon unavailable: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let tray_updater = tray
+            .as_ref()
+            .map(|t| tokio::spawn(follow_tray(Arc::clone(&desktop), Arc::clone(t))));
         if options.ctrl_c {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
@@ -47,10 +61,57 @@ pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
         lines("stopping");
         let _ = stop_tx.send(true);
         watcher.abort();
+        if let Some(updater) = tray_updater {
+            updater.abort();
+            let _ = updater.await;
+        }
+        // Last handle: removes the icon and ends its thread.
+        drop(tray);
         let _ = server.await;
         Ok::<(), Error>(())
     })?;
     Ok(0)
+}
+
+/// The icon and its menu: Pause and Resume drive the emergency stop, Quit stops the server.
+fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tray>, Error> {
+    use win32::tray::{Tray, TrayEvent};
+    let desktop = Arc::clone(desktop);
+    let stop = stop.clone();
+    let tray = Tray::start(Box::new(move |event| match event {
+        TrayEvent::Pause => desktop.set_emergency(true),
+        TrayEvent::Resume => desktop.set_emergency(false),
+        TrayEvent::Quit => stop.stop(),
+    }))?;
+    Ok(Arc::new(tray))
+}
+
+/// What the icon shows for a state: red while an action runs, green when one may start, grey
+/// for every reason agents are held back.
+fn tray_state(state: &State) -> win32::tray::TrayState {
+    use win32::tray::TrayState;
+    match state {
+        State::Available => TrayState::Available,
+        State::Executing => TrayState::Acting,
+        State::PausedByHuman { .. } | State::SessionLocked { .. } | State::EmergencyStop => {
+            TrayState::Held
+        }
+    }
+}
+
+/// Keeps the icon on the current state, posting only changes.
+async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
+    let mut last = None;
+    let mut tick = tokio::time::interval(Duration::from_millis(200));
+    loop {
+        tick.tick().await;
+        let state = desktop.state();
+        let shown = (tray_state(&state), state == State::EmergencyStop);
+        if last != Some(shown) {
+            tray.set(shown.0, shown.1);
+            last = Some(shown);
+        }
+    }
 }
 
 /// Serves the same tools over stdin/stdout for the one client that started this process (a
@@ -261,5 +322,26 @@ pub(crate) fn setup(lines: &Lines) -> Outcome {
              `claude mcp remove motus --scope user` and run setup again",
         );
         Ok(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use win32::tray::TrayState;
+
+    #[test]
+    fn the_icon_is_red_only_while_acting_and_grey_for_every_hold() {
+        assert_eq!(tray_state(&State::Available), TrayState::Available);
+        assert_eq!(tray_state(&State::Executing), TrayState::Acting);
+        for held in [
+            State::PausedByHuman { resumes_in_ms: 900 },
+            State::SessionLocked {
+                desktop: "Winlogon".into(),
+            },
+            State::EmergencyStop,
+        ] {
+            assert_eq!(tray_state(&held), TrayState::Held, "{held:?}");
+        }
     }
 }

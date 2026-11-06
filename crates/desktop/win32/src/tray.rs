@@ -24,13 +24,12 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetSystemMetrics, HICON, ICONINFO, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
-    PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON,
-    SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
-    WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
+    HICON, ICONINFO, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostThreadMessageW,
+    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP,
+    WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -96,7 +95,10 @@ impl Tray {
             }
             Err(_) => {
                 let _ = thread.join();
-                Err(Error::new("Tray::start", "tray thread ended before reporting"))
+                Err(Error::new(
+                    "Tray::start",
+                    "tray thread ended before reporting",
+                ))
             }
         }
     }
@@ -147,12 +149,19 @@ fn tooltip(state: TrayState, paused: bool) -> &'static str {
     match (state, paused) {
         (_, true) => "Motus: en pausa (agentes detenidos desde el menú)",
         (TrayState::Acting, false) => "Motus: actuando",
-        (TrayState::Held, false) => "Motus: en espera (estás usando el equipo o la sesión está bloqueada)",
+        (TrayState::Held, false) => {
+            "Motus: en espera (estás usando el equipo o la sesión está bloqueada)"
+        }
         (TrayState::Available, false) => "Motus: disponible para agentes",
     }
 }
 
-fn notify(hwnd: HWND, op: windows::Win32::UI::Shell::NOTIFY_ICON_MESSAGE, icon: HICON, tip: &str) -> bool {
+fn notify(
+    hwnd: HWND,
+    op: windows::Win32::UI::Shell::NOTIFY_ICON_MESSAGE,
+    icon: HICON,
+    tip: &str,
+) -> bool {
     let mut data = NOTIFYICONDATAW {
         cbSize: u32::try_from(std::mem::size_of::<NOTIFYICONDATAW>()).unwrap_or(0),
         hWnd: hwnd,
@@ -207,7 +216,15 @@ fn menu(hwnd: HWND) {
         // The documented dance for tray menus: foreground first, so the menu closes when the
         // person clicks elsewhere, and a null message after it.
         let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, None, hwnd, None);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            at.x,
+            at.y,
+            None,
+            hwnd,
+            None,
+        );
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         usize::try_from(cmd.0).unwrap_or(0)
@@ -225,7 +242,12 @@ fn menu(hwnd: HWND) {
     });
 }
 
-unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn tray_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if msg == WM_TRAY_ICON {
         let mouse = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
         if mouse == WM_RBUTTONUP || mouse == WM_LBUTTONUP || mouse == WM_CONTEXTMENU {
@@ -233,7 +255,11 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         }
         return LRESULT(0);
     }
-    let restarted = CTX.with(|c| c.borrow().as_ref().is_some_and(|x| x.taskbar_created == msg));
+    let restarted = CTX.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|x| x.taskbar_created == msg)
+    });
     if restarted {
         // Explorer restarted: the icon is gone and must be added again.
         let icon = CTX.with(|c| c.borrow().as_ref().map(|x| x.icons[0]));
@@ -250,7 +276,8 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 fn tray_thread(on_event: Callback, ready: &mpsc::SyncSender<Result<u32, Error>>) {
     let setup = || -> Result<(HWND, [HICON; 3]), Error> {
         // SAFETY: this executable's module handle; no pointers kept.
-        let module = unsafe { GetModuleHandleW(None) }.map_err(|e| Error::os("GetModuleHandleW", &e))?;
+        let module =
+            unsafe { GetModuleHandleW(None) }.map_err(|e| Error::os("GetModuleHandleW", &e))?;
         let instance = HINSTANCE(module.0);
         let class = WNDCLASSEXW {
             cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>()).unwrap_or(0),
@@ -305,8 +332,16 @@ fn tray_thread(on_event: Callback, ready: &mpsc::SyncSender<Result<u32, Error>>)
             taskbar_created,
         });
     });
-    if !notify(hwnd, NIM_ADD, icons[0], tooltip(TrayState::Available, false)) {
-        let _ = ready.send(Err(Error::new("Shell_NotifyIconW(NIM_ADD)", "the icon was not added")));
+    if !notify(
+        hwnd,
+        NIM_ADD,
+        icons[0],
+        tooltip(TrayState::Available, false),
+    ) {
+        let _ = ready.send(Err(Error::new(
+            "Shell_NotifyIconW(NIM_ADD)",
+            "the icon was not added",
+        )));
         cleanup(hwnd, icons);
         return;
     }
@@ -439,10 +474,17 @@ mod tests {
     fn the_circle_is_opaque_inside_and_clear_at_the_corners() {
         let px = circle_pixels(16, 0xE0, 0x1B, 0x1B);
         let at = |x: usize, y: usize| &px[(y * 16 + x) * 4..(y * 16 + x) * 4 + 4];
-        assert_eq!(at(8, 8), &[0x1B, 0x1B, 0xE0, 255], "centre: BGRA red, opaque");
+        assert_eq!(
+            at(8, 8),
+            &[0x1B, 0x1B, 0xE0, 255],
+            "centre: BGRA red, opaque"
+        );
         assert_eq!(at(0, 0)[3], 0, "corner transparent");
         assert_eq!(at(15, 15)[3], 0, "corner transparent");
         // Premultiplied: no channel exceeds alpha anywhere.
-        assert!(px.chunks(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+        assert!(
+            px.chunks(4)
+                .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
+        );
     }
 }

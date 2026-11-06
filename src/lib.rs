@@ -56,11 +56,18 @@ pub type Outcome = Result<u8, Error>;
 pub struct RunOptions {
     /// Stop on Ctrl+C as well as on the [`Stop`] handle.
     pub ctrl_c: bool,
+    /// Show the notification-area icon (green available, red acting, grey held) with its menu:
+    /// Pause and Resume turn the emergency stop on and off, Quit stops the server. When the
+    /// icon cannot be created the server runs without it and says so.
+    pub tray: bool,
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
-        Self { ctrl_c: true }
+        Self {
+            ctrl_c: true,
+            tray: true,
+        }
     }
 }
 

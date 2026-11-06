@@ -18,6 +18,7 @@ pub mod dpapi;
 mod error;
 pub mod input;
 pub mod session;
+pub mod tray;
 pub mod uia;
 pub mod window;
 

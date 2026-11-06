@@ -346,6 +346,16 @@ impl Desktop {
             .max(self.started_ms)
     }
 
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "set by the server's tray menu only")
+    )]
+    /// Turns the emergency stop on or off. On: nothing is sent, and an action in progress
+    /// stops at its next check (within a few milliseconds) as if the person had moved.
+    pub fn set_emergency(&self, on: bool) {
+        self.emergency.store(on, Ordering::Release);
+    }
+
     pub fn state(&self) -> State {
         decide(
             win32::tick_ms(),
