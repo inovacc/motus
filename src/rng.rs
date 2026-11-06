@@ -7,10 +7,20 @@
 pub struct Rng(u64);
 
 impl Rng {
-    /// A fixed sequence, for tests that replay a movement.
+    /// A fixed sequence, for tests that replay a movement or a reported typing plan.
     #[cfg(test)]
     pub fn seeded(seed: u64) -> Self {
         Self(seed)
+    }
+
+    /// The seed that reproduces this generator from here on: `Rng::seeded(r.seed())`. A typing
+    /// report carries it as `typing_seed` so a mismatch can be replayed.
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "read by the Windows typing path only")
+    )]
+    pub fn seed(&self) -> u64 {
+        self.0
     }
 
     /// Seeded from the OS; falls back to the clock if the OS source is unavailable, which only
@@ -61,6 +71,33 @@ mod tests {
         let mut b = Rng::seeded(42);
         for _ in 0..100 {
             assert_eq!(a.next_u64(), b.next_u64());
+        }
+    }
+
+    #[test]
+    fn a_reported_seed_replays_the_typing_plan() {
+        // What do_type does: seed from the OS, record the seed, plan. Replaying from the
+        // recorded seed must give the same keys and waits.
+        let layout = crate::keyboard::Layout::new(crate::keyboard::LayoutId::Abnt2);
+        let text = "Motus plugin: hello from the subagent, typed twice the same way.";
+        for _ in 0..50 {
+            let mut live = Rng::from_entropy();
+            let seed = live.seed();
+            let first = crate::typing::plan(
+                text,
+                &layout,
+                crate::typing::Profile::Multi,
+                true,
+                &mut live,
+            );
+            let again = crate::typing::plan(
+                text,
+                &layout,
+                crate::typing::Profile::Multi,
+                true,
+                &mut Rng::seeded(seed),
+            );
+            assert_eq!(first, again, "seed {seed}");
         }
     }
 

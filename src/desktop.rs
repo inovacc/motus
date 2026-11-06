@@ -182,6 +182,10 @@ pub struct Report {
     /// Typos made and corrected (only in prose going to a document field).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typos_corrected: Option<usize>,
+    /// For typing with typos allowed: the seed of the plan, so a `mismatch` can be replayed
+    /// exactly (`typing::plan` with `Rng::seeded(seed)`, the same text, layout and profile).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typing_seed: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// The caller's idempotency key, when one was given.
@@ -711,6 +715,7 @@ impl Desktop {
             .as_ref()
             .is_some_and(|f| f.kind == uia::FieldKind::Document && !f.is_password)
             && typing::is_prose(text);
+        let seed = rng.seed();
         let plan = typing::plan(text, &layout, Profile::Multi, typos_allowed, &mut rng);
         let mut done = 0usize;
         let mut outcome: Result<(), Stop> = Ok(());
@@ -774,6 +779,7 @@ impl Desktop {
             field: field.as_ref().map(FieldReport::of),
             layout: Some(layout.id),
             typos_corrected: Some(plan.typos),
+            typing_seed: typos_allowed.then_some(seed),
             ..blank(operation_id, "keyboard_type_text", status, detail)
         }
     }
@@ -928,6 +934,7 @@ fn blank(
         field: None,
         layout: None,
         typos_corrected: None,
+        typing_seed: None,
         detail,
         idempotency_key: None,
         elapsed_ms: 0,
