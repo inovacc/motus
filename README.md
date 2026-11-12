@@ -1,5 +1,5 @@
 # motus
-<!-- rev:001 (RFC 3339) 2026-11-06T04:24:00Z -->
+<!-- rev:002 (RFC 3339) 2026-11-12T22:51:48Z -->
 
 Windows desktop automation for AI agents, as a Rust library: a local MCP server (Streamable HTTP
 on `127.0.0.1`) whose tools capture the screen, list windows, move and click with a human-like
@@ -33,3 +33,10 @@ What runs and what was seen: [docs/WAVE_STATUS.md](docs/WAVE_STATUS.md). What it
 [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 Licence: BSD 3-Clause ([LICENSE](LICENSE)).
+
+## The organization index
+
+This repository is listed in [`inovacc-shared/.github`](https://github.com/inovacc-shared/.github) (`CATALOG.md`, `AGENTS.md`). Every
+change here that alters what that index says about it — a crate added, removed or renamed, a feature flag, a build
+requirement, the licence, its state, a consumer, the documents to read first — is reflected there in the same piece
+of work ([CONTRIBUTING.md §1](https://github.com/inovacc-shared/.github/blob/main/CONTRIBUTING.md#1-the-rule-every-change-is-reflected-here)). The work is not finished while the index is stale.
