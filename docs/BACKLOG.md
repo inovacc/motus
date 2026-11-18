@@ -1,5 +1,5 @@
 # Motus: backlog
-<!-- rev:001 (RFC 3339) 2026-11-16T11:00:14Z -->
+<!-- rev:002 (RFC 3339) 2026-11-18T19:08:41Z -->
 
 Capabilities Motus does not have yet. Defects go in [BUGS.md](BUGS.md); limitations accepted on purpose in
 [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
@@ -7,3 +7,5 @@ Capabilities Motus does not have yet. Defects go in [BUGS.md](BUGS.md); limitati
 | Id | Missing capability | Found | What it settles |
 |---|---|---|---|
 | M-1 | `windows_minimize` and `windows_activate` (restore and bring to front, past Windows' foreground lock) on a window id from `windows_list`. Today an agent can list windows but cannot minimize one or put one in front: Win+Down is refused, and clicking taskbar buttons by position brought a third app (Sounding) forward instead of the target. | 2026-11-16, the docket and vagaluz sessions sharing the desktop by turns | The operator's turn rule (2026-11-16): during a turn, the other app is minimized and the working app is brought to the front, by the agent, without a helper outside Motus |
+| M-2 | Go to an application by name. Motus keeps what is open (`windows_list` already gives id, title, process, bounds, Z order) and one call takes a name the agent or the person says ("Argand"), resolves it to one window (title or process; more than one match is answered with the candidates, never a guess) and puts it in front with M-1's activate. The answer says which window is in front afterwards. | 2026-11-18, the operator; the argand session could not put its own window in front: no activate call, no taskbar button found for it, and `alt+tab` only toggled between the two most recent windows (a terminal and Docket) | The operator (2026-11-18): Motus knows which applications are open, so when it is told to go to one, or needs one, it knows where it is |
+| M-3 | The task view as the visual way: Win+Tab opens the thumbnails of every open window, the arrow keys, Tab and Shift+Tab move between them, Enter picks one; and a held switcher (Alt held, Tab pressed more than once, then released). Today the Windows key is refused whole (`src/keys.rs`: Win+R and Win+X start programs) and a combination is modifiers plus one key tapped once, so `alt+tab+tab` is refused ("'tab' is not a modifier"). Needs: Win+Tab let through and nothing else of the Windows key; a way to hold modifiers across several taps. | 2026-11-18, the operator, same session as M-2 | The operator (2026-11-18): Motus itself can press Win+Tab (and Shift+Tab inside it) to see every application as a thumbnail and change application when it needs to |
