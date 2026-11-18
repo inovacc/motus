@@ -8,6 +8,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "server")]
+mod around;
 mod config;
 mod idle;
 #[cfg(feature = "server")]

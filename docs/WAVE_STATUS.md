@@ -1,5 +1,5 @@
 # Motus wave status
-<!-- rev:010 (RFC 3339) 2026-11-06T03:51:20Z -->
+<!-- rev:011 (RFC 3339) 2026-11-18T12:52:00Z -->
 
 Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
@@ -22,6 +22,7 @@ Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP
 | 11 Claude Code | `motus mcp setup` written; not yet run against this machine's Claude Code. | — |
 | 12 Hardening | Token sealed with DPAPI for the current user (`token.dpapi`, entropy-bound); a plain `token` from an earlier version is sealed with the same value and removed. Rate limits per kind of request: with the valid token, bursts of 60 and 30/s; without it, bursts of 20 and 10/s, then 429, and the connection is closed. At most 32 connections served at once (one past that is closed); a connection that sends nothing for 5 s is dropped, or sooner once it is the oldest of 16 still waiting for a first byte. | dpapi + token + limit tests; seen running 2026-11-06: plain file removed, sealed file without the token, other entropy refused, 200 with the token and 401 without, token absent from motus output. The first build shared one bucket: a tokenless 4-thread flood left the real client 3 of 50 answers; after the split, under the same flood, 50 of 50. 40 silent sockets blocked the client for over 30 s; with the first-byte timeout it was answered in 5.0 s, and with the 16-pending cap in 267 ms |
 | Action border | Operator request 2026-11-06: a red border (`indicator.border_pixels`, default 3, 0 = off, 2–20) around the whole monitor where the action lands (the pointer's target, or the foreground window's monitor for keys), shown only while an action runs; click-through, never focused, excluded from captures (`WDA_EXCLUDEFROMCAPTURE`); `status` reports it. | strips + config tests; seen running 2026-11-06 during the Notepad demo, sampled from outside every 150 ms: visible during each action as four 3 px strips framing 0,0–1920,1080, hidden between actions (4 of 307 samples caught it mid-show with 2–3 strips) |
+| Capture around actions | Operator request 2026-11-18: `[capture]` (`after_success`, `before_after`, `max_side`; off by default) and a per-call `capture` argument (`none`/`after`/`before_after`) on the seven action tools; labelled PNG(s) of the acted-on monitor in the result, after only for a completed action; `capture_attached` journal line. | around + config tests; falsified (`&&` to `\|\|` in `take_after` failed 1 test, reverted); **real capture in a tool result not yet observed** |
 | 13–15 | Not started. | — |
 
 Machine results (self-verified, same model, 2026-11-06): `cargo test` 65 passed; `cargo clippy --all-targets -D warnings` exit 0.

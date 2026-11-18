@@ -16,7 +16,39 @@ pub struct Config {
     pub activity: Activity,
     pub idle: Idle,
     pub indicator: Indicator,
+    pub capture: Capture,
 }
+
+/// Screenshots taken around an action and returned with its result (MCP image content). Both
+/// switches are off by default; a call can override them with its own `capture` argument.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Capture {
+    /// Attach a capture of the monitor where the action landed after every action that
+    /// completed.
+    pub after_success: bool,
+    /// Also capture that monitor before the action runs (the before image comes back even when
+    /// the action does not complete). Implies the after capture.
+    pub before_after: bool,
+    /// Longest side of each captured image in pixels.
+    pub max_side: u32,
+}
+
+impl Default for Capture {
+    fn default() -> Self {
+        Self {
+            after_success: false,
+            before_after: false,
+            max_side: DEFAULT_CAPTURE_SIDE,
+        }
+    }
+}
+
+/// The default longest side of an image captured around an action.
+pub const DEFAULT_CAPTURE_SIDE: u32 = 1568;
+
+/// The smallest and largest `capture.max_side` accepted (the range `screen_capture` takes).
+pub const CAPTURE_SIDE: std::ops::RangeInclusive<u32> = 256..=4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -214,6 +246,13 @@ impl Config {
                 BORDER_PIXELS.end()
             )));
         }
+        if !CAPTURE_SIDE.contains(&self.capture.max_side) {
+            return Err(ConfigError::Invalid(format!(
+                "capture.max_side must be {} to {}",
+                CAPTURE_SIDE.start(),
+                CAPTURE_SIDE.end()
+            )));
+        }
         if self.server.port == 0 {
             return Err(ConfigError::Invalid("server.port must not be 0".into()));
         }
@@ -406,6 +445,35 @@ mod tests {
         for bad in [1, 21, -3] {
             let text = format!("[indicator]\nborder_pixels = {bad}\n");
             assert!(Config::parse(&text).is_err(), "{bad} accepted");
+        }
+    }
+
+    #[test]
+    fn captures_around_actions_are_off_by_default_and_parse() {
+        let d = Config::default().capture;
+        assert!(!d.after_success && !d.before_after);
+        assert_eq!(d.max_side, 1568);
+        let c = Config::parse("[capture]\nafter_success = true\n").expect("parses");
+        assert!(c.capture.after_success && !c.capture.before_after);
+        assert_eq!(c.capture.max_side, 1568, "unset keys keep their defaults");
+        let c = Config::parse("[capture]\nbefore_after = true\nmax_side = 800\n").expect("parses");
+        assert!(c.capture.before_after && !c.capture.after_success);
+        assert_eq!(c.capture.max_side, 800);
+        assert!(Config::parse("[capture]\nafter = true\n").is_err(), "unknown key");
+    }
+
+    #[test]
+    fn the_capture_side_has_bounds() {
+        for ok in [256, 4096] {
+            let text = format!("[capture]\nmax_side = {ok}\n");
+            assert!(Config::parse(&text).is_ok(), "{ok} refused");
+        }
+        for bad in [0, 255, 4097] {
+            let text = format!("[capture]\nmax_side = {bad}\n");
+            assert!(
+                matches!(Config::parse(&text), Err(ConfigError::Invalid(_))),
+                "{bad} accepted"
+            );
         }
     }
 

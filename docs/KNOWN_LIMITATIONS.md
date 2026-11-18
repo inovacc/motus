@@ -1,5 +1,5 @@
 # Motus known limitations
-<!-- rev:006 (RFC 3339) 2026-11-06T02:47:15Z -->
+<!-- rev:007 (RFC 3339) 2026-11-18T12:52:00Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
@@ -12,6 +12,10 @@
   are refused, protected content is black. A capture taken immediately after typing can lag one
   frame (seen 2026-11-05: the image showed 40 of 41 characters while UI Automation already read
   41).
+- **Captures around actions** are a GDI grab of the whole monitor taken right after the action
+  returns, so they carry the same one-frame lag as above; the action border is excluded where
+  Windows allows. Only the pure decision (which captures a call takes) and the config are unit
+  tested; the grab and the image content in a tool result have not been observed headless.
 - **Delivered is not done.** `completed` means Windows accepted the events. Typing is read back
   through UI Automation when the focused control exposes its text; password fields and
   controls without a text or value pattern report `not_available`, and pointer actions are

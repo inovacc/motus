@@ -37,15 +37,18 @@ pub(crate) fn engine(
     } else {
         None
     };
-    let desktop = Arc::new(Desktop::new(
-        activity,
-        Duration::from_secs(config.activity.resume_after_seconds),
-        (config.idle.jiggle_after_seconds > 0).then(|| crate::idle::Jiggle {
-            after_ms: config.idle.jiggle_after_seconds.saturating_mul(1000),
-            pixels: config.idle.jiggle_pixels,
-        }),
-        crate::journal::Journal::open(Some(paths.journal.clone())),
-        border,
-    ));
+    let desktop = Arc::new(
+        Desktop::new(
+            activity,
+            Duration::from_secs(config.activity.resume_after_seconds),
+            (config.idle.jiggle_after_seconds > 0).then(|| crate::idle::Jiggle {
+                after_ms: config.idle.jiggle_after_seconds.saturating_mul(1000),
+                pixels: config.idle.jiggle_pixels,
+            }),
+            crate::journal::Journal::open(Some(paths.journal.clone())),
+            border,
+        )
+        .with_capture(config.capture.clone()),
+    );
     Ok((desktop, border_error))
 }

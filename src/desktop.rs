@@ -18,6 +18,7 @@ use win32::input::{self, Button, Press};
 use win32::session::{self, InputDesktop};
 use win32::uia;
 
+use crate::config::Capture;
 use crate::idle;
 use crate::journal::{self, Entry, Journal};
 use crate::keyboard::{Layout, LayoutId};
@@ -117,7 +118,7 @@ pub enum Action {
 impl Action {
     /// The monitor this action lands on: where the pointer goes, or, for keys, the monitor of
     /// the foreground window that receives them.
-    fn monitor(&self) -> Option<win32::Rect> {
+    pub(crate) fn monitor(&self) -> Option<win32::Rect> {
         match self {
             Self::Move { x, y } | Self::Click { x, y, .. } | Self::Scroll { x, y, .. } => {
                 win32::border::monitor_at(*x, *y)
@@ -227,6 +228,8 @@ pub struct Desktop {
     /// The red border around the monitor being acted on; `None` when turned off or when its
     /// windows could not be created.
     border: Option<win32::border::Border>,
+    /// Screenshots around actions (`[capture]` in the configuration).
+    capture: Capture,
 }
 
 impl Desktop {
@@ -250,6 +253,42 @@ impl Desktop {
             last_jiggle_ms: AtomicU64::new(0),
             jiggles: AtomicU64::new(0),
             border,
+            capture: Capture::default(),
+        }
+    }
+
+    /// Sets the screenshots taken around actions; the default takes none.
+    #[must_use]
+    pub fn with_capture(mut self, capture: Capture) -> Self {
+        self.capture = capture;
+        self
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    pub fn capture_config(&self) -> &Capture {
+        &self.capture
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    /// Writes one journal line saying captures were attached to `operation_id` (the image bytes
+    /// are never kept) and returns nothing: a journal that cannot be written costs only the line.
+    pub fn note_capture(&self, operation_id: &str, attached: &[&str]) {
+        if let Ok(mut journal) = self.journal.lock() {
+            journal.push(Entry {
+                key: None,
+                report: serde_json::json!({
+                    "operation_id": new_id(),
+                    "action": "capture_attached",
+                    "for_operation": operation_id,
+                    "captures": attached,
+                }),
+            });
         }
     }
 

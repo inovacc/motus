@@ -197,6 +197,11 @@ fn banner(
         (None, Some(e)) => format!("  action border  unavailable: {e}"),
         (None, None) => "  action border  off".into(),
     });
+    out.push(match (config.capture.before_after, config.capture.after_success) {
+        (true, _) => "  capture        a screenshot before and after each action (after only if it completed)".into(),
+        (false, true) => "  capture        a screenshot after each completed action".into(),
+        (false, false) => "  capture        off (a call can ask with `capture`)".into(),
+    });
     out.push("  Ctrl+C stops Motus.".into());
     out
 }

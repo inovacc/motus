@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use win32::input::Button;
 
+use crate::around::{self, CaptureMode};
 use crate::desktop::{Action, Desktop, describe, new_id};
 use crate::image;
 
@@ -28,7 +29,10 @@ means the input was delivered, not that the UI did what you meant. When the pers
 the keyboard or mouse Motus stops the current action and refuses new ones until they have \
 been idle for the configured period (60 s by default); do not retry in a tight loop — check \
 status, wait, re-observe, and never repeat a partial or interrupted action without looking \
-at the screen first.";
+at the screen first. When Motus is configured to capture around actions (status shows \
+`capture`), or a call passes `capture`, the result carries a labelled screenshot of the \
+monitor acted on after each completed action (and before it with before_after); a stopped \
+or refused action returns no after image.";
 
 /// Claude's recommended longest image side; larger images are scaled down by the client.
 const DEFAULT_MAX_SIDE: u32 = 1568;
@@ -72,6 +76,9 @@ pub struct PointArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+    /// Screenshots for this call: `none`, `after` or `before_after`. Omit to follow Motus's
+    /// `[capture]` configuration.
+    pub capture: Option<CaptureMode>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -93,6 +100,9 @@ pub struct ClickArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+    /// Screenshots for this call: `none`, `after` or `before_after`. Omit to follow Motus's
+    /// `[capture]` configuration.
+    pub capture: Option<CaptureMode>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -102,6 +112,9 @@ pub struct TypeArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+    /// Screenshots for this call: `none`, `after` or `before_after`. Omit to follow Motus's
+    /// `[capture]` configuration.
+    pub capture: Option<CaptureMode>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -117,6 +130,9 @@ pub struct ScrollArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+    /// Screenshots for this call: `none`, `after` or `before_after`. Omit to follow Motus's
+    /// `[capture]` configuration.
+    pub capture: Option<CaptureMode>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -130,6 +146,9 @@ pub struct DragArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+    /// Screenshots for this call: `none`, `after` or `before_after`. Omit to follow Motus's
+    /// `[capture]` configuration.
+    pub capture: Option<CaptureMode>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -140,6 +159,9 @@ pub struct KeysArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+    /// Screenshots for this call: `none`, `after` or `before_after`. Omit to follow Motus's
+    /// `[capture]` configuration.
+    pub capture: Option<CaptureMode>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -176,6 +198,68 @@ impl MotusMcp {
         }
     }
 
+    /// Runs one action with the screenshots the configuration and the call's `capture` ask for.
+    /// The report comes first, then each capture as a label (text) and its image, in order
+    /// before, after. A capture that fails is reported in its label; it never fails the action.
+    async fn act(
+        &self,
+        action: Action,
+        key: Option<String>,
+        mode: Option<CaptureMode>,
+    ) -> CallToolResult {
+        let config = self.desktop.capture_config();
+        let plan = around::plan(config, mode);
+        let max_side = config.max_side;
+        let area = action.monitor();
+        let before = if plan.before {
+            Some(snap(area, max_side).await)
+        } else {
+            None
+        };
+        let report = self.desktop.run(action, key).await;
+        // A replayed report did nothing this time, so it has no new "after" to show.
+        let completed = report.get("status").and_then(Value::as_str) == Some("completed")
+            && report.get("replayed").is_none();
+        let after = if around::take_after(plan, completed) {
+            Some(snap(area, max_side).await)
+        } else {
+            None
+        };
+        let operation_id = report
+            .get("operation_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let mut blocks = vec![ContentBlock::text(to_text(&report))];
+        let mut attached = Vec::new();
+        for (name, shot) in [("before", before), ("after", after)] {
+            let Some(shot) = shot else { continue };
+            match shot {
+                Ok((png, meta)) => {
+                    blocks.push(ContentBlock::text(to_text(&json!({
+                        "capture": name,
+                        "of_operation": operation_id,
+                        "meta": meta,
+                    }))));
+                    blocks.push(ContentBlock::image(
+                        base64::engine::general_purpose::STANDARD.encode(png),
+                        "image/png",
+                    ));
+                    attached.push(name);
+                }
+                Err(why) => blocks.push(ContentBlock::text(to_text(&json!({
+                    "capture": name,
+                    "of_operation": operation_id,
+                    "error": why,
+                })))),
+            }
+        }
+        if !attached.is_empty() {
+            self.desktop.note_capture(&operation_id, &attached);
+        }
+        CallToolResult::success(blocks)
+    }
+
     #[tool(
         description = "Motus's state: whether agent actions are accepted now (available, \
         paused_by_human with the seconds left, session_locked, emergency_stop), the virtual \
@@ -199,6 +283,11 @@ impl MotusMcp {
                 "shown": "around the monitor being acted on, while an action runs",
                 "excluded_from_capture": excluded,
             })),
+            "capture": {
+                "after_success": self.desktop.capture_config().after_success,
+                "before_after": self.desktop.capture_config().before_after,
+                "max_side": self.desktop.capture_config().max_side,
+            },
             "coordinate_space": "physical pixels of the virtual desktop",
             "recent_operations": self.desktop.recent_reports(5),
         }))
@@ -266,38 +355,43 @@ impl MotusMcp {
         description = "Move the pointer to screen (x, y) along a natural path. Refused while \
         the person is using the computer."
     )]
-    async fn mouse_move(&self, Parameters(p): Parameters<PointArgs>) -> String {
-        to_text(
-            &self
-                .desktop
-                .run(Action::Move { x: p.x, y: p.y }, p.idempotency_key)
-                .await,
-        )
+    async fn mouse_move(
+        &self,
+        Parameters(p): Parameters<PointArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let action = Action::Move { x: p.x, y: p.y };
+        Ok(self.act(action, p.idempotency_key, p.capture).await)
     }
 
     #[tool(
         description = "Move to screen (x, y) and click. The click is not sent if the person \
         moves the mouse or types first; the result's status says what was delivered."
     )]
-    async fn mouse_click(&self, Parameters(p): Parameters<ClickArgs>) -> String {
+    async fn mouse_click(
+        &self,
+        Parameters(p): Parameters<ClickArgs>,
+    ) -> Result<CallToolResult, McpError> {
         let action = Action::Click {
             x: p.x,
             y: p.y,
             button: button(p.button),
             clicks: 1,
         };
-        to_text(&self.desktop.run(action, p.idempotency_key).await)
+        Ok(self.act(action, p.idempotency_key, p.capture).await)
     }
 
     #[tool(description = "Move to screen (x, y) and double-click.")]
-    async fn mouse_double_click(&self, Parameters(p): Parameters<ClickArgs>) -> String {
+    async fn mouse_double_click(
+        &self,
+        Parameters(p): Parameters<ClickArgs>,
+    ) -> Result<CallToolResult, McpError> {
         let action = Action::Click {
             x: p.x,
             y: p.y,
             button: button(p.button),
             clicks: 2,
         };
-        to_text(&self.desktop.run(action, p.idempotency_key).await)
+        Ok(self.act(action, p.idempotency_key, p.capture).await)
     }
 
     #[tool(
@@ -306,13 +400,12 @@ impl MotusMcp {
         reports how many characters were typed. When the focused control exposes its text, \
         verification says whether it now holds exactly what was typed."
     )]
-    async fn keyboard_type_text(&self, Parameters(t): Parameters<TypeArgs>) -> String {
-        to_text(
-            &self
-                .desktop
-                .run(Action::Type { text: t.text }, t.idempotency_key)
-                .await,
-        )
+    async fn keyboard_type_text(
+        &self,
+        Parameters(t): Parameters<TypeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let action = Action::Type { text: t.text };
+        Ok(self.act(action, t.idempotency_key, t.capture).await)
     }
 
     #[tool(
@@ -320,27 +413,33 @@ impl MotusMcp {
         (positive up), optional dx horizontally (positive right). Human pacing in bursts; \
         stops if the person touches the mouse or keyboard."
     )]
-    async fn mouse_scroll(&self, Parameters(s): Parameters<ScrollArgs>) -> String {
+    async fn mouse_scroll(
+        &self,
+        Parameters(s): Parameters<ScrollArgs>,
+    ) -> Result<CallToolResult, McpError> {
         let action = Action::Scroll {
             x: s.x,
             y: s.y,
             dx: s.dx.unwrap_or(0),
             dy: s.dy,
         };
-        to_text(&self.desktop.run(action, s.idempotency_key).await)
+        Ok(self.act(action, s.idempotency_key, s.capture).await)
     }
 
     #[tool(
         description = "Press a button at (from_x, from_y), move there to (to_x, to_y) with \
         human motion and release. The button is always released, even when interrupted."
     )]
-    async fn mouse_drag(&self, Parameters(d): Parameters<DragArgs>) -> String {
+    async fn mouse_drag(
+        &self,
+        Parameters(d): Parameters<DragArgs>,
+    ) -> Result<CallToolResult, McpError> {
         let action = Action::Drag {
             from: (d.from_x, d.from_y),
             to: (d.to_x, d.to_y),
             button: button(d.button),
         };
-        to_text(&self.desktop.run(action, d.idempotency_key).await)
+        Ok(self.act(action, d.idempotency_key, d.capture).await)
     }
 
     #[tool(
@@ -348,20 +447,21 @@ impl MotusMcp {
         \"ctrl+s\", \"shift+tab\". Modifiers go down in order and come up in reverse. The \
         Windows key, Ctrl+Shift+Esc and Ctrl+Alt+Delete are refused."
     )]
-    async fn keyboard_press_keys(&self, Parameters(k): Parameters<KeysArgs>) -> String {
-        match crate::keys::parse(&k.keys) {
-            Ok(combo) => to_text(
-                &self
-                    .desktop
-                    .run(Action::Keys { combo }, k.idempotency_key)
-                    .await,
-            ),
-            Err(e) => to_text(&json!({
+    async fn keyboard_press_keys(
+        &self,
+        Parameters(k): Parameters<KeysArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(match crate::keys::parse(&k.keys) {
+            Ok(combo) => {
+                self.act(Action::Keys { combo }, k.idempotency_key, k.capture)
+                    .await
+            }
+            Err(e) => CallToolResult::success(vec![ContentBlock::text(to_text(&json!({
                 "action": "keyboard_press_keys",
                 "status": "refused",
                 "detail": e,
-            })),
-        }
+            })))]),
+        })
     }
 
     #[tool(
@@ -379,6 +479,19 @@ impl MotusMcp {
             None => to_text(&json!({ "operations": self.desktop.recent_reports(10) })),
         }
     }
+}
+
+/// Captures `area` (the monitor an action lands on), or the whole desktop when it is unknown.
+async fn snap(area: Option<win32::Rect>, max_side: u32) -> Result<(Vec<u8>, Value), String> {
+    let region = area.map(|r| Region {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+    });
+    tokio::task::spawn_blocking(move || capture(None, region, max_side))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn capture(
