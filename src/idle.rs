@@ -5,12 +5,35 @@
 //! It never competes with anyone: it runs only when the desktop is `available`, takes the
 //! scheduler only if it is free at that instant, and if the person touches anything between the
 //! nudge and the return, it leaves the pointer to them.
+//!
+//! "Mantener activo" in the tray menu turns the jiggle on even when the configuration has it
+//! off, at 60 s and 2 px ([`effective`]); the same rules apply.
 
 /// When to jiggle and by how much.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Jiggle {
     pub after_ms: u64,
     pub pixels: i32,
+}
+
+/// The quiet period of the jiggle "Mantener activo" turns on when the configuration has none.
+pub const KEEP_AWAKE_AFTER_MS: u64 = 60_000;
+/// The nudge of that jiggle, in pixels.
+pub const KEEP_AWAKE_PIXELS: i32 = 2;
+
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
+/// Which jiggle applies: the configured one when there is one, whatever keep-awake says; with
+/// none configured, 60 s and 2 px while keep-awake is on, and no jiggle while it is off.
+pub fn effective(configured: Option<Jiggle>, keep_awake: bool) -> Option<Jiggle> {
+    configured.or_else(|| {
+        keep_awake.then_some(Jiggle {
+            after_ms: KEEP_AWAKE_AFTER_MS,
+            pixels: KEEP_AWAKE_PIXELS,
+        })
+    })
 }
 
 #[cfg_attr(
@@ -58,6 +81,24 @@ mod tests {
         assert!(due(200_000, 20_000, 30_000, 110_000, after));
         // A clock that is behind the last input never underflows into "due".
         assert!(!due(10, 20_000, 0, 0, after));
+    }
+
+    #[test]
+    fn keep_awake_turns_on_a_jiggle_only_where_none_is_configured() {
+        let configured = Jiggle {
+            after_ms: 90_000,
+            pixels: 3,
+        };
+        let fallback = Jiggle {
+            after_ms: 60_000,
+            pixels: 2,
+        };
+        // Configured and keep-awake off or on: the configured values, unchanged.
+        assert_eq!(effective(Some(configured), false), Some(configured));
+        assert_eq!(effective(Some(configured), true), Some(configured));
+        // Not configured: nothing while off, 60 s and 2 px while on.
+        assert_eq!(effective(None, false), None);
+        assert_eq!(effective(None, true), Some(fallback));
     }
 
     #[test]

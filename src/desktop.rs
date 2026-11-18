@@ -113,18 +113,39 @@ pub enum Action {
     Keys {
         combo: keys::Combo,
     },
+    /// Modifiers held across several taps, released in reverse order whatever happens.
+    HoldKeys {
+        sequence: keys::Sequence,
+    },
+    /// Restore the window if minimized and bring it to the front (an id from `windows_list`).
+    Activate {
+        window: i64,
+    },
+    /// Minimize the window (an id from `windows_list`).
+    Minimize {
+        window: i64,
+    },
 }
 
 impl Action {
-    /// The monitor this action lands on: where the pointer goes, or, for keys, the monitor of
-    /// the foreground window that receives them.
+    /// The monitor this action lands on: where the pointer goes, for keys the monitor of the
+    /// foreground window that receives them, and for a window act the monitor of that window.
     pub(crate) fn monitor(&self) -> Option<win32::Rect> {
         match self {
             Self::Move { x, y } | Self::Click { x, y, .. } | Self::Scroll { x, y, .. } => {
                 win32::border::monitor_at(*x, *y)
             }
             Self::Drag { from, .. } => win32::border::monitor_at(from.0, from.1),
-            Self::Type { .. } | Self::Keys { .. } => win32::border::foreground_monitor(),
+            Self::Type { .. } | Self::Keys { .. } | Self::HoldKeys { .. } => {
+                win32::border::foreground_monitor()
+            }
+            Self::Activate { window } | Self::Minimize { window } => {
+                let w = win32::window::window_info(win32::window::WindowId(*window))?;
+                win32::border::monitor_at(
+                    w.bounds.x + w.bounds.width / 2,
+                    w.bounds.y + w.bounds.height / 2,
+                )
+            }
         }
     }
 
@@ -137,6 +158,9 @@ impl Action {
             Self::Scroll { .. } => "mouse_scroll",
             Self::Drag { .. } => "mouse_drag",
             Self::Keys { .. } => "keyboard_press_keys",
+            Self::HoldKeys { .. } => "keyboard_hold_keys",
+            Self::Activate { .. } => "windows_activate",
+            Self::Minimize { .. } => "windows_minimize",
         }
     }
 }
@@ -187,6 +211,14 @@ pub struct Report {
     /// exactly (`typing::plan` with `Rng::seeded(seed)`, the same text, layout and profile).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typing_seed: Option<u64>,
+    /// For a held key sequence: taps delivered and taps asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taps_sent: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taps_total: Option<usize>,
+    /// For activating or minimizing a window: the window as it stands after the act.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// The caller's idempotency key, when one was given.
@@ -225,6 +257,8 @@ pub struct Desktop {
         allow(dead_code, reason = "used by the MCP server only")
     )]
     jiggles: AtomicU64,
+    /// "Mantener activo" from the tray menu: forces the jiggle on.
+    keep_awake: AtomicBool,
     /// The red border around the monitor being acted on; `None` when turned off or when its
     /// windows could not be created.
     border: Option<win32::border::Border>,
@@ -252,6 +286,7 @@ impl Desktop {
             last_action_ms: AtomicU64::new(0),
             last_jiggle_ms: AtomicU64::new(0),
             jiggles: AtomicU64::new(0),
+            keep_awake: AtomicBool::new(false),
             border,
             capture: Capture::default(),
         }
@@ -316,8 +351,30 @@ impl Desktop {
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
     )]
-    pub fn jiggle_config(&self) -> Option<idle::Jiggle> {
-        self.jiggle
+    /// The jiggle in force now: the configured one, or 60 s and 2 px while keep-awake is on and
+    /// none is configured.
+    pub fn jiggle_effective(&self) -> Option<idle::Jiggle> {
+        idle::effective(self.jiggle, self.keep_awake())
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "set by the server's tray menu only")
+    )]
+    /// Turns "Mantener activo" on or off. On, the idle jiggle runs even when the configuration
+    /// turned it off; its other rules (never during an action, never over the person's input,
+    /// stopped by the emergency stop) are unchanged.
+    pub fn set_keep_awake(&self, on: bool) {
+        self.keep_awake.store(on, Ordering::Release);
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    /// Whether "Mantener activo" is on. Off at every start.
+    pub fn keep_awake(&self) -> bool {
+        self.keep_awake.load(Ordering::Acquire)
     }
 
     #[cfg_attr(
@@ -327,7 +384,7 @@ impl Desktop {
     /// Runs one idle jiggle when it is due and nothing else wants the desktop. Returns whether
     /// it ran.
     pub async fn idle_tick(self: &Arc<Self>) -> bool {
-        let Some(jiggle) = self.jiggle else {
+        let Some(jiggle) = self.jiggle_effective() else {
             return false;
         };
         let now = win32::tick_ms();
@@ -537,6 +594,15 @@ impl Desktop {
             Action::Scroll { x, y, dx, dy } => self.do_scroll(&guard, x, y, dx, dy),
             Action::Drag { from, to, button } => self.do_drag(&guard, from, to, button),
             Action::Keys { combo } => self.do_keys(&guard, &combo),
+            Action::HoldKeys { sequence } => {
+                return self.do_hold_keys(&guard, &operation_id, &sequence);
+            }
+            Action::Activate { window } => {
+                return self.do_window(&guard, &operation_id, kind, window, true);
+            }
+            Action::Minimize { window } => {
+                return self.do_window(&guard, &operation_id, kind, window, false);
+            }
         };
         match result {
             Ok((at, partial)) => Report {
@@ -751,6 +817,146 @@ impl Desktop {
         Ok((at, Some(format!("pressed {}", combo.label))))
     }
 
+    /// Holds the sequence's modifiers down, taps each key with the pacing of a single
+    /// combination (plus a pause between taps, which the window switcher needs to follow), and
+    /// lets go of everything still down in reverse order. Every key pressed is released,
+    /// whatever stops it: the person's input, the emergency stop, a cancelled task or an OS
+    /// error.
+    fn do_hold_keys(
+        &self,
+        guard: &Guard<'_>,
+        operation_id: &str,
+        sequence: &keys::Sequence,
+    ) -> Report {
+        let kind = "keyboard_hold_keys";
+        let total = sequence.taps.len();
+        let mut rng = Rng::from_entropy();
+        let at = match input::cursor_pos() {
+            Ok(at) => at,
+            Err(e) => return blank(operation_id, kind, Status::Failed, Some(e.to_string())),
+        };
+        let mut held: Vec<u16> = Vec::new();
+        let mut sent = 0usize;
+        let pressed = (|| {
+            guard.check(Some(at), false)?;
+            for &m in &sequence.hold {
+                guard.check(Some(at), !held.is_empty())?;
+                input::key(m, Press::Down).map_err(Stop::os)?;
+                held.push(m);
+                guard.wait(rng.range(35.0, 90.0) as u64, Some(at), true)?;
+            }
+            for (i, tap) in sequence.taps.iter().enumerate() {
+                if i > 0 {
+                    guard.wait(rng.range(90.0, 180.0) as u64, Some(at), true)?;
+                }
+                guard.check(Some(at), true)?;
+                if tap.shift {
+                    input::key(keys::VK_SHIFT, Press::Down).map_err(Stop::os)?;
+                    held.push(keys::VK_SHIFT);
+                    guard.wait(rng.range(20.0, 50.0) as u64, Some(at), true)?;
+                }
+                input::key(tap.key, Press::Down).map_err(Stop::os)?;
+                held.push(tap.key);
+                guard.wait(rng.range(50.0, 110.0) as u64, Some(at), true)?;
+                input::key(tap.key, Press::Up).map_err(Stop::os)?;
+                held.pop();
+                if tap.shift {
+                    input::key(keys::VK_SHIFT, Press::Up).map_err(Stop::os)?;
+                    held.pop();
+                }
+                sent += 1;
+            }
+            Ok::<(), Stop>(())
+        })();
+        let anything_down = !held.is_empty() || sent > 0;
+        let mut released = Ok(());
+        for &vk in held.iter().rev() {
+            let up = input::key(vk, Press::Up);
+            if released.is_ok() {
+                released = up;
+            }
+            std::thread::sleep(Duration::from_millis(rng.range(15.0, 45.0) as u64));
+        }
+        let report = |status, interrupted, detail| Report {
+            final_position: Some([at.0, at.1]),
+            taps_sent: Some(sent),
+            taps_total: Some(total),
+            interrupted,
+            ..blank(operation_id, kind, status, detail)
+        };
+        match (pressed, released) {
+            (Ok(()), Ok(())) => report(
+                Status::Completed,
+                false,
+                Some(format!("held {}; {sent} of {total} taps", sequence.label)),
+            ),
+            (Err(Stop::Human { .. }), _) => report(
+                if anything_down {
+                    Status::Partial
+                } else {
+                    Status::Interrupted
+                },
+                true,
+                Some(guard.why().into()),
+            ),
+            (Err(Stop::Os(e)), _) => report(
+                if anything_down {
+                    Status::Partial
+                } else {
+                    Status::Failed
+                },
+                false,
+                Some(e),
+            ),
+            (Ok(()), Err(e)) => report(Status::Failed, false, Some(e.to_string())),
+        }
+    }
+
+    /// Activates or minimizes one window by id. The act itself is one OS call sequence with no
+    /// step to stop in, so the person's input and the emergency stop are checked before it.
+    fn do_window(
+        &self,
+        guard: &Guard<'_>,
+        operation_id: &str,
+        kind: &'static str,
+        window: i64,
+        activate: bool,
+    ) -> Report {
+        if guard.check(None, false).is_err() {
+            return Report {
+                interrupted: true,
+                ..blank(
+                    operation_id,
+                    kind,
+                    Status::Interrupted,
+                    Some(guard.why().into()),
+                )
+            };
+        }
+        let id = win32::window::WindowId(window);
+        let done = if activate {
+            win32::window::activate(id)
+        } else {
+            win32::window::minimize(id)
+        };
+        match done {
+            Ok(info) => Report {
+                window: Some(WindowReport::of(&info)),
+                ..blank(
+                    operation_id,
+                    kind,
+                    Status::Completed,
+                    Some(if activate {
+                        format!("window {window} is in front")
+                    } else {
+                        format!("window {window} is minimized")
+                    }),
+                )
+            },
+            Err(e) => blank(operation_id, kind, Status::Failed, Some(e.to_string())),
+        }
+    }
+
     fn do_type(&self, guard: &Guard<'_>, operation_id: &str, text: &str) -> Report {
         let total = text.chars().count();
         // What has focus, and its text, before the first key: the base the read-back is
@@ -864,6 +1070,28 @@ fn read_back(before: Option<&uia::Focused>, typed: &str) -> &'static str {
         }
     }
     verdict.label()
+}
+
+/// A window as it stands after Motus activated or minimized it.
+#[derive(Debug, Clone, Serialize)]
+pub struct WindowReport {
+    pub id: i64,
+    pub title: String,
+    pub process: Option<String>,
+    pub foreground: bool,
+    pub minimized: bool,
+}
+
+impl WindowReport {
+    fn of(w: &win32::window::WindowInfo) -> Self {
+        Self {
+            id: w.id.0,
+            title: w.title.clone(),
+            process: w.process.clone(),
+            foreground: w.foreground,
+            minimized: w.minimized,
+        }
+    }
 }
 
 /// What Motus knows about the field text went to; never its content.
@@ -984,6 +1212,9 @@ fn blank(
         layout: None,
         typos_corrected: None,
         typing_seed: None,
+        taps_sent: None,
+        taps_total: None,
+        window: None,
         detail,
         idempotency_key: None,
         elapsed_ms: 0,

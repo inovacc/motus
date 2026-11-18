@@ -147,6 +147,32 @@ impl Hand {
             }),
         }
     }
+
+    /// Holds the modifiers in `hold` (`"alt"`, `"ctrl+shift"`) while tapping each of `keys`
+    /// (a key, or `"shift+<key>"`), then releases them in reverse order, whatever stops it.
+    /// `"alt"` with `["tab", "tab"]` walks the window switcher. A sequence that does not parse,
+    /// or one Motus refuses, comes back `refused`.
+    pub async fn hold_keys(&self, hold: &str, keys: &[String], key: Option<String>) -> Value {
+        match crate::keys::parse_sequence(hold, keys) {
+            Ok(sequence) => self.desktop.run(Action::HoldKeys { sequence }, key).await,
+            Err(e) => json!({
+                "action": "keyboard_hold_keys",
+                "status": "refused",
+                "detail": e,
+            }),
+        }
+    }
+
+    /// Restores the window `window` (an id from the window list) when it is minimized and
+    /// brings it to the front. The report carries the window after the act.
+    pub async fn activate(&self, window: i64, key: Option<String>) -> Value {
+        self.desktop.run(Action::Activate { window }, key).await
+    }
+
+    /// Minimizes the window `window` (an id from the window list).
+    pub async fn minimize(&self, window: i64, key: Option<String>) -> Value {
+        self.desktop.run(Action::Minimize { window }, key).await
+    }
 }
 
 #[cfg(test)]

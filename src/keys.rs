@@ -1,10 +1,15 @@
 //! Key combinations as agents write them — `"ctrl+s"`, `"shift+tab"`, `"enter"`, `"f5"`,
 //! `"ctrl+shift+t"` — parsed into Windows virtual-key codes.
 //!
-//! The Windows key is refused: Win+R opens a run box, Win+X a system menu, and Motus does not
-//! hand agents a way to start programs. Ctrl+Alt+Delete is handled by Windows itself and cannot
-//! be injected; Ctrl+Shift+Esc (Task Manager) and Alt+F4 on the desktop are refused for the same
-//! reason as the Windows key.
+//! The Windows key is refused, with one exception: exactly `win+tab`, the task view, which only
+//! shows the open windows. Win+R opens a run box, Win+X a system menu, and Motus does not hand
+//! agents a way to start programs, so every other Windows-key combination (`win+shift+tab`,
+//! `win+d`, a bare `win`) stays refused. Ctrl+Alt+Delete is handled by Windows itself and cannot
+//! be injected; Ctrl+Shift+Esc (Task Manager) is refused for the same reason as the Windows key.
+//!
+//! A held sequence ([`parse_sequence`]) keeps ctrl, shift or alt down across several taps (the
+//! window switcher: Alt held, Tab pressed more than once). Every held-plus-tapped pair goes
+//! through [`parse`], so the refusals above have one source.
 
 /// A parsed combination: modifiers held in order, then one key tapped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +23,28 @@ pub struct Combo {
 pub const VK_SHIFT: u16 = 0x10;
 pub const VK_CONTROL: u16 = 0x11;
 pub const VK_MENU: u16 = 0x12;
+/// The left Windows key; only `win+tab` may use it.
+pub const VK_LWIN: u16 = 0x5B;
+
+/// The most taps one held sequence may send.
+pub const MAX_TAPS: usize = 20;
+
+/// One tap of a held sequence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tap {
+    pub key: u16,
+    /// Shift is pressed for this tap only (the sequence does not hold it).
+    pub shift: bool,
+}
+
+/// Modifiers held down while several keys are tapped, then released in reverse order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sequence {
+    pub hold: Vec<u16>,
+    pub taps: Vec<Tap>,
+    /// The canonical spelling, for reports (`"alt+[tab, tab]"`).
+    pub label: String,
+}
 
 fn modifier(name: &str) -> Option<(u16, &'static str)> {
     match name {
@@ -76,12 +103,20 @@ pub fn parse(text: &str) -> Result<Combo, String> {
     let Some((last, mods)) = parts.split_last() else {
         return Err("no key given".into());
     };
+    if matches!(parts.as_slice(), ["win" | "windows", "tab"]) {
+        return Ok(Combo {
+            modifiers: vec![VK_LWIN],
+            key: 0x09,
+            label: "win+tab".into(),
+        });
+    }
     if ["win", "windows", "super", "meta", "cmd", "lwin", "rwin"]
         .iter()
         .any(|w| parts.contains(w))
     {
         return Err(
-            "the Windows key is not available: it opens the run box and system menus".into(),
+            "the Windows key is not available except win+tab: it opens the run box and system menus"
+                .into(),
         );
     }
     let mut modifiers = Vec::new();
@@ -116,9 +151,152 @@ pub fn parse(text: &str) -> Result<Combo, String> {
     })
 }
 
+/// Parses a held sequence: `hold` is one or more of ctrl, shift, alt joined by `+`; each entry of
+/// `keys` is a key or `shift+<key>` (shift for that tap only). The error says what was wrong in
+/// words an agent can act on.
+pub fn parse_sequence(hold: &str, keys: &[String]) -> Result<Sequence, String> {
+    let lower = hold.trim().to_ascii_lowercase();
+    let mut held: Vec<(u16, &'static str)> = Vec::new();
+    for part in lower.split('+').map(str::trim) {
+        if ["win", "windows", "super", "meta", "cmd", "lwin", "rwin"].contains(&part) {
+            return Err(
+                "the Windows key cannot be held; hold ctrl, shift or alt (win+tab goes \
+                 through keyboard_press_keys)"
+                    .into(),
+            );
+        }
+        let Some((vk, name)) = modifier(part) else {
+            return Err(format!(
+                "'{part}' cannot be held; hold is ctrl, shift or alt joined by '+', e.g. alt"
+            ));
+        };
+        if held.iter().any(|(v, _)| *v == vk) {
+            return Err(format!("'{part}' appears twice in hold"));
+        }
+        held.push((vk, name));
+    }
+    if keys.is_empty() || keys.len() > MAX_TAPS {
+        return Err(format!(
+            "keys must hold 1 to {MAX_TAPS} entries, got {}",
+            keys.len()
+        ));
+    }
+    let hold_names: Vec<&str> = held.iter().map(|(_, n)| *n).collect();
+    let shift_held = held.iter().any(|(v, _)| *v == VK_SHIFT);
+    let mut taps = Vec::new();
+    let mut spelled = Vec::new();
+    for entry in keys {
+        let entry = entry.trim().to_ascii_lowercase();
+        let parts: Vec<&str> = entry.split('+').map(str::trim).collect();
+        let (shift, name) = match parts.as_slice() {
+            [name] => (false, *name),
+            ["shift", name] => (!shift_held, *name),
+            _ => {
+                return Err(format!(
+                    "'{entry}' is not a tap; each entry is a key or shift+key (put ctrl and alt \
+                     in hold)"
+                ));
+            }
+        };
+        // The same refusals as one combination: build the pair and let `parse` judge it.
+        let mut pair = hold_names.clone();
+        if shift {
+            pair.push("shift");
+        }
+        pair.push(name);
+        let combo = parse(&pair.join("+"))?;
+        taps.push(Tap {
+            key: combo.key,
+            shift,
+        });
+        spelled.push(if shift {
+            format!("shift+{name}")
+        } else {
+            name.to_owned()
+        });
+    }
+    Ok(Sequence {
+        hold: held.iter().map(|(v, _)| *v).collect(),
+        taps,
+        label: format!("{}+[{}]", hold_names.join("+"), spelled.join(", ")),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn win_tab_is_the_only_windows_key_combination() {
+        for ok in ["win+tab", "Windows+Tab", " win + tab "] {
+            let c = parse(ok).unwrap_or_else(|e| panic!("{ok:?}: {e}"));
+            assert_eq!(c.modifiers, vec![VK_LWIN], "{ok:?}");
+            assert_eq!(c.key, 0x09, "{ok:?}");
+            assert_eq!(c.label, "win+tab", "{ok:?}");
+        }
+        for bad in [
+            "win+shift+tab",
+            "win+d",
+            "win+tab+tab",
+            "ctrl+win+tab",
+            "win",
+            "win+r",
+        ] {
+            assert!(
+                parse(bad).is_err_and(|e| e.contains("Windows key")),
+                "{bad:?} should be refused as a Windows key"
+            );
+        }
+    }
+
+    fn seq(hold: &str, keys: &[&str]) -> Result<Sequence, String> {
+        let keys: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
+        parse_sequence(hold, &keys)
+    }
+
+    #[test]
+    fn held_sequences_parse() {
+        let s = seq("alt", &["tab", "tab", "tab"]).expect("alt+tab x3");
+        assert_eq!(s.hold, vec![VK_MENU]);
+        assert_eq!(s.taps.len(), 3);
+        assert!(s.taps.iter().all(|t| t.key == 0x09 && !t.shift));
+        assert_eq!(s.label, "alt+[tab, tab, tab]");
+        let s = seq("alt", &["tab", "shift+tab"]).expect("alt then alt+shift+tab");
+        assert_eq!(
+            s.taps[1],
+            Tap {
+                key: 0x09,
+                shift: true
+            }
+        );
+        let s = seq("ctrl", &["tab"]).expect("ctrl+tab");
+        assert_eq!((s.hold, s.taps[0].key), (vec![VK_CONTROL], 0x09));
+        // Shift already held: the tap adds nothing.
+        let s = seq("shift", &["shift+tab"]).expect("shift held");
+        assert!(!s.taps[0].shift);
+        assert_eq!(
+            seq("ctrl+alt", &["tab"]).map(|s| s.hold),
+            Ok(vec![VK_CONTROL, VK_MENU])
+        );
+        assert!(seq("alt", &["tab"; MAX_TAPS]).is_ok());
+    }
+
+    #[test]
+    fn held_sequences_keep_every_refusal() {
+        assert!(seq("alt", &[]).is_err(), "no keys");
+        assert!(seq("alt", &["tab"; MAX_TAPS + 1]).is_err(), "21 keys");
+        assert!(seq("win", &["tab"]).is_err_and(|e| e.contains("Windows key")));
+        assert!(seq("alt+alt", &["tab"]).is_err_and(|e| e.contains("twice")));
+        assert!(seq("tab", &["tab"]).is_err(), "tab is not a modifier");
+        assert!(seq("", &["tab"]).is_err(), "empty hold");
+        assert!(seq("ctrl+shift", &["esc"]).is_err_and(|e| e.contains("Task Manager")));
+        assert!(seq("ctrl+alt", &["delete"]).is_err_and(|e| e.contains("reserved")));
+        assert!(seq("ctrl", &["shift+esc"]).is_err_and(|e| e.contains("Task Manager")));
+        assert!(seq("alt", &["ctrl+tab"]).is_err());
+        assert!(seq("alt", &["win+tab"]).is_err());
+        assert!(seq("alt", &["tab+tab"]).is_err());
+        assert!(seq("alt", &["ctrl+shift+tab"]).is_err());
+    }
 
     #[test]
     fn common_combinations_parse() {
@@ -150,6 +328,11 @@ mod tests {
             "Win+X",
             "super+l",
             "ctrl+win+d",
+            "win+shift+tab",
+            "win+d",
+            "win+tab+tab",
+            "ctrl+win+tab",
+            "win",
             "ctrl+shift+esc",
             "ctrl+alt+delete",
             "ctrl+alt+del",

@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::config::{Config, Paths, Token};
 use crate::desktop::{self, Desktop, State};
 use crate::engine::{engine, load};
+use crate::idle;
 use crate::{Error, Lines, Outcome, RunOptions, Stop};
 
 pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
@@ -73,7 +74,9 @@ pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
     Ok(0)
 }
 
-/// The icon and its menu: Pause and Resume drive the emergency stop, Quit stops the server.
+/// The icon and its menu: Pause and Resume drive the emergency stop, "Mantener activo" turns
+/// keep-awake on and off (the tray thread asks Windows to keep the display on; the desktop runs
+/// the jiggle), Quit stops the server.
 fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tray>, Error> {
     use win32::tray::{Tray, TrayEvent};
     let desktop = Arc::clone(desktop);
@@ -81,6 +84,7 @@ fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tr
     let tray = Tray::start(Box::new(move |event| match event {
         TrayEvent::Pause => desktop.set_emergency(true),
         TrayEvent::Resume => desktop.set_emergency(false),
+        TrayEvent::KeepAwake(on) => desktop.set_keep_awake(on),
         TrayEvent::Quit => stop.stop(),
     }))?;
     Ok(Arc::new(tray))
@@ -185,6 +189,11 @@ fn banner(
     } else {
         "  idle jiggle    off".into()
     });
+    out.push(format!(
+        "  keep awake     {} (tray menu \"Mantener activo\"; on, the jiggle runs after {} s even when off above)",
+        if desktop.keep_awake() { "on" } else { "off" },
+        idle::KEEP_AWAKE_AFTER_MS / 1000
+    ));
     out.push(match (desktop.border_status(), border_error) {
         (Some(true), _) => format!(
             "  action border  {} px red around the monitor while an action runs (kept out of captures)",

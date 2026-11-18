@@ -23,6 +23,7 @@ mod motion;
 mod rng;
 mod typing;
 mod verify;
+mod windows;
 
 #[cfg(all(windows, feature = "server"))]
 mod app;

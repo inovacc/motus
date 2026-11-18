@@ -1,5 +1,5 @@
 # motus
-<!-- rev:002 (RFC 3339) 2026-11-18T12:52:00Z -->
+<!-- rev:003 (RFC 3339) 2026-11-18T19:26:13Z -->
 
 Windows desktop automation for AI agents, as a Rust library: a local MCP server (Streamable HTTP
 on `127.0.0.1`) whose tools capture the screen, list windows, move and click with a human-like
@@ -25,6 +25,21 @@ let code = motus::run(lines, stop, motus::RunOptions { ctrl_c: false })?;
 | `show_config` | the configuration in effect and where it lives |
 | `mcp_setup` | registers the endpoint with Claude Code; the token never reaches the line sink |
 
+## Windows, keys and the tray menu
+
+| Tool | What it does |
+|---|---|
+| `windows_list` | the visible windows, topmost first |
+| `windows_activate` | restores a window and brings it to the front: `window_id` (from `windows_list`) or `name` ("Argand", "notepad"), exactly one. A name is matched against the process name, then the exact title, then a title containing it; a name that fits several windows activates none and returns the candidates |
+| `windows_minimize` | minimizes the window `window_id` |
+| `keyboard_press_keys` | one key or combination (`ctrl+s`, `shift+tab`). The Windows key is refused, except exactly `win+tab`, the task view; move in it with plain `keyboard_press_keys` arrows, `tab`, `shift+tab`, `enter` and `esc` |
+| `keyboard_hold_keys` | holds `hold` (ctrl, shift or alt) while tapping each of `keys` (1 to 20, each a key or `shift+<key>`), then releases in reverse order, always. `hold: "alt"`, `keys: ["tab", "tab"]` walks the window switcher |
+
+The tray icon's menu has "Mantener activo", a checked item that is off at every start. On, Motus
+asks Windows to keep the display awake and the idle jiggle runs even when the configuration
+turned it off (after 60 s, 2 px). The jiggle never runs during an action or over the person's
+input, and stops with the emergency stop. `status` reports `keep_awake`.
+
 ## Screenshots around actions
 
 Off by default, set in `config.toml` (`show_config` prints it):
@@ -37,7 +52,8 @@ max_side      = 1568   # longest image side in pixels, 256 to 4096
 ```
 
 Every action tool (`mouse_move`, `mouse_click`, `mouse_double_click`, `mouse_scroll`,
-`mouse_drag`, `keyboard_type_text`, `keyboard_press_keys`) also takes `capture`: `none`, `after` or
+`mouse_drag`, `keyboard_type_text`, `keyboard_press_keys`, `keyboard_hold_keys`, `windows_activate`,
+`windows_minimize`) also takes `capture`: `none`, `after` or
 `before_after`, which overrides the configuration for that call. The image is the monitor the
 action lands on (the pointer's target; the foreground window's monitor for keys). The result is
 the report, then for each capture a labelled text part and the PNG, before then after. A stopped,

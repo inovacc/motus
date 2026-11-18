@@ -459,7 +459,10 @@ mod tests {
         let c = Config::parse("[capture]\nbefore_after = true\nmax_side = 800\n").expect("parses");
         assert!(c.capture.before_after && !c.capture.after_success);
         assert_eq!(c.capture.max_side, 800);
-        assert!(Config::parse("[capture]\nafter = true\n").is_err(), "unknown key");
+        assert!(
+            Config::parse("[capture]\nafter = true\n").is_err(),
+            "unknown key"
+        );
     }
 
     #[test]

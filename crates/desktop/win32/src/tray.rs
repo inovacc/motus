@@ -1,5 +1,6 @@
 //! The notification-area (tray) icon: shows that Motus is running and what it is doing, and
-//! gives the person a menu to pause agents or quit.
+//! gives the person a menu to pause agents, keep the machine awake ("Mantener activo", a checked
+//! item, off at every start) or quit.
 //!
 //! A hidden window on a dedicated thread owns the icon and its message loop. The icon is a
 //! filled circle drawn at run time (no resource file): green when agents may act, red while an
@@ -26,14 +27,15 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    HICON, ICONINFO, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostThreadMessageW,
-    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP,
-    WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
+    PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU,
+    WM_LBUTTONUP, WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::Error;
+use crate::session::keep_display_awake;
 
 /// What the icon shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +56,9 @@ pub enum TrayEvent {
     Pause,
     /// Release the hold.
     Resume,
+    /// "Mantener activo" was turned on (`true`) or off (`false`). The tray thread has already
+    /// asked Windows to keep the display awake (or withdrawn the request).
+    KeepAwake(bool),
     /// Stop Motus.
     Quit,
 }
@@ -66,6 +71,7 @@ const ICON_ID: u32 = 1;
 const CMD_PAUSE: usize = 1;
 const CMD_RESUME: usize = 2;
 const CMD_QUIT: usize = 3;
+const CMD_KEEP_AWAKE: usize = 4;
 
 /// The running icon. Dropping it removes the icon and ends its thread.
 pub struct Tray {
@@ -137,6 +143,8 @@ struct Ctx {
     on_event: Callback,
     state: TrayState,
     paused: bool,
+    /// "Mantener activo" as the menu draws it; off at every start.
+    keep_awake: bool,
     icons: [HICON; 3],
     taskbar_created: u32,
 }
@@ -153,6 +161,17 @@ fn tooltip(state: TrayState, paused: bool) -> &'static str {
             "Motus: en espera (estás usando el equipo o la sesión está bloqueada)"
         }
         (TrayState::Available, false) => "Motus: disponible para agentes",
+    }
+}
+
+/// The grey line at the top of the menu: the tooltip's sentence, plus ` · mantener activo` when
+/// keep-awake is on.
+fn status_line(state: TrayState, paused: bool, keep_awake: bool) -> String {
+    let base = tooltip(state, paused);
+    if keep_awake {
+        format!("{base} · mantener activo")
+    } else {
+        base.to_owned()
     }
 }
 
@@ -192,17 +211,23 @@ fn show(hwnd: HWND) {
 }
 
 fn menu(hwnd: HWND) {
-    let (paused, state) = CTX.with(|c| {
+    let (paused, state, keep_awake) = CTX.with(|c| {
         c.borrow()
             .as_ref()
-            .map_or((false, TrayState::Available), |x| (x.paused, x.state))
+            .map_or((false, TrayState::Available, false), |x| {
+                (x.paused, x.state, x.keep_awake)
+            })
     });
-    // SAFETY: a popup menu created, shown and destroyed on this thread; strings are static.
+    // SAFETY: a popup menu created, shown and destroyed on this thread; strings are static or
+    // outlive the call (`status`).
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let status: Vec<u16> = tooltip(state, paused).encode_utf16().chain([0]).collect();
+        let status: Vec<u16> = status_line(state, paused, keep_awake)
+            .encode_utf16()
+            .chain([0])
+            .collect();
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if paused {
@@ -210,6 +235,12 @@ fn menu(hwnd: HWND) {
         } else {
             let _ = AppendMenuW(menu, MF_STRING, CMD_PAUSE, w!("Pausar agentes"));
         }
+        let keep_flags = if keep_awake {
+            MF_STRING | MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        let _ = AppendMenuW(menu, keep_flags, CMD_KEEP_AWAKE, w!("Mantener activo"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Salir de Motus"));
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
@@ -232,6 +263,20 @@ fn menu(hwnd: HWND) {
     let event = match chosen {
         CMD_PAUSE => TrayEvent::Pause,
         CMD_RESUME => TrayEvent::Resume,
+        CMD_KEEP_AWAKE => {
+            let on = !keep_awake;
+            // The request belongs to this thread, the one that stays for the icon's life. A
+            // request Windows refuses changes nothing: the item stays as it was drawn.
+            if keep_display_awake(on).is_err() {
+                return;
+            }
+            CTX.with(|c| {
+                if let Some(ctx) = c.borrow_mut().as_mut() {
+                    ctx.keep_awake = on;
+                }
+            });
+            TrayEvent::KeepAwake(on)
+        }
         CMD_QUIT => TrayEvent::Quit,
         _ => return,
     };
@@ -328,6 +373,7 @@ fn tray_thread(on_event: Callback, ready: &mpsc::SyncSender<Result<u32, Error>>)
             on_event,
             state: TrayState::Available,
             paused: false,
+            keep_awake: false,
             icons,
             taskbar_created,
         });
@@ -376,6 +422,8 @@ fn tray_thread(on_event: Callback, ready: &mpsc::SyncSender<Result<u32, Error>>)
             DispatchMessageW(&msg);
         }
     }
+    // The keep-awake request belongs to this thread: withdraw it here, before the thread ends.
+    let _ = keep_display_awake(false);
     notify(hwnd, NIM_DELETE, icons[0], "");
     CTX.with(|c| *c.borrow_mut() = None);
     cleanup(hwnd, icons);
@@ -469,6 +517,14 @@ fn delete(bitmap: HBITMAP) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_line_says_when_keep_awake_is_on() {
+        let off = status_line(TrayState::Available, false, false);
+        assert_eq!(off, tooltip(TrayState::Available, false));
+        let on = status_line(TrayState::Available, false, true);
+        assert_eq!(on, format!("{off} · mantener activo"));
+    }
 
     #[test]
     fn the_circle_is_opaque_inside_and_clear_at_the_corners() {

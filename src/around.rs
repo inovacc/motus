@@ -106,7 +106,10 @@ mod tests {
     fn the_after_image_needs_a_completed_action_the_before_image_does_not() {
         assert!(take_after(BOTH, true));
         assert!(take_after(AFTER, true));
-        assert!(!take_after(BOTH, false), "no after image for a stopped action");
+        assert!(
+            !take_after(BOTH, false),
+            "no after image for a stopped action"
+        );
         assert!(!take_after(AFTER, false));
         assert!(!take_after(NONE, true));
     }

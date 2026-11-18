@@ -1,5 +1,5 @@
 # Motus known limitations
-<!-- rev:007 (RFC 3339) 2026-11-18T12:52:00Z -->
+<!-- rev:008 (RFC 3339) 2026-11-18T19:26:13Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
@@ -8,6 +8,16 @@
   then (`session_locked`) and Windows would drop the input anyway.
 - **Elevated windows.** UIPI drops input aimed at a higher-integrity window; the action fails
   with the count of events Windows accepted. Motus never elevates.
+- **The Windows key.** Refused, except exactly `win+tab` (the task view). `win+shift+tab`,
+  `win+r`, `win+d` and every other combination stay refused, and the key cannot be held in a
+  sequence.
+- **Activating a window.** Windows can refuse to put a window in front: an elevated window,
+  or a foreground lock set by policy. `windows_activate` then reports `failed` and names the
+  window that stayed in front. The fallback taps Alt once, which can open the menu bar of the
+  window in front.
+- **Keep awake.** "Mantener activo" asks Windows to keep the display on and moves the pointer
+  a little when idle. It does not override a lock that policy imposes (a group policy
+  inactivity lock, a managed screen saver with a password).
 - **Capture.** GDI reads the screen as shown: a covered window shows its cover, minimized windows
   are refused, protected content is black. A capture taken immediately after typing can lag one
   frame (seen 2026-11-05: the image showed 40 of 41 characters while UI Automation already read

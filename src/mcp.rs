@@ -20,6 +20,7 @@ use win32::input::Button;
 use crate::around::{self, CaptureMode};
 use crate::desktop::{Action, Desktop, describe, new_id};
 use crate::image;
+use crate::windows::{Found, Named, resolve};
 
 const INSTRUCTIONS: &str = "Motus controls this Windows desktop for you. Work in a loop: \
 screen_capture (or windows_list) to see the desktop, pick a target in SCREEN coordinates \
@@ -154,8 +155,53 @@ pub struct DragArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct KeysArgs {
     /// A key or combination joined by '+': "enter", "ctrl+s", "shift+tab", "alt+f4",
-    /// "ctrl+shift+t". The Windows key is not available.
+    /// "ctrl+shift+t", "win+tab" (the task view). Every other use of the Windows key is not
+    /// available.
     pub keys: String,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+    /// Screenshots for this call: `none`, `after` or `before_after`. Omit to follow Motus's
+    /// `[capture]` configuration.
+    pub capture: Option<CaptureMode>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct HoldKeysArgs {
+    /// The modifiers to keep down for the whole sequence: ctrl, shift or alt, joined by '+'
+    /// ("alt", "ctrl+shift"). The Windows key cannot be held.
+    pub hold: String,
+    /// What to tap while they are held, in order, 1 to 20 entries: a key ("tab", "left") or
+    /// "shift+<key>" ("shift+tab") for a tap with shift added for that tap only.
+    pub keys: Vec<String>,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+    /// Screenshots for this call: `none`, `after` or `before_after`. Omit to follow Motus's
+    /// `[capture]` configuration.
+    pub capture: Option<CaptureMode>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ActivateArgs {
+    /// The window to bring to the front: an `id` from windows_list. Give this or `name`, not both.
+    pub window_id: Option<i64>,
+    /// An application or window title to go to ("Argand", "notepad", "argand.exe"), matched
+    /// without regard to case: first the process name, then the exact title, then a title that
+    /// contains it. Give this or `window_id`, not both.
+    pub name: Option<String>,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+    /// Screenshots for this call: `none`, `after` or `before_after`. Omit to follow Motus's
+    /// `[capture]` configuration.
+    pub capture: Option<CaptureMode>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct MinimizeArgs {
+    /// The window to minimize: an `id` from windows_list.
+    pub window_id: i64,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
@@ -263,7 +309,8 @@ impl MotusMcp {
     #[tool(
         description = "Motus's state: whether agent actions are accepted now (available, \
         paused_by_human with the seconds left, session_locked, emergency_stop), the virtual \
-        desktop's bounds, the pointer position and the latest operations."
+        desktop's bounds, the pointer position, the idle jiggle, keep_awake (the tray's \
+        \"Mantener activo\") and the latest operations."
     )]
     async fn status(&self) -> String {
         let state = self.desktop.state();
@@ -274,11 +321,12 @@ impl MotusMcp {
             "summary": describe(&state),
             "virtual_screen": { "x": screen.x, "y": screen.y, "width": screen.width, "height": screen.height },
             "pointer": win32::input::cursor_pos().ok().map(|p| [p.0, p.1]),
-            "idle_jiggle": self.desktop.jiggle_config().map(|j| json!({
+            "idle_jiggle": self.desktop.jiggle_effective().map(|j| json!({
                 "after_seconds": j.after_ms / 1000,
                 "pixels": j.pixels,
                 "count": self.desktop.jiggles(),
             })),
+            "keep_awake": self.desktop.keep_awake(),
             "action_border": self.desktop.border_status().map(|excluded| json!({
                 "shown": "around the monitor being acted on, while an action runs",
                 "excluded_from_capture": excluded,
@@ -444,8 +492,10 @@ impl MotusMcp {
 
     #[tool(
         description = "Press a key or a combination in the focused window, e.g. \"enter\", \
-        \"ctrl+s\", \"shift+tab\". Modifiers go down in order and come up in reverse. The \
-        Windows key, Ctrl+Shift+Esc and Ctrl+Alt+Delete are refused."
+        \"ctrl+s\", \"shift+tab\". Modifiers go down in order and come up in reverse. \
+        \"win+tab\" opens the task view (every open window as a thumbnail): move with plain \
+        arrows, tab, shift+tab, pick with enter, leave with esc, each sent with this tool. \
+        Every other use of the Windows key, Ctrl+Shift+Esc and Ctrl+Alt+Delete are refused."
     )]
     async fn keyboard_press_keys(
         &self,
@@ -465,6 +515,170 @@ impl MotusMcp {
     }
 
     #[tool(
+        description = "Keep modifiers down while tapping several keys, then release them in \
+        reverse order, always (even when the person interrupts). hold is ctrl, shift or alt \
+        joined by '+' (never the Windows key); keys is 1 to 20 taps, each a key or \
+        \"shift+<key>\". Two uses. (1) The window switcher: hold \"alt\" with keys [\"tab\", \
+        \"tab\"] walks to the second window back and releasing picks it; each extra \"tab\" goes \
+        one window further, \"shift+tab\" goes back. (2) After \"win+tab\" (sent with \
+        keyboard_press_keys) the task view is navigated with plain keyboard_press_keys arrows, \
+        tab, shift+tab, enter and esc. The report says how many taps went out."
+    )]
+    async fn keyboard_hold_keys(
+        &self,
+        Parameters(k): Parameters<HoldKeysArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(match crate::keys::parse_sequence(&k.hold, &k.keys) {
+            Ok(sequence) => {
+                self.act(Action::HoldKeys { sequence }, k.idempotency_key, k.capture)
+                    .await
+            }
+            Err(e) => CallToolResult::success(vec![ContentBlock::text(to_text(&json!({
+                "action": "keyboard_hold_keys",
+                "status": "refused",
+                "detail": e,
+            })))]),
+        })
+    }
+
+    #[tool(
+        description = "Bring a window to the front, restoring it first when it is minimized. \
+        Give exactly one of window_id (an id from windows_list) or name (an application or \
+        window title such as \"Argand\" or \"notepad\"; matched without regard to case against \
+        the process name first, then the exact title, then a title that contains it). When a \
+        name fits more than one window nothing is activated and the candidates come back, so \
+        pick one and call again with its window_id; when it fits none, the open windows come \
+        back. The result's window says which window is in front afterwards. Windows can refuse \
+        (an elevated window, a foreground lock): the status is then failed and says which \
+        window stayed in front."
+    )]
+    async fn windows_activate(
+        &self,
+        Parameters(a): Parameters<ActivateArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let refuse = |detail: &str| {
+            Ok(CallToolResult::success(vec![ContentBlock::text(to_text(
+                &json!({
+                    "action": "windows_activate",
+                    "status": "refused",
+                    "detail": detail,
+                }),
+            ))]))
+        };
+        let (id, resolved) = match (a.window_id, a.name) {
+            (Some(_), Some(_)) => {
+                return refuse(
+                    "give either window_id or name, not both: window_id is an id from \
+                     windows_list, name is an application or window title",
+                );
+            }
+            (None, None) => {
+                return refuse(
+                    "give window_id (an id from windows_list) or name (an application or window \
+                     title such as \"Argand\")",
+                );
+            }
+            (Some(id), None) => (id, None),
+            (None, Some(name)) => {
+                let windows = match list_windows().await {
+                    Ok(w) => w,
+                    Err(e) => {
+                        return Ok(CallToolResult::success(vec![ContentBlock::text(to_text(
+                            &json!({ "error": e }),
+                        ))]));
+                    }
+                };
+                let named: Vec<Named<'_>> = windows
+                    .iter()
+                    .map(|w| Named {
+                        title: &w.title,
+                        process: w.process.as_deref(),
+                    })
+                    .collect();
+                match resolve(&name, &named) {
+                    Found::One(i) => {
+                        let w = &windows[i];
+                        (
+                            w.id.0,
+                            Some(json!({
+                                "resolved_name": name,
+                                "window": { "id": w.id.0, "title": w.title, "process": w.process },
+                            })),
+                        )
+                    }
+                    Found::Many(hits) => {
+                        let candidates: Vec<Value> = hits
+                            .iter()
+                            .map(|&i| {
+                                let w = &windows[i];
+                                json!({
+                                    "id": w.id.0,
+                                    "title": w.title,
+                                    "process": w.process,
+                                    "minimized": w.minimized,
+                                })
+                            })
+                            .collect();
+                        return Ok(CallToolResult::success(vec![ContentBlock::text(to_text(
+                            &json!({
+                                "action": "windows_activate",
+                                "status": "ambiguous",
+                                "detail": format!(
+                                    "'{name}' fits {} windows; nothing was activated. Call again \
+                                     with the window_id of the one you mean.",
+                                    candidates.len()
+                                ),
+                                "candidates": candidates,
+                            }),
+                        ))]));
+                    }
+                    Found::None => {
+                        let open: Vec<Value> = windows
+                            .iter()
+                            .map(|w| json!({ "title": w.title, "process": w.process }))
+                            .collect();
+                        return Ok(CallToolResult::success(vec![ContentBlock::text(to_text(
+                            &json!({
+                                "action": "windows_activate",
+                                "status": "not_found",
+                                "detail": format!("no open window fits '{name}'; nothing was activated"),
+                                "open": open,
+                            }),
+                        ))]));
+                    }
+                }
+            }
+        };
+        let mut result = self
+            .act(
+                Action::Activate { window: id },
+                a.idempotency_key,
+                a.capture,
+            )
+            .await;
+        if let Some(resolved) = resolved {
+            result
+                .content
+                .insert(0, ContentBlock::text(to_text(&resolved)));
+        }
+        Ok(result)
+    }
+
+    #[tool(
+        description = "Minimize a window by id (from windows_list). The result's window shows \
+        it minimized; a window that does not minimize is reported failed."
+    )]
+    async fn windows_minimize(
+        &self,
+        Parameters(m): Parameters<MinimizeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let action = Action::Minimize {
+            window: m.window_id,
+        };
+        Ok(self.act(action, m.idempotency_key, m.capture).await)
+    }
+
+    #[tool(
         description = "The report of an earlier operation by operation_id, or the 10 most \
         recent. Use it after a lost response instead of repeating the action."
     )]
@@ -478,6 +692,15 @@ impl MotusMcp {
             },
             None => to_text(&json!({ "operations": self.desktop.recent_reports(10) })),
         }
+    }
+}
+
+/// The visible top-level windows, topmost first, listed off the async threads.
+async fn list_windows() -> Result<Vec<win32::window::WindowInfo>, String> {
+    match tokio::task::spawn_blocking(win32::window::list_windows).await {
+        Ok(Ok(w)) => Ok(w),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
