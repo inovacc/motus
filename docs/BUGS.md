@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:002 (RFC 3339) 2026-11-06T14:09:12Z -->
+<!-- rev:003 (RFC 3339) 2026-11-15T17:18:58Z -->
 
 Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not go here.
 
@@ -26,3 +26,23 @@ Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not
   a mismatch can be replayed.
 - **Impact:** the reported verification already says `mismatch`, so the caller is told; the text in the
   field is wrong until the cause is known.
+
+## BUG-002: `paused_by_human` with nobody at the computer
+
+- **Found:** 2026-11-15, Vagaluz self-checks driven by the `motus-operator` subagent (motus 0.1.0 at
+  `%LOCALAPPDATA%\motus\bin`), three runs between about 16:30 and 17:20 UTC.
+- **Observed:** `status` answered `paused_by_human` on every call for 5 minutes and longer. The "resumes in"
+  countdown went back to about 59 s again and again, so new non-injected input kept arriving. In one run the
+  pointer was seen moving from (1361, 662) to (1487, 614) between two status calls. The operator states nobody was
+  using the computer: "Ese es un bug de motus. No hay nadie utilizando la computadora."
+- **Where the decision is made:** `crates/desktop/win32/src/activity.rs:52-74`. Every low-level mouse or keyboard
+  event without `LLMHF_INJECTED` / `LLKHF_INJECTED` counts as the person's (`record`). That includes zero-distance
+  mouse moves and events from any non-injecting source (a jittering or idle wireless mouse or touchpad, a pen or
+  touch digitizer, remote-desktop or KVM software, another tool that drives input below `SendInput`).
+- **Not known yet:** which source produced those events on this machine. The pointer move above was real, but
+  its origin was not seen.
+- **Next:**
+  - Record, in the hook, which device and message produced each counted event and the pointer delta, and show
+    the last counted event in `status`, so a false pause can be traced.
+  - Ignore mouse moves with zero displacement (or below a few pixels within one tick) before they count.
+- **Test:** a hook-level unit test feeding a zero-delta, non-injected move must not reset the quiet timer.
