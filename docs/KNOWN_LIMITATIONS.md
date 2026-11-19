@@ -1,11 +1,14 @@
 # Motus known limitations
-<!-- rev:006 (RFC 3339) 2026-11-06T02:47:15Z -->
+<!-- rev:007 (RFC 3339) 2026-11-19T04:52:05Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
   Desktop or a VM console arrives from a driver and counts as the person's.
-- **Secure desktop.** Hooks see nothing while UAC or the lock screen is up; actions are refused
-  then (`session_locked`) and Windows would drop the input anyway.
+- **Secure desktop.** Hooks see nothing while UAC or the lock screen is up; actions and captures are
+  refused then (`session_locked`) and Windows would drop the input anyway. A locked or disconnected session
+  is read from the session's own state (WTS), not from the input desktop, which names "Default" while
+  locked; if that query fails, the input-desktop rule is all there is. The idle jiggle does not run then and
+  waits a full quiet period after the session returns.
 - **Elevated windows.** UIPI drops input aimed at a higher-integrity window; the action fails
   with the count of events Windows accepted. Motus never elevates.
 - **Capture.** GDI reads the screen as shown: a covered window shows its cover, minimized windows

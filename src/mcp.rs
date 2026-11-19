@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use win32::input::Button;
 
-use crate::desktop::{Action, Desktop, describe, new_id};
+use crate::desktop::{Action, Desktop, State, describe, new_id};
 use crate::image;
 
 const INSTRUCTIONS: &str = "Motus controls this Windows desktop for you. Work in a loop: \
@@ -244,6 +244,14 @@ impl MotusMcp {
         &self,
         Parameters(args): Parameters<CaptureArgs>,
     ) -> Result<CallToolResult, McpError> {
+        // A locked screen shows the lock screen, not the person's desktop: refuse like actions do.
+        let state = self.desktop.state();
+        if matches!(state, State::SessionLocked { .. }) {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "session_locked: {}",
+                describe(&state)
+            ))]));
+        }
         let max_side = args.max_side.unwrap_or(DEFAULT_MAX_SIDE).clamp(256, 4096);
         let done =
             tokio::task::spawn_blocking(move || capture(args.window, args.region, max_side)).await;

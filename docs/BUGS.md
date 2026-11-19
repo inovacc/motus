@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:002 (RFC 3339) 2026-11-06T14:09:12Z -->
+<!-- rev:003 (RFC 3339) 2026-11-19T04:52:05Z -->
 
 Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not go here.
 
@@ -26,3 +26,20 @@ Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not
   a mismatch can be replayed.
 - **Impact:** the reported verification already says `mismatch`, so the caller is told; the text in the
   field is wrong until the cause is known.
+
+## BUG-002: a locked session read as available, and the idle jiggle ran on it
+
+- **Found:** 2026-11-19, on the operator's machine with the session locked (Win+L, `LogonUI.exe` running), library at 4cc269a.
+- **Observed:** `motus doctor` printed `input desktop  Interactive`, so `decide()` returned `Available` and
+  `Desktop::idle_tick()` ran the idle jiggle (`jiggle_after_seconds = 90`, pointer 2 px and back) every 90 s on the locked
+  computer. The person saw the locked display refuse to stay off.
+- **Cause:** `win32::session::input_desktop()` (`OpenInputDesktop` + `UOI_NAME`) names "Default" on a locked session, so
+  the desktop name is not a lock signal. Nothing else asked the session itself.
+- **Change:** `win32::session::session_presence()` reads `WTSQuerySessionInformationW(WTSSessionInfoEx)`: a connect state
+  other than `WTSActive` is `Away` (disconnected, switched away), `SessionFlags == WTS_SESSIONSTATE_LOCK` is `Locked`.
+  `decide()` checks it right after the emergency stop and before the input desktop (`Unknown` falls back to the desktop
+  rule). The jiggle needs `Available`, is re-checked under the scheduler, and a session last seen locked counts as input,
+  so nothing fires until a full quiet period after it returns. `screen_capture` refuses with `session_locked`.
+  `motus doctor` prints a `session` line.
+- **State:** fixed in code, not seen running. Tests cover `decide`, the flag classification and the quiet period; nobody
+  has run it on a really locked session.

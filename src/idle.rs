@@ -18,14 +18,20 @@ pub struct Jiggle {
     allow(dead_code, reason = "used by the MCP server only")
 )]
 /// Whether a jiggle is due at `now`: the latest input of any kind is at least `after_ms` old.
+/// `last_held` is when the session was last seen locked or away; it counts as input, so a
+/// session that just came back gets a full quiet period first.
 pub fn due(
     now: u64,
     last_physical: u64,
     last_action: u64,
     last_jiggle: u64,
+    last_held: u64,
     after_ms: u64,
 ) -> bool {
-    let latest = last_physical.max(last_action).max(last_jiggle);
+    let latest = last_physical
+        .max(last_action)
+        .max(last_jiggle)
+        .max(last_held);
     now.saturating_sub(latest) >= after_ms
 }
 
@@ -50,14 +56,23 @@ mod tests {
     #[test]
     fn due_only_after_every_kind_of_input_is_quiet() {
         let after = 90_000;
-        assert!(!due(100_000, 20_000, 0, 0, after));
-        assert!(due(110_000, 20_000, 0, 0, after));
+        assert!(!due(100_000, 20_000, 0, 0, 0, after));
+        assert!(due(110_000, 20_000, 0, 0, 0, after));
         // A recent agent action or a recent jiggle postpones it.
-        assert!(!due(110_000, 20_000, 30_000, 0, after));
-        assert!(!due(110_000, 20_000, 0, 25_000, after));
-        assert!(due(200_000, 20_000, 30_000, 110_000, after));
+        assert!(!due(110_000, 20_000, 30_000, 0, 0, after));
+        assert!(!due(110_000, 20_000, 0, 25_000, 0, after));
+        assert!(due(200_000, 20_000, 30_000, 110_000, 0, after));
         // A clock that is behind the last input never underflows into "due".
-        assert!(!due(10, 20_000, 0, 0, after));
+        assert!(!due(10, 20_000, 0, 0, 0, after));
+    }
+
+    #[test]
+    fn a_session_that_was_locked_gets_a_full_quiet_period_after_it_returns() {
+        let after = 90_000;
+        // Everything else is long quiet, but the session was last seen locked at 500_000.
+        assert!(!due(500_001, 0, 0, 0, 500_000, after));
+        assert!(!due(589_999, 0, 0, 0, 500_000, after));
+        assert!(due(590_000, 0, 0, 0, 500_000, after));
     }
 
     #[test]

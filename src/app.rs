@@ -265,6 +265,15 @@ pub(crate) fn doctor(lines: &Lines) -> Outcome {
         "input desktop              {:?}",
         win32::session::input_desktop()
     ));
+    lines(&format!(
+        "session                    {}",
+        match win32::session::session_presence() {
+            win32::session::SessionPresence::Present => "present",
+            win32::session::SessionPresence::Locked => "locked",
+            win32::session::SessionPresence::Away => "disconnected",
+            win32::session::SessionPresence::Unknown => "unknown",
+        }
+    ));
     lines(&match win32::activity::ActivityMonitor::start() {
         Ok(_) => "input hooks                ok".to_owned(),
         Err(e) => format!("input hooks                {e}"),
