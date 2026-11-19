@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::Value;
 use win32::activity::ActivityMonitor;
 use win32::input::{self, Button, Press};
-use win32::session::{self, InputDesktop};
+use win32::session::{self, InputDesktop, SessionPresence};
 use win32::uia;
 
 use crate::config::Capture;
@@ -50,11 +50,27 @@ pub fn decide(
     last_physical_ms: u64,
     resume_after_ms: u64,
     emergency: bool,
+    presence: SessionPresence,
     desktop: &InputDesktop,
     executing: bool,
 ) -> State {
     if emergency {
         return State::EmergencyStop;
+    }
+    // The session's own state comes first: the input desktop reads "Default" on a locked
+    // session (measured 2026-11-19). `Unknown` falls through to the desktop test below.
+    match presence {
+        SessionPresence::Locked => {
+            return State::SessionLocked {
+                desktop: "locked".into(),
+            };
+        }
+        SessionPresence::Away => {
+            return State::SessionLocked {
+                desktop: "disconnected".into(),
+            };
+        }
+        SessionPresence::Present | SessionPresence::Unknown => {}
     }
     match desktop {
         InputDesktop::Interactive => {}
@@ -252,6 +268,8 @@ pub struct Desktop {
         allow(dead_code, reason = "used by the MCP server only")
     )]
     last_jiggle_ms: AtomicU64,
+    /// Tick at which the session was last seen locked or away; counts as input for the jiggle.
+    last_held_ms: AtomicU64,
     #[cfg_attr(
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
@@ -285,6 +303,7 @@ impl Desktop {
             jiggle,
             last_action_ms: AtomicU64::new(0),
             last_jiggle_ms: AtomicU64::new(0),
+            last_held_ms: AtomicU64::new(0),
             jiggles: AtomicU64::new(0),
             keep_awake: AtomicBool::new(false),
             border,
@@ -388,13 +407,17 @@ impl Desktop {
             return false;
         };
         let now = win32::tick_ms();
-        if !idle::due(
-            now,
-            self.last_physical_ms(),
-            self.last_action_ms.load(Ordering::Acquire),
-            self.last_jiggle_ms.load(Ordering::Acquire),
-            jiggle.after_ms,
-        ) || self.state() != State::Available
+        // `state()` goes first: it records a locked session, which postpones the jiggle, and a
+        // locked or away session returns here before `last_jiggle_ms` is touched.
+        if self.state() != State::Available
+            || !idle::due(
+                now,
+                self.last_physical_ms(),
+                self.last_action_ms.load(Ordering::Acquire),
+                self.last_jiggle_ms.load(Ordering::Acquire),
+                self.last_held_ms.load(Ordering::Acquire),
+                jiggle.after_ms,
+            )
         {
             return false;
         }
@@ -402,6 +425,10 @@ impl Desktop {
         let Ok(_turn) = self.scheduler.try_lock() else {
             return false;
         };
+        // The session may have locked since the first look; look again before moving anything.
+        if self.state() != State::Available {
+            return false;
+        }
         let me = Arc::clone(self);
         let ran = tokio::task::spawn_blocking(move || me.jiggle_once(jiggle.pixels))
             .await
@@ -453,14 +480,22 @@ impl Desktop {
     }
 
     pub fn state(&self) -> State {
-        decide(
-            win32::tick_ms(),
+        let now = win32::tick_ms();
+        let state = decide(
+            now,
             self.last_physical_ms(),
             self.resume_after_ms,
             self.emergency.load(Ordering::Acquire),
+            session::session_presence(),
             &session::input_desktop(),
             self.executing.load(Ordering::Acquire),
-        )
+        );
+        if matches!(state, State::SessionLocked { .. }) {
+            // The session was not the person's at `now`: the quiet period for the idle jiggle
+            // restarts here, so nothing fires the instant it comes back.
+            self.last_held_ms.store(now, Ordering::Release);
+        }
+        state
     }
 
     pub fn report(&self, operation_id: &str) -> Option<Value> {
@@ -1229,9 +1264,11 @@ pub fn describe(state: &State) -> String {
             "paused because the person is using the computer; resumes after {} s without physical input",
             resumes_in_ms.div_ceil(1000)
         ),
-        State::SessionLocked { desktop } => {
-            format!("the input desktop is '{desktop}' (locked or secure desktop)")
-        }
+        State::SessionLocked { desktop } => match desktop.as_str() {
+            "locked" => "the session is locked".into(),
+            "disconnected" => "the session is disconnected or switched away".into(),
+            other => format!("the input desktop is '{other}' (locked or secure desktop)"),
+        },
         State::EmergencyStop => "emergency stop is on".into(),
     }
 }
@@ -1253,22 +1290,23 @@ mod tests {
     use super::*;
 
     const RESUME: u64 = 60_000;
+    const P: SessionPresence = SessionPresence::Present;
 
     #[test]
     fn human_input_pauses_until_the_quiet_period_ends() {
         let d = InputDesktop::Interactive;
         assert_eq!(
-            decide(100_000, 90_000, RESUME, false, &d, false),
+            decide(100_000, 90_000, RESUME, false, P, &d, false),
             State::PausedByHuman {
                 resumes_in_ms: 50_000
             }
         );
         assert_eq!(
-            decide(150_000, 90_000, RESUME, false, &d, false),
+            decide(150_000, 90_000, RESUME, false, P, &d, false),
             State::Available
         );
         assert_eq!(
-            decide(150_000, 90_000, RESUME, false, &d, true),
+            decide(150_000, 90_000, RESUME, false, P, &d, true),
             State::Executing
         );
     }
@@ -1277,24 +1315,78 @@ mod tests {
     fn emergency_and_locked_sessions_win() {
         let d = InputDesktop::Interactive;
         assert_eq!(
-            decide(999_999, 0, RESUME, true, &d, false),
+            decide(999_999, 0, RESUME, true, P, &d, false),
             State::EmergencyStop
         );
         let locked = InputDesktop::Other("Winlogon".into());
         assert_eq!(
-            decide(999_999, 0, RESUME, false, &locked, false),
+            decide(999_999, 0, RESUME, false, P, &locked, false),
             State::SessionLocked {
                 desktop: "Winlogon".into()
             }
         );
         assert_eq!(
-            decide(999_999, 0, RESUME, true, &locked, false),
+            decide(999_999, 0, RESUME, true, P, &locked, false),
             State::EmergencyStop
         );
         assert!(matches!(
-            decide(999_999, 0, RESUME, false, &InputDesktop::Unavailable, false),
+            decide(999_999, 0, RESUME, false, P, &InputDesktop::Unavailable, false),
             State::SessionLocked { .. }
         ));
+    }
+
+    #[test]
+    fn a_locked_session_is_held_even_when_the_input_desktop_says_interactive() {
+        // The measured case (2026-11-19): LogonUI up, input desktop read "Default".
+        let d = InputDesktop::Interactive;
+        assert_eq!(
+            decide(999_999, 0, RESUME, false, SessionPresence::Locked, &d, false),
+            State::SessionLocked {
+                desktop: "locked".into()
+            }
+        );
+        assert_eq!(
+            decide(999_999, 0, RESUME, false, SessionPresence::Locked, &d, true),
+            State::SessionLocked {
+                desktop: "locked".into()
+            }
+        );
+    }
+
+    #[test]
+    fn an_away_session_is_held_and_the_emergency_stop_still_wins() {
+        let d = InputDesktop::Interactive;
+        assert_eq!(
+            decide(999_999, 0, RESUME, false, SessionPresence::Away, &d, false),
+            State::SessionLocked {
+                desktop: "disconnected".into()
+            }
+        );
+        for presence in [SessionPresence::Locked, SessionPresence::Away] {
+            assert_eq!(
+                decide(999_999, 0, RESUME, true, presence, &d, false),
+                State::EmergencyStop
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_presence_falls_back_to_the_input_desktop() {
+        let u = SessionPresence::Unknown;
+        assert_eq!(
+            decide(999_999, 0, RESUME, false, u, &InputDesktop::Interactive, false),
+            State::Available
+        );
+        assert!(matches!(
+            decide(999_999, 0, RESUME, false, u, &InputDesktop::Unavailable, false),
+            State::SessionLocked { .. }
+        ));
+        assert_eq!(
+            decide(999_999, 0, RESUME, false, u, &InputDesktop::Other("Winlogon".into()), false),
+            State::SessionLocked {
+                desktop: "Winlogon".into()
+            }
+        );
     }
 
     #[test]
@@ -1305,6 +1397,7 @@ mod tests {
                 5_000,
                 RESUME,
                 false,
+                P,
                 &InputDesktop::Interactive,
                 false
             ),

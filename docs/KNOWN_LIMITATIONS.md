@@ -1,11 +1,16 @@
 # Motus known limitations
-<!-- rev:008 (RFC 3339) 2026-11-18T19:26:13Z -->
+<!-- rev:009 (RFC 3339) 2026-11-19T04:59:12Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
   Desktop or a VM console arrives from a driver and counts as the person's.
-- **Secure desktop.** Hooks see nothing while UAC or the lock screen is up; actions are refused
-  then (`session_locked`) and Windows would drop the input anyway.
+- **Secure desktop.** Hooks see nothing while UAC or the lock screen is up; actions and captures are
+  refused then (`session_locked`) and Windows would drop the input anyway. A locked or disconnected session
+  is read from the session's own state (WTS), not from the input desktop, which names "Default" while
+  locked; if that query fails, the input-desktop rule is all there is. The idle jiggle does not run then and
+  waits a full quiet period after the session returns. "Mantener activo" follows the same rule: the tray
+  thread re-reads the session every 2 s, withdraws its `SetThreadExecutionState` request while the session is
+  locked or away (up to 2 s after the lock), and asks again once it is back if the item is still checked.
 - **Elevated windows.** UIPI drops input aimed at a higher-integrity window; the action fails
   with the count of events Windows accepted. Motus never elevates.
 - **The Windows key.** Refused, except exactly `win+tab` (the task view). `win+shift+tab`,

@@ -29,13 +29,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
     HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
     PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU,
-    WM_LBUTTONUP, WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    SetTimer, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
+    WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::Error;
-use crate::session::keep_display_awake;
+use crate::session::{input_desktop, keep_display_awake, keep_display_request, session_presence};
 
 /// What the icon shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +73,10 @@ const CMD_PAUSE: usize = 1;
 const CMD_RESUME: usize = 2;
 const CMD_QUIT: usize = 3;
 const CMD_KEEP_AWAKE: usize = 4;
+/// The timer that re-reads the session and withdraws or restores the keep-awake request.
+const TIMER_AWAKE: usize = 1;
+/// How often that timer fires; a lock withdraws the request within this long.
+const AWAKE_POLL_MS: u32 = 2000;
 
 /// The running icon. Dropping it removes the icon and ends its thread.
 pub struct Tray {
@@ -145,6 +150,9 @@ struct Ctx {
     paused: bool,
     /// "Mantener activo" as the menu draws it; off at every start.
     keep_awake: bool,
+    /// Whether Windows holds this thread's keep-awake request now. It differs from `keep_awake`
+    /// while the session is locked or away: the choice stands, the request is withdrawn.
+    awake_requested: bool,
     icons: [HICON; 3],
     taskbar_created: u32,
 }
@@ -210,6 +218,33 @@ fn show(hwnd: HWND) {
     });
 }
 
+/// Brings Windows' keep-awake request in line with the person's choice and the session: asked
+/// only while the session is theirs (see [`keep_display_request`]). Returns false when Windows
+/// refused a change, which leaves everything as it was. Runs on the tray thread, the one that owns
+/// the request.
+fn reconcile_awake() -> bool {
+    let Some((choice, held)) = CTX.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|x| (x.keep_awake, x.awake_requested))
+    }) else {
+        return true;
+    };
+    let want = keep_display_request(choice, session_presence(), &input_desktop());
+    if want == held {
+        return true;
+    }
+    if keep_display_awake(want).is_err() {
+        return false;
+    }
+    CTX.with(|c| {
+        if let Some(ctx) = c.borrow_mut().as_mut() {
+            ctx.awake_requested = want;
+        }
+    });
+    true
+}
+
 fn menu(hwnd: HWND) {
     let (paused, state, keep_awake) = CTX.with(|c| {
         c.borrow()
@@ -267,14 +302,18 @@ fn menu(hwnd: HWND) {
             let on = !keep_awake;
             // The request belongs to this thread, the one that stays for the icon's life. A
             // request Windows refuses changes nothing: the item stays as it was drawn.
-            if keep_display_awake(on).is_err() {
+            let set = |value: bool| {
+                CTX.with(|c| {
+                    if let Some(ctx) = c.borrow_mut().as_mut() {
+                        ctx.keep_awake = value;
+                    }
+                });
+            };
+            set(on);
+            if !reconcile_awake() {
+                set(keep_awake);
                 return;
             }
-            CTX.with(|c| {
-                if let Some(ctx) = c.borrow_mut().as_mut() {
-                    ctx.keep_awake = on;
-                }
-            });
             TrayEvent::KeepAwake(on)
         }
         CMD_QUIT => TrayEvent::Quit,
@@ -293,6 +332,10 @@ unsafe extern "system" fn tray_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_TIMER && wparam.0 == TIMER_AWAKE {
+        let _ = reconcile_awake();
+        return LRESULT(0);
+    }
     if msg == WM_TRAY_ICON {
         let mouse = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
         if mouse == WM_RBUTTONUP || mouse == WM_LBUTTONUP || mouse == WM_CONTEXTMENU {
@@ -374,10 +417,14 @@ fn tray_thread(on_event: Callback, ready: &mpsc::SyncSender<Result<u32, Error>>)
             state: TrayState::Available,
             paused: false,
             keep_awake: false,
+            awake_requested: false,
             icons,
             taskbar_created,
         });
     });
+    // SAFETY: a timer on this thread's own window; it ends with the window, and a failed
+    // start only means the request is not withdrawn on lock until the menu is next used.
+    let _ = unsafe { SetTimer(Some(hwnd), TIMER_AWAKE, AWAKE_POLL_MS, None) };
     if !notify(
         hwnd,
         NIM_ADD,
