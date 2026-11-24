@@ -16,6 +16,7 @@ pub struct Config {
     pub activity: Activity,
     pub idle: Idle,
     pub indicator: Indicator,
+    pub recording: Recording,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +66,26 @@ impl Default for Indicator {
         Self { border_pixels: 3 }
     }
 }
+
+/// Screen recording for each accepted agent action. Video stays local to the Motus data dir.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Recording {
+    pub enabled: bool,
+    /// Frames per second; low rates keep the local audit clips small.
+    pub frames_per_second: u8,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            frames_per_second: 5,
+        }
+    }
+}
+
+pub const RECORDING_FPS: std::ops::RangeInclusive<u8> = 1..=15;
 
 /// The thinnest and thickest border accepted (besides 0, off).
 pub const BORDER_PIXELS: std::ops::RangeInclusive<i32> = 2..=20;
@@ -138,6 +159,10 @@ pub struct Paths {
     pub legacy_token: PathBuf,
     /// The operation journal (`operations.jsonl`).
     pub journal: PathBuf,
+    /// Append-only sanitized action history (`steps.jsonl`).
+    pub steps: PathBuf,
+    /// Local MP4 clips, one per accepted action.
+    pub recordings: PathBuf,
 }
 
 impl Paths {
@@ -156,6 +181,8 @@ impl Paths {
             token: dir.join("token.dpapi"),
             legacy_token: dir.join("token"),
             journal: dir.join("operations.jsonl"),
+            steps: dir.join("steps.jsonl"),
+            recordings: dir.join("recordings"),
         }
     }
 }
@@ -220,6 +247,13 @@ impl Config {
         if self.activity.resume_after_seconds < MIN_RESUME_AFTER_SECONDS {
             return Err(ConfigError::Invalid(format!(
                 "activity.resume_after_seconds must be at least {MIN_RESUME_AFTER_SECONDS}"
+            )));
+        }
+        if !RECORDING_FPS.contains(&self.recording.frames_per_second) {
+            return Err(ConfigError::Invalid(format!(
+                "recording.frames_per_second must be {} to {}",
+                RECORDING_FPS.start(),
+                RECORDING_FPS.end()
             )));
         }
         Ok(())

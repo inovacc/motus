@@ -7,6 +7,7 @@
 //! action checks it before every injected event and every few milliseconds while waiting.
 //! An event already delivered to Windows cannot be taken back; a report says what was sent.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,6 +25,7 @@ use crate::keyboard::{Layout, LayoutId};
 use crate::keys;
 use crate::motion::{self, Bounds};
 use crate::rng::Rng;
+use crate::steps::StepLog;
 use crate::typing::{self, Profile};
 use crate::verify;
 
@@ -138,6 +140,31 @@ impl Action {
             Self::Keys { .. } => "keyboard_press_keys",
         }
     }
+
+    /// Parameters useful for later review, deliberately excluding typed text and replay keys.
+    fn audit_parameters(&self) -> Value {
+        match self {
+            Self::Move { x, y } => serde_json::json!({"x": x, "y": y}),
+            Self::Click {
+                x,
+                y,
+                button,
+                clicks,
+            } => {
+                serde_json::json!({"x": x, "y": y, "button": format!("{button:?}"), "clicks": clicks})
+            }
+            Self::Type { text } => {
+                serde_json::json!({"characters": text.chars().count(), "content_recorded": false})
+            }
+            Self::Scroll { x, y, dx, dy } => {
+                serde_json::json!({"x": x, "y": y, "dx": dx, "dy": dy})
+            }
+            Self::Drag { from, to, button } => {
+                serde_json::json!({"from": from, "to": to, "button": format!("{button:?}")})
+            }
+            Self::Keys { combo } => serde_json::json!({"keys": combo.label}),
+        }
+    }
 }
 
 /// How an operation ended.
@@ -204,9 +231,14 @@ pub struct Desktop {
     started_ms: u64,
     emergency: AtomicBool,
     executing: AtomicBool,
+    recording_active: Arc<AtomicBool>,
     /// Serializes desktop-changing actions; held for an action's whole run.
     scheduler: tokio::sync::Mutex<()>,
     journal: Mutex<Journal>,
+    steps: StepLog,
+    recordings_dir: PathBuf,
+    recording_enabled: bool,
+    recording_fps: u8,
     #[cfg_attr(
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
@@ -235,6 +267,10 @@ impl Desktop {
         resume_after: Duration,
         jiggle: Option<idle::Jiggle>,
         journal: Journal,
+        steps: StepLog,
+        recordings_dir: PathBuf,
+        recording_enabled: bool,
+        recording_fps: u8,
         border: Option<win32::border::Border>,
     ) -> Self {
         Self {
@@ -243,8 +279,13 @@ impl Desktop {
             started_ms: win32::tick_ms(),
             emergency: AtomicBool::new(false),
             executing: AtomicBool::new(false),
+            recording_active: Arc::new(AtomicBool::new(false)),
             scheduler: tokio::sync::Mutex::new(()),
             journal: Mutex::new(journal),
+            steps,
+            recordings_dir,
+            recording_enabled,
+            recording_fps,
             jiggle,
             last_action_ms: AtomicU64::new(0),
             last_jiggle_ms: AtomicU64::new(0),
@@ -374,6 +415,22 @@ impl Desktop {
 
     #[cfg_attr(
         not(feature = "server"),
+        allow(dead_code, reason = "exposed by MCP history while the server runs")
+    )]
+    pub fn recent_steps(&self, n: usize) -> Vec<Value> {
+        self.steps.recent(n.min(100))
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the tray while the MCP server runs")
+    )]
+    pub fn recording_active(&self) -> bool {
+        self.recording_active.load(Ordering::Acquire)
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
     )]
     pub fn recent_reports(&self, n: usize) -> Vec<Value> {
@@ -412,6 +469,8 @@ impl Desktop {
     pub async fn run(self: &Arc<Self>, action: Action, key: Option<String>) -> Value {
         let operation_id = new_id();
         let kind = action.kind();
+        let parameters = action.audit_parameters();
+        let requested_at_ms = unix_ms();
         if let Some(k) = key.as_deref()
             && !journal::valid_key(k)
         {
@@ -425,6 +484,15 @@ impl Desktop {
                 )),
             );
             r.idempotency_key = None;
+            self.steps.append(&serde_json::json!({
+                "operation_id": operation_id,
+                "at_unix_ms": requested_at_ms,
+                "action": kind,
+                "parameters": parameters,
+                "status": "refused",
+                "elapsed_ms": 0,
+                "recording_error": "invalid idempotency key"
+            }));
             return serde_json::to_value(&r).unwrap_or(Value::Null);
         }
         let _turn = self.scheduler.lock().await;
@@ -432,18 +500,53 @@ impl Desktop {
             return replayed;
         }
         let started = Instant::now();
+        let mut clip_path: Option<PathBuf> = None;
+        let mut recording_error: Option<String> = None;
+        let mut recording_frames = 0u64;
         let report = match self.state() {
             State::Available => {
                 self.executing.store(true, Ordering::Release);
+                let monitor = action.monitor();
                 // The border marks the monitor where the action lands, for as long as it runs.
                 if let Some(border) = &self.border
-                    && let Some(area) = action.monitor()
+                    && let Some(area) = monitor
                 {
                     border.show(area);
                 }
+                let mut recorder = if self.recording_enabled {
+                    match monitor {
+                        Some(area) => {
+                            let path = self.recordings_dir.join(format!("{operation_id}.mp4"));
+                            match crate::recording::Recording::start(
+                                area,
+                                &path,
+                                self.recording_fps,
+                                Arc::clone(&self.recording_active),
+                            ) {
+                                Ok(recorder) => Some(recorder),
+                                Err(e) => {
+                                    recording_error = Some(e);
+                                    None
+                                }
+                            }
+                        }
+                        None => {
+                            recording_error = Some("could not identify the target monitor".into());
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 let me = Arc::clone(self);
                 let id = operation_id.clone();
                 let joined = tokio::task::spawn_blocking(move || me.execute(id, action)).await;
+                if let Some(active) = recorder.take() {
+                    let (path, error, frames) = active.finish();
+                    clip_path = path;
+                    recording_error = error;
+                    recording_frames = frames;
+                }
                 if let Some(border) = &self.border {
                     border.hide();
                 }
@@ -477,6 +580,18 @@ impl Desktop {
         self.last_action_ms
             .store(win32::tick_ms(), Ordering::Release);
         report.idempotency_key = key;
+        let clip = clip_path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        self.steps.append(&serde_json::json!({
+            "operation_id": report.operation_id,
+            "at_unix_ms": requested_at_ms,
+            "action": report.action,
+            "parameters": parameters,
+            "status": format!("{:?}", report.status).to_ascii_lowercase(),
+            "elapsed_ms": report.elapsed_ms,
+            "recording_path": clip,
+            "recording_frames": recording_frames,
+            "recording_error": recording_error
+        }));
         self.remember(&report)
     }
 
@@ -976,6 +1091,12 @@ pub fn new_id() -> String {
         bytes = n.to_le_bytes();
     }
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis())
 }
 
 #[cfg(test)]
