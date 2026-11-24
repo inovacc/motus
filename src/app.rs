@@ -88,10 +88,11 @@ fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tr
 
 /// What the icon shows for a state: red while an action runs, green when one may start, grey
 /// for every reason agents are held back.
-fn tray_state(state: &State) -> win32::tray::TrayState {
+fn tray_state(state: &State, recording: bool) -> win32::tray::TrayState {
     use win32::tray::TrayState;
     match state {
         State::Available => TrayState::Available,
+        State::Executing if recording => TrayState::Recording,
         State::Executing => TrayState::Acting,
         State::PausedByHuman { .. } | State::SessionLocked { .. } | State::EmergencyStop => {
             TrayState::Held
@@ -106,7 +107,10 @@ async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
     loop {
         tick.tick().await;
         let state = desktop.state();
-        let shown = (tray_state(&state), state == State::EmergencyStop);
+        let shown = (
+            tray_state(&state, desktop.recording_active()),
+            state == State::EmergencyStop,
+        );
         if last != Some(shown) {
             tray.set(shown.0, shown.1);
             last = Some(shown);
@@ -197,6 +201,15 @@ fn banner(
         (None, Some(e)) => format!("  action border  unavailable: {e}"),
         (None, None) => "  action border  off".into(),
     });
+    if config.recording.enabled {
+        out.push(format!(
+            "  screen video   local MP4 during actions at {} fps; step history: {}",
+            config.recording.frames_per_second,
+            paths.steps.display()
+        ));
+    } else {
+        out.push("  screen video   off (set recording.enabled = true to enable)".into());
+    }
     out.push("  Ctrl+C stops Motus.".into());
     out
 }
@@ -332,8 +345,9 @@ mod tests {
 
     #[test]
     fn the_icon_is_red_only_while_acting_and_grey_for_every_hold() {
-        assert_eq!(tray_state(&State::Available), TrayState::Available);
-        assert_eq!(tray_state(&State::Executing), TrayState::Acting);
+        assert_eq!(tray_state(&State::Available, false), TrayState::Available);
+        assert_eq!(tray_state(&State::Executing, false), TrayState::Acting);
+        assert_eq!(tray_state(&State::Executing, true), TrayState::Recording);
         for held in [
             State::PausedByHuman { resumes_in_ms: 900 },
             State::SessionLocked {
@@ -341,7 +355,7 @@ mod tests {
             },
             State::EmergencyStop,
         ] {
-            assert_eq!(tray_state(&held), TrayState::Held, "{held:?}");
+            assert_eq!(tray_state(&held, false), TrayState::Held, "{held:?}");
         }
     }
 }

@@ -42,6 +42,8 @@ pub enum TrayState {
     Available,
     /// An action is running.
     Acting,
+    /// An action is running and its screen recording has started.
+    Recording,
     /// Agents are held back: the person is using the machine, the session is locked, or the
     /// person paused agents from the menu.
     Held,
@@ -108,6 +110,7 @@ impl Tray {
         let code = match state {
             TrayState::Available => 0,
             TrayState::Acting => 1,
+            TrayState::Recording => 3,
             TrayState::Held => 2,
         };
         // SAFETY: a thread message carrying two integers; failure means the thread is gone.
@@ -149,6 +152,7 @@ fn tooltip(state: TrayState, paused: bool) -> &'static str {
     match (state, paused) {
         (_, true) => "Motus: en pausa (agentes detenidos desde el menú)",
         (TrayState::Acting, false) => "Motus: actuando",
+        (TrayState::Recording, false) => "Motus: actuando y grabando pantalla",
         (TrayState::Held, false) => {
             "Motus: en espera (estás usando el equipo o la sesión está bloqueada)"
         }
@@ -184,6 +188,7 @@ fn show(hwnd: HWND) {
             let icon = ctx.icons[match (ctx.state, ctx.paused) {
                 (_, true) | (TrayState::Held, _) => 2,
                 (TrayState::Acting, _) => 1,
+                (TrayState::Recording, _) => 1,
                 (TrayState::Available, _) => 0,
             }];
             notify(hwnd, NIM_MODIFY, icon, tooltip(ctx.state, ctx.paused));
@@ -354,6 +359,7 @@ fn tray_thread(on_event: Callback, ready: &mpsc::SyncSender<Result<u32, Error>>)
             let state = match msg.wParam.0 {
                 1 => TrayState::Acting,
                 2 => TrayState::Held,
+                3 => TrayState::Recording,
                 _ => TrayState::Available,
             };
             let paused = msg.lParam.0 != 0;

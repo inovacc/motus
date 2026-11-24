@@ -45,6 +45,10 @@ pub(crate) fn engine(
             pixels: config.idle.jiggle_pixels,
         }),
         crate::journal::Journal::open(Some(paths.journal.clone())),
+        crate::steps::StepLog::open(paths.steps.clone()),
+        paths.recordings.clone(),
+        config.recording.enabled,
+        config.recording.frames_per_second,
         border,
     ));
     Ok((desktop, border_error))
