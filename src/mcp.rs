@@ -105,6 +105,16 @@ pub struct TypeArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TypeFileArgs {
+    /// Absolute path of a UTF-8 text file of at most 64 KiB on this computer. Line breaks press
+    /// Enter, tabs press Tab.
+    pub path: String,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ScrollArgs {
     /// Screen x where the wheel turns (physical pixels of the virtual desktop).
     pub x: i32,
@@ -313,6 +323,28 @@ impl MotusMcp {
                 .run(Action::Type { text: t.text }, t.idempotency_key)
                 .await,
         )
+    }
+
+    #[tool(
+        description = "Read a text file on this computer and type its content into the \
+        focused control, exactly as keyboard_type_text would (human rhythm, stops when the \
+        person touches the keyboard or mouse, read back when the control exposes its text). \
+        The path must be absolute; UTF-8 text up to 64 KiB. The file's content is never put \
+        in the report: it carries the path, the size and the characters typed."
+    )]
+    async fn keyboard_type_file(&self, Parameters(f): Parameters<TypeFileArgs>) -> String {
+        let path = std::path::PathBuf::from(&f.path);
+        let report = match crate::text_file::read_async(path.clone()).await {
+            Ok(file) => {
+                let report = self
+                    .desktop
+                    .run(Action::Type { text: file.text }, f.idempotency_key)
+                    .await;
+                crate::text_file::annotate(report, &path, file.bytes)
+            }
+            Err(why) => crate::text_file::refused(why),
+        };
+        to_text(&report)
     }
 
     #[tool(

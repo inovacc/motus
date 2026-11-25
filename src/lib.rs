@@ -22,6 +22,7 @@ mod motion;
 mod recording;
 mod rng;
 mod steps;
+mod text_file;
 mod typing;
 mod verify;
 
