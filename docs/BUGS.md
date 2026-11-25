@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:012 (RFC 3339) 2026-11-25T23:38:53Z -->
+<!-- rev:013 (RFC 3339) 2026-11-25T23:54:04Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -46,6 +46,15 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
     the last counted event in `status`, so a false pause can be traced.
   - Ignore mouse moves with zero displacement (or below a few pixels within one tick) before they count.
 - **Test:** a hook-level unit test feeding a zero-delta, non-injected move must not reset the quiet timer.
+- **Change on `fix/zero-delta` (2026-11-25, D0d):** the decision is a pure function, `mouse_counts`
+  (`crates/desktop/win32/src/activity.rs`): a non-injected `WM_MOUSEMOVE` that leaves the pointer where the
+  previous mouse event left it does not count; a button, the wheel and a move that displaces the pointer do.
+  The comparison is against the previous mouse event of any origin, not the previous physical one as the design
+  table says: after Motus moves the pointer, an idle device reports the new position, and that must not count.
+  `status` and `Hand::state` show `last_physical_event` (device, message, `dx`, `dy`, `ms_ago`; never which
+  key). Unit tests cover the function, not the hook. Not known: whether zero-displacement moves caused the
+  pauses of 2026-11-15; a device that jitters by a pixel still pauses Motus, and `last_physical_event` is what
+  will show it. Not observed running; this bug stays open until it is.
 
 ## BUG-003: a click on "Download JSON" was refused as "Sensitive Information Leakage"
 

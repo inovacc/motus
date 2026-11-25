@@ -204,6 +204,7 @@ impl MotusMcp {
             "version": env!("CARGO_PKG_VERSION"),
             "automation": state,
             "summary": describe(&state),
+            "last_physical_event": self.desktop.last_physical_event(),
             "virtual_screen": { "x": screen.x, "y": screen.y, "width": screen.width, "height": screen.height },
             "pointer": win32::input::cursor_pos().ok().map(|p| [p.0, p.1]),
             "idle_jiggle": self.desktop.jiggle_config().map(|j| json!({

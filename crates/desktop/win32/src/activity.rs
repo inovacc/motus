@@ -4,14 +4,16 @@
 //! `LLKHF_INJECTED`. An event without the flag is counted as the person's: it advances the
 //! [`ActivityMonitor::epoch`] and stamps [`ActivityMonitor::last_physical_ms`]. Motus's own
 //! `SendInput` events carry the flag and are ignored, and so is input injected by any other
-//! program. Limits (recorded in docs/KNOWN_LIMITATIONS.md): input arriving through Remote
+//! program. One exception ([`mouse_counts`]): a mouse move that leaves the pointer where the
+//! previous mouse event left it is not counted, because idle devices send those with nobody
+//! at the machine. Limits (recorded in docs/KNOWN_LIMITATIONS.md): input arriving through Remote
 //! Desktop or a VM console is delivered by a driver and counts as physical; a hook sees nothing
 //! while the secure desktop (UAC, lock screen) is active.
 //!
 //! The hook callbacks have no user-data pointer, so their state is a set of process-wide
 //! atomics; only one monitor may run at a time, which [`ActivityMonitor::start`] enforces.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
@@ -38,7 +40,78 @@ pub enum Device {
     Keyboard,
 }
 
-fn record(device: Device) {
+/// The latest counted event: which message, and for a mouse event how far the pointer moved.
+/// A keyboard event keeps its message only, never which key.
+static LAST_MESSAGE: AtomicU32 = AtomicU32::new(0);
+static LAST_DX: AtomicI32 = AtomicI32::new(0);
+static LAST_DY: AtomicI32 = AtomicI32::new(0);
+/// Where the latest mouse event of any origin put the pointer; written by the hook thread only.
+static POINT_SEEN: AtomicBool = AtomicBool::new(false);
+static POINT_X: AtomicI32 = AtomicI32::new(0);
+static POINT_Y: AtomicI32 = AtomicI32::new(0);
+
+const WM_MOUSEMOVE: u32 = 0x0200;
+
+/// The event that last counted as the person's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counted {
+    pub device: Device,
+    /// The window message of the event (`WM_MOUSEMOVE`, `WM_KEYDOWN`, ...).
+    pub message: u32,
+    /// How far the pointer moved, for a mouse event; zero for the keyboard.
+    pub dx: i32,
+    pub dy: i32,
+    /// The tick ([`crate::tick_ms`]) it arrived at.
+    pub at_ms: u64,
+}
+
+/// The name of a low-level mouse or keyboard message, for a report.
+pub fn message_name(message: u32) -> &'static str {
+    match message {
+        0x0100 => "WM_KEYDOWN",
+        0x0101 => "WM_KEYUP",
+        0x0104 => "WM_SYSKEYDOWN",
+        0x0105 => "WM_SYSKEYUP",
+        WM_MOUSEMOVE => "WM_MOUSEMOVE",
+        0x0201 => "WM_LBUTTONDOWN",
+        0x0202 => "WM_LBUTTONUP",
+        0x0204 => "WM_RBUTTONDOWN",
+        0x0205 => "WM_RBUTTONUP",
+        0x0207 => "WM_MBUTTONDOWN",
+        0x0208 => "WM_MBUTTONUP",
+        0x020A => "WM_MOUSEWHEEL",
+        0x020B => "WM_XBUTTONDOWN",
+        0x020C => "WM_XBUTTONUP",
+        0x020E => "WM_MOUSEHWHEEL",
+        _ => "other",
+    }
+}
+
+/// Whether a mouse event is the person's, and if so how far the pointer moved: `None` when it
+/// does not count. An injected event never counts. A move that leaves the pointer where the
+/// previous mouse event (of any origin) left it does not count either: an idle or jittering
+/// device, a digitizer or remote-control software sends those with nobody at the machine
+/// (BUG-002). A button or the wheel always counts; so does a move when no earlier point is
+/// known.
+pub fn mouse_counts(
+    message: u32,
+    injected: bool,
+    point: (i32, i32),
+    previous: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    if injected {
+        return None;
+    }
+    let delta = previous.map_or((0, 0), |p| {
+        (point.0.wrapping_sub(p.0), point.1.wrapping_sub(p.1))
+    });
+    if message == WM_MOUSEMOVE && previous.is_some() && delta == (0, 0) {
+        return None;
+    }
+    Some(delta)
+}
+
+fn record(device: Device, message: u32, delta: (i32, i32)) {
     LAST_MS.store(tick_ms(), Ordering::Release);
     LAST_KIND.store(
         match device {
@@ -47,6 +120,9 @@ fn record(device: Device) {
         },
         Ordering::Release,
     );
+    LAST_MESSAGE.store(message, Ordering::Release);
+    LAST_DX.store(delta.0, Ordering::Release);
+    LAST_DY.store(delta.1, Ordering::Release);
     EPOCH.fetch_add(1, Ordering::AcqRel);
 }
 
@@ -55,9 +131,21 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         // SAFETY: for WH_MOUSE_LL with HC_ACTION, lparam points to a valid MSLLHOOKSTRUCT for
         // the duration of this callback.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        if info.flags & LLMHF_INJECTED == 0 {
-            record(Device::Mouse);
+        let message = u32::try_from(wparam.0).unwrap_or(0);
+        let point = (info.pt.x, info.pt.y);
+        let previous = POINT_SEEN.load(Ordering::Acquire).then(|| {
+            (
+                POINT_X.load(Ordering::Acquire),
+                POINT_Y.load(Ordering::Acquire),
+            )
+        });
+        let injected = info.flags & LLMHF_INJECTED != 0;
+        if let Some(delta) = mouse_counts(message, injected, point, previous) {
+            record(Device::Mouse, message, delta);
         }
+        POINT_X.store(point.0, Ordering::Release);
+        POINT_Y.store(point.1, Ordering::Release);
+        POINT_SEEN.store(true, Ordering::Release);
     }
     // SAFETY: passing the event on unchanged, as every hook must.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -68,7 +156,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         // SAFETY: for WH_KEYBOARD_LL with HC_ACTION, lparam points to a valid KBDLLHOOKSTRUCT.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         if info.flags & LLKHF_INJECTED == KBDLLHOOKSTRUCT_FLAGS_NONE {
-            record(Device::Keyboard);
+            record(
+                Device::Keyboard,
+                u32::try_from(wparam.0).unwrap_or(0),
+                (0, 0),
+            );
         }
     }
     // SAFETY: as in mouse_proc.
@@ -144,6 +236,79 @@ impl ActivityMonitor {
             2 => Some(Device::Keyboard),
             _ => None,
         }
+    }
+
+    /// The event that last counted as the person's, so a pause nobody caused can be traced
+    /// to its message and device. `None` if none was seen since the monitor started.
+    pub fn last_event(&self) -> Option<Counted> {
+        Some(Counted {
+            device: self.last_device()?,
+            message: LAST_MESSAGE.load(Ordering::Acquire),
+            dx: LAST_DX.load(Ordering::Acquire),
+            dy: LAST_DY.load(Ordering::Acquire),
+            at_ms: self.last_physical_ms()?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LBUTTONDOWN: u32 = 0x0201;
+    const WHEEL: u32 = 0x020A;
+
+    /// The test BUG-002 asks for: a non-injected move that does not move the pointer.
+    #[test]
+    fn a_move_with_no_displacement_does_not_count() {
+        assert_eq!(
+            mouse_counts(WM_MOUSEMOVE, false, (10, 20), Some((10, 20))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_move_that_displaces_the_pointer_counts_with_its_delta() {
+        assert_eq!(
+            mouse_counts(WM_MOUSEMOVE, false, (13, 18), Some((10, 20))),
+            Some((3, -2))
+        );
+        // No earlier point known: the person comes first.
+        assert_eq!(
+            mouse_counts(WM_MOUSEMOVE, false, (13, 18), None),
+            Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn a_button_or_the_wheel_counts_without_displacement() {
+        assert_eq!(
+            mouse_counts(LBUTTONDOWN, false, (10, 20), Some((10, 20))),
+            Some((0, 0))
+        );
+        assert_eq!(
+            mouse_counts(WHEEL, false, (10, 20), Some((10, 20))),
+            Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn an_injected_event_never_counts() {
+        assert_eq!(
+            mouse_counts(WM_MOUSEMOVE, true, (13, 18), Some((10, 20))),
+            None
+        );
+        assert_eq!(
+            mouse_counts(LBUTTONDOWN, true, (10, 20), Some((10, 20))),
+            None
+        );
+    }
+
+    #[test]
+    fn messages_have_names() {
+        assert_eq!(message_name(WM_MOUSEMOVE), "WM_MOUSEMOVE");
+        assert_eq!(message_name(0x0100), "WM_KEYDOWN");
+        assert_eq!(message_name(0x9999), "other");
     }
 }
 
