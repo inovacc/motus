@@ -1,5 +1,5 @@
 # Motus known limitations
-<!-- rev:006 (RFC 3339) 2026-11-06T02:47:15Z -->
+<!-- rev:007 (RFC 3339) 2026-11-25T02:23:56Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
@@ -33,3 +33,23 @@
   the GUI without Motus; Motus cannot prevent that.
 - **Tool names** use underscores (`mouse_click`), not the dotted `motus.mouse.click` of the brief:
   Claude's tool-name grammar has no dots.
+- **Shared-session acceptance is incomplete.** The code has a FIFO task lease, central named-pipe
+  MCP listener, and stdio relay, but the two-client lease handoff and disconnect/expiry paths have
+  not been exercised end to end in the current runtime session. A successful MCP initialization
+  alone does not establish those behaviors.
+- **Mobile inbox acceptance is incomplete.** The app serves a separate LAN comment inbox and
+  rejects an unpaired `/api/clients` request (HTTP 401 in the observed local runtime). Pairing,
+  listing paired sessions, posting a comment, and delivering it on the next matching
+  `desktop_acquire` were not exercised; phone behavior remains unproven.
+- **Clipboard operations are explicit, not global history.** Only Motus `clipboard_copy` and
+  `clipboard_read` calls create entries. Background clipboard changes are not collected. The
+  available MCP tools are `clipboard_copy`, `clipboard_read`, `clipboard_history`, and
+  `clipboard_paste`; there is no MCP clear-history tool in this version. Actual clipboard reads,
+  writes, and paste into a target application were not exercised in the observed runtime session.
+- **Screen recordings contain screen content.** Recording is enabled by default and captures the
+  target monitor during accepted actions when the recorder is available. Files stay in Motus's
+  local data directory. `actions_history` exposes paths when available, and typed text is excluded
+  from the sanitized action-step journal; the video itself may still show sensitive content.
+- **Action recording was not exercised end to end.** The code and tray state include the recording
+  path and a red recording indicator, but this runtime session did not inspect a generated video
+  or observe the icon during an action.

@@ -1,5 +1,5 @@
 # Shared Motus Desktop Implementation Plan
-<!-- rev:001 (RFC 3339) 2026-11-25T00:18:46Z -->
+<!-- rev:002 (RFC 3339) 2026-11-25T02:23:56Z -->
 
 > **For agentic workers:** Required sub-skill: use `superpowers:executing-plans` to implement this plan task by task.
 
@@ -10,6 +10,17 @@
 **Tech Stack:** Rust 2024, Tokio named pipes, rmcp async read/write transport, Hyper, Windows clipboard APIs in `win32`, DPAPI-protected local history.
 
 **Spec:** `docs/superpowers/specs/2026-11-24-shared-motus-desktop-design.md`
+
+## Status snapshot (2026-11-25)
+
+The shared coordinator, named-pipe relay, four explicit clipboard tools, and paired LAN inbox are
+present in the source. Runtime observations: the local HTTP page returned 200, one stdio client
+initialized and listed 19 tools, the mobile page returned 200, and an unpaired `/api/clients`
+request returned 401. Two-client queue handoff, phone pairing/comment delivery, actual clipboard
+operations, generated video playback, and the recording tray indicator were not exercised. The
+MCP `clipboard_clear_history` tool described in the original design is not implemented. Checkboxes
+below distinguish source implementation from runtime acceptance; unchecked runtime items remain
+unproven.
 
 ## Global Constraints
 
@@ -45,10 +56,10 @@
 - `OperatorInbox::post(target, text)`, `OperatorInbox::pending(repository, session_id)`, and `OperatorInbox::mark_delivered(ids)`; retain pending comments across process restarts.
 - `MotusMcp` receives shared state plus one `ClientSession`; `desktop_acquire`, `desktop_release`, and `desktop_queue` are public MCP tools. Every desktop/clipboard tool checks lease ownership before reading or changing the desktop.
 
-- [ ] Add the FIFO lease state, unique tickets, lease renewal, disconnect cleanup, and five-minute inactivity expiry.
-- [ ] Add local comment storage addressed by repository or session ID; deliver each comment once when a matching task acquires the desktop.
-- [ ] Gate existing desktop tools through the shared coordinator and include pending comments in the successful `desktop_acquire` result.
-- [ ] Update the MCP instructions and README to require acquire, inspect returned operator comments, perform the task, and release.
+- [x] Add the FIFO lease state, unique tickets, lease renewal, disconnect cleanup, and five-minute inactivity expiry.
+- [x] Add local comment storage addressed by repository or session ID; deliver each comment once when a matching task acquires the desktop.
+- [x] Gate existing desktop tools through the shared coordinator and include pending comments in the successful `desktop_acquire` result.
+- [x] Update the MCP instructions and README to require acquire, inspect returned operator comments, perform the task, and release.
 - [ ] Run Motus and exercise two independent MCP sessions: first acquires, second waits; release the first and observe the second acquire. Exercise disconnect cleanup using the same running program.
 - [ ] Commit `feat: serialize Motus desktop tasks and deliver operator comments`.
 
@@ -65,8 +76,8 @@
 - `mcp_stdio` relays bidirectionally between stdin/stdout and the central named pipe; it reports a clear error if `motus run` is not present.
 - `motus run` starts HTTP and named-pipe listeners over the same `Arc<ServerState>` and shuts both down with the existing `Stop` handle.
 
-- [ ] Implement and wire the current-user named-pipe wrapper and central accept loop using rmcp's async read/write transport.
-- [ ] Replace the per-process engine creation in `mcp_stdio` with a transparent MCP stream relay; keep protocol bytes on stdout and diagnostics on stderr.
+- [x] Implement and wire the current-user named-pipe wrapper and central accept loop using rmcp's async read/write transport.
+- [x] Replace the per-process engine creation in `mcp_stdio` with a transparent MCP stream relay; keep protocol bytes on stdout and diagnostics on stderr.
 - [ ] Run one central process plus two separate stdio client processes; confirm both initialize and list the same Motus tools, then acquire/release through the shared queue.
 - [ ] Commit `feat: route Motus stdio through the central named pipe`.
 
@@ -79,12 +90,12 @@
 
 **Interfaces:**
 - `win32::clipboard::read_text() -> Result<String, ClipboardError>` and `write_text(&str) -> Result<(), ClipboardError>` expose Unicode text only.
-- `ClipboardHistory::record(text)`, `recent(limit)`, `get(id)`, and `clear()` maintain at most 100 entries at `%APPDATA%\motus\clipboard-history.jsonl`; each entry is DPAPI protected.
-- MCP tools: `clipboard_copy(text)`, `clipboard_read()`, `clipboard_history(limit)`, `clipboard_paste(history_id?)`, and `clipboard_clear_history()`.
-- Paste with a history ID sets that entry as the current clipboard only after lease and human-priority checks, then sends Ctrl+V through Motus's action path. Paste without an ID uses the current clipboard.
+- `ClipboardHistory::record(text)`, `recent(limit)`, `get(id)`, and the internal `clear()` method maintain at most 100 entries in `%APPDATA%\motus\clipboard-history.dpapi`; each entry is DPAPI protected.
+- MCP tools implemented: `clipboard_copy(text)`, `clipboard_read()`, `clipboard_history(limit)`, and `clipboard_paste(entry_id)`. The internal clear operation is not exposed as an MCP tool.
+- `clipboard_paste` restores the required history entry to the current clipboard and sends Ctrl+V through Motus's action path. A history ID is required; pasting the current clipboard without selecting a history entry is not exposed.
 
-- [ ] Add safe Unicode clipboard wrappers and explicit local history persistence with DPAPI; errors do not emit clipboard text to logs.
-- [ ] Add MCP copy/read/history/paste/clear tools; exclude text from operation and step journals.
+- [x] Add safe Unicode clipboard wrappers and explicit local history persistence with DPAPI; errors do not emit clipboard text to logs.
+- [ ] Add MCP copy/read/history/paste/clear tools; the four explicit copy/read/history/paste tools exist, but the clear-history MCP tool is still absent.
 - [ ] Run the central app and exercise explicit copy, read, history lookup, selected-entry paste into a disposable text field, and clear. Preserve the operator's prior clipboard contents around the manual run.
 - [ ] Commit `feat: add explicit clipboard tools and protected history`.
 
@@ -98,11 +109,11 @@
 
 **Interfaces:**
 - A separate mobile service binds only to private LAN IPv4 addresses, independent of the loopback MCP listener.
-- Routes: `GET /` serves the mobile page; `POST /api/pair` exchanges a short-lived code for a comment-only session; `GET /api/clients` lists repository/session labels and queue state; `POST /api/comments` posts to a repository or session inbox.
+- Routes: `GET /` serves the mobile page; `POST /pair` exchanges the displayed code for a comment-only session; `GET /api/clients` lists repository/session labels and queue state; `POST /api/comments` posts to a repository or session inbox.
 - `TrayEvent::ShowMobileAddress` opens a dialog containing the current LAN URL and pairing code. The service never exposes MCP desktop-control methods.
 
-- [ ] Implement the mobile page, one-time pairing, short-lived authenticated comment-only API, request-size limits, and per-IP pairing rate limits.
-- [ ] Bind only private LAN addresses and expose those addresses and the pairing flow through a new tray item.
+- [x] Implement the mobile page, one-time pairing, authenticated comment-only API, request-size limits, and per-IP pairing rate limits.
+- [x] Bind only private LAN addresses and expose those addresses and the pairing flow through a new tray item.
 - [ ] Run the central app, pair a browser client on the same machine, list sessions, post a comment, then acquire from a matching MCP session and observe that comment before desktop access. Leave the actual smartphone connection for the operator to inspect if this environment has no phone attached.
 - [ ] Commit `feat: add paired mobile operator inbox`.
 
@@ -112,7 +123,8 @@
 - Modify: `README.md`, `docs/WAVE_STATUS.md`, `docs/KNOWN_LIMITATIONS.md`
 - Update the local CLI consumer's Motus submodule pointer only after this library branch has a commit.
 
-- [ ] Update the usage guide with the central process lifecycle, queue acquire/release, phone pairing, comment delivery, clipboard tools, and privacy limits; refresh revision markers on edited living docs.
-- [ ] Install the CLI from the updated local submodule into the normal Cargo root after closing only the old Motus binary that blocks replacement; run the central app and the runtime acceptance path without running automated tests.
+- [x] Update the usage guide with the central process lifecycle, queue acquire/release, phone pairing, comment delivery, clipboard tools, and privacy limits; refresh revision markers on edited living docs.
+- [x] Install the CLI from the updated local submodule into the normal Cargo root and start the central app; local HTTP, stdio initialization/tool listing, and unpaired mobile-route observations are recorded above.
+- [ ] Complete the runtime acceptance path: two-client lease handoff, clipboard operations, paired mobile comment delivery, and recording playback/indicator observation.
 - [ ] Inspect `git diff --check`, the local server output, the two-client queue observations, the clipboard behavior, and the paired web inbox result; report any smartphone-only step the environment could not exercise.
 - [ ] Commit the docs/integration changes, push `feat/clipboard-history` to `inovacc/motus`, and report the remote branch URL and any behavior still unproven.

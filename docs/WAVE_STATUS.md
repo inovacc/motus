@@ -1,7 +1,26 @@
 # Motus wave status
-<!-- rev:010 (RFC 3339) 2026-11-06T03:51:20Z -->
+<!-- rev:011 (RFC 3339) 2026-11-25T02:23:56Z -->
 
-Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
+## Current shared-desktop snapshot (2026-11-25)
+
+This snapshot separates implementation present in the tree from what was observed in the installed
+Windows runtime. It does not treat MCP initialization or HTTP status as proof of end-to-end desktop
+behavior.
+
+| Area | Tree state | Runtime observation / remaining evidence |
+|---|---|---|
+| Shared MCP instance | `motus run` starts the loopback HTTP endpoint and a current-user named-pipe listener; `motus mcp stdio` relays to that listener. | Local server returned HTTP 200. One stdio relay initialized and listed 19 tools. Two independent clients sharing the queue were not exercised. |
+| Task queue and comments | FIFO `desktop_acquire` / `desktop_release` leases, `desktop_queue`, five-minute idle expiry, and DPAPI-protected operator comments delivered on a matching acquisition. | Queue handoff, disconnect/expiry cleanup, and comment delivery were not exercised. |
+| Clipboard | Four MCP tools: `clipboard_copy`, `clipboard_read`, `clipboard_history`, `clipboard_paste`; explicit Unicode text only, at most 100 DPAPI-protected entries. | Clipboard operations were intentionally not invoked, to avoid reading or replacing the operator's clipboard. MCP clear-history is not exposed. |
+| Mobile inbox | Tray can show LAN address/pair code; separate comment-only service with pairing and authenticated client/comment routes. | Mobile page returned HTTP 200; unpaired `/api/clients` returned HTTP 401. Pairing and comment flows, including a physical phone, were not exercised. |
+| Action video / indicator | Recording is enabled by default in configuration; action clips are local MP4 files when the recorder is available. Tray code maps active recording to red. | Generated clip playback and red icon during a real action were not inspected in this runtime session. |
+
+The observations above are machine observations only. End-to-end behavior and whether it meets the
+operator's intent remain for human review. The detailed feature design and remaining acceptance
+path are in [the shared-desktop plan](superpowers/plans/2026-11-25-shared-motus-desktop.md).
+
+Historical snapshot as of 2026-11-06; it is retained as dated evidence, not a current inventory.
+"Seen running" in the table below means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
 `B:\monorepo\.scripts\04-ZH_live_motus_notepad.ps1`, an MCP client over HTTP, on 2026-11-05.
 
