@@ -62,6 +62,8 @@ impl Journal {
                     continue;
                 }
                 report["from_previous_run"] = Value::Bool(true);
+                // A report written before reports had a `code` gets one from its status.
+                crate::code::backfill(&mut report);
                 let key = v.get("key").and_then(Value::as_str).map(str::to_owned);
                 if entries.len() == KEEP {
                     entries.pop_front();

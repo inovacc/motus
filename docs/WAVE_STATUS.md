@@ -1,5 +1,5 @@
 # Motus wave status
-<!-- rev:014 (RFC 3339) 2026-11-25T23:05:26Z -->
+<!-- rev:016 (RFC 3339) 2026-11-25T23:24:37Z -->
 
 Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
@@ -31,6 +31,13 @@ Machine results (self-verified, same model, 2026-11-06): `cargo test` 65 passed;
 Run again on 2026-11-25 on `fix/lint-gate` (D0a of [designs/motus-one-product.md](designs/motus-one-product.md),
 self-verified, same model): `cargo test` 71 passed; `cargo clippy --all-targets -- -D warnings` exit 0;
 `cargo fmt --check` exit 0. Nothing was run on the desktop.
+On `fix/drop-safe-run` (D0b, same date, self-verified, same model): `cargo test` 77 passed; clippy with all
+targets and with `--no-default-features` exit 0; the six new `code` tests fail with their tested line broken.
+New reports and steps carry `code`, and a report loaded from an earlier run gets one from its status; an
+operation outlives a dropped caller; `cancel_running` names the execution it saw and has no caller yet. Not
+covered by a test: the cancel flag inside a real action, the cleanup after a panic, and the `failed` code of a
+typing run Windows refuses part way. Not observed on the desktop. Codex reviewed the first commit (five findings,
+fixed in the second).
 
 ## Not on `main` (2026-11-25)
 
