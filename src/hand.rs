@@ -114,6 +114,24 @@ impl Hand {
         self.desktop.run(action, key).await
     }
 
+    /// Reads the text file at `path` (absolute, UTF-8, at most 64 KiB) and types it into the
+    /// focused control exactly as [`Hand::type_text`] would. The report adds `source_file`
+    /// (path and size); the file's content is never recorded. A file that cannot be read as
+    /// text comes back `refused`, with nothing sent.
+    pub async fn type_file(&self, path: impl AsRef<std::path::Path>, key: Option<String>) -> Value {
+        let path = path.as_ref().to_path_buf();
+        match crate::text_file::read_async(path.clone()).await {
+            Ok(file) => {
+                let report = self
+                    .desktop
+                    .run(Action::Type { text: file.text }, key)
+                    .await;
+                crate::text_file::annotate(report, &path, file.bytes)
+            }
+            Err(why) => crate::text_file::refused(why),
+        }
+    }
+
     /// Wheel notches at (x, y): positive `dy` scrolls up, positive `dx` right.
     pub async fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32, key: Option<String>) -> Value {
         self.desktop.run(Action::Scroll { x, y, dx, dy }, key).await

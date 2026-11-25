@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:006 (RFC 3339) 2026-11-25T19:24:48Z -->
+<!-- rev:007 (RFC 3339) 2026-11-25T20:52:55Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -107,5 +107,13 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
     pointer, sends no input and makes no network call; it stops on the person's input and the emergency stop like
     any action.
   - `motus-operator` told to use it, and never to pass time with `mouse_move` or a network call.
+
+## BUG-007: `cargo clippy --all-targets -- -D warnings` fails on `main`
+
+- **Found:** 2026-11-25, building `feat/type-file` from `main` at f1785d1.
+- **Observed:** two `clippy::too_many_arguments` errors, both from b63cb0f (#3): `record_frames` with 8 arguments
+  (`src/recording.rs:151`) and `Desktop::new` with 9 (`src/desktop.rs:265`). `cargo test` is unaffected.
+- **Owed:** group the arguments (a recording options struct, an engine parts struct) so the lint gate passes again;
+  not an `#[allow]`.
 - **Impact:** the person sees the pointer move with no purpose while an agent works, and each move is a real input
   in the person's session.

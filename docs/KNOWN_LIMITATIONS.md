@@ -1,5 +1,5 @@
 # Motus known limitations
-<!-- rev:006 (RFC 3339) 2026-11-06T02:47:15Z -->
+<!-- rev:007 (RFC 3339) 2026-11-25T20:52:55Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
@@ -19,6 +19,11 @@
 - **Autocorrect in the target.** An application that rewrites words as they are typed changes
   the result, and the read-back reports `mismatch`. Seen 2026-11-06: Notepad with pt-BR
   autocorrect turned English "an occasional" into "na ocasional". Motus does not undo it.
+- **Typing a file into an editor.** `keyboard_type_file` presses Enter for each line break and
+  Tab for each tab, as a person would. An editor that indents the new line, closes brackets or
+  completes words as they are typed (VS Code, most IDEs) adds to what the file holds, and the
+  read-back reports `mismatch`. Plain-text targets (Notepad) receive the file as it is. Files
+  are limited to 64 KiB of UTF-8 text; at a human rhythm that is already hours of typing.
 - **Typing profile** is multi-finger for every call; one- and two-finger timing exists but is
   not selectable yet.
 - **Token storage.** The bearer token is sealed with DPAPI for the current Windows user
