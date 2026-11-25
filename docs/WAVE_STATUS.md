@@ -1,5 +1,5 @@
 # Motus wave status
-<!-- rev:017 (RFC 3339) 2026-11-25T23:38:53Z -->
+<!-- rev:018 (RFC 3339) 2026-11-25T23:43:01Z -->
 
 Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
@@ -38,8 +38,11 @@ operation outlives a dropped caller; `cancel_running` names the execution it saw
 covered by a test: the cancel flag inside a real action, the cleanup after a panic, and the `failed` code of a
 typing run Windows refuses part way. Not observed on the desktop. Codex reviewed the first commit (five findings,
 fixed in the second).
-On `feat/wait-tool` (D0c, same date, self-verified, same model): `cargo test` 82 passed; clippy exit 0; the four
-`wait` tests fail with their tested lines broken. Not covered by a test: the tool through MCP, and the emergency
+On `feat/wait-tool` (D0c, same date, self-verified, same model): `cargo test` 82 passed; clippy exit 0. The
+`wait` tests run on a paused clock and assert exact times (120, 50 and 0 ms); with three lines of `src/wait.rs`
+broken (the limit, the reason of a stop, the end condition) all four failed. A wait is never shorter than asked
+and can be longer on a starved runtime; a stop set and cleared within 50 ms is not seen. Codex reviewed the first
+commit (three findings, answered in the second). Not covered by a test: the tool through MCP, and the emergency
 stop of a running engine ending a wait. Not observed with an agent.
 
 ## Not on `main` (2026-11-25)

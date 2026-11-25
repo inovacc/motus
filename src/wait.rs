@@ -3,7 +3,9 @@
 //! state. It ends early only on the emergency stop. An agent uses it while an application
 //! finishes something, instead of moving the pointer to pass time (BUG-006).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 /// The longest wait one call may ask for.
 pub const MAX_MS: u64 = 120_000;
@@ -27,7 +29,9 @@ pub fn refusal(ms: u64) -> Option<String> {
 }
 
 /// Waits `ms` milliseconds, looking at `stopped` first and then every 50 ms; ends at once
-/// when it answers true.
+/// when it answers true. A stop turned on and off again between two looks is not seen. The
+/// wait is never shorter than `ms`; on a starved runtime it is longer, and `elapsed_ms` says
+/// by how much.
 pub async fn run(ms: u64, stopped: impl Fn() -> bool) -> Ended {
     let started = Instant::now();
     let total = Duration::from_millis(ms);
@@ -59,27 +63,45 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
+    // The clock of these tests is paused: it moves only when the wait sleeps, so the times
+    // are exact on any machine.
+
+    #[tokio::test(start_paused = true)]
     async fn the_whole_time_passes_when_nothing_stops_it() {
         let ended = run(120, || false).await;
-        assert_eq!(ended.by, "elapsed");
-        assert!(ended.elapsed_ms >= 120, "{}", ended.elapsed_ms);
+        assert_eq!(
+            ended,
+            Ended {
+                elapsed_ms: 120,
+                by: "elapsed"
+            }
+        );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_emergency_stop_ends_it_early() {
         let looks = AtomicU32::new(0);
-        // Free at the first look, stopped from the second on.
+        // Free at the first look, stopped from the second on: one step of 50 ms.
         let ended = run(60_000, || looks.fetch_add(1, Ordering::AcqRel) >= 1).await;
-        assert_eq!(ended.by, "emergency_stop");
-        assert!(ended.elapsed_ms < 5_000, "{}", ended.elapsed_ms);
+        assert_eq!(
+            ended,
+            Ended {
+                elapsed_ms: 50,
+                by: "emergency_stop"
+            }
+        );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stop_already_on_ends_it_at_once() {
         let ended = run(60_000, || true).await;
-        assert_eq!(ended.by, "emergency_stop");
-        assert!(ended.elapsed_ms < 1_000, "{}", ended.elapsed_ms);
+        assert_eq!(
+            ended,
+            Ended {
+                elapsed_ms: 0,
+                by: "emergency_stop"
+            }
+        );
     }
 
     #[test]

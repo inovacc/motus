@@ -49,5 +49,9 @@ base64 = { version = "0.22", optional = true }
 # Bearer token and operation ids.
 getrandom = "0.3"
 
+[dev-dependencies]
+# A paused clock, so the `wait` tests measure exact times and depend on no machine speed.
+tokio = { version = "1", features = ["test-util"] }
+
 [target.'cfg(windows)'.dependencies]
 win32 = { path = "crates/desktop/win32" }
