@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:007 (RFC 3339) 2026-11-25T20:52:55Z -->
+<!-- rev:008 (RFC 3339) 2026-11-25T22:38:47Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -115,5 +115,34 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   (`src/recording.rs:151`) and `Desktop::new` with 9 (`src/desktop.rs:265`). `cargo test` is unaffected.
 - **Owed:** group the arguments (a recording options struct, an engine parts struct) so the lint gate passes again;
   not an `#[allow]`.
-- **Impact:** the person sees the pointer move with no purpose while an agent works, and each move is a real input
-  in the person's session.
+- **Impact:** the lint gate of `AGENTS.md` cannot pass on any branch cut from `main`.
+
+## BUG-008: an agent on `mcp stdio` is outside the tray's emergency stop
+
+- **Found:** 2026-11-25, design review of [designs/motus-one-product.md](designs/motus-one-product.md), read from
+  the code; not observed running.
+- **Observed in code:** `mcp_stdio` builds its own engine (`src/app.rs:124-127`), so each stdio process has its own
+  hooks, scheduler and emergency flag (`src/engine.rs:20-55`). Only `run` has the tray (`src/app.rs:77-87`).
+- **Effect:** "Pausar agentes" does not stop an agent that came in through stdio (the `motus-operator` path), and
+  actions of two engines can interleave.
+- **Owed:** one engine per machine: when `motus run` is up, `mcp stdio` forwards its calls to it (design, D1c).
+- **Test:** with `run` up and the emergency stop set, a call through `mcp stdio` is refused.
+
+## BUG-009: a dropped tool call leaves its action running and frees the scheduler
+
+- **Found:** 2026-11-25, same review, read from the code; not observed running.
+- **Observed in code:** `Desktop::run` holds the scheduler guard in the caller's future (`src/desktop.rs:498`) and
+  runs the action with `spawn_blocking` (`src/desktop.rs:543`). When the future is dropped (client cancels,
+  connection lost), the blocking thread keeps sending input, the guard is released so a second action can start
+  over it, and lines 544-553 never run, so `executing` stays true and the border stays up.
+- **Owed:** run the whole operation as its own task and await its handle; a cancel flag per operation checked where
+  the activity epoch is (design, D0b).
+- **Test:** drop a call in flight; a second action does not start until the first has ended, and the border hides.
+
+## BUG-010: a capture ignores the emergency stop and leaves no record
+
+- **Found:** 2026-11-25, same review, read from the code; not observed running.
+- **Observed in code:** `screen_capture` does not go through the engine (`src/mcp.rs:253-273`, `:423-471`): no
+  state check, no step entry, no border.
+- **Owed:** a capture as an engine operation with its caller, refused under the emergency stop, recorded without
+  pixels (design, D1b).
