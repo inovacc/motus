@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:003 (RFC 3339) 2026-11-15T17:18:58Z -->
+<!-- rev:004 (RFC 3339) 2026-11-25T13:44:33Z -->
 
 Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not go here.
 
@@ -46,3 +46,42 @@ Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not
     the last counted event in `status`, so a false pause can be traced.
   - Ignore mouse moves with zero displacement (or below a few pixels within one tick) before they count.
 - **Test:** a hook-level unit test feeding a zero-delta, non-injected move must not reset the quiet timer.
+
+## BUG-003: a click on "Download JSON" was refused as "Sensitive Information Leakage"
+
+- **Found:** 2026-11-25, session `platform`, `motus-operator` subagent creating the LAB OAuth client of Connect in
+  the Google Cloud console (Chrome).
+- **Observed:** one `mouse_click` on the button "Download JSON" of the dialog "OAuth client created", at screen
+  (805, 806), was denied with the reason "Sensitive Information Leakage". No file was downloaded; the operator
+  pressed the button by hand.
+- **The operator's ruling (2026-11-25, translated):** "that is not a leak of information. It is simply downloading
+  a file to my machine, which is still under my machine's security." A download to the operator's own Downloads
+  folder sends the value nowhere: it is not an exfiltration.
+- **Where the refusal came from:** the subagent reported it as Claude Code's permission classifier on the tool call
+  `mcp__motus__mouse_click`, not as a Motus error. Not confirmed from Motus's own log.
+- **Owed:** read Motus's operation log for that call and settle which layer refused it. If Motus: a local download
+  the operator asked for must not be classed as a leak. If the harness: Motus cannot change it, so the operator
+  flow needs a documented way (an allow rule the operator adds himself, or a Motus action "download to Downloads"
+  whose description says where the file goes), and the refusal must reach the caller with that hint.
+- **Impact:** a task the operator ordered stops at its last click.
+
+## BUG-004: no way to bring a window to the foreground
+
+- **Found:** 2026-11-25, same run.
+- **Observed:** a Casement window covered Chrome. The subagent found no tool to activate a window by its id:
+  `alt+tab` focused Casement's terminal instead of Chrome, and `win+tab` and `alt+tab+tab` were refused. It
+  worked only after minimising the covering window by clicking its Minimize button.
+- **Owed:** an action that brings a listed window (`windows_list` id) to the foreground, and one that minimises
+  a window by id, each verified by a fresh `windows_list`.
+- **Impact:** a run stops, or disturbs another session's window, whenever the target is not already in front.
+
+## BUG-005: a procedure cannot be recorded as video
+
+- **Found:** 2026-11-25, same run. The operator asked for the whole procedure recorded, to review it and repeat
+  it by hand.
+- **Observed:** the installed Motus has no recording tool. The run fell back to screen captures saved as PNG, one
+  after most actions, not a continuous record and not a strict before/after pair per action.
+- **Owed:** recording of a run (the branch `feat/video-activity-recording` exists; not in the installed build),
+  and until then a capture before and after every action by default, kept in one folder per run.
+- **Related:** a capture taken to read one field can hold a secret shown beside it (here the client secret in the
+  same dialog as the Client ID). A capture of a named region only, or masking, is owed for that case.
