@@ -47,25 +47,19 @@ impl Recording {
             .ok_or_else(|| "FFmpeg did not open its video input".to_owned())?;
         let stop = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(None));
-        let thread_stop = Arc::clone(&stop);
-        let thread_result = Arc::clone(&result);
         active.store(true, Ordering::Release);
-        let target = path.to_path_buf();
-        let thread_active = Arc::clone(&active);
+        let job = RecordingJob {
+            area,
+            fps: frames_per_second,
+            stop: Arc::clone(&stop),
+            result: Arc::clone(&result),
+            path: path.to_path_buf(),
+            active: Arc::clone(&active),
+        };
         let thread = match thread::Builder::new()
             .name("motus-screen-recording".into())
-            .spawn(move || {
-                record_frames(
-                    area,
-                    frames_per_second,
-                    input,
-                    &mut child,
-                    thread_stop,
-                    thread_result,
-                    &target,
-                    thread_active,
-                )
-            }) {
+            .spawn(move || record_frames(job, input, &mut child))
+        {
             Ok(thread) => thread,
             Err(e) => {
                 active.store(false, Ordering::Release);
@@ -148,16 +142,25 @@ fn ffmpeg(area: Rect, path: &Path, fps: u8) -> Result<Child, String> {
         .map_err(|e| format!("start FFmpeg (install it or add it to PATH): {e}"))
 }
 
-fn record_frames(
+/// What the recording thread works on: the area, the pace, and what it shares with its owner.
+struct RecordingJob {
     area: Rect,
     fps: u8,
-    mut input: impl Write,
-    child: &mut Child,
     stop: Arc<AtomicBool>,
     result: Arc<Mutex<Option<ResultData>>>,
-    path: &Path,
+    path: PathBuf,
     active: Arc<AtomicBool>,
-) {
+}
+
+fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
+    let RecordingJob {
+        area,
+        fps,
+        stop,
+        result,
+        path,
+        active,
+    } = job;
     let interval = Duration::from_millis(1000 / u64::from(fps.max(1)));
     let mut frames = 0;
     let mut error = None;
@@ -200,7 +203,7 @@ fn record_frames(
         }
     }
     if error.is_some() {
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(&path);
     }
     active.store(false, Ordering::Release);
     if let Ok(mut slot) = result.lock() {
