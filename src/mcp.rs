@@ -379,6 +379,13 @@ impl MotusMcp {
             None => to_text(&json!({ "operations": self.desktop.recent_reports(10) })),
         }
     }
+
+    #[tool(
+        description = "Read the latest sanitized desktop-action steps, with local screen-recording paths when available. Typed text contents are never included."
+    )]
+    async fn actions_history(&self) -> String {
+        to_text(&json!({ "steps": self.desktop.recent_steps(25) }))
+    }
 }
 
 fn capture(

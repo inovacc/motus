@@ -18,7 +18,10 @@ mod keys;
 #[cfg(feature = "server")]
 mod limit;
 mod motion;
+#[cfg(windows)]
+mod recording;
 mod rng;
+mod steps;
 mod typing;
 mod verify;
 
