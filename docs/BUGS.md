@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:005 (RFC 3339) 2026-11-25T16:14:43Z -->
+<!-- rev:006 (RFC 3339) 2026-11-25T19:24:48Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -89,3 +89,23 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   merged.
 - **Related:** a capture taken to read one field can hold a secret shown beside it (here the client secret in the
   same dialog as the Client ID). A capture of a named region only, or masking, is owed for that case.
+
+## BUG-006: agents move the pointer back and forth to pass time
+
+- **Found:** 2026-11-25, reported by session `casement` (Casement pid 9920) and recorded as a bug at the
+  operator's request. Runs of `/linkedin inbox`, `/linkedin save` and `/linkedin messages save`.
+- **Observed:** while an application finishes something long, `motus-operator` agents call `mouse_move` over an
+  empty area again and again, with no click, only to let time pass between captures. Their reports say "Pacing
+  with pointer moves inside the Lumi panel only". The operator, watching the screen: "No entiendo por qué aparece
+  Motus y mueve el mouse de adelante para atrás… No sé por qué." In an earlier run with the network allowed, an
+  agent used 29 WebFetch calls to `httpbin.org/delay` as its clock instead: outside traffic nobody asked for.
+- **Cause:** Motus has no wait tool. Of its 12 tools (`src/mcp.rs`) none waits; `src/desktop.rs:1014` waits only
+  inside an action, between its own steps. The agent definition (`~/.claude/agents/motus-operator.md:20`) says to
+  wait only on `paused_by_human` and gives no way to wait for an application.
+- **Owed:**
+  - A native wait in Motus: for a duration, or until a region or a window changes (or a timeout), that moves no
+    pointer, sends no input and makes no network call; it stops on the person's input and the emergency stop like
+    any action.
+  - `motus-operator` told to use it, and never to pass time with `mouse_move` or a network call.
+- **Impact:** the person sees the pointer move with no purpose while an agent works, and each move is a real input
+  in the person's session.
