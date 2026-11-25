@@ -8,6 +8,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(all(windows, feature = "server"))]
+mod clipboard_history;
 mod config;
 mod idle;
 #[cfg(feature = "server")]
@@ -27,12 +29,20 @@ mod verify;
 
 #[cfg(all(windows, feature = "server"))]
 mod app;
+#[cfg(all(windows, feature = "server"))]
+mod coordination;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod engine;
 #[cfg(all(windows, feature = "server"))]
 mod mcp;
+#[cfg(all(windows, feature = "server"))]
+mod mobile;
+#[cfg(all(windows, feature = "server"))]
+mod operator_inbox;
+#[cfg(all(windows, feature = "server"))]
+mod pipe;
 #[cfg(all(windows, feature = "server"))]
 mod server;
 

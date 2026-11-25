@@ -163,6 +163,18 @@ pub struct Paths {
     pub steps: PathBuf,
     /// Local MP4 clips, one per accepted action.
     pub recordings: PathBuf,
+    /// DPAPI-protected comments waiting for an MCP client to pick up.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    pub operator_inbox: PathBuf,
+    /// DPAPI-protected explicit clipboard history (`clipboard-history.dpapi`).
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    pub clipboard_history: PathBuf,
 }
 
 impl Paths {
@@ -183,6 +195,8 @@ impl Paths {
             journal: dir.join("operations.jsonl"),
             steps: dir.join("steps.jsonl"),
             recordings: dir.join("recordings"),
+            operator_inbox: dir.join("operator-inbox.jsonl"),
+            clipboard_history: dir.join("clipboard-history.dpapi"),
         }
     }
 }

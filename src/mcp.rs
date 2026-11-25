@@ -17,11 +17,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use win32::input::Button;
 
+use crate::coordination::ClientSession;
 use crate::desktop::{Action, Desktop, describe, new_id};
+use crate::engine::ServerState;
 use crate::image;
 
-const INSTRUCTIONS: &str = "Motus controls this Windows desktop for you. Work in a loop: \
-screen_capture (or windows_list) to see the desktop, pick a target in SCREEN coordinates \
+const INSTRUCTIONS: &str = "Motus controls this Windows desktop for you. Before any desktop \
+or clipboard tool, call desktop_acquire with the repository label and wait in its FIFO queue. \
+Read every operator_comment returned there before acting. Hold the lease for the task and call \
+desktop_release when finished. Work in a loop: screen_capture (or windows_list) to see the desktop, pick a target in SCREEN coordinates \
 (convert from an image with the capture's `to_screen` rule), act with mouse_click / \
 keyboard_type_text, then screen_capture again to confirm the effect: a 'completed' status \
 means the input was delivered, not that the UI did what you meant. When the person touches \
@@ -35,7 +39,8 @@ const DEFAULT_MAX_SIDE: u32 = 1568;
 
 #[derive(Clone)]
 pub struct MotusMcp {
-    desktop: Arc<Desktop>,
+    state: Arc<ServerState>,
+    session: ClientSession,
     tool_router: ToolRouter<Self>,
 }
 
@@ -148,6 +153,36 @@ pub struct OperationArgs {
     pub operation_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DesktopAcquireArgs {
+    /// Repository or project label shown to the operator in the mobile inbox.
+    pub repository: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DesktopReleaseArgs {
+    /// The lease_id returned by desktop_acquire.
+    pub lease_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ClipboardCopyArgs {
+    /// Text to place on the Windows clipboard. Motus records this explicit copy.
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ClipboardHistoryArgs {
+    /// Number of recent entries to return, from 1 to 100 (default 20).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ClipboardPasteArgs {
+    /// Entry id from clipboard_history.
+    pub entry_id: String,
+}
+
 fn button(b: Option<ButtonArg>) -> Button {
     match b {
         Some(ButtonArg::Right) => Button::Right,
@@ -169,10 +204,169 @@ fn unix_ms() -> u64 {
 
 #[tool_router]
 impl MotusMcp {
-    pub fn new(desktop: Arc<Desktop>) -> Self {
+    pub(crate) fn new(state: Arc<ServerState>) -> Self {
+        let session = state.coordinator.session();
         Self {
-            desktop,
+            state,
+            session,
             tool_router: Self::tool_router(),
+        }
+    }
+
+    fn desktop(&self) -> &Arc<Desktop> {
+        &self.state.desktop
+    }
+
+    fn require_lease(&self) -> Result<(), String> {
+        match self.state.coordinator.check_and_renew(self.session.id()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(
+                "call desktop_acquire and wait for the task lease before using the desktop".into(),
+            ),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[tool(
+        description = "Join Motus's FIFO task queue and reserve the desktop until desktop_release. Always call this before any desktop or clipboard tool, use the repository label as identity, read operator_comments in the response before acting, and release the lease when the task ends. A lease expires after five minutes without a request."
+    )]
+    async fn desktop_acquire(&self, Parameters(args): Parameters<DesktopAcquireArgs>) -> String {
+        let client_id = self.session.id();
+        let grant = match self
+            .state
+            .coordinator
+            .acquire(client_id, &args.repository)
+            .await
+        {
+            Ok(grant) => grant,
+            Err(error) => return to_text(&json!({ "status": "refused", "error": error })),
+        };
+        let comments = match self.state.inbox.take_pending(&grant.repository, client_id) {
+            Ok(comments) => comments,
+            Err(error) => {
+                let _ = self.state.coordinator.release(client_id, &grant.lease_id);
+                return to_text(&json!({ "status": "failed", "error": error }));
+            }
+        };
+        to_text(&json!({
+            "status": "acquired",
+            "lease_id": grant.lease_id,
+            "repository": grant.repository,
+            "ticket": grant.ticket,
+            "operator_comments": comments,
+            "instructions": "read operator_comments before acting; call desktop_release when this task is complete"
+        }))
+    }
+
+    #[tool(
+        description = "Release this chat's desktop task lease and let the next FIFO waiter proceed."
+    )]
+    async fn desktop_release(&self, Parameters(args): Parameters<DesktopReleaseArgs>) -> String {
+        match self
+            .state
+            .coordinator
+            .release(self.session.id(), &args.lease_id)
+        {
+            Ok(true) => to_text(&json!({ "status": "released" })),
+            Ok(false) => to_text(
+                &json!({ "status": "refused", "error": "lease_id does not belong to this session or has expired" }),
+            ),
+            Err(error) => to_text(&json!({ "status": "failed", "error": error })),
+        }
+    }
+
+    #[tool(
+        description = "Current queue position and number of waiting tasks. Does not reveal other client identities."
+    )]
+    async fn desktop_queue(&self) -> String {
+        match self.state.coordinator.queue_status(self.session.id()) {
+            Ok(status) => to_text(&status),
+            Err(error) => to_text(&json!({ "error": error })),
+        }
+    }
+
+    #[tool(
+        description = "Read Unicode text from the Windows clipboard and record this explicit Motus read in the encrypted local history. No background clipboard monitoring occurs."
+    )]
+    async fn clipboard_read(&self) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
+        match win32::clipboard::read_text() {
+            Ok(Some(text)) => match self.state.clipboard_history.record("read", &text) {
+                Ok(entry) => to_text(&json!({ "status": "read", "entry": entry })),
+                Err(error) => to_text(&json!({ "status": "failed", "error": error })),
+            },
+            Ok(None) => to_text(&json!({ "status": "empty_or_non_text" })),
+            Err(error) => to_text(&json!({ "status": "failed", "error": error.to_string() })),
+        }
+    }
+
+    #[tool(
+        description = "Put supplied Unicode text on the Windows clipboard and record this explicit Motus copy in the encrypted local history."
+    )]
+    async fn clipboard_copy(&self, Parameters(args): Parameters<ClipboardCopyArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
+        if let Err(error) = win32::clipboard::write_text(&args.text) {
+            return to_text(&json!({ "status": "failed", "error": error.to_string() }));
+        }
+        match self.state.clipboard_history.record("copy", &args.text) {
+            Ok(entry) => to_text(&json!({ "status": "copied", "entry": entry })),
+            Err(error) => {
+                to_text(&json!({ "status": "failed", "clipboard_changed": true, "error": error }))
+            }
+        }
+    }
+
+    #[tool(
+        description = "Return recent clipboard entries created by explicit Motus copy/read tools. Entries include their text and can be pasted by id."
+    )]
+    async fn clipboard_history(
+        &self,
+        Parameters(args): Parameters<ClipboardHistoryArgs>,
+    ) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
+        match self
+            .state
+            .clipboard_history
+            .recent(args.limit.unwrap_or(20))
+        {
+            Ok(entries) => to_text(&json!({ "entries": entries })),
+            Err(error) => to_text(&json!({ "error": error })),
+        }
+    }
+
+    #[tool(
+        description = "Restore a clipboard_history entry to the Windows clipboard and press Ctrl+V in the focused window. Requires the task lease; the focused window receives the text."
+    )]
+    async fn clipboard_paste(&self, Parameters(args): Parameters<ClipboardPasteArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
+        let entry = match self.state.clipboard_history.get(&args.entry_id) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => {
+                return to_text(
+                    &json!({ "status": "refused", "error": "clipboard history entry not found" }),
+                );
+            }
+            Err(error) => return to_text(&json!({ "status": "failed", "error": error })),
+        };
+        if let Err(error) = win32::clipboard::write_text(&entry.text) {
+            return to_text(&json!({ "status": "failed", "error": error.to_string() }));
+        }
+        match crate::keys::parse("ctrl+v") {
+            Ok(combo) => {
+                let action = self.desktop().run(Action::Keys { combo }, None).await;
+                to_text(&json!({ "entry_id": entry.id, "paste": action }))
+            }
+            Err(error) => {
+                to_text(&json!({ "status": "failed", "clipboard_changed": true, "error": error }))
+            }
         }
     }
 
@@ -182,7 +376,10 @@ impl MotusMcp {
         desktop's bounds, the pointer position and the latest operations."
     )]
     async fn status(&self) -> String {
-        let state = self.desktop.state();
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
+        let state = self.desktop().state();
         let screen = win32::virtual_screen();
         to_text(&json!({
             "version": env!("CARGO_PKG_VERSION"),
@@ -190,17 +387,18 @@ impl MotusMcp {
             "summary": describe(&state),
             "virtual_screen": { "x": screen.x, "y": screen.y, "width": screen.width, "height": screen.height },
             "pointer": win32::input::cursor_pos().ok().map(|p| [p.0, p.1]),
-            "idle_jiggle": self.desktop.jiggle_config().map(|j| json!({
+            "idle_jiggle": self.desktop().jiggle_config().map(|j| json!({
                 "after_seconds": j.after_ms / 1000,
                 "pixels": j.pixels,
-                "count": self.desktop.jiggles(),
+                "count": self.desktop().jiggles(),
             })),
-            "action_border": self.desktop.border_status().map(|excluded| json!({
+            "action_border": self.desktop().border_status().map(|excluded| json!({
                 "shown": "around the monitor being acted on, while an action runs",
                 "excluded_from_capture": excluded,
             })),
             "coordinate_space": "physical pixels of the virtual desktop",
-            "recent_operations": self.desktop.recent_reports(5),
+            "recent_operations": self.desktop().recent_reports(5),
+            "desktop_queue": self.state.coordinator.queue_status(self.session.id()).ok(),
         }))
     }
 
@@ -209,6 +407,9 @@ impl MotusMcp {
         bounds in screen coordinates, minimized, foreground."
     )]
     async fn windows_list(&self, Parameters(args): Parameters<WindowsListArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
         let listed = tokio::task::spawn_blocking(win32::window::list_windows).await;
         let windows = match listed {
             Ok(Ok(w)) => w,
@@ -244,6 +445,9 @@ impl MotusMcp {
         &self,
         Parameters(args): Parameters<CaptureArgs>,
     ) -> Result<CallToolResult, McpError> {
+        if let Err(error) = self.require_lease() {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(error)]));
+        }
         let max_side = args.max_side.unwrap_or(DEFAULT_MAX_SIDE).clamp(256, 4096);
         let done =
             tokio::task::spawn_blocking(move || capture(args.window, args.region, max_side)).await;
@@ -267,9 +471,12 @@ impl MotusMcp {
         the person is using the computer."
     )]
     async fn mouse_move(&self, Parameters(p): Parameters<PointArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
         to_text(
             &self
-                .desktop
+                .desktop()
                 .run(Action::Move { x: p.x, y: p.y }, p.idempotency_key)
                 .await,
         )
@@ -280,24 +487,30 @@ impl MotusMcp {
         moves the mouse or types first; the result's status says what was delivered."
     )]
     async fn mouse_click(&self, Parameters(p): Parameters<ClickArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
         let action = Action::Click {
             x: p.x,
             y: p.y,
             button: button(p.button),
             clicks: 1,
         };
-        to_text(&self.desktop.run(action, p.idempotency_key).await)
+        to_text(&self.desktop().run(action, p.idempotency_key).await)
     }
 
     #[tool(description = "Move to screen (x, y) and double-click.")]
     async fn mouse_double_click(&self, Parameters(p): Parameters<ClickArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
         let action = Action::Click {
             x: p.x,
             y: p.y,
             button: button(p.button),
             clicks: 2,
         };
-        to_text(&self.desktop.run(action, p.idempotency_key).await)
+        to_text(&self.desktop().run(action, p.idempotency_key).await)
     }
 
     #[tool(
@@ -307,9 +520,12 @@ impl MotusMcp {
         verification says whether it now holds exactly what was typed."
     )]
     async fn keyboard_type_text(&self, Parameters(t): Parameters<TypeArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
         to_text(
             &self
-                .desktop
+                .desktop()
                 .run(Action::Type { text: t.text }, t.idempotency_key)
                 .await,
         )
@@ -321,13 +537,16 @@ impl MotusMcp {
         stops if the person touches the mouse or keyboard."
     )]
     async fn mouse_scroll(&self, Parameters(s): Parameters<ScrollArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
         let action = Action::Scroll {
             x: s.x,
             y: s.y,
             dx: s.dx.unwrap_or(0),
             dy: s.dy,
         };
-        to_text(&self.desktop.run(action, s.idempotency_key).await)
+        to_text(&self.desktop().run(action, s.idempotency_key).await)
     }
 
     #[tool(
@@ -335,12 +554,15 @@ impl MotusMcp {
         human motion and release. The button is always released, even when interrupted."
     )]
     async fn mouse_drag(&self, Parameters(d): Parameters<DragArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
         let action = Action::Drag {
             from: (d.from_x, d.from_y),
             to: (d.to_x, d.to_y),
             button: button(d.button),
         };
-        to_text(&self.desktop.run(action, d.idempotency_key).await)
+        to_text(&self.desktop().run(action, d.idempotency_key).await)
     }
 
     #[tool(
@@ -349,10 +571,13 @@ impl MotusMcp {
         Windows key, Ctrl+Shift+Esc and Ctrl+Alt+Delete are refused."
     )]
     async fn keyboard_press_keys(&self, Parameters(k): Parameters<KeysArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
         match crate::keys::parse(&k.keys) {
             Ok(combo) => to_text(
                 &self
-                    .desktop
+                    .desktop()
                     .run(Action::Keys { combo }, k.idempotency_key)
                     .await,
             ),
@@ -369,14 +594,17 @@ impl MotusMcp {
         recent. Use it after a lost response instead of repeating the action."
     )]
     async fn actions_status(&self, Parameters(a): Parameters<OperationArgs>) -> String {
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
         match a.operation_id {
-            Some(id) => match self.desktop.report(&id) {
+            Some(id) => match self.desktop().report(&id) {
                 Some(r) => to_text(&r),
                 None => to_text(
                     &json!({ "error": "no operation with that id (Motus keeps the latest 256)" }),
                 ),
             },
-            None => to_text(&json!({ "operations": self.desktop.recent_reports(10) })),
+            None => to_text(&json!({ "operations": self.desktop().recent_reports(10) })),
         }
     }
 
@@ -384,7 +612,10 @@ impl MotusMcp {
         description = "Read the latest sanitized desktop-action steps, with local screen-recording paths when available. Typed text contents are never included."
     )]
     async fn actions_history(&self) -> String {
-        to_text(&json!({ "steps": self.desktop.recent_steps(25) }))
+        if let Err(error) = self.require_lease() {
+            return to_text(&json!({ "status": "refused", "error": error }));
+        }
+        to_text(&json!({ "steps": self.desktop().recent_steps(25) }))
     }
 }
 

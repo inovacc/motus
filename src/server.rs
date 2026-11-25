@@ -20,7 +20,7 @@ use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 
 use crate::config::Token;
-use crate::desktop::Desktop;
+use crate::engine::ServerState;
 use crate::limit::Limits;
 use crate::mcp::MotusMcp;
 
@@ -47,7 +47,7 @@ pub async fn bind(port: u16) -> std::io::Result<TcpListener> {
 /// Serves until `shutdown` turns true, then stops accepting and ends open connections.
 pub async fn serve(
     listener: TcpListener,
-    desktop: Arc<Desktop>,
+    state: Arc<ServerState>,
     token: Token,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -58,7 +58,7 @@ pub async fn serve(
         .with_max_request_body_bytes(MAX_BODY)
         .enforce_origin_validation();
     let mcp = Arc::new(StreamableHttpService::new(
-        move || Ok(MotusMcp::new(Arc::clone(&desktop))),
+        move || Ok(MotusMcp::new(Arc::clone(&state))),
         Arc::new(LocalSessionManager::default()),
         config,
     ));

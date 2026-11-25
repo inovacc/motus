@@ -13,6 +13,7 @@ pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
     let (paths, config) = load()?;
     let token = Token::load_or_create(&paths, seal_token, open_token)?;
     let (desktop, border_error) = engine(&paths, &config)?;
+    let state = crate::engine::server_state(&paths, Arc::clone(&desktop))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -25,19 +26,39 @@ pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
                 config.server.port
             )
         })?;
+        let mobile = if options.tray {
+            match crate::mobile::MobileServer::bind().await {
+                Ok(mobile) => Some(mobile),
+                Err(error) => {
+                    lines(&format!("mobile inbox unavailable: {error}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mobile_info = mobile
+            .as_ref()
+            .map(|mobile| format!("{} · código {}", mobile.address(), mobile.pairing_code()));
         for line in banner(&paths, &config, &desktop, border_error.as_deref()) {
             lines(&line);
         }
+        if let Some(mobile) = mobile.as_ref() {
+            lines(&format!("  mobile inbox   {}", mobile.address()));
+        }
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let pipe_server = tokio::spawn(crate::pipe::serve(Arc::clone(&state), stop_rx.clone()));
+        let mobile_server =
+            mobile.map(|mobile| tokio::spawn(mobile.serve(Arc::clone(&state), stop_rx.clone())));
         let server = tokio::spawn(crate::server::serve(
             listener,
-            Arc::clone(&desktop),
+            Arc::clone(&state),
             token,
             stop_rx,
         ));
         let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines)));
         let tray = if options.tray {
-            match start_tray(&desktop, &stop) {
+            match start_tray(&desktop, &stop, mobile_info) {
                 Ok(tray) => Some(tray),
                 Err(e) => {
                     lines(&format!("tray icon unavailable: {e}"));
@@ -68,21 +89,32 @@ pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
         // Last handle: removes the icon and ends its thread.
         drop(tray);
         let _ = server.await;
+        let _ = pipe_server.await;
+        if let Some(server) = mobile_server {
+            let _ = server.await;
+        }
         Ok::<(), Error>(())
     })?;
     Ok(0)
 }
 
 /// The icon and its menu: Pause and Resume drive the emergency stop, Quit stops the server.
-fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tray>, Error> {
+fn start_tray(
+    desktop: &Arc<Desktop>,
+    stop: &Stop,
+    mobile_info: Option<String>,
+) -> Result<Arc<win32::tray::Tray>, Error> {
     use win32::tray::{Tray, TrayEvent};
     let desktop = Arc::clone(desktop);
     let stop = stop.clone();
-    let tray = Tray::start(Box::new(move |event| match event {
-        TrayEvent::Pause => desktop.set_emergency(true),
-        TrayEvent::Resume => desktop.set_emergency(false),
-        TrayEvent::Quit => stop.stop(),
-    }))?;
+    let tray = Tray::start(
+        Box::new(move |event| match event {
+            TrayEvent::Pause => desktop.set_emergency(true),
+            TrayEvent::Resume => desktop.set_emergency(false),
+            TrayEvent::Quit => stop.stop(),
+        }),
+        mobile_info,
+    )?;
     Ok(Arc::new(tray))
 }
 
@@ -118,13 +150,8 @@ async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
     }
 }
 
-/// Serves the same tools over stdin/stdout for the one client that started this process (a
-/// Claude Code subagent's inline MCP server). No port and no token: the pipe belongs to the
-/// parent alone. stdout carries the protocol, so `lines` must not write there.
+/// Relays an MCP stdio session to the central server; it never creates another desktop engine.
 pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
-    use rmcp::ServiceExt;
-    let (paths, config) = load()?;
-    let (desktop, border_error) = engine(&paths, &config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -132,24 +159,13 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
     let lines = Arc::clone(lines);
     runtime.block_on(async move {
         lines(&format!(
-            "motus {} serving MCP on stdio; journal {}",
-            env!("CARGO_PKG_VERSION"),
-            paths.journal.display()
+            "Motus {} connecting stdio to the central instance",
+            env!("CARGO_PKG_VERSION")
         ));
-        if let Some(e) = border_error {
-            lines(&format!("action border unavailable: {e}"));
-        }
-        let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines)));
-        let service = crate::mcp::MotusMcp::new(Arc::clone(&desktop))
-            .serve(rmcp::transport::stdio())
-            .await
-            .map_err(|e| format!("MCP over stdio did not start: {e}"))?;
-        let cancel = service.cancellation_token();
         tokio::select! {
-            r = service.waiting() => { r.map_err(|e| format!("MCP over stdio ended: {e}"))?; }
-            () = stop.stopped() => { cancel.cancel(); }
+            result = crate::pipe::relay_stdio() => { result?; }
+            () = stop.stopped() => {}
         }
-        watcher.abort();
         Ok::<(), Error>(())
     })?;
     Ok(0)

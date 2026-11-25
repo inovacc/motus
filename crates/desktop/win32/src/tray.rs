@@ -80,11 +80,11 @@ type Callback = Box<dyn Fn(TrayEvent) + Send>;
 impl Tray {
     /// Adds the icon (green, "available") and starts its thread. `on_event` runs on the icon's
     /// thread for each menu choice; it must return quickly.
-    pub fn start(on_event: Callback) -> Result<Self, Error> {
+    pub fn start(on_event: Callback, mobile_info: Option<String>) -> Result<Self, Error> {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, Error>>(1);
         let thread = std::thread::Builder::new()
             .name("motus-tray".into())
-            .spawn(move || tray_thread(on_event, &ready_tx))
+            .spawn(move || tray_thread(on_event, mobile_info, &ready_tx))
             .map_err(|e| Error::new("spawn tray thread", e.to_string()))?;
         match ready_rx.recv() {
             Ok(Ok(thread_id)) => Ok(Self {
@@ -138,6 +138,7 @@ impl Drop for Tray {
 /// The tray thread's state, reached from the window procedure (same thread only).
 struct Ctx {
     on_event: Callback,
+    mobile_info: Option<String>,
     state: TrayState,
     paused: bool,
     icons: [HICON; 3],
@@ -197,10 +198,12 @@ fn show(hwnd: HWND) {
 }
 
 fn menu(hwnd: HWND) {
-    let (paused, state) = CTX.with(|c| {
+    let (paused, state, mobile_info) = CTX.with(|c| {
         c.borrow()
             .as_ref()
-            .map_or((false, TrayState::Available), |x| (x.paused, x.state))
+            .map_or((false, TrayState::Available, None), |x| {
+                (x.paused, x.state, x.mobile_info.clone())
+            })
     });
     // SAFETY: a popup menu created, shown and destroyed on this thread; strings are static.
     let chosen = unsafe {
@@ -209,6 +212,10 @@ fn menu(hwnd: HWND) {
         };
         let status: Vec<u16> = tooltip(state, paused).encode_utf16().chain([0]).collect();
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status.as_ptr()));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let mobile = mobile_info.unwrap_or_else(|| "Inbox móvil no disponible".into());
+        let mobile: Vec<u16> = mobile.encode_utf16().take(127).chain([0]).collect();
+        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(mobile.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if paused {
             let _ = AppendMenuW(menu, MF_STRING, CMD_RESUME, w!("Reanudar agentes"));
@@ -278,7 +285,11 @@ unsafe extern "system" fn tray_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-fn tray_thread(on_event: Callback, ready: &mpsc::SyncSender<Result<u32, Error>>) {
+fn tray_thread(
+    on_event: Callback,
+    mobile_info: Option<String>,
+    ready: &mpsc::SyncSender<Result<u32, Error>>,
+) {
     let setup = || -> Result<(HWND, [HICON; 3]), Error> {
         // SAFETY: this executable's module handle; no pointers kept.
         let module =
@@ -331,6 +342,7 @@ fn tray_thread(on_event: Callback, ready: &mpsc::SyncSender<Result<u32, Error>>)
     CTX.with(|c| {
         *c.borrow_mut() = Some(Ctx {
             on_event,
+            mobile_info,
             state: TrayState::Available,
             paused: false,
             icons,

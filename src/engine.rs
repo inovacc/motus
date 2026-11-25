@@ -9,6 +9,21 @@ use crate::Error;
 use crate::config::{Config, Paths};
 use crate::desktop::Desktop;
 
+#[cfg(feature = "server")]
+use crate::clipboard_history::ClipboardHistory;
+#[cfg(feature = "server")]
+use crate::coordination::TaskCoordinator;
+#[cfg(feature = "server")]
+use crate::operator_inbox::OperatorInbox;
+
+#[cfg(feature = "server")]
+pub(crate) struct ServerState {
+    pub desktop: Arc<Desktop>,
+    pub coordinator: Arc<TaskCoordinator>,
+    pub inbox: Arc<OperatorInbox>,
+    pub clipboard_history: Arc<ClipboardHistory>,
+}
+
 pub(crate) fn load() -> Result<(Paths, Config), Error> {
     let paths = Paths::locate()?;
     let config = Config::load_or_create(&paths)?;
@@ -52,4 +67,23 @@ pub(crate) fn engine(
         border,
     ));
     Ok((desktop, border_error))
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn server_state(
+    paths: &Paths,
+    desktop: Arc<Desktop>,
+) -> Result<Arc<ServerState>, Error> {
+    Ok(Arc::new(ServerState {
+        desktop,
+        coordinator: TaskCoordinator::new(Duration::from_secs(300)),
+        inbox: Arc::new(
+            OperatorInbox::open(paths.operator_inbox.clone())
+                .map_err(|e| format!("load operator inbox: {e}"))?,
+        ),
+        clipboard_history: Arc::new(
+            ClipboardHistory::open(paths.clipboard_history.clone())
+                .map_err(|e| format!("load clipboard history: {e}"))?,
+        ),
+    }))
 }
