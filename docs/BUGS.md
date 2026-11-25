@@ -1,7 +1,7 @@
 # Motus library: defects
-<!-- rev:004 (RFC 3339) 2026-11-25T13:44:33Z -->
+<!-- rev:005 (RFC 3339) 2026-11-25T16:14:43Z -->
 
-Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not go here.
+Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
 ## BUG-001: typing with a corrected typo left an extra character in Notepad
 
@@ -22,8 +22,8 @@ Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not
 - **Next (needs the desktop, so only with the operator's go):** type the same sentence with Notepad's
   autocorrect and spell check turned off, and once with a sentence whose words are not one letter from a
   Portuguese word. Matching text there closes this as a Notepad effect; the read-back already reports
-  `mismatch`, which is the right answer either way. Useful regardless: record the plan's seed in the report so
-  a mismatch can be replayed.
+  `mismatch`, which is the right answer either way. The plan's seed is in the report since 01077fe
+  (`typing_seed`, `src/desktop.rs:907`), so a mismatch can be replayed.
 - **Impact:** the reported verification already says `mismatch`, so the caller is told; the text in the
   field is wrong until the cause is known.
 
@@ -72,7 +72,8 @@ Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not
   `alt+tab` focused Casement's terminal instead of Chrome, and `win+tab` and `alt+tab+tab` were refused. It
   worked only after minimising the covering window by clicking its Minimize button.
 - **Owed:** an action that brings a listed window (`windows_list` id) to the foreground, and one that minimises
-  a window by id, each verified by a fresh `windows_list`.
+  a window by id, each verified by a fresh `windows_list`. Same capability as [BACKLOG M-1](BACKLOG.md); the
+  branch `feat/window-switch` (ff4e1e9, `windows_activate`, `windows_minimize`) is not merged into `main`.
 - **Impact:** a run stops, or disturbs another session's window, whenever the target is not already in front.
 
 ## BUG-005: a procedure cannot be recorded as video
@@ -81,7 +82,10 @@ Defects to fix in `inovacc-shared/motus`. Limitations accepted on purpose do not
   it by hand.
 - **Observed:** the installed Motus has no recording tool. The run fell back to screen captures saved as PNG, one
   after most actions, not a continuous record and not a strict before/after pair per action.
-- **Owed:** recording of a run (the branch `feat/video-activity-recording` exists; not in the installed build),
-  and until then a capture before and after every action by default, kept in one folder per run.
+- **Owed:** recording of a run. Merged into `main` at b63cb0f (#3): one local MP4 per accepted agent action
+  (`src/recording.rs`, `[recording]` on by default at 5 fps, needs `ffmpeg` on `PATH`) and an append-only step
+  history (`src/steps.rs`). Not yet observed on this machine, and the installed build has not been checked for
+  it. A capture before and after every action is on the branch `feat/capture-around-actions` (63aeea0), not
+  merged.
 - **Related:** a capture taken to read one field can hold a secret shown beside it (here the client secret in the
   same dialog as the Client ID). A capture of a named region only, or masking, is owed for that case.
