@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:007 (RFC 3339) 2026-11-25T20:52:55Z -->
+<!-- rev:008 (RFC 3339) 2026-11-25T21:36:02Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -117,3 +117,20 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   not an `#[allow]`.
 - **Impact:** the person sees the pointer move with no purpose while an agent works, and each move is a real input
   in the person's session.
+
+## BUG-008: an action reports `completed` although the input never reached the target
+
+- **Found:** 2026-11-25, session `ubuntu`, provisioning a guest in VMware Workstation 25H2 (25.0.0) on Windows 11;
+  library at 4c6373f, host built from `examples/host.rs`.
+- **Observed:** `mouse_click`, `keyboard_press_keys` and `keyboard_type_text` aimed at the guest console inside the
+  VMware Workstation window all returned `completed`; the guest did not react (an installer button under the
+  pointer, Tab, Ctrl+G). The same with the VMware window forced to the foreground, and with `SendInput` hardware
+  scancodes sent outside Motus. Input to VMware's own interface (menus, dialogs, title bar) arrived normally.
+- **Cause:** not established inside Motus. Measured only: VMware does not hand injected Windows input to the guest.
+  Motus's verification reads typed text back where it can; nothing checks that a click or a key had any effect.
+- **Owed:**
+  - An action whose target shows no change says so (for example `no_visible_change`, from a capture before and
+    after) instead of a bare `completed`.
+  - The VMware guest console recorded in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md), or served by M-5.
+- **Impact:** the agent proceeds on a success that did not happen; in the run above it cost three attempts and a
+  change of method before anyone knew. Notes and measurements: [proposals/VNC_GUEST_INPUT.md](proposals/VNC_GUEST_INPUT.md).
