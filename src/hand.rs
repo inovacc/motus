@@ -158,11 +158,7 @@ impl Hand {
     pub async fn key(&self, combo: &str, key: Option<String>) -> Value {
         match crate::keys::parse(combo) {
             Ok(combo) => self.desktop.run(Action::Keys { combo }, key).await,
-            Err(e) => json!({
-                "action": "keyboard_press_keys",
-                "status": "refused",
-                "detail": e,
-            }),
+            Err(e) => crate::code::refused("keyboard_press_keys", e),
         }
     }
 }

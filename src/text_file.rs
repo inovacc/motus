@@ -86,11 +86,7 @@ pub fn normalize(bytes: &[u8]) -> Result<String, String> {
 
 /// The answer when the file cannot be typed: nothing was sent.
 pub fn refused(why: String) -> Value {
-    json!({
-        "action": "keyboard_type_file",
-        "status": "refused",
-        "detail": why,
-    })
+    crate::code::refused("keyboard_type_file", why)
 }
 
 /// Adds to a typing report which file the text came from.

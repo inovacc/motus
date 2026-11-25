@@ -388,11 +388,7 @@ impl MotusMcp {
                     .run(Action::Keys { combo }, k.idempotency_key)
                     .await,
             ),
-            Err(e) => to_text(&json!({
-                "action": "keyboard_press_keys",
-                "status": "refused",
-                "detail": e,
-            })),
+            Err(e) => to_text(&crate::code::refused("keyboard_press_keys", e)),
         }
     }
 

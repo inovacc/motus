@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:009 (RFC 3339) 2026-11-25T23:05:26Z -->
+<!-- rev:010 (RFC 3339) 2026-11-25T23:15:32Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -141,6 +141,11 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
 - **Owed:** run the whole operation as its own task and await its handle; a cancel flag per operation checked where
   the activity epoch is (design, D0b).
 - **Test:** drop a call in flight; a second action does not start until the first has ended, and the border hides.
+- **Fix on `fix/drop-safe-run` (2026-11-25, D0b):** `Desktop::run` runs the operation as its own task
+  (`crate::code::to_end`), so a dropped caller no longer frees the turn; `cancel_running` ends the operation in
+  progress, checked in `Guard::stopped`; every report and step carries a `code` (`src/code.rs`). The unit test
+  `dropped_work_keeps_its_turn_until_it_ends` covers the mechanism with a lock standing in for the scheduler; it
+  fails when the task is awaited in place. Not observed on a real action: no test drives the desktop.
 
 ## BUG-010: a capture ignores the emergency stop and leaves no record
 
