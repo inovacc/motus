@@ -1,5 +1,5 @@
 # Proposal: VNC guest-input backend for Motus
-<!-- rev:009 (RFC 3339) 2026-11-25T21:36:02Z -->
+<!-- rev:011 (RFC 3339) 2026-11-25T22:48:33Z -->
 
 Living field notes from provisioning the InovaCC Security Appliance (VMware Workstation 25H2,
 Ubuntu 26.04.1 guest, 2026-11-25). Operator asked for these to become a Motus feature proposal.
@@ -69,6 +69,7 @@ evidence). Prototype: `.scripts/22-A_vnc_drive.py` (vncdotool).
 | 13 | Guest idle-blank (GNOME screen off) makes VMware destroy the screen; its VNC server then never sends ServerInit, so a normal client hangs on connect and every capture hangs | raw RFB wake: authenticate, send ClientInit, send a key/pointer event without waiting for ServerInit (`25-A_vnc_wake.py`); then connect normally. Motus should time out captures and auto-wake |
 | 14 | **Bug (operator, 2026-11-25): the host does not know a VNC session is in use.** VNC input never touches the host's keyboard or mouse, so Windows counts the machine as idle and turns the host display off from time to time while the agent is working | hold `SetThreadExecutionState(ES_CONTINUOUS \| ES_SYSTEM_REQUIRED \| ES_DISPLAY_REQUIRED)` for the life of the session (done in `22-A_vnc_drive.py`); in Motus: the VNC target must report "in use" to the engine so the host shows it |
 | 15 | **Credential exposure (2026-11-25 21:11Z).** A polkit authentication dialog was on screen in one capture; ~10 s later the secret step ran, but the dialog had timed out, so the password was typed into the terminal behind it, in clear, and was captured | a secret may only be typed if a capture taken **in the same call, immediately before** shows the expected masked prompt (compare the prompt region; abort otherwise). Time-limited dialogs (polkit ~ seconds) are never a target after a round trip. On a miss: clear the screen and shell history, delete the capture, rotate the credential (done: `32-A`) |
+| 16 | A 40-character passphrase typed into the **graphical** Plymouth prompt was rejected twice in a row, although the same driver had unlocked it several times before, the sealed value was intact, a probe showed keys arriving, and the same typing rendered exactly at the GRUB prompt. After Esc (text prompt) the same passphrase was accepted first time. Cause not established | prefer the text prompt for long secrets (Esc first); count the echoed positions before Enter; a masked field cannot tell "one character lost" from "wrong secret" |
 | 11 | Login screens and Plymouth mask input; a wrong secret looks the same as "nothing typed" | probe with 3 harmless chars and capture the dots before sending a secret |
 
 ## Proposed Motus feature
@@ -136,6 +137,20 @@ instead of waiting.
 **Prototype.** `.scripts/33-A_motus_stall_watch.py` — Motus `screen_capture` over MCP + pixel
 comparison. Measured 2026-11-25: identical image → 0.000000; one new line in a terminal → 0.000465
 (detected); synthetic clock ticking every frame → learned and masked at its 2nd appearance, stall still declared, and a real change afterwards reported as `moving-again` (`--selftest`, 4 scenarios); live on the VMware window at the disk-unlock prompt → `STALLED`, 10 identical frames in 20 s.
+
+## Dead-man switch — operator request, 2026-11-25
+
+"If it does not answer within a minute, cancel the operation. It always has to give feedback quickly."
+
+- Every Motus action carries a deadline (default 60 s, per-call override with a low hard cap). Past it
+  Motus stops sending input, releases held keys and buttons, and answers `cancelled_deadline` with the
+  step it was on and what it did not do. It never keeps typing after the caller has stopped listening.
+- A call that *plans* to wait longer than the deadline is refused before it starts; waiting is done
+  with `wait_for` / the stall watch, which report on their own.
+- Long work on the target is started detached and polled; each poll is a short action with a one-line
+  status. This is the agent-facing half of the same rule (`motus-operator` instructions).
+- Prototype: `prototypes/22-A_vnc_drive.py` — measured: a call planning 285 s of waiting → refused;
+  a call overrunning a 2 s deadline → cancelled at step 1 with 8 steps not run, exit 4; a normal poll → 7 s.
 
 ## Security notes
 

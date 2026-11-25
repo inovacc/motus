@@ -27,6 +27,24 @@ def secret(name: str) -> str:
     return unprotect(open(os.path.join(SECRETS, f"{name}.dpapi"), "rb").read()).decode()
 
 label, steps = sys.argv[1], sys.argv[2:]
+
+# Dead-man switch (operator, 2026-11-25: "if it does not answer within a minute, cancel the operation;
+# it always has to give feedback quickly"). A call lives at most DEADLINE seconds (default 60, override
+# with a first step `deadline:<s>`, hard cap 120). Past it the process reports where it was and exits 4;
+# nothing keeps typing into the guest. Long guest jobs run detached in the guest and are polled.
+import threading
+DEADLINE = 60.0
+if steps and steps[0].startswith("deadline:"):
+    DEADLINE = min(120.0, float(steps[0].split(":", 1)[1])); steps = steps[1:]
+_progress = {"i": -1, "step": "connect"}
+_planned = sum(float(s.split(":", 1)[1].split(",")[0]) for s in steps if s.startswith(("sleep:", "waitcap:")))
+if _planned >= DEADLINE:
+    sys.exit(f"REFUSED: {_planned:.0f} s of waiting planned in one call, the dead-man limit is {DEADLINE:.0f} s")
+def _deadman():
+    print(f"DEADMAN: cancelled after {DEADLINE:.0f} s at step {_progress['i']} ({_progress['step']}); "
+          f"steps not run: {max(0, len(steps) - _progress['i'] - 1)}", flush=True)
+    os._exit(4)
+_timer = threading.Timer(DEADLINE, _deadman); _timer.daemon = True; _timer.start()
 stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 outdir = os.path.join(ROOT, f"{stamp}-{label}")
 os.makedirs(outdir, exist_ok=True)
@@ -45,6 +63,7 @@ SHIFTED = dict(zip('~!@#$%^&*()_+{}|:"<>?', "`1234567890-=[]\\;',./"))
 BR_FROM_US = {"[": "]", "{": "}", "]": "\\", "}": "|", "'": "`", '"': "~", ";": "/", ":": "?"}
 for i, step in enumerate(steps):
     kind, _, arg = step.partition(":")
+    _progress.update(i=i, step=kind)
     t0 = time.time()
     entry = {"i": i, "at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "step": kind}
     if kind == "key":
