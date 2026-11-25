@@ -261,18 +261,32 @@ pub struct Desktop {
     border: Option<win32::border::Border>,
 }
 
+/// What an engine is built from.
+pub struct EngineParts {
+    pub activity: ActivityMonitor,
+    pub resume_after: Duration,
+    pub jiggle: Option<idle::Jiggle>,
+    pub journal: Journal,
+    pub steps: StepLog,
+    pub recordings_dir: PathBuf,
+    pub recording_enabled: bool,
+    pub recording_fps: u8,
+    pub border: Option<win32::border::Border>,
+}
+
 impl Desktop {
-    pub fn new(
-        activity: ActivityMonitor,
-        resume_after: Duration,
-        jiggle: Option<idle::Jiggle>,
-        journal: Journal,
-        steps: StepLog,
-        recordings_dir: PathBuf,
-        recording_enabled: bool,
-        recording_fps: u8,
-        border: Option<win32::border::Border>,
-    ) -> Self {
+    pub fn new(parts: EngineParts) -> Self {
+        let EngineParts {
+            activity,
+            resume_after,
+            jiggle,
+            journal,
+            steps,
+            recordings_dir,
+            recording_enabled,
+            recording_fps,
+            border,
+        } = parts;
         Self {
             activity,
             resume_after_ms: u64::try_from(resume_after.as_millis()).unwrap_or(u64::MAX),

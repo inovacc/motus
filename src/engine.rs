@@ -37,19 +37,19 @@ pub(crate) fn engine(
     } else {
         None
     };
-    let desktop = Arc::new(Desktop::new(
+    let desktop = Arc::new(Desktop::new(crate::desktop::EngineParts {
         activity,
-        Duration::from_secs(config.activity.resume_after_seconds),
-        (config.idle.jiggle_after_seconds > 0).then(|| crate::idle::Jiggle {
+        resume_after: Duration::from_secs(config.activity.resume_after_seconds),
+        jiggle: (config.idle.jiggle_after_seconds > 0).then(|| crate::idle::Jiggle {
             after_ms: config.idle.jiggle_after_seconds.saturating_mul(1000),
             pixels: config.idle.jiggle_pixels,
         }),
-        crate::journal::Journal::open(Some(paths.journal.clone())),
-        crate::steps::StepLog::open(paths.steps.clone()),
-        paths.recordings.clone(),
-        config.recording.enabled,
-        config.recording.frames_per_second,
+        journal: crate::journal::Journal::open(Some(paths.journal.clone())),
+        steps: crate::steps::StepLog::open(paths.steps.clone()),
+        recordings_dir: paths.recordings.clone(),
+        recording_enabled: config.recording.enabled,
+        recording_fps: config.recording.frames_per_second,
         border,
-    ));
+    }));
     Ok((desktop, border_error))
 }

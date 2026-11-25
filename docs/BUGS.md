@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:008 (RFC 3339) 2026-11-25T22:38:47Z -->
+<!-- rev:009 (RFC 3339) 2026-11-25T23:05:26Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -116,6 +116,9 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
 - **Owed:** group the arguments (a recording options struct, an engine parts struct) so the lint gate passes again;
   not an `#[allow]`.
 - **Impact:** the lint gate of `AGENTS.md` cannot pass on any branch cut from `main`.
+- **Fix on `fix/lint-gate` (2026-11-25, not yet on `main`):** `Desktop::new` takes one `EngineParts`
+  (`src/desktop.rs`) and `record_frames` one `RecordingJob` (`src/recording.rs`). Machine result on that branch,
+  self-verified by the same model: `cargo clippy --all-targets -- -D warnings` exit 0, `cargo test` 71 passed.
 
 ## BUG-008: an agent on `mcp stdio` is outside the tray's emergency stop
 
