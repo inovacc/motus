@@ -27,7 +27,7 @@ keyboard_type_text, then screen_capture again to confirm the effect: a 'complete
 means the input was delivered, not that the UI did what you meant. When the person touches \
 the keyboard or mouse Motus stops the current action and refuses new ones until they have \
 been idle for the configured period (60 s by default); do not retry in a tight loop — check \
-status, wait, re-observe, and never repeat a partial or interrupted action without looking \
+status, call wait, re-observe, and never repeat a partial or interrupted action without looking \
 at the screen first.";
 
 /// Claude's recommended longest image side; larger images are scaled down by the client.
@@ -150,6 +150,12 @@ pub struct KeysArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct WaitArgs {
+    /// Milliseconds to wait, at most 120000.
+    pub ms: u64,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -390,6 +396,17 @@ impl MotusMcp {
             ),
             Err(e) => to_text(&crate::code::refused("keyboard_press_keys", e)),
         }
+    }
+
+    #[tool(
+        description = "Let time pass without touching the desktop: no pointer motion, no \
+        input, no recording. Use it while an application finishes something or while Motus \
+        is paused_by_human, then capture again; never move the pointer or call the network \
+        to pass time. At most 120000 ms per call. Ends early only on the emergency stop. \
+        Returns elapsed_ms, ended_by (elapsed or emergency_stop) and the state at the end."
+    )]
+    async fn wait(&self, Parameters(w): Parameters<WaitArgs>) -> String {
+        to_text(&self.desktop.wait(w.ms).await)
     }
 
     #[tool(

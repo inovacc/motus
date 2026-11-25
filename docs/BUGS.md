@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:011 (RFC 3339) 2026-11-25T23:24:37Z -->
+<!-- rev:012 (RFC 3339) 2026-11-25T23:38:53Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -107,6 +107,12 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
     pointer, sends no input and makes no network call; it stops on the person's input and the emergency stop like
     any action.
   - `motus-operator` told to use it, and never to pass time with `mouse_move` or a network call.
+- **Fix on `feat/wait-tool` (2026-11-25, D0c):** the `wait { ms }` tool and `Hand::wait` (`src/wait.rs`): at most
+  120 000 ms, no scheduler turn, border, clip or input, in every state; it ends early only on the emergency stop
+  and not on the person's input, because it sends none and an agent needs it to wait out `paused_by_human`
+  (design, "wait"). `~/.claude/agents/motus-operator.md` tells the agent to use it. Still owed: the wait until a
+  region or a window changes (`wait_change`, D1c); the installed `motus.exe` gets the tool only when it is built
+  and installed again. Not observed with an agent on the desktop.
 
 ## BUG-007: `cargo clippy --all-targets -- -D warnings` fails on `main`
 

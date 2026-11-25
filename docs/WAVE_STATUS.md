@@ -1,5 +1,5 @@
 # Motus wave status
-<!-- rev:016 (RFC 3339) 2026-11-25T23:24:37Z -->
+<!-- rev:018 (RFC 3339) 2026-11-25T23:43:01Z -->
 
 Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
@@ -14,7 +14,7 @@ running. Open defects are in [BUGS.md](BUGS.md); work on branches not merged is 
 | 2 Desktop model | Per-monitor DPI v2, virtual desktop, window list (title, class, process, frame bounds, cloaked filtered). No UIA element inspection, no snapshot staleness checks. | seen running |
 | 3 Human priority | LL mouse + keyboard hooks, injected flag, epoch checked between every step and every 4 ms of waits, pause until quiet period, locked/secure desktop refusal. Emergency stop driven by the tray menu's Pause and Resume (`src/app.rs:82-83`, in code since 4cc269a, not observed). Open: a pause with nobody at the computer ([BUG-002](BUGS.md)). | state tests; **interruption by real physical input not yet observed** |
 | 4 Input | SendInput absolute moves with pixel verification, buttons, Unicode typing, Enter/Tab, Backspace; one scheduler lock. `mouse_scroll` (wheel notches in bursts, ≤50 per direction), `mouse_drag` (human motion with the button held; always released), `keyboard_press_keys` (modifiers down in order, up in reverse, scan code and extended flag set; the Windows key, Ctrl+Shift+Esc and Ctrl+Alt+Delete refused). | normalize + keys tests; seen running 2026-11-06 in Notepad (120 lines): 8 notches down took line 1 off screen and 20 up brought it back; drag across line 1 then `backspace` left exactly the other 119 lines; `win+r` refused |
-| 5 MCP | Streamable HTTP on 127.0.0.1, bearer token, Origin rejection, loopback Host check (rmcp), 11 tools at the measurement; 12 on `main` since b63cb0f (`actions_history`); 13 with `keyboard_type_file` (reads an absolute path to a UTF-8 text file of at most 64 KiB and types it through the same action as `keyboard_type_text`; also `Hand::type_file`; in code since 16157c6 (#5), not observed). Also stdio for one parent process, no port and no token (`mcp_stdio`, since 1f00f47), and the same actions in process with no server (`motus::Hand`, since 74463ce; `default-features = false` drops the server since 310666b). No wait tool ([BUG-006](BUGS.md)). Milestone 5.4 run end to end (capture, find Notepad, click, type, capture, verify). | seen running: 401 without token; Notepad text read back by UIA equals the 41 typed characters |
+| 5 MCP | Streamable HTTP on 127.0.0.1, bearer token, Origin rejection, loopback Host check (rmcp), 11 tools at the measurement; 12 on `main` since b63cb0f (`actions_history`); 13 with `keyboard_type_file` (reads an absolute path to a UTF-8 text file of at most 64 KiB and types it through the same action as `keyboard_type_text`; also `Hand::type_file`; in code since 16157c6 (#5), not observed). Also stdio for one parent process, no port and no token (`mcp_stdio`, since 1f00f47), and the same actions in process with no server (`motus::Hand`, since 74463ce; `default-features = false` drops the server since 310666b). 14 with `wait` (D0c, `feat/wait-tool`: lets up to 120 000 ms pass with no input, also `Hand::wait`; not observed; the wait for a change on screen is still owed, [BUG-006](BUGS.md)). Milestone 5.4 run end to end (capture, find Notepad, click, type, capture, verify). | seen running: 401 without token; Notepad text read back by UIA equals the 41 typed characters |
 | 6b Typing read-back | Before typing, UI Automation reads the focused control (kind, password flag, class, text); after, it re-reads and checks the text was inserted exactly once → `verification`: `verified` / `mismatch` / `focus_moved` / `not_available`. Password fields are never read. Reports carry the field kind, never its content. | verify tests; seen running 2026-11-06: Notepad (`RichEditD2DPT`, document) reported `verified` |
 | 6 Capture | GDI BitBlt: desktop, window bounds, region; downscale to 1568 px; PNG. No WGC. | image tests; seen running |
 | 7 Motion | Bézier sweep, skewed minimum-jerk speed, tremor, off-target arrival, pause, optional extra correction, exact final pixel. | 9 motion tests over 50–200 seeds |
@@ -38,6 +38,12 @@ operation outlives a dropped caller; `cancel_running` names the execution it saw
 covered by a test: the cancel flag inside a real action, the cleanup after a panic, and the `failed` code of a
 typing run Windows refuses part way. Not observed on the desktop. Codex reviewed the first commit (five findings,
 fixed in the second).
+On `feat/wait-tool` (D0c, same date, self-verified, same model): `cargo test` 82 passed; clippy exit 0. The
+`wait` tests run on a paused clock and assert exact times (120, 50 and 0 ms); with three lines of `src/wait.rs`
+broken (the limit, the reason of a stop, the end condition) all four failed. A wait is never shorter than asked
+and can be longer on a starved runtime; a stop set and cleared within 50 ms is not seen. Codex reviewed the first
+commit (three findings, answered in the second). Not covered by a test: the tool through MCP, and the emergency
+stop of a running engine ending a wait. Not observed with an agent.
 
 ## Not on `main` (2026-11-25)
 

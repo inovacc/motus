@@ -434,6 +434,23 @@ impl Desktop {
         )
     }
 
+    /// Lets `ms` milliseconds pass without touching the desktop (`crate::wait`): no scheduler
+    /// turn, no border, no clip, no input, in every state. Ends early only on the emergency
+    /// stop. More than the limit is refused.
+    pub async fn wait(&self, ms: u64) -> Value {
+        if let Some(why) = crate::wait::refusal(ms) {
+            return crate::code::refused("wait", why);
+        }
+        let ended = crate::wait::run(ms, || self.emergency.load(Ordering::Acquire)).await;
+        serde_json::json!({
+            "action": "wait",
+            "code": if ended.by == crate::wait::ELAPSED { crate::code::OK } else { ended.by },
+            "elapsed_ms": ended.elapsed_ms,
+            "ended_by": ended.by,
+            "state": self.state(),
+        })
+    }
+
     pub fn report(&self, operation_id: &str) -> Option<Value> {
         let journal = self.journal.lock().ok()?;
         journal.by_id(operation_id).map(|e| e.report.clone())

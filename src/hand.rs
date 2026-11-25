@@ -161,6 +161,13 @@ impl Hand {
             Err(e) => crate::code::refused("keyboard_press_keys", e),
         }
     }
+
+    /// Lets `ms` milliseconds (at most 120 000) pass without touching the desktop: no pointer
+    /// motion, no input, in every state. Ends early only on the emergency stop. Returns
+    /// `elapsed_ms`, `ended_by` (`elapsed` or `emergency_stop`) and the state at the end.
+    pub async fn wait(&self, ms: u64) -> Value {
+        self.desktop.wait(ms).await
+    }
 }
 
 #[cfg(test)]
