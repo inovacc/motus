@@ -97,13 +97,34 @@ where
     tokio::spawn(work).await.ok()
 }
 
+/// Marks execution number `running` to be ended; 0 means none is running and marks nothing.
+/// Numbers only grow, and the mark keeps the highest: a late call that saw an earlier
+/// execution cannot erase the mark of a later one. Returns whether an execution was named.
+pub fn mark_cancel(cancel: &std::sync::atomic::AtomicU64, running: u64) -> bool {
+    if running != 0 {
+        cancel.fetch_max(running, std::sync::atomic::Ordering::AcqRel);
+    }
+    running != 0
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_late_cancel_of_an_earlier_execution_keeps_the_later_mark() {
+        let cancel = AtomicU64::new(0);
+        assert!(!mark_cancel(&cancel, 0));
+        assert_eq!(cancel.load(Ordering::Acquire), 0);
+        assert!(mark_cancel(&cancel, 2));
+        // A call that read execution 1 before it ended writes only now.
+        assert!(mark_cancel(&cancel, 1));
+        assert_eq!(cancel.load(Ordering::Acquire), 2);
+    }
 
     #[test]
     fn each_state_has_its_code() {

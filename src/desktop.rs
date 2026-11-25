@@ -515,13 +515,9 @@ impl Desktop {
     /// reports `stopped_by_person`. Returns whether an operation was running.
     #[allow(dead_code, reason = "called by the node when a peer is stopped (D1b)")]
     pub fn cancel_running(&self) -> bool {
-        // One read names the execution seen; if it ends before the store, the number written
-        // matches no later execution, so nothing else is stopped.
-        let running = self.running.load(Ordering::Acquire);
-        if running != 0 {
-            self.cancel.store(running, Ordering::Release);
-        }
-        running != 0
+        // One read names the execution seen; if it ends before the mark is written, the
+        // number matches no later execution, so nothing else is stopped.
+        crate::code::mark_cancel(&self.cancel, self.running.load(Ordering::Acquire))
     }
 
     async fn run_owned(self: &Arc<Self>, action: Action, key: Option<String>) -> Value {
