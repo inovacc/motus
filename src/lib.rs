@@ -26,6 +26,7 @@ mod steps;
 mod text_file;
 mod typing;
 mod verify;
+mod wait;
 
 #[cfg(all(windows, feature = "server"))]
 mod app;
