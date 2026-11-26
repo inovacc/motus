@@ -1,7 +1,9 @@
 //! The command tree of `motus`, and the page that lists it (`docs/COMMANDS.md`), written from
 //! the tree itself so the page cannot say something the program does not do.
 
-use clap::{CommandFactory, Parser, Subcommand};
+use std::ffi::OsString;
+
+use clap::{Args, CommandFactory, Parser, Subcommand};
 
 /// Windows desktop automation for AI agents, with the person's own input always first.
 #[derive(Debug, Parser)]
@@ -28,8 +30,21 @@ pub enum Command {
     /// The MCP server for one client, and its registration.
     #[command(subcommand)]
     Mcp(Mcp),
+    /// Run Cargo under the build governor: jobs capped, target directory under one root, one record per run.
+    Build(BuildArgs),
     /// Print this program's commands as the Markdown of docs/COMMANDS.md.
     Commands,
+}
+
+/// `motus build [--jobs N] <cargo arguments...>`.
+#[derive(Debug, Args)]
+pub struct BuildArgs {
+    /// Ask for at most N compile jobs; the lower of N and the cap (jobs in build.toml) is used. Give it before the Cargo arguments, which are passed untouched.
+    #[arg(long, value_name = "N")]
+    pub jobs: Option<u32>,
+    /// The Cargo arguments. A first word that is not a flag is the Cargo command (test, check, clippy); a flag first, or nothing, means the command is build (--release runs cargo build --release).
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub cargo_args: Vec<OsString>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -105,6 +120,9 @@ mod tests {
             "motus config",
             "motus mcp stdio",
             "motus mcp setup",
+            "motus build",
+            "motus build --release",
+            "motus build --jobs 2 test -p x",
             "motus commands",
         ] {
             assert!(
@@ -126,6 +144,7 @@ mod tests {
             "## `motus config`",
             "## `motus mcp stdio`",
             "## `motus mcp setup`",
+            "## `motus build`",
             "## `motus commands`",
         ] {
             assert!(page.contains(heading), "missing: {heading}");
@@ -133,6 +152,52 @@ mod tests {
         // A group is not a command to run: it has no section of its own.
         assert!(!page.contains("## `motus mcp`\n"));
         assert!(page.contains("| `--no-tray` |"));
+        assert!(page.contains("| `--jobs` |"));
+    }
+
+    /// Everything after the first Cargo word belongs to Cargo, motus's own flags included.
+    #[test]
+    fn the_cargo_arguments_are_taken_whole() {
+        let args = |line: &str| match Cli::try_parse_from(line.split(' ')).unwrap().command {
+            Command::Build(b) => (
+                b.jobs,
+                b.cargo_args
+                    .iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            ),
+            other => panic!("not a build: {other:?}"),
+        };
+        assert_eq!(args("motus build"), (None, vec![]));
+        assert_eq!(
+            args("motus build --release"),
+            (None, vec!["--release".into()])
+        );
+        assert_eq!(
+            args("motus build --jobs 2 test -p x"),
+            (Some(2), vec!["test".into(), "-p".into(), "x".into()])
+        );
+        assert_eq!(
+            args("motus build test --jobs 9 -- --nocapture"),
+            (
+                None,
+                vec![
+                    "test".into(),
+                    "--jobs".into(),
+                    "9".into(),
+                    "--".into(),
+                    "--nocapture".into()
+                ]
+            ),
+            "a --jobs after the Cargo command is Cargo's"
+        );
+        assert_eq!(
+            args("motus build -p x --features a"),
+            (
+                None,
+                vec!["-p".into(), "x".into(), "--features".into(), "a".into()]
+            )
+        );
     }
 
     /// The committed page is the program's own output.

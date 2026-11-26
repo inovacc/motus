@@ -2,6 +2,7 @@
 //! engine, the server and the tray are the library's. Output lines go to stdout, except for
 //! `mcp stdio`, where stdout carries the protocol and the lines go to stderr.
 
+mod build;
 mod commands;
 
 use std::process::ExitCode;
@@ -28,6 +29,12 @@ fn main() -> ExitCode {
         Command::Config => motus::show_config(out),
         Command::Mcp(Mcp::Stdio) => motus::mcp_stdio(err, motus::Stop::new()),
         Command::Mcp(Mcp::Setup) => motus::mcp_setup(out),
+        // Cargo's exit code goes out as the system gave it (a crash code is wider than a u8),
+        // and the lines of `motus build` are Cargo's own plus a few on stderr.
+        Command::Build(args) => match build::run(args) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => Err(error),
+        },
         Command::Commands => {
             print!("{}", commands::markdown());
             Ok(0)

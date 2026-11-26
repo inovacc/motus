@@ -12,9 +12,9 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// `prost_types`, `rustls-pki-types`).
 const FAMILIES: [&str; 5] = ["tonic", "prost", "rustls", "rcgen", "clap"];
 
-/// Packages the engine must never pull in, by their exact name: `ring`, and the program and
-/// the link of this workspace.
-const EXACT: [&str; 3] = ["ring", "cli", "link"];
+/// Packages the engine must never pull in, by their exact name: `ring`, and the program, the
+/// link and the build governor of this workspace.
+const EXACT: [&str; 4] = ["ring", "cli", "link", "build"];
 
 fn forbidden(name: &str) -> bool {
     EXACT.contains(&name)
@@ -84,6 +84,49 @@ fn the_engine_alone_pulls_no_grpc_no_tls_and_no_program() {
         "the listing does not name the engine:\n{tree}"
     );
     assert_eq!(named(&tree), Vec::<String>::new());
+}
+
+/// The governor has no network, no TLS, no command line, and does not depend on the engine or
+/// the program: its tests compile without tonic (design, "Packages"). `build` is the root of
+/// this listing, so its own line is the one that is left out.
+#[test]
+fn the_governor_pulls_no_network_no_command_line_and_no_engine() {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .current_dir(ROOT)
+        .args([
+            "tree",
+            "-p",
+            "build",
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+        ])
+        .output()
+        .expect("cargo tree could not be run");
+    assert!(
+        out.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tree = String::from_utf8_lossy(&out.stdout);
+    let mut lines = tree.lines();
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("build ")),
+        "the listing does not start at the governor:\n{tree}"
+    );
+    let below: Vec<&str> = lines.collect();
+    assert!(
+        below.iter().any(|l| l.starts_with("win32 ")),
+        "the governor does not reach win32 (free disk space):\n{tree}"
+    );
+    let mut found = named(&below.join("\n"));
+    // `motus` is no family name, so it is checked on its own.
+    if below.iter().any(|l| l.starts_with("motus ")) {
+        found.push("motus".into());
+    }
+    assert_eq!(found, Vec::<String>::new());
 }
 
 /// G9: one name appears in no tracked file, neither in a path nor in its bytes. The name is
