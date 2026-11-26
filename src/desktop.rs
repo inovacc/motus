@@ -242,7 +242,7 @@ pub struct Desktop {
     cancel: AtomicU64,
     recording_active: Arc<AtomicBool>,
     /// Serializes desktop-changing actions; held for an action's whole run.
-    scheduler: tokio::sync::Mutex<()>,
+    scheduler: Arc<tokio::sync::Mutex<()>>,
     /// How many agent actions are waiting for the scheduler; an idle gesture that holds it
     /// stops when this is not zero.
     waiting: AtomicU64,
@@ -314,7 +314,7 @@ impl Desktop {
             running: AtomicU64::new(0),
             cancel: AtomicU64::new(0),
             recording_active: Arc::new(AtomicBool::new(false)),
-            scheduler: tokio::sync::Mutex::new(()),
+            scheduler: Arc::new(tokio::sync::Mutex::new(())),
             waiting: AtomicU64::new(0),
             journal: Mutex::new(journal),
             steps,
@@ -383,19 +383,23 @@ impl Desktop {
             return false;
         }
         // Never queue behind an agent action: if the scheduler is taken, this is not idle.
-        let Ok(_turn) = self.scheduler.try_lock() else {
+        let Ok(turn) = Arc::clone(&self.scheduler).try_lock_owned() else {
             return false;
         };
         let me = Arc::clone(self);
-        let ran = tokio::task::spawn_blocking(move || me.jiggle_once(jiggle, epoch))
-            .await
-            .unwrap_or(false);
-        self.last_jiggle_ms
-            .store(win32::tick_ms(), Ordering::Release);
-        if ran {
-            self.jiggles.fetch_add(1, Ordering::Relaxed);
-        }
-        ran
+        // The turn goes into the worker and ends with the gesture, not with this future: if
+        // the caller is dropped while the gesture runs, no action starts on top of it.
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            let ran = me.jiggle_once(jiggle, epoch);
+            me.last_jiggle_ms.store(win32::tick_ms(), Ordering::Release);
+            if ran {
+                me.jiggles.fetch_add(1, Ordering::Relaxed);
+            }
+            ran
+        })
+        .await
+        .unwrap_or(false)
     }
 
     #[cfg_attr(
