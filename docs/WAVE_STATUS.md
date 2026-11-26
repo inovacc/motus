@@ -1,5 +1,5 @@
 # Motus wave status
-<!-- rev:021 (RFC 3339) 2026-11-26T00:06:46Z -->
+<!-- rev:022 (RFC 3339) 2026-11-26T00:18:22Z -->
 
 Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
@@ -50,6 +50,16 @@ move with no displacement no longer counts as the person's, unless the pointer i
 or of its monitor, or Windows does not answer; `status` shows the last counted event. Codex reviewed it twice
 (three findings, then one still open and two new; answered in the second and third commits)
 ([BUG-002](BUGS.md), still open: the hook itself has no test and nothing was observed running).
+On `feat/cli-binary` (D1a, 2026-11-26, self-verified, same model): the program `motus` is the package
+`crates/cli` (commands `run`, `status`, `doctor`, `config`, `mcp stdio`, `mcp setup`, `commands`);
+[COMMANDS.md](COMMANDS.md) is its own output. `cargo test` now covers the three packages: 82 in the library, 4
+in `tests/boundary.rs` (G1, G9), 4 in `cli`, 15 in `win32`; clippy with all targets exit 0. Seven of the eight
+new tests fail with their tested line broken; `the_tree_is_well_formed` was not falsified. Seen running:
+`cargo run -p cli -- status` printed the endpoint and `listening yes` against the server already running on
+this machine. Not run from the new program: `run`, `doctor`, `config`, `mcp stdio`, `mcp setup`. Until this
+change `cargo test` and `cargo clippy` at the root covered only the library package, so the earlier lines above
+that say "clippy exit 0" did not lint `win32`'s tests; the one error that hid there (items after a test module
+in `activity.rs`, from D0d) is fixed here.
 
 ## Not on `main` (2026-11-25)
 

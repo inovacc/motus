@@ -315,6 +315,70 @@ impl ActivityMonitor {
     }
 }
 
+impl Drop for ActivityMonitor {
+    fn drop(&mut self) {
+        // SAFETY: posting WM_QUIT to the hook thread's own queue; a failure means the thread
+        // is already gone, which the join below observes.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        RUNNING.store(false, Ordering::Release);
+    }
+}
+
+fn hook_thread(ready: &mpsc::SyncSender<Result<u32, Error>>) {
+    // SAFETY: GetModuleHandleW(None) returns this executable's module handle; no pointers kept.
+    let module = match unsafe { GetModuleHandleW(None) } {
+        Ok(m) => HINSTANCE(m.0),
+        Err(e) => {
+            let _ = ready.send(Err(Error::os("GetModuleHandleW", &e)));
+            return;
+        }
+    };
+    // SAFETY: the callbacks are 'static functions with the HOOKPROC signature; the hooks are
+    // removed below before this thread (which owns them) ends.
+    let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(module), 0) };
+    let mouse = match mouse {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = ready.send(Err(Error::os("SetWindowsHookExW(WH_MOUSE_LL)", &e)));
+            return;
+        }
+    };
+    // SAFETY: as above.
+    let keyboard =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(module), 0) };
+    let keyboard = match keyboard {
+        Ok(h) => h,
+        Err(e) => {
+            unhook(mouse);
+            let _ = ready.send(Err(Error::os("SetWindowsHookExW(WH_KEYBOARD_LL)", &e)));
+            return;
+        }
+    };
+    // SAFETY: no preconditions.
+    let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
+
+    // Low-level hooks are called through this thread's message loop; it must keep pumping.
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a valid MSG; GetMessageW returns 0 on WM_QUIT and -1 on error.
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        // SAFETY: `msg` was filled by GetMessageW.
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    unhook(keyboard);
+    unhook(mouse);
+}
+
+fn unhook(hook: HHOOK) {
+    // SAFETY: `hook` was returned by SetWindowsHookExW on this thread and is removed once.
+    let _ = unsafe { UnhookWindowsHookEx(hook) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,68 +482,4 @@ mod tests {
         assert_eq!(message_name(0x0100), "WM_KEYDOWN");
         assert_eq!(message_name(0x9999), "other");
     }
-}
-
-impl Drop for ActivityMonitor {
-    fn drop(&mut self) {
-        // SAFETY: posting WM_QUIT to the hook thread's own queue; a failure means the thread
-        // is already gone, which the join below observes.
-        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-        RUNNING.store(false, Ordering::Release);
-    }
-}
-
-fn hook_thread(ready: &mpsc::SyncSender<Result<u32, Error>>) {
-    // SAFETY: GetModuleHandleW(None) returns this executable's module handle; no pointers kept.
-    let module = match unsafe { GetModuleHandleW(None) } {
-        Ok(m) => HINSTANCE(m.0),
-        Err(e) => {
-            let _ = ready.send(Err(Error::os("GetModuleHandleW", &e)));
-            return;
-        }
-    };
-    // SAFETY: the callbacks are 'static functions with the HOOKPROC signature; the hooks are
-    // removed below before this thread (which owns them) ends.
-    let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(module), 0) };
-    let mouse = match mouse {
-        Ok(h) => h,
-        Err(e) => {
-            let _ = ready.send(Err(Error::os("SetWindowsHookExW(WH_MOUSE_LL)", &e)));
-            return;
-        }
-    };
-    // SAFETY: as above.
-    let keyboard =
-        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(module), 0) };
-    let keyboard = match keyboard {
-        Ok(h) => h,
-        Err(e) => {
-            unhook(mouse);
-            let _ = ready.send(Err(Error::os("SetWindowsHookExW(WH_KEYBOARD_LL)", &e)));
-            return;
-        }
-    };
-    // SAFETY: no preconditions.
-    let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
-
-    // Low-level hooks are called through this thread's message loop; it must keep pumping.
-    let mut msg = MSG::default();
-    // SAFETY: `msg` is a valid MSG; GetMessageW returns 0 on WM_QUIT and -1 on error.
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-        // SAFETY: `msg` was filled by GetMessageW.
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-    unhook(keyboard);
-    unhook(mouse);
-}
-
-fn unhook(hook: HHOOK) {
-    // SAFETY: `hook` was returned by SetWindowsHookExW on this thread and is removed once.
-    let _ = unsafe { UnhookWindowsHookEx(hook) };
 }
