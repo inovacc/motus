@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:012 (RFC 3339) 2026-11-25T23:38:53Z -->
+<!-- rev:015 (RFC 3339) 2026-11-26T00:06:46Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -46,6 +46,21 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
     the last counted event in `status`, so a false pause can be traced.
   - Ignore mouse moves with zero displacement (or below a few pixels within one tick) before they count.
 - **Test:** a hook-level unit test feeding a zero-delta, non-injected move must not reset the quiet timer.
+- **Change on `fix/zero-delta` (2026-11-25, D0d):** the decision is a pure function, `mouse_counts`
+  (`crates/desktop/win32/src/activity.rs`): a non-injected `WM_MOUSEMOVE` that leaves the pointer where the
+  previous mouse event left it does not count; a button, the wheel and a move that displaces the pointer do.
+  The comparison is against the previous mouse event of any origin, not the previous physical one as the design
+  table says: after Motus moves the pointer, an idle device reports the new position, and that must not count.
+  A move with no displacement still counts while the pointer is on an edge of its clip area (the desktop, or
+  the rectangle an application confined it to) or of its monitor, where a person pushing the mouse changes no
+  coordinate; it also counts whenever Windows does not answer `GetClipCursor` or the monitor lookup. The first
+  move after the monitor starts counts, and a restarted monitor reports no earlier event. Not measured: the
+  time those two calls take inside the hook; they run only for a non-injected move that changed no coordinate. Not covered: an application that hides the pointer and puts
+  it back at one point after every move (relative mode) while Windows reports that same point in the hook.
+  `status` and `Hand::state` show `last_physical_event` (device, message, `dx`, `dy`, `ms_ago`; never which
+  key). Unit tests cover the function, not the hook. Not known: whether zero-displacement moves caused the
+  pauses of 2026-11-15; a device that jitters by a pixel still pauses Motus, and `last_physical_event` is what
+  will show it. Not observed running; this bug stays open until it is.
 
 ## BUG-003: a click on "Download JSON" was refused as "Sensitive Information Leakage"
 

@@ -70,6 +70,9 @@ impl Hand {
         let mut v = serde_json::to_value(&state).unwrap_or_else(|_| json!({}));
         if let Value::Object(map) = &mut v {
             map.insert("describe".into(), Value::String(desktop::describe(&state)));
+            if let Some(event) = self.desktop.last_physical_event() {
+                map.insert("last_physical_event".into(), event);
+            }
         }
         v
     }

@@ -1,5 +1,5 @@
 # Motus wave status
-<!-- rev:018 (RFC 3339) 2026-11-25T23:43:01Z -->
+<!-- rev:021 (RFC 3339) 2026-11-26T00:06:46Z -->
 
 Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
@@ -44,6 +44,12 @@ broken (the limit, the reason of a stop, the end condition) all four failed. A w
 and can be longer on a starved runtime; a stop set and cleared within 50 ms is not seen. Codex reviewed the first
 commit (three findings, answered in the second). Not covered by a test: the tool through MCP, and the emergency
 stop of a running engine ending a wait. Not observed with an agent.
+On `fix/zero-delta` (D0d, same date, self-verified, same model): `cargo test` 82 passed in the library and the
+eight new `activity` tests in `win32`; clippy exit 0; each new test fails with its tested line broken. A mouse
+move with no displacement no longer counts as the person's, unless the pointer is on an edge of its clip area
+or of its monitor, or Windows does not answer; `status` shows the last counted event. Codex reviewed it twice
+(three findings, then one still open and two new; answered in the second and third commits)
+([BUG-002](BUGS.md), still open: the hook itself has no test and nothing was observed running).
 
 ## Not on `main` (2026-11-25)
 

@@ -413,6 +413,22 @@ impl Desktop {
             .max(self.started_ms)
     }
 
+    /// The event that last counted as the person's (device, message, pointer delta, how long
+    /// ago), so a `paused_by_human` nobody caused can be traced. Never which key.
+    pub fn last_physical_event(&self) -> Option<Value> {
+        let event = self.activity.last_event()?;
+        Some(serde_json::json!({
+            "device": match event.device {
+                win32::activity::Device::Mouse => "mouse",
+                win32::activity::Device::Keyboard => "keyboard",
+            },
+            "message": win32::activity::message_name(event.message),
+            "dx": event.dx,
+            "dy": event.dy,
+            "ms_ago": win32::tick_ms().saturating_sub(event.at_ms),
+        }))
+    }
+
     #[cfg_attr(
         not(feature = "server"),
         allow(dead_code, reason = "set by the server's tray menu only")
