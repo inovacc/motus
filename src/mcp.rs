@@ -1,12 +1,14 @@
 //! The MCP tools. Each tool states intent (where to click, what to type); how it is carried
-//! out — the path, the timing, stopping for the person — belongs to [`Desktop`].
+//! out — the path, the timing, stopping for the person — belongs to [`Desktop`], and what the
+//! tool does belongs to `crate::tools`: a `#[tool]` method here only names the tool, publishes
+//! its schema and hands over to the same gate and the same body that
+//! `EngineHandle::call` runs.
 //!
 //! Tool names use underscores (`mouse_click`) rather than the dotted `motus.mouse.click` of the
 //! design: Claude's tool-name grammar is `[a-zA-Z0-9_-]{1,64}`, and Claude Code exposes them
 //! as `mcp__motus__mouse_click`.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -14,11 +16,10 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ErrorData as McpError, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
-use serde_json::{Value, json};
 use win32::input::Button;
 
-use crate::desktop::{Action, Desktop, describe, new_id};
-use crate::image;
+use crate::Caller;
+use crate::tools::{self, ToolOutcome, Tools};
 
 const INSTRUCTIONS: &str = "Motus controls this Windows desktop for you. Work in a loop: \
 screen_capture (or windows_list) to see the desktop, pick a target in SCREEN coordinates \
@@ -30,12 +31,12 @@ been idle for the configured period (60 s by default); do not retry in a tight l
 status, call wait, re-observe, and never repeat a partial or interrupted action without looking \
 at the screen first.";
 
-/// Claude's recommended longest image side; larger images are scaled down by the client.
-const DEFAULT_MAX_SIDE: u32 = 1568;
-
+/// One MCP session. `session` names it in the step history and in its rate-limit bucket:
+/// `stdio`, or `http:` and 8 hex digits for each HTTP session.
 #[derive(Clone)]
 pub struct MotusMcp {
-    desktop: Arc<Desktop>,
+    tools: Arc<Tools>,
+    session: String,
     tool_router: ToolRouter<Self>,
 }
 
@@ -164,7 +165,7 @@ pub struct OperationArgs {
     pub operation_id: Option<String>,
 }
 
-fn button(b: Option<ButtonArg>) -> Button {
+pub(crate) fn button(b: Option<ButtonArg>) -> Button {
     match b {
         Some(ButtonArg::Right) => Button::Right,
         Some(ButtonArg::Middle) => Button::Middle,
@@ -172,23 +173,36 @@ fn button(b: Option<ButtonArg>) -> Button {
     }
 }
 
-fn to_text(v: &impl serde::Serialize) -> String {
-    serde_json::to_string_pretty(v)
-        .unwrap_or_else(|e| json!({ "error": e.to_string() }).to_string())
+/// An MCP result for a capture: the image block then the text block, or an error whose text
+/// is the refusal or failure as JSON.
+fn capture_result(outcome: &ToolOutcome) -> CallToolResult {
+    if outcome.is_error {
+        return CallToolResult::error(vec![ContentBlock::text(outcome.text())]);
+    }
+    let mut blocks = Vec::with_capacity(2);
+    if let Some(png) = &outcome.png {
+        blocks.push(ContentBlock::image(
+            base64::engine::general_purpose::STANDARD.encode(png),
+            "image/png",
+        ));
+    }
+    blocks.push(ContentBlock::text(outcome.text()));
+    CallToolResult::success(blocks)
 }
 
-fn unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
-}
-
-#[tool_router]
+#[tool_router(vis = "pub(crate)")]
 impl MotusMcp {
-    pub fn new(desktop: Arc<Desktop>) -> Self {
+    pub fn new(tools: Arc<Tools>, session: String) -> Self {
         Self {
-            desktop,
+            tools,
+            session,
             tool_router: Self::tool_router(),
+        }
+    }
+
+    fn caller(&self) -> Caller {
+        Caller::Local {
+            session: self.session.clone(),
         }
     }
 
@@ -198,29 +212,12 @@ impl MotusMcp {
         desktop's bounds, the pointer position and the latest operations."
     )]
     async fn status(&self) -> String {
-        let state = self.desktop.state();
-        let screen = win32::virtual_screen();
-        to_text(&json!({
-            "version": env!("CARGO_PKG_VERSION"),
-            "automation": state,
-            "summary": describe(&state),
-            "last_physical_event": self.desktop.last_physical_event(),
-            "virtual_screen": { "x": screen.x, "y": screen.y, "width": screen.width, "height": screen.height },
-            "pointer": win32::input::cursor_pos().ok().map(|p| [p.0, p.1]),
-            "idle_jiggle": self.desktop.jiggle_config().map(|j| json!({
-                "after_seconds": j.after_ms / 1000,
-                "pixels": j.pixels,
-                "gestures": j.gestures,
-                "last": self.desktop.last_gesture().map(crate::gesture::Kind::name),
-                "count": self.desktop.jiggles(),
-            })),
-            "action_border": self.desktop.border_status().map(|excluded| json!({
-                "shown": "around the monitor being acted on, while an action runs",
-                "excluded_from_capture": excluded,
-            })),
-            "coordinate_space": "physical pixels of the virtual desktop",
-            "recent_operations": self.desktop.recent_reports(5),
-        }))
+        self.tools
+            .gated("status", &self.caller(), |d, c| async move {
+                tools::status(&d, &c).await
+            })
+            .await
+            .text()
     }
 
     #[tool(
@@ -228,30 +225,12 @@ impl MotusMcp {
         bounds in screen coordinates, minimized, foreground."
     )]
     async fn windows_list(&self, Parameters(args): Parameters<WindowsListArgs>) -> String {
-        let listed = tokio::task::spawn_blocking(win32::window::list_windows).await;
-        let windows = match listed {
-            Ok(Ok(w)) => w,
-            Ok(Err(e)) => return to_text(&json!({ "error": e.to_string() })),
-            Err(e) => return to_text(&json!({ "error": e.to_string() })),
-        };
-        let needle = args.title_contains.map(|t| t.to_lowercase());
-        let rows: Vec<Value> = windows
-            .into_iter()
-            .filter(|w| needle.as_ref().is_none_or(|n| w.title.to_lowercase().contains(n)))
-            .map(|w| {
-                json!({
-                    "id": w.id.0,
-                    "title": w.title,
-                    "class": w.class,
-                    "process": w.process,
-                    "pid": w.pid,
-                    "bounds": { "x": w.bounds.x, "y": w.bounds.y, "width": w.bounds.width, "height": w.bounds.height },
-                    "minimized": w.minimized,
-                    "foreground": w.foreground,
-                })
+        self.tools
+            .gated("windows_list", &self.caller(), |_, _| async move {
+                tools::windows_list(args).await
             })
-            .collect();
-        to_text(&json!({ "windows": rows }))
+            .await
+            .text()
     }
 
     #[tool(
@@ -263,22 +242,13 @@ impl MotusMcp {
         &self,
         Parameters(args): Parameters<CaptureArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let max_side = args.max_side.unwrap_or(DEFAULT_MAX_SIDE).clamp(256, 4096);
-        let done =
-            tokio::task::spawn_blocking(move || capture(args.window, args.region, max_side)).await;
-        match done {
-            Ok(Ok((png, meta))) => Ok(CallToolResult::success(vec![
-                ContentBlock::image(
-                    base64::engine::general_purpose::STANDARD.encode(png),
-                    "image/png",
-                ),
-                ContentBlock::text(to_text(&meta)),
-            ])),
-            Ok(Err(why)) => Ok(CallToolResult::error(vec![ContentBlock::text(why)])),
-            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(
-                e.to_string(),
-            )])),
-        }
+        let outcome = self
+            .tools
+            .gated("screen_capture", &self.caller(), |d, c| async move {
+                tools::screen_capture(&d, &c, args).await
+            })
+            .await;
+        Ok(capture_result(&outcome))
     }
 
     #[tool(
@@ -286,12 +256,12 @@ impl MotusMcp {
         the person is using the computer."
     )]
     async fn mouse_move(&self, Parameters(p): Parameters<PointArgs>) -> String {
-        to_text(
-            &self
-                .desktop
-                .run(Action::Move { x: p.x, y: p.y }, p.idempotency_key)
-                .await,
-        )
+        self.tools
+            .gated("mouse_move", &self.caller(), |d, c| async move {
+                tools::mouse_move(&d, &c, p).await
+            })
+            .await
+            .text()
     }
 
     #[tool(
@@ -299,24 +269,22 @@ impl MotusMcp {
         moves the mouse or types first; the result's status says what was delivered."
     )]
     async fn mouse_click(&self, Parameters(p): Parameters<ClickArgs>) -> String {
-        let action = Action::Click {
-            x: p.x,
-            y: p.y,
-            button: button(p.button),
-            clicks: 1,
-        };
-        to_text(&self.desktop.run(action, p.idempotency_key).await)
+        self.tools
+            .gated("mouse_click", &self.caller(), |d, c| async move {
+                tools::mouse_click(&d, &c, p, 1).await
+            })
+            .await
+            .text()
     }
 
     #[tool(description = "Move to screen (x, y) and double-click.")]
     async fn mouse_double_click(&self, Parameters(p): Parameters<ClickArgs>) -> String {
-        let action = Action::Click {
-            x: p.x,
-            y: p.y,
-            button: button(p.button),
-            clicks: 2,
-        };
-        to_text(&self.desktop.run(action, p.idempotency_key).await)
+        self.tools
+            .gated("mouse_double_click", &self.caller(), |d, c| async move {
+                tools::mouse_click(&d, &c, p, 2).await
+            })
+            .await
+            .text()
     }
 
     #[tool(
@@ -326,12 +294,12 @@ impl MotusMcp {
         verification says whether it now holds exactly what was typed."
     )]
     async fn keyboard_type_text(&self, Parameters(t): Parameters<TypeArgs>) -> String {
-        to_text(
-            &self
-                .desktop
-                .run(Action::Type { text: t.text }, t.idempotency_key)
-                .await,
-        )
+        self.tools
+            .gated("keyboard_type_text", &self.caller(), |d, c| async move {
+                tools::keyboard_type_text(&d, &c, t).await
+            })
+            .await
+            .text()
     }
 
     #[tool(
@@ -342,18 +310,12 @@ impl MotusMcp {
         in the report: it carries the path, the size and the characters typed."
     )]
     async fn keyboard_type_file(&self, Parameters(f): Parameters<TypeFileArgs>) -> String {
-        let path = std::path::PathBuf::from(&f.path);
-        let report = match crate::text_file::read_async(path.clone()).await {
-            Ok(file) => {
-                let report = self
-                    .desktop
-                    .run(Action::Type { text: file.text }, f.idempotency_key)
-                    .await;
-                crate::text_file::annotate(report, &path, file.bytes)
-            }
-            Err(why) => crate::text_file::refused(why),
-        };
-        to_text(&report)
+        self.tools
+            .gated("keyboard_type_file", &self.caller(), |d, c| async move {
+                tools::keyboard_type_file(&d, &c, f).await
+            })
+            .await
+            .text()
     }
 
     #[tool(
@@ -362,13 +324,12 @@ impl MotusMcp {
         stops if the person touches the mouse or keyboard."
     )]
     async fn mouse_scroll(&self, Parameters(s): Parameters<ScrollArgs>) -> String {
-        let action = Action::Scroll {
-            x: s.x,
-            y: s.y,
-            dx: s.dx.unwrap_or(0),
-            dy: s.dy,
-        };
-        to_text(&self.desktop.run(action, s.idempotency_key).await)
+        self.tools
+            .gated("mouse_scroll", &self.caller(), |d, c| async move {
+                tools::mouse_scroll(&d, &c, s).await
+            })
+            .await
+            .text()
     }
 
     #[tool(
@@ -376,12 +337,12 @@ impl MotusMcp {
         human motion and release. The button is always released, even when interrupted."
     )]
     async fn mouse_drag(&self, Parameters(d): Parameters<DragArgs>) -> String {
-        let action = Action::Drag {
-            from: (d.from_x, d.from_y),
-            to: (d.to_x, d.to_y),
-            button: button(d.button),
-        };
-        to_text(&self.desktop.run(action, d.idempotency_key).await)
+        self.tools
+            .gated("mouse_drag", &self.caller(), |desktop, c| async move {
+                tools::mouse_drag(&desktop, &c, d).await
+            })
+            .await
+            .text()
     }
 
     #[tool(
@@ -390,15 +351,12 @@ impl MotusMcp {
         Windows key, Ctrl+Shift+Esc and Ctrl+Alt+Delete are refused."
     )]
     async fn keyboard_press_keys(&self, Parameters(k): Parameters<KeysArgs>) -> String {
-        match crate::keys::parse(&k.keys) {
-            Ok(combo) => to_text(
-                &self
-                    .desktop
-                    .run(Action::Keys { combo }, k.idempotency_key)
-                    .await,
-            ),
-            Err(e) => to_text(&crate::code::refused("keyboard_press_keys", e)),
-        }
+        self.tools
+            .gated("keyboard_press_keys", &self.caller(), |d, c| async move {
+                tools::keyboard_press_keys(&d, &c, k).await
+            })
+            .await
+            .text()
     }
 
     #[tool(
@@ -409,7 +367,12 @@ impl MotusMcp {
         Returns elapsed_ms, ended_by (elapsed or emergency_stop) and the state at the end."
     )]
     async fn wait(&self, Parameters(w): Parameters<WaitArgs>) -> String {
-        to_text(&self.desktop.wait(w.ms).await)
+        self.tools
+            .gated("wait", &self.caller(), |d, _| async move {
+                tools::wait(&d, w).await
+            })
+            .await
+            .text()
     }
 
     #[tool(
@@ -417,86 +380,25 @@ impl MotusMcp {
         recent. Use it after a lost response instead of repeating the action."
     )]
     async fn actions_status(&self, Parameters(a): Parameters<OperationArgs>) -> String {
-        match a.operation_id {
-            Some(id) => match self.desktop.report(&id) {
-                Some(r) => to_text(&r),
-                None => to_text(
-                    &json!({ "error": "no operation with that id (Motus keeps the latest 256)" }),
-                ),
-            },
-            None => to_text(&json!({ "operations": self.desktop.recent_reports(10) })),
-        }
+        self.tools
+            .gated("actions_status", &self.caller(), |d, c| async move {
+                tools::actions_status(&d, &c, a).await
+            })
+            .await
+            .text()
     }
 
     #[tool(
         description = "Read the latest sanitized desktop-action steps, with local screen-recording paths when available. Typed text contents are never included."
     )]
     async fn actions_history(&self) -> String {
-        to_text(&json!({ "steps": self.desktop.recent_steps(25) }))
+        self.tools
+            .gated("actions_history", &self.caller(), |d, c| async move {
+                tools::actions_history(&d, &c).await
+            })
+            .await
+            .text()
     }
-}
-
-fn capture(
-    window: Option<i64>,
-    region: Option<Region>,
-    max_side: u32,
-) -> Result<(Vec<u8>, Value), String> {
-    let screen = win32::virtual_screen();
-    let (area, target) = match (window, region) {
-        (Some(id), _) => {
-            let info =
-                win32::window::window_info(win32::window::WindowId(id)).ok_or_else(|| {
-                    format!("window {id} does not exist or is not visible; call windows_list again")
-                })?;
-            if info.minimized {
-                return Err(format!(
-                    "window {id} ('{}') is minimized; it has nothing on screen",
-                    info.title
-                ));
-            }
-            (info.bounds, json!({ "window": id, "title": info.title }))
-        }
-        (None, Some(r)) => (
-            win32::Rect {
-                x: r.x,
-                y: r.y,
-                width: r.width,
-                height: r.height,
-            },
-            json!("region"),
-        ),
-        (None, None) => (screen, json!("desktop")),
-    };
-    let area = intersect(area, screen).ok_or("the area is outside the virtual desktop")?;
-    let shot = win32::capture::capture(area).map_err(|e| e.to_string())?;
-    let (img, scale) = image::fit(shot.width, shot.height, &shot.pixels, max_side);
-    let png = image::png(&img).map_err(|e| e.to_string())?;
-    let meta = json!({
-        "snapshot_id": new_id(),
-        "captured_at_unix_ms": unix_ms(),
-        "target": target,
-        "coordinate_space": "physical pixels of the virtual desktop",
-        "area": { "x": area.x, "y": area.y, "width": area.width, "height": area.height },
-        "image": { "width": img.width, "height": img.height },
-        "scale": scale,
-        "to_screen": "x = area.x + image_x * scale; y = area.y + image_y * scale",
-        "virtual_screen": { "x": screen.x, "y": screen.y, "width": screen.width, "height": screen.height },
-        "method": "gdi_bitblt",
-    });
-    Ok((png, meta))
-}
-
-fn intersect(a: win32::Rect, b: win32::Rect) -> Option<win32::Rect> {
-    let x0 = a.x.max(b.x);
-    let y0 = a.y.max(b.y);
-    let x1 = (a.x + a.width).min(b.x + b.width);
-    let y1 = (a.y + a.height).min(b.y + b.height);
-    (x1 > x0 && y1 > y0).then(|| win32::Rect {
-        x: x0,
-        y: y0,
-        width: x1 - x0,
-        height: y1 - y0,
-    })
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -513,49 +415,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn intersect_clips_and_rejects_disjoint() {
-        let screen = win32::Rect {
-            x: -100,
-            y: 0,
-            width: 300,
-            height: 100,
-        };
-        let r = intersect(
-            win32::Rect {
-                x: 150,
-                y: 50,
-                width: 100,
-                height: 100,
-            },
-            screen,
-        );
-        assert_eq!(
-            r,
-            Some(win32::Rect {
-                x: 150,
-                y: 50,
-                width: 50,
-                height: 50
-            })
-        );
-        assert_eq!(
-            intersect(
-                win32::Rect {
-                    x: 500,
-                    y: 0,
-                    width: 10,
-                    height: 10
-                },
-                screen
-            ),
-            None
-        );
-    }
-
-    #[test]
     fn buttons_default_to_left() {
         assert_eq!(button(None), Button::Left);
         assert_eq!(button(Some(ButtonArg::Right)), Button::Right);
         assert_eq!(button(Some(ButtonArg::Middle)), Button::Middle);
+    }
+
+    #[test]
+    fn a_capture_that_was_refused_is_an_error_result_with_the_value_as_text() {
+        let outcome = ToolOutcome {
+            report: serde_json::json!({ "action": "screen_capture", "status": "refused", "code": "emergency_stop" }),
+            png: None,
+            is_error: true,
+        };
+        let result = capture_result(&outcome);
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(result.content.len(), 1);
+    }
+
+    #[test]
+    fn a_taken_capture_is_the_image_block_then_the_text_block() {
+        let outcome = ToolOutcome {
+            report: serde_json::json!({ "snapshot_id": "x" }),
+            png: Some(vec![1, 2, 3]),
+            is_error: false,
+        };
+        let result = capture_result(&outcome);
+        assert_ne!(result.is_error, Some(true));
+        assert_eq!(result.content.len(), 2);
     }
 }

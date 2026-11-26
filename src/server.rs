@@ -20,9 +20,10 @@ use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 
 use crate::config::Token;
-use crate::desktop::Desktop;
+use crate::desktop::new_id;
 use crate::limit::Limits;
 use crate::mcp::MotusMcp;
+use crate::tools::Tools;
 
 /// The largest request body accepted (1 MiB): tool arguments are small.
 const MAX_BODY: usize = 1024 * 1024;
@@ -44,10 +45,12 @@ pub async fn bind(port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind(("127.0.0.1", port)).await
 }
 
-/// Serves until `shutdown` turns true, then stops accepting and ends open connections.
+/// Serves until `shutdown` turns true, then stops accepting and ends open connections. Every
+/// MCP session is a `Local` caller named `http:` and 8 hex digits, and goes through the same
+/// `tools` as every other caller, so the rate limits are shared with them.
 pub async fn serve(
     listener: TcpListener,
-    desktop: Arc<Desktop>,
+    tools: Arc<Tools>,
     token: Token,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -58,7 +61,12 @@ pub async fn serve(
         .with_max_request_body_bytes(MAX_BODY)
         .enforce_origin_validation();
     let mcp = Arc::new(StreamableHttpService::new(
-        move || Ok(MotusMcp::new(Arc::clone(&desktop))),
+        move || {
+            Ok(MotusMcp::new(
+                Arc::clone(&tools),
+                format!("http:{}", &new_id()[..8]),
+            ))
+        },
         Arc::new(LocalSessionManager::default()),
         config,
     ));

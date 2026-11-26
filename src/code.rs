@@ -23,6 +23,12 @@ pub const BUSY: &str = "busy";
 pub const INVALID: &str = "invalid";
 /// Windows refused, or the result did not match.
 pub const FAILED: &str = "failed";
+/// The tool is not on the list a peer may call.
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the tool dispatch of the MCP server")
+)]
+pub const TOOL_NOT_ALLOWED: &str = "tool_not_allowed";
 
 /// The code of a refusal caused by the desktop's state. `Available` refuses nothing; it maps
 /// to `ok` so the function is total.
@@ -76,11 +82,30 @@ pub fn backfill(report: &mut Value) {
 }
 
 /// The answer when a request is refused before it reaches the engine: nothing was sent.
-pub fn refused(action: &'static str, detail: String) -> Value {
+pub fn refused(action: &str, detail: String) -> Value {
+    refusal(action, INVALID, detail)
+}
+
+/// A refusal with a code of its own: nothing was sent.
+pub fn refusal(action: &str, code: &'static str, detail: String) -> Value {
     json!({
         "action": action,
         "status": "refused",
-        "code": INVALID,
+        "code": code,
+        "detail": detail,
+    })
+}
+
+/// A failure of the engine itself, not of the request: something was attempted and did not work.
+#[cfg_attr(
+    not(feature = "capture"),
+    allow(dead_code, reason = "used by the capture and the tool dispatch")
+)]
+pub fn failure(action: &str, detail: String) -> Value {
+    json!({
+        "action": action,
+        "status": "failed",
+        "code": FAILED,
         "detail": detail,
     })
 }

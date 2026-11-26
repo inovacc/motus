@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:015 (RFC 3339) 2026-11-26T00:06:46Z -->
+<!-- rev:016 (RFC 3339) 2026-11-26T13:02:43Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -177,3 +177,8 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   state check, no step entry, no border.
 - **Owed:** a capture as an engine operation with its caller, refused under the emergency stop, recorded without
   pixels (design, D1b).
+- **Fix on `feat/engine-handle` (2026-11-26, D1b):** `Desktop::capture` is the one way to a capture: the emergency
+  stop refuses it before any pixel is read, and every capture, taken or refused, is a step with its caller, target
+  kind, area, image size and byte count (never a title, never pixels). The border flashes after the pixels are
+  read. A test holds the refusal and the step; the check itself was not broken to see the test fail, because that
+  would read the real screen. Not observed on a desktop.

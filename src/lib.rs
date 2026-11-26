@@ -8,11 +8,12 @@
 
 #![forbid(unsafe_code)]
 
+mod caller;
 mod code;
 mod config;
 mod gesture;
 mod idle;
-#[cfg(feature = "server")]
+#[cfg(feature = "capture")]
 mod image;
 mod journal;
 mod keyboard;
@@ -32,19 +33,37 @@ mod wait;
 #[cfg(all(windows, feature = "server"))]
 mod app;
 #[cfg(windows)]
+mod callers;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod engine;
 #[cfg(all(windows, feature = "server"))]
+mod extension;
+#[cfg(all(windows, feature = "server"))]
 mod mcp;
 #[cfg(all(windows, feature = "server"))]
 mod server;
+#[cfg(all(test, windows, feature = "server"))]
+mod testing;
+#[cfg(all(windows, feature = "server"))]
+mod tools;
 
 /// The in-process API: the MCP tools' actions, called directly, with no port and no process.
 #[cfg(windows)]
 pub mod hand;
 #[cfg(windows)]
 pub use hand::{Button, Hand};
+
+pub use caller::Caller;
+#[cfg(all(windows, feature = "server"))]
+pub use desktop::State as DesktopState;
+#[cfg(all(windows, feature = "capture"))]
+pub use desktop::{CaptureOutcome, CaptureRequest};
+#[cfg(all(windows, feature = "server"))]
+pub use extension::{BoxFuture, EngineHandle, Extension, ExtensionError, TrayHandle};
+#[cfg(all(windows, feature = "server"))]
+pub use tools::{ToolInfo, ToolOutcome};
 
 use std::sync::Arc;
 
@@ -120,13 +139,29 @@ pub fn data_dir() -> Result<std::path::PathBuf, Error> {
 pub fn run(lines: Lines, stop: Stop, options: RunOptions) -> Outcome {
     #[cfg(windows)]
     {
-        app::run(&lines, stop, options)
+        run_with(lines, stop, options, Vec::new())
     }
     #[cfg(not(windows))]
     {
         let _ = (lines, stop, options);
         Err(not_windows())
     }
+}
+
+#[cfg(all(windows, feature = "server"))]
+/// [`run`] with extensions: programs that run beside the MCP server inside the same process and
+/// call the engine through an [`EngineHandle`] (the node that serves peers is one). The engine
+/// is built once; an extension never builds one, because only one input-hook monitor may exist
+/// per process. Extensions start after the tray, each as its own task; one that returns an
+/// error writes a line and does not stop the server. After `stop`, each has 5 s to end, then is
+/// aborted.
+pub fn run_with(
+    lines: Lines,
+    stop: Stop,
+    options: RunOptions,
+    extensions: Vec<Box<dyn Extension>>,
+) -> Outcome {
+    app::run(&lines, stop, options, extensions)
 }
 
 #[cfg(feature = "server")]

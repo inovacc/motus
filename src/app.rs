@@ -7,9 +7,16 @@ use std::time::Duration;
 use crate::config::{Config, Paths, Token};
 use crate::desktop::{self, Desktop, State};
 use crate::engine::{engine, load};
+use crate::extension::{EngineHandle, Extension, TrayHandle, start_all};
+use crate::tools::Tools;
 use crate::{Error, Lines, Outcome, RunOptions, Stop};
 
-pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
+pub(crate) fn run(
+    lines: &Lines,
+    stop: Stop,
+    options: RunOptions,
+    extensions: Vec<Box<dyn Extension>>,
+) -> Outcome {
     let (paths, config) = load()?;
     let token = Token::load_or_create(&paths, seal_token, open_token)?;
     let (desktop, border_error) = engine(&paths, &config)?;
@@ -29,13 +36,21 @@ pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
             lines(&line);
         }
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        // One `Tools` for the HTTP server and the handle, so a caller's rate limit is the same
+        // whichever way it comes in.
+        let tools = Arc::new(Tools::new(Arc::clone(&desktop)));
         let server = tokio::spawn(crate::server::serve(
             listener,
-            Arc::clone(&desktop),
+            Arc::clone(&tools),
             token,
             stop_rx,
         ));
-        let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines)));
+        let (state_tx, state_rx) = tokio::sync::watch::channel(desktop.state());
+        let watcher = tokio::spawn(watch_state(
+            Arc::clone(&desktop),
+            Arc::clone(&lines),
+            Some(state_tx),
+        ));
         let tray = if options.tray {
             match start_tray(&desktop, &stop) {
                 Ok(tray) => Some(tray),
@@ -50,6 +65,13 @@ pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
         let tray_updater = tray
             .as_ref()
             .map(|t| tokio::spawn(follow_tray(Arc::clone(&desktop), Arc::clone(t))));
+        let handle = EngineHandle::new(
+            tools,
+            state_rx,
+            tray.as_ref().map(|t| TrayHandle::new(Arc::clone(t))),
+        );
+        // After the tray, each as its own task.
+        let running = start_all(extensions, &handle, &stop, &lines);
         if options.ctrl_c {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
@@ -59,6 +81,10 @@ pub(crate) fn run(lines: &Lines, stop: Stop, options: RunOptions) -> Outcome {
             stop.stopped().await;
         }
         lines("stopping");
+        // Ctrl+C reaches the extensions through the same handle the tray's Quit uses.
+        stop.stop();
+        running.end_at_shutdown().await;
+        drop(handle);
         let _ = stop_tx.send(true);
         watcher.abort();
         if let Some(updater) = tray_updater {
@@ -139,8 +165,9 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
         if let Some(e) = border_error {
             lines(&format!("action border unavailable: {e}"));
         }
-        let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines)));
-        let service = crate::mcp::MotusMcp::new(Arc::clone(&desktop))
+        let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines), None));
+        let tools = Arc::new(Tools::new(Arc::clone(&desktop)));
+        let service = crate::mcp::MotusMcp::new(tools, "stdio".into())
             .serve(rmcp::transport::stdio())
             .await
             .map_err(|e| format!("MCP over stdio did not start: {e}"))?;
@@ -223,7 +250,12 @@ fn banner(
 }
 
 /// Reports the automation state when it changes and runs the idle jiggle when due; every 500 ms.
-async fn watch_state(desktop: Arc<Desktop>, lines: Lines) {
+/// A `feed`, when given, is sent the state each time it changes.
+async fn watch_state(
+    desktop: Arc<Desktop>,
+    lines: Lines,
+    feed: Option<tokio::sync::watch::Sender<State>>,
+) {
     let mut last: Option<String> = None;
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     loop {
@@ -232,6 +264,15 @@ async fn watch_state(desktop: Arc<Desktop>, lines: Lines) {
             tracing::debug!(count = desktop.jiggles(), "idle jiggle");
         }
         let state = desktop.state();
+        if let Some(feed) = &feed {
+            feed.send_if_modified(|current| {
+                let changed = *current != state;
+                if changed {
+                    current.clone_from(&state);
+                }
+                changed
+            });
+        }
         let label = match &state {
             State::PausedByHuman { .. } => "paused by human".to_owned(),
             other => desktop::describe(other),
