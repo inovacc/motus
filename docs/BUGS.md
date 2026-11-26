@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:017 (RFC 3339) 2026-11-26T15:14:07Z -->
+<!-- rev:018 (RFC 3339) 2026-11-26T16:31:20Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -189,3 +189,35 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   kind, area, image size and byte count (never a title, never pixels). The border flashes after the pixels are
   read. A test holds the refusal and the step; the check itself was not broken to see the test fail, because that
   would read the real screen. Not observed on a desktop.
+
+## BUG-011: every new Motus process starts paused for the full quiet period
+
+- **Found:** 2026-11-26, session `ubuntu`, dismissing a VMware Workstation error dialog. Windows 11, host with no
+  mouse attached; library at 7020d26.
+- **Observed:** five `motus-operator` runs refused every action with `paused_by_human` and 47–56 s left. Over the
+  same period, `GetLastInputInfo` reported 874 s, then 1305 s, without physical input. A probe with its own
+  `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks counted 0 non-injected and 0 injected events in 10 s. The operator saw
+  no border and no pointer movement.
+- **Cause, read from the code:** `last_physical_ms` returns `max(activity.last_physical_ms(), started_ms)`
+  (`src/desktop.rs:506`). `started_ms` is the start tick (`:336`), counted as input "since the person just launched
+  it" (`:243`). An agent-launched Motus server is not launched by the person, yet it waits out the whole quiet
+  period before its first action. An agent that does not wait, or waits less than `resume_after_seconds`, never
+  acts.
+- **Owed:** count the start as physical input only when a person launched Motus (tray or console), not when an
+  MCP client spawned it. Or report the start pause as its own state (`starting`, with `resumes_in_ms`), so the
+  agent knows to wait rather than read a person at the computer.
+- **Impact:** with an agent that gives up on a pause, Motus cannot act at all. The run above changed method to
+  window messages instead, which the operator did not want.
+
+## BUG-012: the pointer cannot be moved on a host with no mouse attached
+
+- **Found:** 2026-11-26, same host and session as BUG-011.
+- **Observed outside Motus:** `SetCursorPos(1103, 549)` returned `FALSE` with `GetLastError` 0. Three `SendInput`
+  absolute moves with clicks returned 3, but the pointer stayed at (599, 1346), below the 1920x1080 primary screen.
+  `GetClipCursor` reported 0,0-1920,1848. The one `motus-operator` run that outlasted the BUG-011 pause reported
+  "Click reported failed; pointer did not move". Keyboard input sent through `SendInput` was accepted by Windows.
+- **Cause:** not established. To be checked: whether Windows suppresses the cursor when no pointing device is
+  present (`CURSORINFO.flags` = `CURSOR_SUPPRESSED`), and where the 1848-pixel virtual height comes from.
+- **Owed:** `status` reports when the pointer cannot be moved (no device, suppressed cursor), and a mouse action
+  refuses up front with that reason instead of failing after the move. Record the limitation and its workaround
+  (a virtual pointing device) in KNOWN_LIMITATIONS.md.
