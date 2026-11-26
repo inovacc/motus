@@ -136,20 +136,33 @@ fn the_governor_pulls_no_network_no_command_line_and_no_engine() {
         "the governor does not reach win32 (free disk space):\n{tree}"
     );
     let mut found = named(&below.join("\n"));
-    // `motus` is no family name, so it is checked on its own.
-    if below.iter().any(|l| l.starts_with("motus ")) {
-        found.push("motus".into());
+    // `motus` is no family name, and `tokio` is no TLS or gRPC name: both are checked on their
+    // own, because the governor has no network package at all (its tests compile without tonic).
+    for own in [
+        "motus ", "tokio ", "tonic ", "prost ", "hyper ", "h2 ", "rustls ",
+    ] {
+        if below.iter().any(|l| l.starts_with(own)) {
+            found.push(own.trim().into());
+        }
     }
     assert_eq!(found, Vec::<String>::new());
 }
 
-/// The link package holds identity, peers and grants and no network: its tree has no command
-/// line, no gRPC, no TLS stack, and neither the engine, the program nor the governor. Allowed
-/// are what its certificate needs: `rcgen`, the `ring` backend, and `rustls-pki-types`, which is
-/// a set of types for certificates and not a TLS stack.
+/// The link package holds the transport (the design puts it there): it pulls tonic, prost,
+/// rustls, tokio, hyper, h2 and `ring`, and does NOT pull a command line, any other package of
+/// this workspace, the `aws-lc` provider (which needs cmake and nasm), or another TLS stack
+/// (`openssl`, `native-tls`, `schannel`, `s2n`, `boring`, `quinn`, `wolfssl`, `mbedtls`).
+///
+/// The forbidden part is a LIST OF KNOWN TLS STACKS, not a proof that no other crypto or TLS code
+/// is in the tree: a stack under a name this list does not hold would pass. What is asserted
+/// positively is that exactly one crypto provider is there: `ring` present, `aws-lc-rs` and
+/// `aws-lc-sys` absent.
 #[test]
-fn the_link_pulls_no_network_no_command_line_and_no_other_package_of_the_workspace() {
-    const ALLOWED: [&str; 3] = ["rcgen", "ring", "rustls-pki-types"];
+fn the_link_holds_the_transport_but_no_command_line_no_other_workspace_package_and_no_other_tls() {
+    const FAMILIES: [&str; 8] = [
+        "clap", "aws-lc", "openssl", "s2n", "boring", "quinn", "wolfssl", "mbedtls",
+    ];
+    const EXACT: [&str; 5] = ["motus", "cli", "build", "native-tls", "schannel"];
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
         .current_dir(ROOT)
@@ -176,20 +189,41 @@ fn the_link_pulls_no_network_no_command_line_and_no_other_package_of_the_workspa
         "the listing does not start at the link:\n{tree}"
     );
     let below: Vec<&str> = lines.collect();
-    for needed in ["win32 ", "rcgen "] {
+    // The positive half: the listing is the one this test means to read.
+    for needed in [
+        "win32 ", "rcgen ", "ring ", "rustls ", "tonic ", "prost ", "tokio ", "hyper ", "h2 ",
+    ] {
         assert!(
             below.iter().any(|l| l.starts_with(needed)),
             "the link does not reach {needed}(the listing is not what this test reads):\n{tree}"
         );
     }
-    let mut found: Vec<String> = named(&below.join("\n"))
-        .into_iter()
-        .filter(|name| !ALLOWED.contains(&name.as_str()))
+    // Exactly one crypto provider: `ring` is there, neither package of the aws-lc provider is.
+    let names: Vec<&str> = below
+        .iter()
+        .filter_map(|line| line.split_whitespace().next())
         .collect();
-    // `motus` is no family name, so it is checked on its own.
-    if below.iter().any(|l| l.starts_with("motus ")) {
-        found.push("motus".into());
+    assert!(
+        names.contains(&"ring"),
+        "the one provider, ring, is not in the tree"
+    );
+    for other in ["aws-lc-rs", "aws-lc-sys"] {
+        assert!(!names.contains(&other), "a second crypto provider: {other}");
     }
+    let mut found: Vec<String> = below
+        .iter()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| {
+            EXACT.contains(name)
+                || FAMILIES.iter().any(|family| {
+                    name.strip_prefix(family)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '_']))
+                })
+        })
+        .map(str::to_owned)
+        .collect();
+    found.sort();
+    found.dedup();
     assert_eq!(found, Vec::<String>::new());
 }
 

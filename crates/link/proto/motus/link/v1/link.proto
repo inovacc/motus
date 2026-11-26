@@ -1,0 +1,34 @@
+// The protocol between two paired Motus machines (design, "The protocol"). One package, one
+// service. Every method has one row in the authorization table of the node (D5b).
+syntax = "proto3";
+
+package motus.link.v1;
+
+service Link {
+  rpc Hello(HelloRequest) returns (HelloReply);                       // paired
+  rpc MsgSend(Message) returns (Ack);                                 // message
+  rpc ToolCall(ToolCallRequest) returns (ToolCallReply);              // screen or desktop, by tool
+  rpc TaskSubmit(TaskRequest) returns (TaskState);                    // full
+  rpc TaskStatus(TaskRef) returns (TaskState);                        // full
+  rpc TaskCancel(TaskRef) returns (TaskState);                        // full, sender of the task only
+  rpc BuildPush(stream BundleChunk) returns (BundleRef);              // full
+  rpc BuildRun(BuildRequest) returns (stream BuildEvent);             // full
+  rpc BuildCancel(TaskRef) returns (Ack);                             // full, sender of the build only
+}
+message HelloRequest   { uint32 protocol = 1; string version = 2; string name = 3; }
+message HelloReply     { uint32 protocol = 1; string version = 2; string name = 3; repeated string grants = 4;
+                         repeated Tool tools = 5; bool runner = 6; }
+message Tool           { string name = 1; string description = 2; string schema_json = 3; }
+message Message        { string id = 1; string text = 2; string reply_to = 3; }          // text at most 16 KiB
+message Ack            { string id = 1; }
+message ToolCallRequest{ string task_id = 1; string tool = 2; string arguments_json = 3; string view_id = 4;
+                         string idempotency_key = 5; }
+message ToolCallReply  { string report_json = 1; bytes png = 2; }                         // png raw, never base64
+message TaskRequest    { string task_id = 1; string text = 2; uint32 timeout_s = 3; }     // text at most 64 KiB
+message TaskRef        { string task_id = 1; }
+message TaskState      { string task_id = 1; string state = 2; int32 exit_code = 3; string summary = 4; }
+message BundleChunk    { oneof part { BundleHeader header = 1; bytes data = 2; } }
+message BundleHeader   { string task_id = 1; string repository = 2; string commit = 3; uint64 bytes = 4; }
+message BundleRef      { string task_id = 1; }
+message BuildRequest   { string task_id = 1; repeated string cargo_args = 2; uint32 jobs = 3; }
+message BuildEvent     { oneof event { string line = 1; int32 exit_code = 2; } bool stderr = 3; }
