@@ -94,7 +94,7 @@ mod tests {
         let task = json!({ "caller": { "kind": "task", "peer": "lab", "task_id": "t9" } });
         assert_eq!(scope_of(&local), "local");
         assert_eq!(scope_of(&peer), "peer:lab");
-        assert_eq!(scope_of(&task), "task:t9");
+        assert_eq!(scope_of(&task), "task:lab/t9");
     }
 
     #[test]

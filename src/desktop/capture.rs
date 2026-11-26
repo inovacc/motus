@@ -222,6 +222,9 @@ impl Desktop {
         if !interval_allows(now, last.get(peer).copied(), interval) {
             return false;
         }
+        // An entry older than the interval refuses nothing any more: dropped here, so the map
+        // holds only the peers that captured within the last interval.
+        last.retain(|_, at| !interval_allows(now, Some(*at), interval));
         last.insert(peer.to_owned(), now);
         true
     }

@@ -24,11 +24,14 @@ impl Caller {
         match self {
             Self::Local { .. } => "local".to_owned(),
             Self::Peer { name } => format!("peer:{name}"),
-            Self::Task { task_id, .. } => format!("task:{task_id}"),
+            // The peer is part of it: a task id is chosen by the sender, so two peers may pick
+            // the same one, and neither may read or replay the other's operations. A peer name
+            // holds no `/`, so the first one ends it.
+            Self::Task { peer, task_id } => format!("task:{peer}/{task_id}"),
         }
     }
 
-    /// The rate-limit bucket: one per identity, finer than the scope for local callers.
+    /// The rate-limit bucket: one per local session, one per peer shared with its tasks.
     #[cfg_attr(
         not(feature = "server"),
         allow(dead_code, reason = "used by the tool dispatch of the MCP server")
@@ -37,7 +40,8 @@ impl Caller {
         match self {
             Self::Local { session } => format!("local:{session}"),
             Self::Peer { name } => format!("peer:{name}"),
-            Self::Task { task_id, .. } => format!("task:{task_id}"),
+            // A task spends its peer's budget: minting task ids buys no new bucket.
+            Self::Task { peer, .. } => format!("peer:{peer}"),
         }
     }
 
@@ -81,9 +85,18 @@ mod tests {
             task_id: "t1".into(),
         };
         assert_eq!(peer.scope(), "peer:lab");
-        assert_eq!(task.scope(), "task:t1");
+        assert_eq!(task.scope(), "task:lab/t1");
         assert_eq!(peer.rate_key(), "peer:lab");
-        assert_eq!(task.rate_key(), "task:t1");
+        assert_eq!(
+            task.rate_key(),
+            "peer:lab",
+            "a task spends its peer's budget"
+        );
+        let same_id_other_peer = Caller::Task {
+            peer: "shop".into(),
+            task_id: "t1".into(),
+        };
+        assert_ne!(task.scope(), same_id_other_peer.scope());
         assert_ne!(peer.scope(), task.scope());
     }
 
