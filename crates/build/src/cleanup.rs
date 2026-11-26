@@ -287,13 +287,16 @@ pub fn in_use(dir: &Path) -> bool {
     }
     let mut found = Vec::new();
     locks(dir, 2, &mut found);
+    // Only "another process has it open" counts; a lock file that cannot be opened for another
+    // reason (read-only, gone meanwhile) does not make the directory busy.
+    const SHARING_VIOLATION: i32 = 32;
     found.iter().any(|lock| {
         use std::os::windows::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
-            .write(true)
+            .read(true)
             .share_mode(0)
             .open(lock)
-            .is_err()
+            .is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
     })
 }
 
@@ -744,6 +747,14 @@ mod tests {
         let lock = dir.join("debug").join(".cargo-lock");
         std::fs::write(&lock, "").unwrap();
         assert!(!in_use(&dir));
+        // A lock file left read-only by a finished build is not a build.
+        let mut perms = std::fs::metadata(&lock).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&lock, perms.clone()).unwrap();
+        assert!(!in_use(&dir));
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&lock, perms).unwrap();
         // Cargo keeps the file open while it builds.
         let held = std::fs::File::open(&lock).unwrap();
         assert!(in_use(&dir));
