@@ -125,16 +125,21 @@ pub fn touch(dir: &Path, workspace_root: &Path) -> Result<Metadata> {
 /// Puts the marker back on a directory whose ownership this run already established with
 /// [`touch`], for the case where the run itself removed it (`cargo clean` deletes the whole
 /// target directory, marker included). It checks nothing: do not call it on a directory this run
-/// did not claim.
+/// did not claim. One thing it still refuses: a marker file that is there and is not this
+/// workspace's (something else wrote it while Cargo ran) is left as it is.
 pub fn remark(dir: &Path, workspace_root: &Path) -> Result<Metadata> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let now = now_rfc3339();
     let meta = match read(dir) {
-        Some(mut m) => {
+        Some(mut m) if crate::policy::same_path(&m.workspace_root, workspace_root) => {
             m.last_used_at = now;
             m
         }
-        None => fresh(workspace_root, now),
+        None if !dir.join(META_FILE).exists() => fresh(workspace_root, now),
+        _ => anyhow::bail!(
+            "{} holds a marker that is not this workspace's; it was left as it is",
+            dir.display()
+        ),
     };
     write(dir, &meta)?;
     Ok(meta)
@@ -185,7 +190,11 @@ pub fn root_size(root: &Path, measure: bool) -> (u64, bool) {
 pub fn write(dir: &Path, meta: &Metadata) -> Result<()> {
     let path = dir.join(META_FILE);
     let text = serde_json::to_string_pretty(meta)?;
-    std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+    // Written beside the marker and renamed over it, so a run that dies half way leaves the old
+    // marker or none, never half of one (which `touch` would then refuse for good).
+    let partial = dir.join(format!("{META_FILE}.{}.tmp", std::process::id()));
+    std::fs::write(&partial, text).with_context(|| format!("writing {}", partial.display()))?;
+    std::fs::rename(&partial, &path).with_context(|| format!("writing {}", path.display()))
 }
 
 #[cfg(test)]
@@ -287,6 +296,37 @@ mod tests {
         assert!(touch(&dir, Path::new("/ws")).is_err());
         let back = remark(&dir, Path::new("/ws")).unwrap();
         assert_eq!(back.workspace_root, PathBuf::from("/ws"));
+        assert!(read(&dir).is_some());
+    }
+
+    #[test]
+    fn remark_leaves_a_marker_that_is_not_ours() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("taken");
+        touch(&dir, Path::new("/ws")).unwrap();
+        // Another workspace's marker appeared while Cargo ran.
+        std::fs::remove_file(dir.join(META_FILE)).unwrap();
+        touch(&dir, Path::new("/other")).unwrap();
+        let before = std::fs::read(dir.join(META_FILE)).unwrap();
+        assert!(remark(&dir, Path::new("/ws")).is_err());
+        assert_eq!(std::fs::read(dir.join(META_FILE)).unwrap(), before);
+        // So did a file that is not a marker at all.
+        std::fs::write(dir.join(META_FILE), "{ not json").unwrap();
+        assert!(remark(&dir, Path::new("/ws")).is_err());
+        assert_eq!(std::fs::read(dir.join(META_FILE)).unwrap(), b"{ not json");
+    }
+
+    #[test]
+    fn the_marker_is_written_through_a_file_beside_it_that_does_not_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("fresh");
+        let meta = touch(&dir, Path::new("/ws")).unwrap();
+        write(&dir, &meta).unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from(META_FILE)]);
         assert!(read(&dir).is_some());
     }
 

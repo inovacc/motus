@@ -253,14 +253,20 @@ pub fn pin_jobs(args: &[OsString], jobs: u32) -> (Vec<OsString>, bool) {
             lowered = true;
         }
     };
-    let mut rest = args[at + 1..].iter();
+    // What may follow `-j` as its value: a number or `default`. Any other word is an argument
+    // of its own and stays.
+    let is_count = |word: &&OsString| {
+        let word = word.to_string_lossy();
+        word == "default" || word.parse::<i64>().is_ok()
+    };
+    let mut rest = args[at + 1..].iter().peekable();
     while let Some(arg) = rest.next() {
         let text = arg.to_string_lossy();
         if text == "--" {
             out.push(arg.clone());
             out.extend(rest.by_ref().cloned());
         } else if text == "-j" || text == "--jobs" {
-            if let Some(value) = rest.next() {
+            if let Some(value) = rest.next_if(is_count) {
                 note(&value.to_string_lossy());
             }
         } else if let Some(value) = text.strip_prefix("--jobs=") {
@@ -274,13 +280,24 @@ pub fn pin_jobs(args: &[OsString], jobs: u32) -> (Vec<OsString>, bool) {
     (out, lowered)
 }
 
-/// Whether the Cargo arguments carry `--target-dir` (as `--target-dir X` or `--target-dir=X`,
-/// before any `--`), which would override the directory the governor chose.
+/// Whether the Cargo arguments, before any `--`, would override the directory the governor
+/// chose: `--target-dir X`, `--target-dir=X`, or a `--config` value that names `target-dir` or
+/// `build-dir` (`--config build.target-dir=X`, `--config 'build = { target-dir = "X" }'`).
+///
+/// Limit that remains: a `--config <file>` whose file sets one of them is not read here.
 pub fn has_target_dir(args: &[OsString]) -> bool {
-    args.iter()
-        .map(|a| a.to_string_lossy())
+    let moves = |value: &str| value.contains("target-dir") || value.contains("build-dir");
+    let words: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
         .take_while(|a| a != "--")
-        .any(|a| a == "--target-dir" || a.starts_with("--target-dir="))
+        .collect();
+    words.iter().enumerate().any(|(i, a)| {
+        a == "--target-dir"
+            || a.starts_with("--target-dir=")
+            || a.strip_prefix("--config=").is_some_and(moves)
+            || (a == "--config" && words.get(i + 1).is_some_and(|v| moves(v)))
+    })
 }
 
 #[cfg(test)]
@@ -391,6 +408,25 @@ mod tests {
         assert!(has_target_dir(&os(&["build", "--target-dir=x"])));
         assert!(!has_target_dir(&os(&["build", "--target", "x86"])));
         assert!(!has_target_dir(&os(&["run", "--", "--target-dir", "x"])));
+        assert!(has_target_dir(&os(&[
+            "build",
+            "--config",
+            "build.target-dir='x'"
+        ])));
+        assert!(has_target_dir(&os(&[
+            "build",
+            "--config=build.build-dir='x'"
+        ])));
+        assert!(!has_target_dir(&os(&["build", "--config", "build.jobs=4"])));
+    }
+
+    #[test]
+    fn a_word_after_the_job_flag_that_is_not_a_count_stays() {
+        let (args, lowered) = pin_jobs(&os(&["build", "-j", "--release"]), 2);
+        assert_eq!(args, os(&["build", "-j", "2", "--release"]));
+        assert!(!lowered);
+        let (args, _) = pin_jobs(&os(&["build", "--jobs", "default", "-p", "x"]), 2);
+        assert_eq!(args, os(&["build", "-j", "2", "-p", "x"]));
     }
 
     #[test]
