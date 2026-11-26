@@ -13,17 +13,17 @@
 //! The hook callbacks have no user-data pointer, so their state is a set of process-wide
 //! atomics; only one monitor may run at a time, which [`ActivityMonitor::start`] enforces.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetClipCursor, GetMessageW, HC_ACTION, HHOOK,
+    KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
 };
 
 use crate::{Error, tick_ms};
@@ -42,9 +42,9 @@ pub enum Device {
 
 /// The latest counted event: which message, and for a mouse event how far the pointer moved.
 /// A keyboard event keeps its message only, never which key.
-static LAST_MESSAGE: AtomicU32 = AtomicU32::new(0);
-static LAST_DX: AtomicI32 = AtomicI32::new(0);
-static LAST_DY: AtomicI32 = AtomicI32::new(0);
+/// One word ([`pack`]), so a reader never sees the device of one event with the message or
+/// the delta of another. 0 means none yet.
+static LAST_EVENT: AtomicU64 = AtomicU64::new(0);
 /// Where the latest mouse event of any origin put the pointer; written by the hook thread only.
 static POINT_SEEN: AtomicBool = AtomicBool::new(false);
 static POINT_X: AtomicI32 = AtomicI32::new(0);
@@ -92,12 +92,14 @@ pub fn message_name(message: u32) -> &'static str {
 /// previous mouse event (of any origin) left it does not count either: an idle or jittering
 /// device, a digitizer or remote-control software sends those with nobody at the machine
 /// (BUG-002). A button or the wheel always counts; so does a move when no earlier point is
-/// known.
+/// known, and a move with no displacement while the pointer is `pinned`: held by an edge of
+/// the area it may move in, where a person pushing the mouse further changes no coordinate.
 pub fn mouse_counts(
     message: u32,
     injected: bool,
     point: (i32, i32),
     previous: Option<(i32, i32)>,
+    pinned: bool,
 ) -> Option<(i32, i32)> {
     if injected {
         return None;
@@ -105,10 +107,54 @@ pub fn mouse_counts(
     let delta = previous.map_or((0, 0), |p| {
         (point.0.wrapping_sub(p.0), point.1.wrapping_sub(p.1))
     });
-    if message == WM_MOUSEMOVE && previous.is_some() && delta == (0, 0) {
+    if message == WM_MOUSEMOVE && previous.is_some() && delta == (0, 0) && !pinned {
         return None;
     }
     Some(delta)
+}
+
+/// Whether `point` lies on an edge of the area the pointer may move in (`left`, `top`
+/// inclusive; `right`, `bottom` exclusive), or outside it.
+pub fn on_edge(point: (i32, i32), left: i32, top: i32, right: i32, bottom: i32) -> bool {
+    point.0 <= left || point.1 <= top || point.0 >= right - 1 || point.1 >= bottom - 1
+}
+
+/// Whether the pointer at `point` is held by an edge of its clip area (the virtual desktop,
+/// or the rectangle an application confined it to). When Windows will not say, yes: the
+/// person comes first.
+fn pinned(point: (i32, i32)) -> bool {
+    let mut clip = RECT::default();
+    // SAFETY: `clip` is a valid RECT for the call to fill.
+    match unsafe { GetClipCursor(&mut clip) } {
+        Ok(()) => on_edge(point, clip.left, clip.top, clip.right, clip.bottom),
+        Err(_) => true,
+    }
+}
+
+/// Packs a counted event into one non-zero word: device, message and pointer delta (each
+/// component kept within an `i16`).
+fn pack(device: Device, message: u32, delta: (i32, i32)) -> u64 {
+    let kind: u64 = match device {
+        Device::Mouse => 1,
+        Device::Keyboard => 2,
+    };
+    let short = |v: i32| u64::from(v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 as u16);
+    kind | (u64::from(message & 0xFFFF) << 2) | (short(delta.0) << 18) | (short(delta.1) << 34)
+}
+
+/// The inverse of [`pack`]; `None` for 0 (no event yet).
+fn unpack(word: u64) -> Option<(Device, u32, (i32, i32))> {
+    let device = match word & 0b11 {
+        1 => Device::Mouse,
+        2 => Device::Keyboard,
+        _ => return None,
+    };
+    let short = |shift: u32| i32::from(((word >> shift) & 0xFFFF) as u16 as i16);
+    Some((
+        device,
+        ((word >> 2) & 0xFFFF) as u32,
+        (short(18), short(34)),
+    ))
 }
 
 fn record(device: Device, message: u32, delta: (i32, i32)) {
@@ -120,9 +166,7 @@ fn record(device: Device, message: u32, delta: (i32, i32)) {
         },
         Ordering::Release,
     );
-    LAST_MESSAGE.store(message, Ordering::Release);
-    LAST_DX.store(delta.0, Ordering::Release);
-    LAST_DY.store(delta.1, Ordering::Release);
+    LAST_EVENT.store(pack(device, message, delta), Ordering::Release);
     EPOCH.fetch_add(1, Ordering::AcqRel);
 }
 
@@ -140,7 +184,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
             )
         });
         let injected = info.flags & LLMHF_INJECTED != 0;
-        if let Some(delta) = mouse_counts(message, injected, point, previous) {
+        // Asked only for the one case it decides: a move that changed no coordinate.
+        let held = !injected && message == WM_MOUSEMOVE && previous == Some(point) && pinned(point);
+        if let Some(delta) = mouse_counts(message, injected, point, previous, held) {
             record(Device::Mouse, message, delta);
         }
         POINT_X.store(point.0, Ordering::Release);
@@ -185,6 +231,9 @@ impl ActivityMonitor {
                 "a monitor is already running in this process",
             ));
         }
+        // A point kept from an earlier monitor in this process says nothing about now: the
+        // first move of this one counts.
+        POINT_SEEN.store(false, Ordering::Release);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, Error>>(1);
         let thread = std::thread::Builder::new()
             .name("motus-activity".into())
@@ -241,11 +290,14 @@ impl ActivityMonitor {
     /// The event that last counted as the person's, so a pause nobody caused can be traced
     /// to its message and device. `None` if none was seen since the monitor started.
     pub fn last_event(&self) -> Option<Counted> {
+        let (device, message, (dx, dy)) = unpack(LAST_EVENT.load(Ordering::Acquire))?;
         Some(Counted {
-            device: self.last_device()?,
-            message: LAST_MESSAGE.load(Ordering::Acquire),
-            dx: LAST_DX.load(Ordering::Acquire),
-            dy: LAST_DY.load(Ordering::Acquire),
+            device,
+            message,
+            dx,
+            dy,
+            // Read apart from the word above: under a burst of events it may be the time of
+            // the next one, a few milliseconds later.
             at_ms: self.last_physical_ms()?,
         })
     }
@@ -262,20 +314,43 @@ mod tests {
     #[test]
     fn a_move_with_no_displacement_does_not_count() {
         assert_eq!(
-            mouse_counts(WM_MOUSEMOVE, false, (10, 20), Some((10, 20))),
+            mouse_counts(WM_MOUSEMOVE, false, (10, 20), Some((10, 20)), false),
             None
         );
+    }
+
+    /// A person pushing the mouse against an edge changes no coordinate and still counts.
+    #[test]
+    fn a_move_with_no_displacement_counts_when_an_edge_holds_the_pointer() {
+        assert_eq!(
+            mouse_counts(WM_MOUSEMOVE, false, (0, 20), Some((0, 20)), true),
+            Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn the_edges_of_the_area_and_beyond_hold_the_pointer() {
+        // The area is x 0..=1919, y 0..=1079.
+        assert!(!on_edge((10, 20), 0, 0, 1920, 1080));
+        assert!(!on_edge((1918, 1078), 0, 0, 1920, 1080));
+        assert!(on_edge((0, 20), 0, 0, 1920, 1080));
+        assert!(on_edge((10, 0), 0, 0, 1920, 1080));
+        assert!(on_edge((1919, 20), 0, 0, 1920, 1080));
+        assert!(on_edge((10, 1079), 0, 0, 1920, 1080));
+        assert!(on_edge((-5, 20), 0, 0, 1920, 1080));
+        // A second monitor to the left: negative coordinates are inside.
+        assert!(!on_edge((-100, 20), -1920, 0, 1920, 1080));
     }
 
     #[test]
     fn a_move_that_displaces_the_pointer_counts_with_its_delta() {
         assert_eq!(
-            mouse_counts(WM_MOUSEMOVE, false, (13, 18), Some((10, 20))),
+            mouse_counts(WM_MOUSEMOVE, false, (13, 18), Some((10, 20)), false),
             Some((3, -2))
         );
         // No earlier point known: the person comes first.
         assert_eq!(
-            mouse_counts(WM_MOUSEMOVE, false, (13, 18), None),
+            mouse_counts(WM_MOUSEMOVE, false, (13, 18), None, false),
             Some((0, 0))
         );
     }
@@ -283,11 +358,11 @@ mod tests {
     #[test]
     fn a_button_or_the_wheel_counts_without_displacement() {
         assert_eq!(
-            mouse_counts(LBUTTONDOWN, false, (10, 20), Some((10, 20))),
+            mouse_counts(LBUTTONDOWN, false, (10, 20), Some((10, 20)), false),
             Some((0, 0))
         );
         assert_eq!(
-            mouse_counts(WHEEL, false, (10, 20), Some((10, 20))),
+            mouse_counts(WHEEL, false, (10, 20), Some((10, 20)), false),
             Some((0, 0))
         );
     }
@@ -295,12 +370,33 @@ mod tests {
     #[test]
     fn an_injected_event_never_counts() {
         assert_eq!(
-            mouse_counts(WM_MOUSEMOVE, true, (13, 18), Some((10, 20))),
+            mouse_counts(WM_MOUSEMOVE, true, (13, 18), Some((10, 20)), true),
             None
         );
         assert_eq!(
-            mouse_counts(LBUTTONDOWN, true, (10, 20), Some((10, 20))),
+            mouse_counts(LBUTTONDOWN, true, (10, 20), Some((10, 20)), true),
             None
+        );
+    }
+
+    #[test]
+    fn a_counted_event_survives_its_word() {
+        assert_eq!(unpack(0), None);
+        for (device, message, delta) in [
+            (Device::Mouse, WM_MOUSEMOVE, (3, -2)),
+            (Device::Mouse, WHEEL, (0, 0)),
+            (Device::Keyboard, 0x0100, (0, 0)),
+            (Device::Mouse, WM_MOUSEMOVE, (-1920, 1080)),
+        ] {
+            assert_eq!(
+                unpack(pack(device, message, delta)),
+                Some((device, message, delta))
+            );
+        }
+        // A delta beyond an i16 is kept at the limit, not wrapped.
+        assert_eq!(
+            unpack(pack(Device::Mouse, WM_MOUSEMOVE, (100_000, -100_000))),
+            Some((Device::Mouse, WM_MOUSEMOVE, (32_767, -32_768)))
         );
     }
 
