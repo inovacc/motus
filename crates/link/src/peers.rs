@@ -138,6 +138,12 @@ impl Store {
         self.dir.join(format!("{name}.toml"))
     }
 
+    /// Whether something is stored under this name, readable or not (a link counts: it is there).
+    /// Pairing uses it to tell "no such peer" from "a peer file that cannot be trusted".
+    pub fn exists(&self, name: &str) -> bool {
+        valid_name(name) && std::fs::symlink_metadata(self.path(name)).is_ok()
+    }
+
     /// Reads one peer. An invalid name is unreadable without any file being touched.
     pub fn read(&self, name: &str) -> Entry {
         if !valid_name(name) {
@@ -275,6 +281,24 @@ impl Store {
         let peer = normalized(peer)?;
         let _lock = self.lock()?;
         self.write(&peer)
+    }
+
+    /// Creates or replaces a peer file only if `allow` accepts what is stored under that name now
+    /// (`None` when nothing is). The look and the write happen under one lock, so no other writer
+    /// can change the file between them. A refusal is returned as it is and nothing is written.
+    pub fn put_if<E>(
+        &self,
+        peer: &Peer,
+        allow: impl FnOnce(Option<&Entry>) -> std::result::Result<(), E>,
+    ) -> Result<std::result::Result<(), E>> {
+        let peer = normalized(peer)?;
+        let _lock = self.lock()?;
+        let existing = self.exists(&peer.name).then(|| self.read(&peer.name));
+        if let Err(refusal) = allow(existing.as_ref()) {
+            return Ok(Err(refusal));
+        }
+        self.write(&peer)?;
+        Ok(Ok(()))
     }
 
     /// Reads a peer, lets `change` edit it and writes it back, all under the lock, so changes made
@@ -1135,5 +1159,37 @@ mod tests {
         std::fs::write(store.dir().join("big.toml"), &text).unwrap();
         assert!(store.grants_of("big").is_empty());
         assert!(matches!(store.read("big"), Entry::Unreadable { .. }));
+    }
+
+    #[test]
+    fn put_if_shows_what_is_stored_and_a_refusal_writes_nothing() {
+        let (_tmp, store) = store();
+        // Nothing stored: the closure sees None and the peer is written.
+        let seen = store
+            .put_if(&peer("desk", &[Grant::Message]), |e| {
+                if e.is_none() {
+                    Ok(())
+                } else {
+                    Err("something")
+                }
+            })
+            .unwrap();
+        assert_eq!(seen, Ok(()));
+        let before = std::fs::read(store.dir().join("desk.toml")).unwrap();
+        // Stored: the closure sees the stored peer; its refusal comes back and the file stays.
+        let mut other = peer("desk", &[Grant::Full]);
+        other.pin = pin_of('b');
+        let refused = store
+            .put_if(&other, |e| match e {
+                Some(Entry::Readable(p)) if p.pin == pin_of('a') => Err("another pin"),
+                _ => Ok(()),
+            })
+            .unwrap();
+        assert_eq!(refused, Err("another pin"));
+        assert_eq!(
+            std::fs::read(store.dir().join("desk.toml")).unwrap(),
+            before
+        );
+        assert_eq!(store.grants_of("desk"), vec![Grant::Message]);
     }
 }
