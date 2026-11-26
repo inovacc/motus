@@ -12,12 +12,15 @@
 #![forbid(unsafe_code)]
 
 pub mod cargo;
+pub mod cleanup;
 pub mod config;
 pub mod disk;
+pub mod doctor;
 pub mod managed;
 pub mod metrics;
 pub mod policy;
 pub mod proc;
 pub mod project;
+pub mod sccache;
 
 pub use policy::effective_jobs;

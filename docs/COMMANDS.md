@@ -39,7 +39,31 @@ Run Cargo under the build governor: jobs capped, target directory under one root
 | Option | What it does |
 |---|---|
 | `--jobs` | Ask for at most N compile jobs; the lower of N and the cap (jobs in build.toml) is used. Give it before the Cargo arguments, which are passed untouched |
-| `<cargo_args>` | The Cargo arguments. A first word that is not a flag is the Cargo command (test, check, clippy); a flag first, or nothing, means the command is build (--release runs cargo build --release) |
+| `<cargo_args>` | The Cargo arguments. A first word that is not a flag is the Cargo command (test, check, clippy); a flag first, or nothing, means the command is build (--release runs cargo build --release). The words target and doctor first are the governor's own commands, so a Cargo command with either name cannot be given here |
+
+## `motus build target list`
+
+List the managed target directories (workspace, size, last used); directories without a valid marker are listed apart as not managed
+
+## `motus build target clean`
+
+Show which managed target directories would be deleted and, with --delete, delete them: never anything without Motus's marker, a link, or the current workspace's own
+
+| Option | What it does |
+|---|---|
+| `--delete` | Delete what was selected. Without it the command only prints what it would delete |
+| `--dry-run` | Print what would be deleted and delete nothing. This is what the command does unless --delete is given |
+| `--older-than` | Select managed directories not used for more than DAYS days. With neither this nor --max-total-gb nor --all, the limits of build.toml (max_age_days, max_total_gb) apply |
+| `--max-total-gb` | Select the least recently used managed directories until the managed ones fit in GB gigabytes |
+| `--all` | Select every managed directory, whatever its age or size (the current workspace's is still kept) |
+
+## `motus build target stats`
+
+Totals: managed directories, size, free space on the root's volume, the last runs
+
+## `motus build doctor`
+
+Check what the governor needs: real Cargo, root, free space, sccache, settings; exit code 0 when no check failed, 1 otherwise
 
 ## `motus commands`
 

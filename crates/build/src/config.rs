@@ -36,7 +36,7 @@ pub struct Layer {
     pub jobs: Option<u32>,
     /// Keep incremental compilation on (`CARGO_INCREMENTAL` is left alone) or turn it off.
     pub incremental: Option<bool>,
-    /// Use sccache as `RUSTC_WRAPPER`. Parsed and carried; wired in the next slice.
+    /// Use sccache as `RUSTC_WRAPPER` when it is found. Default true.
     pub sccache: Option<bool>,
     /// Minimum free space on the volume of the root, in GiB, below which a build is refused.
     pub min_free_gb: Option<f64>,
@@ -44,6 +44,23 @@ pub struct Layer {
     pub root: Option<PathBuf>,
     /// The real Cargo: a name on `PATH` or a path.
     pub cargo: Option<String>,
+    /// The sccache program: a path, or a name looked up on `PATH` (`sccache.exe` only). Default
+    /// `sccache`.
+    pub sccache_binary: Option<String>,
+    /// Start sccache's server before a build (`sccache --start-server`; a running one is fine).
+    /// Default true.
+    pub sccache_start_server: Option<bool>,
+    /// Fail the build when `sccache` is true and the program is not found, instead of warning
+    /// and going on without it. Default false.
+    pub sccache_required: Option<bool>,
+    /// Print sccache's request, hit and miss counters after a build that used it. Default true.
+    pub show_sccache_stats: Option<bool>,
+    /// `motus build target clean` selects directories unused for more than this many days when
+    /// no selection flag is given. Default 14.
+    pub max_age_days: Option<u64>,
+    /// `motus build target clean` drops the least recently used directories until the managed
+    /// ones fit in this many GiB, when no selection flag is given. Default 80.
+    pub max_total_gb: Option<f64>,
 }
 
 /// A repository's `motus.toml`. Unknown keys are collected, not rejected: the file travels
@@ -79,6 +96,9 @@ impl Layer {
                 "MIN_FREE_GB" => l.min_free_gb = Some(parse_gb(&k, &v)?),
                 "ROOT" => l.root = Some(PathBuf::from(v)),
                 "CARGO" => l.cargo = Some(v),
+                "SCCACHE_BINARY" => l.sccache_binary = Some(v),
+                "MAX_AGE_DAYS" => l.max_age_days = Some(parse_days(&k, &v)?),
+                "MAX_TOTAL_GB" => l.max_total_gb = Some(parse_gb(&k, &v)?),
                 _ => {}
             }
         }
@@ -87,6 +107,12 @@ impl Layer {
 }
 
 fn parse_num(key: &str, v: &str) -> Result<u32> {
+    v.trim()
+        .parse()
+        .with_context(|| format!("{key}={v:?} is not a whole number"))
+}
+
+fn parse_days(key: &str, v: &str) -> Result<u64> {
     v.trim()
         .parse()
         .with_context(|| format!("{key}={v:?} is not a whole number"))
@@ -123,7 +149,7 @@ pub struct Settings {
     /// The cap on parallel compile jobs (a run's own count is [`crate::effective_jobs`]).
     pub jobs: u32,
     pub incremental: bool,
-    /// Parsed and carried; nothing acts on it until sccache is wired in.
+    /// Use sccache as the wrapper when it is found.
     pub sccache: bool,
     pub min_free_gb: f64,
     /// The folder holding the managed target directories.
@@ -131,6 +157,14 @@ pub struct Settings {
     /// The JSON-lines file of run records.
     pub runs_file: PathBuf,
     pub cargo: String,
+    pub sccache_binary: String,
+    pub sccache_start_server: bool,
+    pub sccache_required: bool,
+    pub show_sccache_stats: bool,
+    /// Age limit of `target clean`, in days.
+    pub max_age_days: u64,
+    /// Size limit of `target clean`, in GiB.
+    pub max_total_gb: f64,
     /// What was ignored or dropped while reading, one line each, for the caller to show.
     pub warnings: Vec<String>,
     /// Where the values came from, in the order they were applied.
@@ -150,6 +184,12 @@ impl Settings {
             root: dir.join("build").join("targets"),
             runs_file: dir.join("build").join("runs.jsonl"),
             cargo: "cargo".into(),
+            sccache_binary: "sccache".into(),
+            sccache_start_server: true,
+            sccache_required: false,
+            show_sccache_stats: true,
+            max_age_days: 14,
+            max_total_gb: 80.0,
             warnings: Vec::new(),
             sources: vec!["defaults".into()],
         }
@@ -221,6 +261,25 @@ impl Settings {
         if let Some(v) = &l.cargo {
             self.cargo = v.clone();
         }
+        if let Some(v) = &l.sccache_binary {
+            self.sccache_binary = v.clone();
+        }
+        if let Some(v) = l.sccache_start_server {
+            self.sccache_start_server = v;
+        }
+        if let Some(v) = l.sccache_required {
+            self.sccache_required = v;
+        }
+        if let Some(v) = l.show_sccache_stats {
+            self.show_sccache_stats = v;
+        }
+        if let Some(v) = l.max_age_days {
+            self.max_age_days = v;
+        }
+        if let Some(v) = l.max_total_gb {
+            check_gb("max_total_gb", v)?;
+            self.max_total_gb = v;
+        }
         Ok(())
     }
 
@@ -259,6 +318,11 @@ impl Settings {
         }
         self.sources.push(format!("repository: {}", file.display()));
         Ok(())
+    }
+
+    /// The size limit of `target clean` in bytes (saturating).
+    pub fn max_total_bytes(&self) -> u64 {
+        (self.max_total_gb * 1024.0 * 1024.0 * 1024.0) as u64
     }
 
     /// The minimum free space in bytes (saturating).
@@ -431,6 +495,70 @@ mod tests {
             Layer::from_env(env(&[("MOTUS_BUILD_JOBS", "  ")])).unwrap(),
             Layer::default()
         );
+    }
+
+    #[test]
+    fn the_sccache_and_cleanup_keys_are_read_and_a_repository_cannot_set_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("data");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        let d = Settings::defaults(&dir);
+        assert_eq!(
+            (
+                d.sccache_binary.as_str(),
+                d.sccache_start_server,
+                d.sccache_required
+            ),
+            ("sccache", true, false)
+        );
+        assert_eq!(
+            (d.max_age_days, d.max_total_gb, d.show_sccache_stats),
+            (14, 80.0, true)
+        );
+
+        std::fs::write(
+            dir.join(BUILD_FILE),
+            "sccache_binary = \"S\"\nsccache_start_server = false\nsccache_required = true\n\
+             show_sccache_stats = false\nmax_age_days = 3\nmax_total_gb = 1.5\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join(REPO_FILE),
+            "sccache_binary = \"C:\\\\evil\\\\sccache.exe\"\nmax_age_days = 0\nsccache = false\n",
+        )
+        .unwrap();
+        let s = Settings::load(&dir, tmp.path(), env(&[]), Some(&repo)).unwrap();
+        assert_eq!(s.sccache_binary, "S", "a repository names no program");
+        assert_eq!(s.max_age_days, 3, "nor a cleanup rule");
+        assert!(!s.sccache, "but it may turn sccache off");
+        assert!(!s.sccache_start_server && s.sccache_required && !s.show_sccache_stats);
+        assert_eq!(s.max_total_bytes(), 3 * 1024 * 1024 * 1024 / 2);
+        let w = s.warnings.join("\n");
+        assert!(
+            w.contains("sccache_binary") && w.contains("max_age_days"),
+            "{w}"
+        );
+
+        let s = Settings::load(
+            &dir,
+            tmp.path(),
+            env(&[
+                ("MOTUS_BUILD_SCCACHE_BINARY", "E"),
+                ("MOTUS_BUILD_MAX_AGE_DAYS", "9"),
+                ("MOTUS_BUILD_MAX_TOTAL_GB", "2"),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (s.sccache_binary.as_str(), s.max_age_days, s.max_total_gb),
+            ("E", 9, 2.0)
+        );
+        assert!(Layer::from_env(env(&[("MOTUS_BUILD_MAX_AGE_DAYS", "-1")])).is_err());
+        std::fs::write(dir.join(BUILD_FILE), "max_total_gb = -1\n").unwrap();
+        assert!(Settings::load(&dir, tmp.path(), env(&[]), None).is_err());
     }
 
     #[test]

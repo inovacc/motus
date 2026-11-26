@@ -22,3 +22,5 @@ win32 = { path = "../desktop/win32" }
 
 [dev-dependencies]
 tempfile = "3"
+# `datetime!` for the fixed "now" of the cleanup tests.
+time = { version = "0.3", features = ["macros"] }
