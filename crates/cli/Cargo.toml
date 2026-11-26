@@ -1,0 +1,18 @@
+[package]
+name = "cli"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "BSD-3-Clause"
+description = "The motus program: every command of Motus. The engine is the `motus` library; this package only parses a command line and says where the lines go."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "motus"
+path = "src/main.rs"
+
+[dependencies]
+motus = { path = "../.." }
+clap = { version = "4", features = ["derive"] }

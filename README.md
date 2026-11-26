@@ -1,13 +1,14 @@
 # motus
-<!-- rev:002 (RFC 3339) 2026-11-25T16:14:43Z -->
+<!-- rev:003 (RFC 3339) 2026-11-26T00:18:22Z -->
 
 Windows desktop automation for AI agents, as a Rust library: a local MCP server (Streamable HTTP
 on `127.0.0.1`, or stdio for one parent process) whose tools capture the screen, list windows,
 move and click with a human-like pointer path and type at a human rhythm, and which stops the
 moment the person touches the keyboard or mouse. Windows only.
 
-The command-line face is `motus.exe` in `inovacc/monorepo` `apps/motus`; another application
-embeds the same engine:
+The program `motus` is the package `crates/cli` of this repository (`cargo run -p cli -- status`);
+its commands are listed in [docs/COMMANDS.md](docs/COMMANDS.md). Another application embeds the
+same engine:
 
 ```rust
 use std::sync::Arc;
