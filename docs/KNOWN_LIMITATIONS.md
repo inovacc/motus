@@ -1,5 +1,5 @@
 # Motus known limitations
-<!-- rev:007 (RFC 3339) 2026-11-25T20:52:55Z -->
+<!-- rev:008 (RFC 3339) 2026-11-26T03:28:17Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
@@ -26,6 +26,11 @@
   are limited to 64 KiB of UTF-8 text; at a human rhythm that is already hours of typing.
 - **Typing profile** is multi-finger for every call; one- and two-finger timing exists but is
   not selectable yet.
+- **Link key.** The private key of this machine's link certificate is sealed with DPAPI for the current
+  Windows user (`%APPDATA%motusinkidentity.key`). That covers a copied disk and other Windows users. A
+  program running as the same user can unseal it and act as this machine toward its peers. An identity
+  left half made (one of the two files missing) is an error and is not made again; there is no reset
+  command yet.
 - **Token storage.** The bearer token is sealed with DPAPI for the current Windows user
   (`%APPDATA%\motus\token.dpapi`). DPAPI protects it from other users and from a copied disk,
   not from another process running as the same user, which can unseal it; and Claude Code keeps

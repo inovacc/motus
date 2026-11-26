@@ -1,5 +1,5 @@
 # AGENTS.md: inovacc/motus
-<!-- rev:006 (RFC 3339) 2026-11-26T03:04:19Z -->
+<!-- rev:007 (RFC 3339) 2026-11-26T03:28:17Z -->
 
 Motus is a Rust library for Windows desktop automation by AI agents: an MCP server (HTTP on `127.0.0.1` or stdio)
 and an in-process API (`motus::Hand`), where the person's own input always takes priority. What it is and how it is
@@ -10,6 +10,7 @@ this file adds to them.
 
 - `src/`: the library; `src/lib.rs` is the public surface and is `#![forbid(unsafe_code)]`.
 - `crates/desktop/win32/`: the Win32 bindings (input, hooks, capture, tray). All `unsafe` lives here.
+- `crates/link/`: what Motus knows about the machines it trusts (package `link`): this machine's certificate with its key sealed, the peer files, the grants. No network yet, no command line, no dependency on the engine.
 - `crates/build/`: the Cargo governor (package `build`): job cap, target directories under one root with a marker, run records, cleanup of its own directories, a doctor, sccache, `build.toml`. No network, no command line, no dependency on the engine; `crates/cli/src/{build,target,doctor}.rs` are its commands.
 - `crates/cli/`: the program `motus` (package `cli`): the command line only; it calls the library. Its commands
   are [docs/COMMANDS.md](docs/COMMANDS.md), written by `motus commands`; a test fails when the page and the

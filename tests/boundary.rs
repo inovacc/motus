@@ -129,6 +129,56 @@ fn the_governor_pulls_no_network_no_command_line_and_no_engine() {
     assert_eq!(found, Vec::<String>::new());
 }
 
+/// The link package holds identity, peers and grants and no network: its tree has no command
+/// line, no gRPC, no TLS stack, and neither the engine, the program nor the governor. Allowed
+/// are what its certificate needs: `rcgen`, the `ring` backend, and `rustls-pki-types`, which is
+/// a set of types for certificates and not a TLS stack.
+#[test]
+fn the_link_pulls_no_network_no_command_line_and_no_other_package_of_the_workspace() {
+    const ALLOWED: [&str; 3] = ["rcgen", "ring", "rustls-pki-types"];
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .current_dir(ROOT)
+        .args([
+            "tree",
+            "-p",
+            "link",
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+        ])
+        .output()
+        .expect("cargo tree could not be run");
+    assert!(
+        out.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tree = String::from_utf8_lossy(&out.stdout);
+    let mut lines = tree.lines();
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("link ")),
+        "the listing does not start at the link:\n{tree}"
+    );
+    let below: Vec<&str> = lines.collect();
+    for needed in ["win32 ", "rcgen "] {
+        assert!(
+            below.iter().any(|l| l.starts_with(needed)),
+            "the link does not reach {needed}(the listing is not what this test reads):\n{tree}"
+        );
+    }
+    let mut found: Vec<String> = named(&below.join("\n"))
+        .into_iter()
+        .filter(|name| !ALLOWED.contains(&name.as_str()))
+        .collect();
+    // `motus` is no family name, so it is checked on its own.
+    if below.iter().any(|l| l.starts_with("motus ")) {
+        found.push("motus".into());
+    }
+    assert_eq!(found, Vec::<String>::new());
+}
+
 /// G9: one name appears in no tracked file, neither in a path nor in its bytes. The name is
 /// put together here so that this file does not hold it.
 ///

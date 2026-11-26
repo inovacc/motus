@@ -1,0 +1,26 @@
+[package]
+name = "link"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "BSD-3-Clause"
+description = "What Motus knows about the machines it trusts: this machine's certificate with its key sealed by DPAPI, the peer files, and the grants. No network, no command line; the caller passes the folders."
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+# The lightest backend that works: `ring`, without PEM (no text form of a key exists to leak) and
+# without aws-lc (which needs a C toolchain with cmake and nasm).
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+time = "0.3"
+toml = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+win32 = { path = "../desktop/win32" }
+
+[dev-dependencies]
+tempfile = "3"
