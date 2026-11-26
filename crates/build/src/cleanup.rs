@@ -180,6 +180,13 @@ pub fn plan(
 /// than three components, is a drive root, equals one of `protected` (the user profile, the Motus
 /// data folder), or lies above one of them (cleaning it could reach them).
 pub fn check_root(root: &Path, protected: &[PathBuf]) -> Result<()> {
+    // A root that is itself a link would lead the whole cleanup somewhere else.
+    if std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink()) {
+        bail!(
+            "refusing to clean {}: it is a symlink or junction",
+            root.display()
+        );
+    }
     let norm = normalize(root);
     if norm.components().count() < 3 || norm.parent().is_none() {
         bail!(
@@ -243,6 +250,11 @@ pub fn execute(plan: &Plan, protected: &[PathBuf]) -> Result<Outcome> {
                 .push((e.path.clone(), "refused: marker is gone".into()));
             continue;
         }
+        if in_use(&e.path) {
+            out.failures
+                .push((e.path.clone(), "refused: a build is using it".into()));
+            continue;
+        }
         match remove_managed_dir(&e.path) {
             Ok(()) => {
                 out.removed_bytes += e.size;
@@ -252,6 +264,37 @@ pub fn execute(plan: &Plan, protected: &[PathBuf]) -> Result<Outcome> {
         }
     }
     Ok(out)
+}
+
+/// Whether a Cargo build holds `dir` right now. Cargo keeps a `.cargo-lock` file open in each
+/// profile directory (`debug/`, `<triple>/release/`) for as long as it builds there; asking for
+/// that file with no sharing fails while another process has it open.
+///
+/// Not in the original, which deleted a directory another workspace was building in.
+pub fn in_use(dir: &Path) -> bool {
+    fn locks(dir: &Path, depth: u8, found: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for item in rd.flatten() {
+            let Ok(ft) = item.file_type() else { continue };
+            if ft.is_file() && item.file_name() == ".cargo-lock" {
+                found.push(item.path());
+            } else if ft.is_dir() && !ft.is_symlink() && depth > 0 {
+                locks(&item.path(), depth - 1, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    locks(dir, 2, &mut found);
+    found.iter().any(|lock| {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(lock)
+            .is_err()
+    })
 }
 
 /// Remove `dir`: every child except the marker first, then the marker, then the directory
@@ -673,5 +716,51 @@ mod tests {
                 .map(|m| m.len())
                 .unwrap_or(0)
         }
+    }
+
+    #[test]
+    fn a_root_that_is_a_junction_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("a").join("b").join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = tmp.path().join("a").join("b").join("link");
+        if junction(&link, &real).is_none() {
+            return;
+        }
+        let err = check_root(&link, &[]).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("symlink or junction"),
+            "{err:#}"
+        );
+        assert!(check_root(&real, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_directory_a_build_holds_is_not_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("a").join("targets");
+        let dir = managed_dir(&root, "busy-1111111111111111", "2020-01-01T00:00:00Z", 10);
+        std::fs::create_dir_all(dir.join("debug")).unwrap();
+        let lock = dir.join("debug").join(".cargo-lock");
+        std::fs::write(&lock, "").unwrap();
+        assert!(!in_use(&dir));
+        // Cargo keeps the file open while it builds.
+        let held = std::fs::File::open(&lock).unwrap();
+        assert!(in_use(&dir));
+        let rules = Rules {
+            max_age_days: None,
+            max_total_bytes: None,
+            all: true,
+        };
+        let now = datetime!(2026-01-01 0:00 UTC);
+        let plan = plan(&root, rules, None, now).unwrap();
+        let out = execute(&plan, &[]).unwrap();
+        assert_eq!(out.removed_dirs, 0);
+        assert!(out.failures[0].1.contains("a build is using it"));
+        assert!(dir.join("blob").exists());
+        drop(held);
+        let out = execute(&plan, &[]).unwrap();
+        assert_eq!(out.removed_dirs, 1);
+        assert!(!dir.exists());
     }
 }
