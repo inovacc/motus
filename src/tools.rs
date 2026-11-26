@@ -20,7 +20,7 @@ use crate::extension::BoxFuture;
 use crate::limit::{self, PerCaller};
 use crate::mcp::{
     CaptureArgs, ClickArgs, DragArgs, KeysArgs, MotusMcp, OperationArgs, PointArgs, ScrollArgs,
-    TypeArgs, TypeFileArgs, WaitArgs, WindowsListArgs, button,
+    TypeArgs, TypeFileArgs, WaitArgs, WaitChangeArgs, WindowsListArgs, button,
 };
 
 /// What a tool call returned.
@@ -108,7 +108,7 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 14] = [
+static TABLE: [Entry; 15] = [
     tool!("status", true, |d, c, _a: NoArgs| status(&d, &c)),
     tool!("windows_list", true, |_d, _c, a: WindowsListArgs| {
         windows_list(a)
@@ -143,6 +143,11 @@ static TABLE: [Entry; 14] = [
         keyboard_press_keys(&d, &c, a)
     }),
     tool!("wait", true, |d, _c, a: WaitArgs| wait(&d, a)),
+    // Reads the screen and is for local callers only: a peer's screen reads are budgeted
+    // captures, and this one would be a live stream.
+    tool!("wait_change", false, |d, c, a: WaitChangeArgs| {
+        wait_change(&d, &c, a)
+    }),
     tool!("actions_status", false, |d, c, a: OperationArgs| {
         actions_status(&d, &c, a)
     }),
@@ -580,6 +585,19 @@ pub(crate) async fn keyboard_press_keys(
 
 pub(crate) async fn wait(d: &Arc<Desktop>, w: WaitArgs) -> ToolOutcome {
     ToolOutcome::of(d.wait(w.ms).await)
+}
+
+pub(crate) async fn wait_change(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    w: WaitChangeArgs,
+) -> ToolOutcome {
+    let request = CaptureRequest {
+        window: w.window,
+        region: w.region.map(|r| (r.x, r.y, r.width, r.height)),
+        max_side: None,
+    };
+    ToolOutcome::of(d.wait_change(request, w.timeout_ms, caller.clone()).await)
 }
 
 /// The report of one earlier operation of the caller's scope, or its 10 most recent.

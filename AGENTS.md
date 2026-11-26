@@ -1,5 +1,5 @@
 # AGENTS.md: inovacc/motus
-<!-- rev:009 (RFC 3339) 2026-11-26T04:55:16Z -->
+<!-- rev:010 (RFC 3339) 2026-11-26T15:14:07Z -->
 
 Motus is a Rust library for Windows desktop automation by AI agents: an MCP server (HTTP on `127.0.0.1` or stdio)
 and an in-process API (`motus::Hand`), where the person's own input always takes priority. What it is and how it is
@@ -23,16 +23,21 @@ this file adds to them.
 
 ## Commands
 
+Every command of this repository is a task of [Taskfile.yml](Taskfile.yml); `task --list` names them all.
+
 ```powershell
 $env:CARGO_TARGET_DIR = 'C:\cargo-target\motus-main'
-cargo build
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
-cargo run -p cli -- status
+task build
+task test                      # narrow: task test -- -p cli control
+task lint
+task lint:engine               # the engine alone, and with only `capture`
+task fmt:check
+task check                     # test, lint, lint:engine, fmt:check
+task run -- status
 ```
 
-Before a build, follow the memory verdict and the build semaphore of the global instructions.
+Before a task that compiles, follow the memory verdict and the build semaphore of the global instructions; the
+Taskfile takes neither. A `run` task starts the program on the real data folder unless `MOTUS_HOME` is set.
 
 ## Boundaries
 

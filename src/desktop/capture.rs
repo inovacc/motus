@@ -71,7 +71,7 @@ pub(super) fn interval_allows(now: u64, last: Option<u64>, interval_ms: u64) -> 
 }
 
 /// `desktop`, `window` or `region`.
-fn target_kind(request: &CaptureRequest) -> &'static str {
+pub(super) fn target_kind(request: &CaptureRequest) -> &'static str {
     match (request.window, request.region) {
         (Some(_), _) => "window",
         (None, Some(_)) => "region",
@@ -150,6 +150,35 @@ fn intersect(a: win32::Rect, b: win32::Rect) -> Option<win32::Rect> {
 /// larger than the limit it is encoded again at three quarters of the side, down to 256.
 fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, String> {
     let screen = win32::virtual_screen();
+    let (area, target) = locate(request, screen)?;
+    let shot = win32::capture::capture(area).map_err(|e| e.to_string())?;
+    let mut side = side;
+    loop {
+        let (img, scale) = image::fit(shot.width, shot.height, &shot.pixels, side);
+        let png = image::png(&img).map_err(|e| e.to_string())?;
+        if local || png.len() <= PEER_MAX_BYTES {
+            return Ok(Shot {
+                png,
+                area,
+                target,
+                width: img.width,
+                height: img.height,
+                scale,
+                screen,
+            });
+        }
+        side = next_side(side).ok_or_else(|| {
+            format!("the image does not fit in {PEER_MAX_BYTES} bytes even at {side} px")
+        })?;
+    }
+}
+
+/// The area of the screen a request names, clipped to the virtual desktop, and what to call the
+/// target (`{ window, title }` carries a title: it goes to the caller, never to a log).
+pub(super) fn locate(
+    request: CaptureRequest,
+    screen: win32::Rect,
+) -> Result<(win32::Rect, Value), String> {
     let (area, target) = match (request.window, request.region) {
         (Some(id), _) => {
             let info =
@@ -176,26 +205,7 @@ fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, String>
         (None, None) => (screen, json!("desktop")),
     };
     let area = intersect(area, screen).ok_or("the area is outside the virtual desktop")?;
-    let shot = win32::capture::capture(area).map_err(|e| e.to_string())?;
-    let mut side = side;
-    loop {
-        let (img, scale) = image::fit(shot.width, shot.height, &shot.pixels, side);
-        let png = image::png(&img).map_err(|e| e.to_string())?;
-        if local || png.len() <= PEER_MAX_BYTES {
-            return Ok(Shot {
-                png,
-                area,
-                target,
-                width: img.width,
-                height: img.height,
-                scale,
-                screen,
-            });
-        }
-        side = next_side(side).ok_or_else(|| {
-            format!("the image does not fit in {PEER_MAX_BYTES} bytes even at {side} px")
-        })?;
-    }
+    Ok((area, target))
 }
 
 impl Desktop {

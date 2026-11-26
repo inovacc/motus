@@ -51,6 +51,7 @@ pub(crate) fn engine(
         recording_enabled: config.recording.enabled,
         recording_fps: config.recording.frames_per_second,
         border,
+        emergency_file: Some(paths.emergency_stop.clone()),
     }));
     Ok((desktop, border_error))
 }

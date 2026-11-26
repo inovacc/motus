@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:016 (RFC 3339) 2026-11-26T13:02:43Z -->
+<!-- rev:017 (RFC 3339) 2026-11-26T15:14:07Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -151,6 +151,13 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   actions of two engines can interleave.
 - **Owed:** one engine per machine: when `motus run` is up, `mcp stdio` forwards its calls to it (design, D1c).
 - **Test:** with `run` up and the emergency stop set, a call through `mcp stdio` is refused.
+- **Fix on `feat/control-pipe` (D1c, 2026-11-26, self-verified, same model):** `motus run` serves a control pipe
+  named after the Windows user (`crates/cli/src/control.rs`), and `motus mcp stdio` looks for it first: when it is
+  there and its server runs as the same user, the process builds no engine and forwards every tool call to the
+  running one (`motus::mcp_stdio_forward`), as the caller `stdio:<its process id>`. With no pipe it has its own
+  engine, as before, and says so on stderr: two stdio processes with no `motus run` up are still two engines. The
+  test above is `crates/cli/tests/control.rs`, with both programs started in a temporary data folder. Not observed:
+  "Pausar agentes" in the tray refusing a stdio agent on the real desktop.
 
 ## BUG-009: a dropped tool call leaves its action running and frees the scheduler
 

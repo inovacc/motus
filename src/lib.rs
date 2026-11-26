@@ -25,6 +25,8 @@ mod motion;
 mod recording;
 mod rng;
 mod steps;
+#[cfg(windows)]
+mod stopfile;
 mod text_file;
 mod typing;
 mod verify;
@@ -34,6 +36,8 @@ mod wait;
 mod app;
 #[cfg(windows)]
 mod callers;
+#[cfg(windows)]
+mod control;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
@@ -62,6 +66,8 @@ pub use desktop::State as DesktopState;
 pub use desktop::{CaptureOutcome, CaptureRequest};
 #[cfg(all(windows, feature = "server"))]
 pub use extension::{BoxFuture, EngineHandle, Extension, ExtensionError, TrayHandle};
+#[cfg(all(windows, feature = "server"))]
+pub use mcp::Forward;
 #[cfg(all(windows, feature = "server"))]
 pub use tools::{ToolInfo, ToolOutcome};
 
@@ -178,6 +184,36 @@ pub fn mcp_stdio(lines: Lines, stop: Stop) -> Outcome {
         let _ = (lines, stop);
         Err(not_windows())
     }
+}
+
+#[cfg(feature = "server")]
+/// Serves the MCP tools over stdin/stdout like [`mcp_stdio`], but builds no engine and installs
+/// no hooks: the tools are the ones `forward` publishes and runs, which is how a `motus run`
+/// that is already up serves every caller with its one engine. A `forward` that fails is an MCP
+/// error result saying the running Motus went away; this server never starts an engine of its
+/// own in the middle of a session. stdout carries the protocol: `lines` must write elsewhere.
+pub fn mcp_stdio_forward(lines: Lines, stop: Stop, forward: Arc<dyn Forward>) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::mcp_stdio_forward(&lines, stop, forward)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, stop, forward);
+        Err(not_windows())
+    }
+}
+
+/// The name of the control pipe of this Windows user (and of this `MOTUS_HOME`, when set):
+/// `\\.\pipe\motus-control-<user SID>`, with `-<16 hex digits>` of the folder's path appended
+/// when `MOTUS_HOME` is set, so a Motus started on a sandbox folder never meets the person's own.
+#[cfg(windows)]
+pub fn control_pipe_name() -> Result<String, Error> {
+    let sid = win32::session::user_sid()?;
+    Ok(control::pipe_name(
+        &sid,
+        std::env::var_os("MOTUS_HOME").as_deref(),
+    ))
 }
 
 #[cfg(feature = "server")]

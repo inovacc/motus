@@ -26,7 +26,7 @@ Show the configuration in effect and where it lives
 
 ## `motus mcp stdio`
 
-Serve the MCP tools over stdin and stdout to the process that started this one
+Serve the MCP tools over stdin and stdout to the process that started this one; when `motus run` is up, every call is forwarded to it and this process has no engine of its own
 
 ## `motus mcp setup`
 

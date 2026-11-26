@@ -23,6 +23,8 @@ use win32::uia;
 mod capture;
 #[cfg(feature = "capture")]
 pub use capture::{CaptureOutcome, CaptureRequest};
+#[cfg(feature = "server")]
+mod watch;
 
 use crate::Caller;
 use crate::callers::Callers;
@@ -33,6 +35,7 @@ use crate::keys;
 use crate::motion::{self, Bounds};
 use crate::rng::Rng;
 use crate::steps::StepLog;
+use crate::stopfile::StopFile;
 use crate::typing::{self, Profile};
 use crate::verify;
 
@@ -239,6 +242,8 @@ pub struct Desktop {
     /// The tick Motus started at; counted as physical input, since the person just launched it.
     started_ms: u64,
     emergency: AtomicBool,
+    /// The marker that carries the emergency stop across a restart.
+    stop_file: StopFile,
     executing: AtomicBool,
     /// Counts executions; each one gets the next number.
     generation: AtomicU64,
@@ -302,6 +307,9 @@ pub struct EngineParts {
     pub recording_enabled: bool,
     pub recording_fps: u8,
     pub border: Option<win32::border::Border>,
+    /// The marker file of the emergency stop; `None` keeps it in memory only. The stop starts
+    /// on when the file exists.
+    pub emergency_file: Option<PathBuf>,
 }
 
 impl Desktop {
@@ -316,12 +324,15 @@ impl Desktop {
             recording_enabled,
             recording_fps,
             border,
+            emergency_file,
         } = parts;
+        let stop_file = StopFile::new(emergency_file);
         Self {
             activity,
             resume_after_ms: u64::try_from(resume_after.as_millis()).unwrap_or(u64::MAX),
             started_ms: win32::tick_ms(),
-            emergency: AtomicBool::new(false),
+            emergency: AtomicBool::new(stop_file.is_on()),
+            stop_file,
             executing: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             cancel: AtomicU64::new(0),
@@ -511,9 +522,12 @@ impl Desktop {
         allow(dead_code, reason = "set by the server's tray menu only")
     )]
     /// Turns the emergency stop on or off. On: nothing is sent, and an action in progress
-    /// stops at its next check (within a few milliseconds) as if the person had moved.
+    /// stops at its next check (within a few milliseconds) as if the person had moved. The
+    /// flag changes first and always; the marker file follows it, and a file that cannot be
+    /// written is a warning.
     pub fn set_emergency(&self, on: bool) {
         self.emergency.store(on, Ordering::Release);
+        self.stop_file.set(on);
     }
 
     pub fn state(&self) -> State {

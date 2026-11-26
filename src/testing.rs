@@ -37,6 +37,7 @@ fn fixture() -> &'static Fixture {
             recording_enabled: false,
             recording_fps: 10,
             border: None,
+            emergency_file: None,
         }));
         let tools = Arc::new(Tools::new(Arc::clone(&desktop)));
         Fixture { desktop, tools }

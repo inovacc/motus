@@ -1,0 +1,877 @@
+//! The control pipe: one engine per machine. `motus run` serves it as an extension of its own
+//! process; `motus mcp stdio` is its client and forwards every tool call to the engine that is
+//! up, so the same scheduler, emergency stop, rate limit and record apply to every caller.
+//!
+//! The protocol is JSON lines, one request and one reply per line, each at most 64 MiB, and
+//! `"v": 1` in the first line of each side. Requests: `{"id": n, "op": "tools"}` and `{"id": n,
+//! "op": "call", "tool": "...", "arguments": {...}}`. Replies: `{"id": n, "ok": ...}` or
+//! `{"id": n, "error": "..."}`; a call's `ok` is `{"report": {...}, "is_error": bool,
+//! "png_base64": "..."?}`. An unknown operation is an error reply, not a dropped connection:
+//! later deliverables add operations. Requests on one connection may overlap: each call runs as
+//! its own task and its reply carries the id.
+//!
+//! Only the same Windows user is served, and only the same user is served *by*: each end checks
+//! the process at the other end before a byte of a tool call (which may be typed text) is
+//! written or read. Nothing typed and no pixel goes to a log from here: errors name the
+//! operation and the tool, never the arguments.
+
+use std::io;
+use std::os::windows::io::AsRawHandle;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use motus::{BoxFuture, EngineHandle, Extension, ExtensionError, Stop, ToolInfo, ToolOutcome};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+use tokio::sync::{Mutex, Semaphore};
+use win32::pipe::Side;
+
+/// The protocol version both sides send in their first line.
+pub const VERSION: u32 = 1;
+/// The longest line either side reads or writes.
+pub const MAX_LINE: usize = 64 * 1024 * 1024;
+/// How many connections the server serves at once; more are dropped.
+pub const MAX_CONNECTIONS: usize = 16;
+/// Windows' "all pipe instances are busy".
+const ERROR_PIPE_BUSY: i32 = 231;
+
+// --- the line codec ---------------------------------------------------------------------
+
+enum Line {
+    End,
+    Text(Vec<u8>),
+    TooLong,
+}
+
+/// Reads one line of at most `max` bytes. A longer one is `TooLong` and the rest of it is not
+/// read: the caller closes the connection.
+async fn read_line<R: AsyncBufRead + Unpin>(reader: &mut R, max: usize) -> io::Result<Line> {
+    let mut line = Vec::new();
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok(if line.is_empty() {
+                Line::End
+            } else {
+                Line::Text(line)
+            });
+        }
+        match buf.iter().position(|b| *b == b'\n') {
+            Some(at) => {
+                let fits = line.len() + at <= max;
+                if fits {
+                    line.extend_from_slice(&buf[..at]);
+                }
+                reader.consume(at + 1);
+                return Ok(if fits {
+                    Line::Text(line)
+                } else {
+                    Line::TooLong
+                });
+            }
+            None => {
+                let n = buf.len();
+                if line.len() + n > max {
+                    return Ok(Line::TooLong);
+                }
+                line.extend_from_slice(buf);
+                reader.consume(n);
+            }
+        }
+    }
+}
+
+/// Writes `value` as one line. A line longer than `max` is `InvalidData` and nothing is written.
+async fn write_line<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    value: &Value,
+    max: usize,
+) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    if bytes.len() > max {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a line is longer than the protocol allows",
+        ));
+    }
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await?;
+    writer.flush().await
+}
+
+// --- the server side ---------------------------------------------------------------------
+
+/// What the server needs of an engine: the engine handle in the program, a fake in the tests.
+pub trait Engine: Send + Sync + 'static {
+    fn tools(&self) -> Vec<ToolInfo>;
+    /// Runs `tool` for the local session `session`.
+    fn call(
+        &self,
+        tool: &str,
+        arguments: Value,
+        session: String,
+    ) -> BoxFuture<'static, ToolOutcome>;
+}
+
+impl Engine for EngineHandle {
+    fn tools(&self) -> Vec<ToolInfo> {
+        EngineHandle::tools(self)
+    }
+
+    fn call(
+        &self,
+        tool: &str,
+        arguments: Value,
+        session: String,
+    ) -> BoxFuture<'static, ToolOutcome> {
+        let handle = self.clone();
+        let tool = tool.to_owned();
+        Box::pin(async move {
+            handle
+                .call(&tool, arguments, motus::Caller::Local { session })
+                .await
+        })
+    }
+}
+
+/// The write half of a connection, and whether the next line is its first (it carries `v`).
+struct Out<W> {
+    writer: W,
+    first: bool,
+}
+
+/// Sends one reply. The first one of a connection carries `"v": 1`. A reply too large for a line
+/// is replaced by an error reply with the same id.
+async fn send<W: AsyncWrite + Unpin>(
+    out: &Mutex<Out<W>>,
+    mut reply: Value,
+    max: usize,
+) -> io::Result<()> {
+    let mut out = out.lock().await;
+    if out.first {
+        reply["v"] = json!(VERSION);
+    }
+    let written = match write_line(&mut out.writer, &reply, max).await {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            let mut small = json!({
+                "id": reply["id"],
+                "error": "the reply is larger than a control line may be",
+            });
+            if out.first {
+                small["v"] = json!(VERSION);
+            }
+            write_line(&mut out.writer, &small, max).await
+        }
+        other => other,
+    };
+    out.first = false;
+    written
+}
+
+fn tools_ok(tools: &[ToolInfo]) -> Value {
+    Value::Array(
+        tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "schema": t.schema,
+                    "peer": t.peer,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn call_ok(outcome: &ToolOutcome) -> Value {
+    let mut ok = json!({ "report": outcome.report, "is_error": outcome.is_error });
+    if let Some(png) = &outcome.png {
+        ok["png_base64"] = json!(base64::engine::general_purpose::STANDARD.encode(png));
+    }
+    ok
+}
+
+/// Serves one connection until the client closes it, a line is too long, or `stop`. `session` is
+/// the caller's name in the engine (`stdio:<pid>`), decided by the server, never by a message.
+pub async fn serve_connection<S>(
+    stream: S,
+    session: String,
+    engine: Arc<dyn Engine>,
+    stop: Stop,
+    max: usize,
+) where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    let (read, write) = tokio::io::split(stream);
+    let mut reader = BufReader::new(read);
+    let out = Arc::new(Mutex::new(Out {
+        writer: write,
+        first: true,
+    }));
+    // Dropped with the connection: a call still running for a client that went away is ended.
+    let mut calls = tokio::task::JoinSet::new();
+    let mut first = true;
+    loop {
+        while calls.try_join_next().is_some() {}
+        let line = tokio::select! {
+            line = read_line(&mut reader, max) => line,
+            () = stop.stopped() => break,
+        };
+        let bytes = match line {
+            Ok(Line::Text(bytes)) => bytes,
+            Ok(Line::End) | Err(_) => break,
+            Ok(Line::TooLong) => {
+                let _ = send(
+                    &out,
+                    json!({ "id": null, "error": "request too long" }),
+                    max,
+                )
+                .await;
+                break;
+            }
+        };
+        let Ok(request) = serde_json::from_slice::<Value>(&bytes) else {
+            let _ = send(
+                &out,
+                json!({ "id": null, "error": "the line is not JSON" }),
+                max,
+            )
+            .await;
+            continue;
+        };
+        let id = request.get("id").cloned().unwrap_or(Value::Null);
+        if std::mem::take(&mut first) && request.get("v") != Some(&json!(VERSION)) {
+            let reply = json!({ "id": id, "error": "the first line must say \"v\": 1" });
+            let _ = send(&out, reply, max).await;
+            break;
+        }
+        match request.get("op").and_then(Value::as_str) {
+            Some("tools") => {
+                let reply = json!({ "id": id, "ok": tools_ok(&engine.tools()) });
+                let _ = send(&out, reply, max).await;
+            }
+            Some("call") => {
+                let Some(tool) = request.get("tool").and_then(Value::as_str) else {
+                    let reply = json!({ "id": id, "error": "a call needs a tool" });
+                    let _ = send(&out, reply, max).await;
+                    continue;
+                };
+                let arguments = request.get("arguments").cloned().unwrap_or(Value::Null);
+                let running = engine.call(tool, arguments, session.clone());
+                let out = Arc::clone(&out);
+                calls.spawn(async move {
+                    let outcome = running.await;
+                    let _ = send(&out, json!({ "id": id, "ok": call_ok(&outcome) }), max).await;
+                });
+            }
+            _ => {
+                let reply = json!({ "id": id, "error": "unknown operation" });
+                let _ = send(&out, reply, max).await;
+            }
+        }
+    }
+}
+
+/// `motus run`'s side: serves the pipe `name` until `stop`.
+pub struct Control {
+    name: String,
+}
+
+impl Control {
+    pub fn new(name: String) -> Self {
+        Self { name }
+    }
+}
+
+impl Extension for Control {
+    fn start(
+        self: Box<Self>,
+        engine: EngineHandle,
+        stop: Stop,
+    ) -> BoxFuture<'static, Result<(), ExtensionError>> {
+        Box::pin(async move { serve(&self.name, Arc::new(engine), stop).await })
+    }
+}
+
+fn instance(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+    ServerOptions::new()
+        .first_pipe_instance(first)
+        .reject_remote_clients(true)
+        .create(name)
+}
+
+/// Accepts connections on the pipe `name`: the next instance is created before the connected one
+/// is handed off, so there is always one to connect to. A client that is not this user is dropped
+/// before a byte is read.
+pub async fn serve(name: &str, engine: Arc<dyn Engine>, stop: Stop) -> Result<(), ExtensionError> {
+    let mut listening =
+        instance(name, true).map_err(|e| format!("control pipe {name} cannot be created: {e}"))?;
+    let room = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    loop {
+        tokio::select! {
+            connected = listening.connect() => {
+                connected.map_err(|e| format!("control pipe {name}: {e}"))?;
+            }
+            () = stop.stopped() => return Ok(()),
+        }
+        let connected = std::mem::replace(
+            &mut listening,
+            instance(name, false).map_err(|e| format!("control pipe {name}: {e}"))?,
+        );
+        let raw = connected.as_raw_handle();
+        let session = match win32::pipe::same_user(raw, Side::Client) {
+            Ok(true) => match win32::pipe::process_id(raw, Side::Client) {
+                Ok(pid) => format!("stdio:{pid}"),
+                Err(_) => continue,
+            },
+            // Another user, or one that cannot be told: refused (fail closed).
+            Ok(false) | Err(_) => continue,
+        };
+        let Ok(permit) = Arc::clone(&room).try_acquire_owned() else {
+            continue;
+        };
+        let engine = Arc::clone(&engine);
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            serve_connection(connected, session, engine, stop, MAX_LINE).await;
+            drop(permit);
+        });
+    }
+}
+
+// --- the client side ---------------------------------------------------------------------
+
+/// One request and its reply over `stream`. The reply must carry `"v": 1` and the request's id;
+/// an `error` reply is an `Err` with the server's words.
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    mut request: Value,
+    max: usize,
+) -> Result<Value, String> {
+    let (read, mut write) = tokio::io::split(stream);
+    let mut reader = BufReader::new(read);
+    request["v"] = json!(VERSION);
+    write_line(&mut write, &request, max)
+        .await
+        .map_err(|e| format!("could not send the request: {e}"))?;
+    let reply: Value = match read_line(&mut reader, max).await {
+        Ok(Line::Text(bytes)) => {
+            serde_json::from_slice(&bytes).map_err(|_| "the reply is not JSON".to_owned())?
+        }
+        Ok(Line::End) => return Err("the running Motus closed the connection".into()),
+        Ok(Line::TooLong) => return Err("the reply is longer than a control line may be".into()),
+        Err(e) => return Err(format!("could not read the reply: {e}")),
+    };
+    if reply.get("v") != Some(&json!(VERSION)) {
+        return Err("the other end does not speak control protocol 1".into());
+    }
+    if reply.get("id") != request.get("id") {
+        return Err("the reply is for another request".into());
+    }
+    if let Some(error) = reply.get("error").and_then(Value::as_str) {
+        return Err(error.to_owned());
+    }
+    reply
+        .get("ok")
+        .cloned()
+        .ok_or_else(|| "the reply has neither ok nor error".to_owned())
+}
+
+fn parse_tools(ok: &Value) -> Result<Vec<ToolInfo>, String> {
+    let rows = ok.as_array().ok_or("the tool list is not a list")?;
+    rows.iter()
+        .map(|row| {
+            Ok(ToolInfo {
+                name: row["name"].as_str().ok_or("a tool has no name")?.to_owned(),
+                description: row["description"].as_str().unwrap_or_default().to_owned(),
+                schema: row["schema"].clone(),
+                peer: row["peer"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect::<Result<_, &str>>()
+        .map_err(str::to_owned)
+}
+
+fn parse_call(ok: &Value) -> Result<ToolOutcome, String> {
+    let png = match ok.get("png_base64").and_then(Value::as_str) {
+        Some(text) => Some(
+            base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .map_err(|_| "the image in the reply is not base64".to_owned())?,
+        ),
+        None => None,
+    };
+    Ok(ToolOutcome {
+        report: ok.get("report").cloned().ok_or("the call has no report")?,
+        png,
+        is_error: ok.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+/// Opens the pipe and checks, before anything is written, that the process serving it is this
+/// user's.
+async fn connect(name: &str) -> Result<tokio::net::windows::named_pipe::NamedPipeClient, String> {
+    for _ in 0..40 {
+        match ClientOptions::new().open(name) {
+            Ok(client) => {
+                return match win32::pipe::same_user(client.as_raw_handle(), Side::Server) {
+                    Ok(true) => Ok(client),
+                    Ok(false) => Err("the control pipe is served by another user".into()),
+                    Err(e) => Err(format!("could not tell who serves the control pipe: {e}")),
+                };
+            }
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) => return Err(format!("could not open the control pipe: {e}")),
+        }
+    }
+    Err("the control pipe stayed busy".into())
+}
+
+/// The tools of the running Motus, reached over its control pipe: one connection per request,
+/// so a Motus that was restarted is found again by the next call.
+pub struct PipeForward {
+    name: String,
+}
+
+impl PipeForward {
+    pub fn new(name: String) -> Self {
+        Self { name }
+    }
+
+    async fn ask(&self, request: Value) -> Result<Value, String> {
+        let client = connect(&self.name).await?;
+        exchange(client, request, MAX_LINE).await
+    }
+}
+
+impl motus::Forward for PipeForward {
+    fn tools(&self) -> BoxFuture<'_, Result<Vec<ToolInfo>, String>> {
+        Box::pin(async move {
+            let ok = self
+                .ask(json!({ "id": 1, "op": "tools" }))
+                .await
+                .map_err(|e| format!("tools: {e}"))?;
+            parse_tools(&ok).map_err(|e| format!("tools: {e}"))
+        })
+    }
+
+    fn call(&self, tool: &str, arguments: Value) -> BoxFuture<'_, Result<ToolOutcome, String>> {
+        let tool = tool.to_owned();
+        Box::pin(async move {
+            let ok = self
+                .ask(json!({ "id": 1, "op": "call", "tool": tool, "arguments": arguments }))
+                .await
+                .map_err(|e| format!("call {tool}: {e}"))?;
+            parse_call(&ok).map_err(|e| format!("call {tool}: {e}"))
+        })
+    }
+}
+
+/// What `motus mcp stdio` finds when it looks for a running Motus.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// No pipe of that name: no Motus is running.
+    Absent,
+    /// A pipe served by this user.
+    Ours,
+    /// A pipe that exists and is not this user's, or whose server cannot be told apart. The
+    /// caller refuses to go on.
+    Foreign(String),
+}
+
+/// Looks for the pipe `name` without waiting on it, and checks who serves it.
+pub fn probe(name: &str) -> Probe {
+    for _ in 0..20 {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)
+        {
+            Ok(file) => {
+                return match win32::pipe::same_user(file.as_raw_handle(), Side::Server) {
+                    Ok(true) => Probe::Ours,
+                    Ok(false) => Probe::Foreign("served by another user".into()),
+                    Err(e) => Probe::Foreign(e.to_string()),
+                };
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Probe::Absent,
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Probe::Foreign(e.to_string()),
+        }
+    }
+    Probe::Foreign("every instance of the pipe stayed busy".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use motus::Forward;
+    use tokio::io::DuplexStream;
+    use tokio::sync::Notify;
+
+    use super::*;
+
+    /// An engine with made-up answers: no desktop, no hooks.
+    struct Fake {
+        gate: Arc<Notify>,
+    }
+
+    impl Fake {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                gate: Arc::new(Notify::new()),
+            })
+        }
+    }
+
+    impl Engine for Fake {
+        fn tools(&self) -> Vec<ToolInfo> {
+            vec![ToolInfo {
+                name: "status".into(),
+                description: "the state".into(),
+                schema: json!({ "type": "object" }),
+                peer: true,
+            }]
+        }
+
+        fn call(
+            &self,
+            tool: &str,
+            arguments: Value,
+            session: String,
+        ) -> BoxFuture<'static, ToolOutcome> {
+            let tool = tool.to_owned();
+            let gate = Arc::clone(&self.gate);
+            Box::pin(async move {
+                match tool.as_str() {
+                    "slow" => gate.notified().await,
+                    "fast" => gate.notify_one(),
+                    _ => {}
+                }
+                ToolOutcome {
+                    report: json!({ "tool": tool, "session": session, "arguments": arguments }),
+                    png: (tool == "shot").then(|| vec![0, 1, 2, 255]),
+                    is_error: tool == "refused",
+                }
+            })
+        }
+    }
+
+    fn pair() -> (DuplexStream, DuplexStream) {
+        tokio::io::duplex(1 << 20)
+    }
+
+    fn serve_on(end: DuplexStream, max: usize) {
+        tokio::spawn(serve_connection(
+            end,
+            "stdio:4242".into(),
+            Fake::new(),
+            Stop::new(),
+            max,
+        ));
+    }
+
+    async fn lines_of(
+        end: DuplexStream,
+    ) -> (
+        BufReader<tokio::io::ReadHalf<DuplexStream>>,
+        tokio::io::WriteHalf<DuplexStream>,
+    ) {
+        let (read, write) = tokio::io::split(end);
+        (BufReader::new(read), write)
+    }
+
+    async fn next(reader: &mut BufReader<tokio::io::ReadHalf<DuplexStream>>) -> Value {
+        match tokio::time::timeout(Duration::from_secs(10), read_line(reader, MAX_LINE))
+            .await
+            .expect("answered in time")
+            .expect("read")
+        {
+            Line::Text(bytes) => serde_json::from_slice(&bytes).expect("json"),
+            Line::End => Value::Null,
+            Line::TooLong => panic!("too long"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_with_an_image_and_one_without_round_trip() {
+        let (client, server) = pair();
+        serve_on(server, MAX_LINE);
+        let with = exchange(
+            client,
+            json!({ "id": 7, "op": "call", "tool": "shot", "arguments": { "x": 1 } }),
+            MAX_LINE,
+        )
+        .await
+        .expect("a reply");
+        assert!(with.get("png_base64").is_some());
+        let outcome = parse_call(&with).expect("outcome");
+        assert_eq!(outcome.png, Some(vec![0, 1, 2, 255]));
+        assert!(!outcome.is_error);
+        assert_eq!(outcome.report["arguments"], json!({ "x": 1 }));
+        assert_eq!(
+            outcome.report["session"], "stdio:4242",
+            "the session is the server's, from the pipe"
+        );
+
+        let (client, server) = pair();
+        serve_on(server, MAX_LINE);
+        let without = exchange(
+            client,
+            json!({ "id": 8, "op": "call", "tool": "refused", "arguments": {} }),
+            MAX_LINE,
+        )
+        .await
+        .expect("a reply");
+        assert!(without.get("png_base64").is_none());
+        let outcome = parse_call(&without).expect("outcome");
+        assert_eq!(outcome.png, None);
+        assert!(outcome.is_error);
+    }
+
+    #[tokio::test]
+    async fn the_tool_list_round_trips() {
+        let (client, server) = pair();
+        serve_on(server, MAX_LINE);
+        let ok = exchange(client, json!({ "id": 1, "op": "tools" }), MAX_LINE)
+            .await
+            .expect("a reply");
+        let tools = parse_tools(&ok).expect("tools");
+        assert_eq!(tools, Fake::new().tools());
+    }
+
+    #[tokio::test]
+    async fn an_oversized_request_is_refused_and_the_connection_closed() {
+        let (client, server) = pair();
+        serve_on(server, 64);
+        let (mut reader, mut write) = lines_of(client).await;
+        let long = format!(
+            "{{\"v\":1,\"id\":1,\"op\":\"call\",\"tool\":\"{}\"}}\n",
+            "x".repeat(200)
+        );
+        write.write_all(long.as_bytes()).await.expect("write");
+        let reply = next(&mut reader).await;
+        assert_eq!(reply["error"], "request too long");
+        assert_eq!(next(&mut reader).await, Value::Null, "then it is closed");
+    }
+
+    #[tokio::test]
+    async fn a_line_at_the_limit_passes_and_one_byte_over_does_not() {
+        // The limit is the same for what is read and what is written: at 100 bytes the request
+        // is read, and its reply (longer) becomes the "larger" error; at 101 the request is not.
+        let base = "{\"v\":1,\"id\":1,\"op\":\"tools\"}";
+        let at = format!("{base}{}", " ".repeat(100 - base.len()));
+        assert_eq!(at.len(), 100);
+        let (client, server) = pair();
+        serve_on(server, 100);
+        let (mut reader, mut write) = lines_of(client).await;
+        write
+            .write_all(format!("{at}\n").as_bytes())
+            .await
+            .expect("write");
+        let read = next(&mut reader).await;
+        assert!(
+            read["error"].as_str().is_some_and(|e| e.contains("larger")),
+            "the request was read: {read}"
+        );
+        write
+            .write_all(format!("{at} \n").as_bytes())
+            .await
+            .expect("write");
+        assert_eq!(next(&mut reader).await["error"], "request too long");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_operation_is_answered_and_the_connection_stays() {
+        let (client, server) = pair();
+        serve_on(server, MAX_LINE);
+        let (mut reader, mut write) = lines_of(client).await;
+        write
+            .write_all(b"{\"v\":1,\"id\":3,\"op\":\"nope\"}\n")
+            .await
+            .expect("write");
+        let reply = next(&mut reader).await;
+        assert_eq!(reply["id"], 3);
+        assert_eq!(reply["v"], 1, "the first reply carries the version");
+        assert_eq!(reply["error"], "unknown operation");
+        write
+            .write_all(b"{\"id\":4,\"op\":\"tools\"}\n")
+            .await
+            .expect("write");
+        let again = next(&mut reader).await;
+        assert_eq!(again["id"], 4);
+        assert!(again.get("ok").is_some(), "still served");
+        assert!(again.get("v").is_none(), "only the first reply says v");
+    }
+
+    #[tokio::test]
+    async fn a_first_line_without_the_version_is_refused_and_closed() {
+        let (client, server) = pair();
+        serve_on(server, MAX_LINE);
+        let (mut reader, mut write) = lines_of(client).await;
+        write
+            .write_all(b"{\"id\":1,\"op\":\"tools\"}\n")
+            .await
+            .expect("write");
+        assert!(next(&mut reader).await["error"].is_string());
+        assert_eq!(next(&mut reader).await, Value::Null);
+    }
+
+    #[tokio::test]
+    async fn calls_on_one_connection_overlap_and_replies_carry_the_id() {
+        let (client, server) = pair();
+        serve_on(server, MAX_LINE);
+        let (mut reader, mut write) = lines_of(client).await;
+        // The slow call waits for the fast one; its reply must come second.
+        write
+            .write_all(b"{\"v\":1,\"id\":1,\"op\":\"call\",\"tool\":\"slow\",\"arguments\":{}}\n")
+            .await
+            .expect("write");
+        write
+            .write_all(b"{\"id\":2,\"op\":\"call\",\"tool\":\"fast\",\"arguments\":{}}\n")
+            .await
+            .expect("write");
+        let first = next(&mut reader).await;
+        let second = next(&mut reader).await;
+        assert_eq!(first["id"], 2);
+        assert_eq!(second["id"], 1);
+        assert_eq!(second["ok"]["report"]["tool"], "slow");
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_is_not_for_this_request_or_not_versioned_is_refused() {
+        for reply in [
+            "{\"v\":1,\"id\":99,\"ok\":{}}\n",
+            "{\"id\":1,\"ok\":{}}\n",
+            "{\"v\":2,\"id\":1,\"ok\":{}}\n",
+            "not json\n",
+        ] {
+            let (client, mut server) = pair();
+            tokio::spawn(async move {
+                let mut sink = BufReader::new(&mut server);
+                let _ = read_line(&mut sink, MAX_LINE).await;
+                let _ = server.write_all(reply.as_bytes()).await;
+            });
+            let got = exchange(client, json!({ "id": 1, "op": "tools" }), MAX_LINE).await;
+            assert!(got.is_err(), "{reply}");
+        }
+        let (client, server) = pair();
+        drop(server);
+        assert!(
+            exchange(client, json!({ "id": 1, "op": "tools" }), 10)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_too_large_for_a_line_becomes_an_error_reply() {
+        let (client, server) = pair();
+        // Room for the request, not for the tool's reply.
+        serve_on(server, 90);
+        let (mut reader, mut write) = lines_of(client).await;
+        write
+            .write_all(b"{\"v\":1,\"id\":5,\"op\":\"call\",\"tool\":\"shot\",\"arguments\":{}}\n")
+            .await
+            .expect("write");
+        let reply = next(&mut reader).await;
+        assert_eq!(reply["id"], 5);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("larger"))
+        );
+    }
+
+    fn pipe_name(tag: &str) -> String {
+        static N: AtomicU32 = AtomicU32::new(0);
+        format!(
+            r"\\.\pipe\motus-control-test-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    #[test]
+    fn no_pipe_is_absent() {
+        assert_eq!(probe(&pipe_name("absent")), Probe::Absent);
+    }
+
+    /// The real pipe, with a fake engine: the same user is served, the session is this
+    /// process's id read from the pipe, and the probe and the forward find it.
+    #[tokio::test]
+    async fn the_real_pipe_serves_this_user_and_names_the_session_from_the_pipe() {
+        let name = pipe_name("real");
+        let stop = Stop::new();
+        let server = tokio::spawn({
+            let (name, stop) = (name.clone(), stop.clone());
+            async move { serve(&name, Fake::new(), stop).await }
+        });
+        // The pipe exists once `serve` has created its first instance.
+        let mut ours = Probe::Absent;
+        for _ in 0..100 {
+            ours = probe(&name);
+            if ours != Probe::Absent {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(ours, Probe::Ours);
+        let forward = PipeForward::new(name.clone());
+        let tools = forward.tools().await.expect("tools");
+        assert_eq!(tools[0].name, "status");
+        let outcome = forward
+            .call("anything", json!({ "k": "v" }))
+            .await
+            .expect("a call");
+        assert_eq!(
+            outcome.report["session"],
+            format!("stdio:{}", std::process::id())
+        );
+        stop.stop();
+        let ended = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the server ended")
+            .expect("task");
+        assert!(ended.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_second_server_on_the_same_name_cannot_be_created() {
+        let name = pipe_name("twice");
+        let stop = Stop::new();
+        let first = tokio::spawn({
+            let (name, stop) = (name.clone(), stop.clone());
+            async move { serve(&name, Fake::new(), stop).await }
+        });
+        for _ in 0..100 {
+            if probe(&name) != Probe::Absent {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let second = serve(&name, Fake::new(), Stop::new()).await;
+        assert!(second.is_err(), "the first instance is taken");
+        stop.stop();
+        let _ = first.await;
+    }
+
+    #[tokio::test]
+    async fn a_forward_with_no_server_says_so_and_names_the_tool_not_the_arguments() {
+        let forward = PipeForward::new(pipe_name("nobody"));
+        let said = forward
+            .call("mouse_move", json!({ "x": 987_654 }))
+            .await
+            .expect_err("nobody serves it");
+        assert!(said.contains("mouse_move"), "{said}");
+        assert!(!said.contains("987654"), "{said}");
+    }
+}

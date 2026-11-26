@@ -13,13 +13,20 @@ use std::sync::Arc;
 use base64::Engine;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{ErrorData as McpError, ServerHandler, schemars, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::service::RequestContext;
+use rmcp::{
+    ErrorData as McpError, RoleServer, ServerHandler, schemars, tool, tool_handler, tool_router,
+};
 use serde::Deserialize;
 use win32::input::Button;
 
 use crate::Caller;
-use crate::tools::{self, ToolOutcome, Tools};
+use crate::extension::BoxFuture;
+use crate::tools::{self, ToolInfo, ToolOutcome, Tools};
 
 const INSTRUCTIONS: &str = "Motus controls this Windows desktop for you. Work in a loop: \
 screen_capture (or windows_list) to see the desktop, pick a target in SCREEN coordinates \
@@ -29,7 +36,8 @@ means the input was delivered, not that the UI did what you meant. When the pers
 the keyboard or mouse Motus stops the current action and refuses new ones until they have \
 been idle for the configured period (60 s by default); do not retry in a tight loop — check \
 status, call wait, re-observe, and never repeat a partial or interrupted action without looking \
-at the screen first.";
+at the screen first. To wait for the screen to react (a page loading, a dialog opening), call \
+wait_change instead of capturing again and again.";
 
 /// One MCP session. `session` names it in the step history and in its rate-limit bucket:
 /// `stdio`, or `http:` and 8 hex digits for each HTTP session.
@@ -160,6 +168,16 @@ pub struct WaitArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct WaitChangeArgs {
+    /// Watch this window (an `id` from windows_list). Wins over `region`.
+    pub window: Option<i64>,
+    /// Watch this rectangle, in screen coordinates. With neither, the whole desktop.
+    pub region: Option<Region>,
+    /// Milliseconds to wait for a change at most, up to 120000.
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct OperationArgs {
     /// An operation_id from an earlier action; omit for the 10 most recent.
     pub operation_id: Option<String>,
@@ -188,6 +206,102 @@ fn capture_result(outcome: &ToolOutcome) -> CallToolResult {
     }
     blocks.push(ContentBlock::text(outcome.text()));
     CallToolResult::success(blocks)
+}
+
+/// The MCP result of a tool's outcome, as `MotusMcp` builds it: a capture is the image block
+/// then the text block (an error when it was refused or failed); every other tool is its
+/// report as one text block.
+pub(crate) fn tool_result(tool: &str, outcome: &ToolOutcome) -> CallToolResult {
+    if tool == "screen_capture" {
+        capture_result(outcome)
+    } else {
+        CallToolResult::success(vec![ContentBlock::text(outcome.text())])
+    }
+}
+
+fn server_config() -> ServerConfig {
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        .with_server_info(Implementation::new("motus", env!("CARGO_PKG_VERSION")))
+        .with_instructions(INSTRUCTIONS)
+}
+
+/// Where the tools of a forwarding server come from: another Motus, reached over the control
+/// pipe. The program implements it, so the program needs no MCP SDK.
+pub trait Forward: Send + Sync + 'static {
+    /// The tools the engine publishes.
+    fn tools(&self) -> BoxFuture<'_, Result<Vec<ToolInfo>, String>>;
+    /// Runs one tool in that engine. `Err` means the engine could not be reached or did not
+    /// answer; its text must not hold the arguments.
+    fn call(
+        &self,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> BoxFuture<'_, Result<ToolOutcome, String>>;
+}
+
+/// The MCP server that has no engine: it publishes and runs the tools of a [`Forward`]. It never
+/// falls back to an engine of its own in the middle of a session.
+pub(crate) struct ForwardMcp {
+    forward: Arc<dyn Forward>,
+}
+
+impl ForwardMcp {
+    pub(crate) fn new(forward: Arc<dyn Forward>) -> Self {
+        Self { forward }
+    }
+}
+
+/// A tool as the MCP SDK lists it.
+fn listed(info: ToolInfo) -> Tool {
+    let schema = match info.schema {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    Tool::new(info.name, info.description, Arc::new(schema))
+}
+
+/// What a client reads when the running Motus cannot be reached.
+fn went_away(tool: &str) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(format!(
+        "the running Motus went away while {tool} was being forwarded to it; start `motus run` \
+         again and restart this MCP server (it does not drive the desktop by itself)"
+    ))])
+}
+
+impl ServerHandler for ForwardMcp {
+    fn get_info(&self) -> ServerConfig {
+        server_config()
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        match self.forward.tools().await {
+            Ok(infos) => Ok(ListToolsResult::with_all_items(
+                infos.into_iter().map(listed).collect(),
+            )),
+            Err(why) => Err(McpError::internal_error(why, None)),
+        }
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let tool = request.name.into_owned();
+        let arguments = serde_json::Value::Object(request.arguments.unwrap_or_default());
+        let result = match self.forward.call(&tool, arguments).await {
+            Ok(outcome) => tool_result(&tool, &outcome),
+            Err(why) => {
+                tracing::warn!(tool = %tool, error = %why, "forwarded call failed");
+                went_away(&tool)
+            }
+        };
+        Ok(result.into())
+    }
 }
 
 #[tool_router(vis = "pub(crate)")]
@@ -376,6 +490,24 @@ impl MotusMcp {
     }
 
     #[tool(
+        description = "Wait until the screen changes, instead of capturing again and again. \
+        Takes a frame, then one every 500 ms of the whole desktop, a window or a region, and \
+        ends when at least 1 % of the pixels differ from the first frame by more than 8/255 in \
+        brightness, when timeout_ms (at most 120000) has passed, or on the emergency stop. Not \
+        an action: no input, no pointer motion, no recording. Refused under the emergency \
+        stop. Returns changed, ended_by (changed, timeout or emergency_stop), elapsed_ms, \
+        fraction and the state, and no image: capture after it to see what changed."
+    )]
+    async fn wait_change(&self, Parameters(w): Parameters<WaitChangeArgs>) -> String {
+        self.tools
+            .gated("wait_change", &self.caller(), |d, c| async move {
+                tools::wait_change(&d, &c, w).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
         description = "The report of an earlier operation by operation_id, or the 10 most \
         recent. Use it after a lost response instead of repeating the action."
     )]
@@ -404,15 +536,139 @@ impl MotusMcp {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for MotusMcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("motus", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+        server_config()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// A `Forward` with made-up answers: no pipe, no engine.
+    struct Fixed;
+
+    impl Forward for Fixed {
+        fn tools(&self) -> BoxFuture<'_, Result<Vec<ToolInfo>, String>> {
+            Box::pin(async {
+                Ok(["screen_capture", "mouse_move", "gone"]
+                    .into_iter()
+                    .map(|name| ToolInfo {
+                        name: name.into(),
+                        description: format!("the tool {name}"),
+                        schema: json!({ "type": "object", "properties": {} }),
+                        peer: false,
+                    })
+                    .collect())
+            })
+        }
+
+        fn call(&self, tool: &str, arguments: Value) -> BoxFuture<'_, Result<ToolOutcome, String>> {
+            let tool = tool.to_owned();
+            Box::pin(async move {
+                match tool.as_str() {
+                    "gone" => Err("the control pipe closed".into()),
+                    "screen_capture" => Ok(ToolOutcome {
+                        report: json!({ "snapshot_id": "x" }),
+                        png: Some(vec![1, 2, 3]),
+                        is_error: false,
+                    }),
+                    _ => Ok(ToolOutcome {
+                        report: json!({ "action": tool, "echo": arguments, "status": "refused", "code": "emergency_stop" }),
+                        png: None,
+                        is_error: true,
+                    }),
+                }
+            })
+        }
+    }
+
+    /// Speaks MCP to a `ForwardMcp` over an in-memory pipe, as a client does over stdio.
+    #[tokio::test]
+    async fn a_forwarding_server_lists_and_calls_what_its_forward_gives() {
+        use rmcp::ServiceExt;
+        let (client, server) = tokio::io::duplex(1 << 20);
+        let (server_read, server_write) = tokio::io::split(server);
+        // `serve` returns once the client has initialized, so it runs beside the client.
+        let waiting = tokio::spawn(async move {
+            let service = ForwardMcp::new(Arc::new(Fixed))
+                .serve((server_read, server_write))
+                .await
+                .expect("the server starts");
+            let _ = service.waiting().await;
+        });
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = BufReader::new(read).lines();
+        let mut ask = async |request: Value| -> Value {
+            write
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .expect("write");
+            if request.get("id").is_none() {
+                return Value::Null;
+            }
+            let line = tokio::time::timeout(std::time::Duration::from_secs(10), lines.next_line())
+                .await
+                .expect("answered in time")
+                .expect("read")
+                .expect("a line");
+            serde_json::from_str(&line).expect("json-rpc")
+        };
+        let init = ask(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18", "capabilities": {},
+                        "clientInfo": { "name": "t", "version": "0" } }
+        }))
+        .await;
+        assert_eq!(init["result"]["serverInfo"]["name"], "motus");
+        assert!(
+            init["result"]["instructions"]
+                .as_str()
+                .is_some_and(|i| i.contains("wait_change"))
+        );
+        ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await;
+        let listed = ask(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names, ["screen_capture", "mouse_move", "gone"]);
+        let call = |id: u32, name: &str| {
+            json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": name, "arguments": { "x": 1 } } })
+        };
+        let shot = ask(call(3, "screen_capture")).await;
+        let content = shot["result"]["content"].as_array().expect("content");
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[1]["type"], "text");
+        assert_ne!(shot["result"]["isError"], json!(true));
+        let moved = ask(call(4, "mouse_move")).await;
+        let text = moved["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(
+            text.contains("emergency_stop") && text.contains("\"x\": 1"),
+            "{text}"
+        );
+        assert_ne!(
+            moved["result"]["isError"],
+            json!(true),
+            "a text tool is not an error result, as MotusMcp's wrappers leave it"
+        );
+        let gone = ask(call(5, "gone")).await;
+        assert_eq!(gone["result"]["isError"], json!(true));
+        let said = gone["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(said.contains("went away"), "{said}");
+        assert!(!said.contains("\"x\""), "the arguments are not in it");
+        drop(write);
+        drop(lines);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), waiting).await;
+    }
 
     #[test]
     fn buttons_default_to_left() {

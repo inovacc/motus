@@ -4,6 +4,7 @@
 
 mod build;
 mod commands;
+mod control;
 mod doctor;
 mod pair;
 mod peer;
@@ -20,18 +21,11 @@ fn main() -> ExitCode {
     let out: motus::Lines = Arc::new(|line| println!("{line}"));
     let err: motus::Lines = Arc::new(|line| eprintln!("{line}"));
     let outcome = match cli.command {
-        Command::Run { no_tray } => motus::run(
-            out,
-            motus::Stop::new(),
-            motus::RunOptions {
-                ctrl_c: true,
-                tray: !no_tray,
-            },
-        ),
+        Command::Run { no_tray } => run(out, no_tray),
         Command::Status => motus::status(out),
         Command::Doctor => motus::doctor(out),
         Command::Config => motus::show_config(out),
-        Command::Mcp(Mcp::Stdio) => motus::mcp_stdio(err, motus::Stop::new()),
+        Command::Mcp(Mcp::Stdio) => mcp_stdio(err),
         Command::Mcp(Mcp::Setup) => motus::mcp_setup(out),
         // Cargo's exit code goes out as the system gave it (a crash code is wider than a u8),
         // and the lines of `motus build` are Cargo's own plus a few on stderr.
@@ -52,5 +46,51 @@ fn main() -> ExitCode {
             eprintln!("motus: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// `motus run`: the server, with the control pipe served beside it. When the pipe's name cannot
+/// be made, the server runs without it and says so.
+fn run(out: motus::Lines, no_tray: bool) -> motus::Outcome {
+    let options = motus::RunOptions {
+        ctrl_c: true,
+        tray: !no_tray,
+    };
+    match motus::control_pipe_name() {
+        Ok(name) => motus::run_with(
+            out,
+            motus::Stop::new(),
+            options,
+            vec![Box::new(control::Control::new(name))],
+        ),
+        Err(error) => {
+            out(&format!("control pipe unavailable: {error}"));
+            motus::run(out, motus::Stop::new(), options)
+        }
+    }
+}
+
+/// `motus mcp stdio`: when a Motus is up, every tool call is forwarded to it and this process
+/// builds no engine; when none is, this process has its own, as before. A pipe that exists and
+/// is not this user's is an error: no engine is started beside it.
+fn mcp_stdio(err: motus::Lines) -> motus::Outcome {
+    let name = motus::control_pipe_name()?;
+    match control::probe(&name) {
+        control::Probe::Ours => motus::mcp_stdio_forward(
+            err,
+            motus::Stop::new(),
+            std::sync::Arc::new(control::PipeForward::new(name)),
+        ),
+        control::Probe::Absent => {
+            err(
+                "no Motus is running (nothing serves the control pipe); this process has its own engine",
+            );
+            motus::mcp_stdio(err, motus::Stop::new())
+        }
+        control::Probe::Foreign(why) => Err(format!(
+            "the control pipe {name} exists but is not this user's ({why}); \
+             not starting an engine beside it"
+        )
+        .into()),
     }
 }
