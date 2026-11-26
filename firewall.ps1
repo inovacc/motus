@@ -47,7 +47,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# The fixed group every rule of this script carries; -Remove matches on it and on nothing else.
+# The fixed group every rule of this script carries; -Remove matches on it and on the rule names below.
 $Group = 'Motus link'
 
 # Name, display name, port. The names are fixed, so running the script twice finds its own rules.
@@ -57,9 +57,13 @@ $Rules = @(
 )
 
 if ($Remove) {
-    $found = @(Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue)
+    # Only the two rules this script makes: of the group AND with one of its fixed names. A rule
+    # someone else put in a group of the same name is left alone.
+    $names = @($Rules | ForEach-Object { $_.Name })
+    $found = @(Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue |
+        Where-Object { $names -contains $_.Name })
     if ($found.Count -eq 0) {
-        Write-Host "No rule of the group '$Group' exists; nothing to remove."
+        Write-Host "No rule of this script exists in the group '$Group'; nothing to remove."
         return
     }
     foreach ($rule in $found) {

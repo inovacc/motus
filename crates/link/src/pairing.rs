@@ -493,10 +493,25 @@ fn validate_offer(offer: &Offer, local: &Local<'_>) -> Result<(), PairError> {
 /// cannot be read, unless `replace`. A peer with the same certificate is fine: its grants are
 /// replaced by the ones chosen now.
 fn check_existing(store: &Store, name: &str, pin: &str, replace: bool) -> Result<(), PairError> {
-    if replace || !store.exists(name) {
+    let existing = store.exists(name).then(|| store.read(name));
+    judge_existing(existing.as_ref(), name, pin, replace)
+}
+
+/// The rule of [`check_existing`] on what is stored (`None` when nothing is). The write uses it
+/// again under the store's lock, so the answer cannot go stale between the look and the write.
+fn judge_existing(
+    existing: Option<&Entry>,
+    name: &str,
+    pin: &str,
+    replace: bool,
+) -> Result<(), PairError> {
+    let Some(existing) = existing else {
+        return Ok(());
+    };
+    if replace {
         return Ok(());
     }
-    match store.read(name) {
+    match existing {
         Entry::Readable(p) if p.pin == pin => Ok(()),
         Entry::Readable(_) => Err(PairError::Conflict(format!(
             "a peer named '{name}' is already paired with another certificate; if this really is \
@@ -620,8 +635,8 @@ pub fn run_session<C: Channel>(
         return Ok(Outcome::DeclinedByPeer);
     }
 
-    // Both accepted: the only place a peer file is written.
-    check_existing(policy.store, &theirs.name, &pin, policy.replace).map_err(late)?;
+    // Both accepted: the only place a peer file is written. What is stored under that name is
+    // judged again and the file written under one lock of the store.
     let peer = Peer {
         name: theirs.name.clone(),
         pin,
@@ -632,8 +647,11 @@ pub fn run_session<C: Channel>(
     };
     policy
         .store
-        .put(&peer)
-        .map_err(|e| late(PairError::Io(format!("storing the peer: {e:#}"))))?;
+        .put_if(&peer, |existing| {
+            judge_existing(existing, &peer.name, &peer.pin, policy.replace)
+        })
+        .map_err(|e| late(PairError::Io(format!("storing the peer: {e:#}"))))?
+        .map_err(late)?;
     Ok(Outcome::Paired(peer))
 }
 
