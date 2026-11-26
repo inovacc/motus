@@ -2,12 +2,13 @@
 //! with a pointer at rest. A nudge of a couple of pixels; a quick shake from side to side, the
 //! way someone looks for the pointer with a mouse, never an even zigzag (the strokes differ in
 //! length and drift up and down); or a few loops, the way someone does it on a touchpad: an
-//! oval that never closes on itself, whose ends do not meet, never a circle. Kind, size, speed and shape are drawn from a seedable [`Rng`], so tests
-//! replay a gesture step for step.
+//! oval that never closes on itself, whose ends do not meet, never a circle. Kind, size, speed
+//! and shape are drawn from a seedable [`Rng`], so tests replay a gesture step for step.
 //!
 //! Every gesture ends exactly where it started: an agent that looked at the screen before the
 //! gesture finds the pointer where it was. The planner is pure; the executor walks the steps
-//! and gives the pointer up the moment the person touches anything.
+//! and gives the pointer up the moment the person touches anything, the emergency stop goes
+//! on, or an agent action asks for its turn.
 
 use std::f64::consts::{PI, TAU};
 
@@ -22,7 +23,7 @@ const TICK_MS: u32 = 8;
 pub enum Kind {
     Nudge,
     Zigzag,
-    Circle,
+    Loops,
 }
 
 impl Kind {
@@ -34,7 +35,7 @@ impl Kind {
         match self {
             Kind::Nudge => "nudge",
             Kind::Zigzag => "zigzag",
-            Kind::Circle => "circle",
+            Kind::Loops => "loops",
         }
     }
 }
@@ -66,7 +67,7 @@ pub fn plan(from: (i32, i32), bounds: Bounds, pixels: i32, varied: bool, rng: &m
     } else if roll < 0.65 {
         zigzag(from, bounds, rng)
     } else {
-        circle(from, bounds, rng)
+        loops(from, bounds, rng).0
     }
 }
 
@@ -78,7 +79,9 @@ pub fn duration_ms(plan: &Plan) -> u64 {
 
 fn nudge(from: (i32, i32), bounds: Bounds, pixels: i32) -> Plan {
     let width = bounds.max_x - bounds.min_x + 1;
-    let x = crate::idle::nudge_x(from.0, pixels, bounds.min_x, width);
+    // On a desktop narrower than the nudge neither side fits: stay inside it.
+    let x =
+        crate::idle::nudge_x(from.0, pixels, bounds.min_x, width).clamp(bounds.min_x, bounds.max_x);
     Plan {
         kind: Kind::Nudge,
         steps: vec![
@@ -190,7 +193,9 @@ impl Loops {
     }
 }
 
-fn circle(from: (i32, i32), bounds: Bounds, rng: &mut Rng) -> Plan {
+/// The loops gesture, and how many of its steps are the loops themselves (the rest is the
+/// stroke back to the resting point).
+fn loops(from: (i32, i32), bounds: Bounds, rng: &mut Rng) -> (Plan, usize) {
     let mut path = Path::new(from, bounds, rng.range(0.0, TAU));
     let loops = Loops::draw(rng);
     let period_ms = rng.range(340.0, 620.0) + loops.radius * 1.5;
@@ -206,8 +211,9 @@ fn circle(from: (i32, i32), bounds: Bounds, rng: &mut Rng) -> Plan {
         at = (p.0 + rng.range(-0.4, 0.4), p.1 + rng.range(-0.4, 0.4));
         path.push(at, TICK_MS);
     }
+    let looped = path.steps.len();
     path.home(at, rng);
-    path.finish(Kind::Circle)
+    (path.finish(Kind::Loops), looped)
 }
 
 /// Slow start, fast middle, slow end.
@@ -354,7 +360,7 @@ mod tests {
                 .entry(plan(REST, SCREEN, 2, true, &mut Rng::seeded(seed)).kind)
                 .or_default() += 1;
         }
-        for kind in [Kind::Nudge, Kind::Zigzag, Kind::Circle] {
+        for kind in [Kind::Nudge, Kind::Zigzag, Kind::Loops] {
             assert!(
                 seen.get(&kind).copied().unwrap_or(0) >= 40,
                 "{kind:?}: {seen:?}"
@@ -430,8 +436,8 @@ mod tests {
     }
 
     #[test]
-    fn zigzags_and_circles_come_small_and_large() {
-        for kind in [Kind::Zigzag, Kind::Circle] {
+    fn zigzags_and_loops_come_small_and_large() {
+        for kind in [Kind::Zigzag, Kind::Loops] {
             let widest: Vec<i32> = plans(kind)
                 .iter()
                 .map(|p| {
@@ -480,6 +486,69 @@ mod tests {
             }
         }
         turns
+    }
+
+    #[test]
+    fn a_desktop_smaller_than_the_gesture_keeps_it_inside() {
+        let tiny = Bounds {
+            min_x: 0,
+            min_y: 0,
+            max_x: 1,
+            max_y: 1,
+        };
+        for varied in [false, true] {
+            for seed in 0..100 {
+                let p = plan((0, 0), tiny, 2, varied, &mut Rng::seeded(seed));
+                assert!(!p.steps.is_empty());
+                for s in &p.steps {
+                    assert!(
+                        (0..=1).contains(&s.x) && (0..=1).contains(&s.y),
+                        "seed {seed} left a 2 by 2 desktop at ({}, {})",
+                        s.x,
+                        s.y
+                    );
+                }
+            }
+        }
+    }
+
+    /// The steps the planner writes for the loops are the model `Loops`, whose shape the next
+    /// test checks: the same draws, turned by the same tilt, a pixel or two of hand apart.
+    #[test]
+    fn the_planned_loops_follow_the_model() {
+        for seed in 0..40 {
+            let (plan, looped) = loops(REST, SCREEN, &mut Rng::seeded(seed));
+            let mut rng = Rng::seeded(seed);
+            let tilt = rng.range(0.0, TAU);
+            let model = Loops::draw(&mut rng);
+            let samples = (model.turns * 900.0) as usize;
+            let curve: Vec<(f64, f64)> = (0..=samples)
+                .map(|i| {
+                    let p = model.at(model.turns * i as f64 / samples as f64);
+                    (
+                        f64::from(REST.0) + p.0 * tilt.cos() - p.1 * tilt.sin(),
+                        f64::from(REST.1) + p.0 * tilt.sin() + p.1 * tilt.cos(),
+                    )
+                })
+                .collect();
+            assert!(looped >= 8 && looped < plan.steps.len(), "seed {seed}");
+            for s in &plan.steps[..looped] {
+                let off = curve
+                    .iter()
+                    .map(|c| (c.0 - f64::from(s.x)).hypot(c.1 - f64::from(s.y)))
+                    .fold(f64::MAX, f64::min);
+                assert!(
+                    off <= 2.5,
+                    "seed {seed}: ({}, {}) is {off:.1} px off",
+                    s.x,
+                    s.y
+                );
+            }
+            // The last step of the loops is the far end of the model, not its start.
+            let end = &plan.steps[looped - 1];
+            let last = curve[samples];
+            assert!((last.0 - f64::from(end.x)).hypot(last.1 - f64::from(end.y)) <= 2.5);
+        }
     }
 
     #[test]
@@ -538,10 +607,10 @@ mod tests {
     }
 
     #[test]
-    fn a_circle_goes_all_the_way_round_and_is_never_true() {
-        let circles = plans(Kind::Circle);
-        assert!(circles.len() >= 80);
-        for p in &circles {
+    fn the_loops_go_all_the_way_round_and_are_never_a_circle() {
+        let all = plans(Kind::Loops);
+        assert!(all.len() >= 80);
+        for p in &all {
             let n = p.steps.len() as f64;
             let cx = p.steps.iter().map(|s| f64::from(s.x)).sum::<f64>() / n;
             let cy = p.steps.iter().map(|s| f64::from(s.y)).sum::<f64>() / n;
