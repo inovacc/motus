@@ -10,6 +10,7 @@
 
 mod code;
 mod config;
+mod gesture;
 mod idle;
 #[cfg(feature = "server")]
 mod image;

@@ -210,6 +210,8 @@ impl MotusMcp {
             "idle_jiggle": self.desktop.jiggle_config().map(|j| json!({
                 "after_seconds": j.after_ms / 1000,
                 "pixels": j.pixels,
+                "gestures": j.gestures,
+                "last": self.desktop.last_gesture().map(crate::gesture::Kind::name),
                 "count": self.desktop.jiggles(),
             })),
             "action_border": self.desktop.border_status().map(|excluded| json!({

@@ -242,7 +242,10 @@ pub struct Desktop {
     cancel: AtomicU64,
     recording_active: Arc<AtomicBool>,
     /// Serializes desktop-changing actions; held for an action's whole run.
-    scheduler: tokio::sync::Mutex<()>,
+    scheduler: Arc<tokio::sync::Mutex<()>>,
+    /// How many agent actions are waiting for the scheduler; an idle gesture that holds it
+    /// stops when this is not zero.
+    waiting: AtomicU64,
     journal: Mutex<Journal>,
     steps: StepLog,
     recordings_dir: PathBuf,
@@ -265,6 +268,11 @@ pub struct Desktop {
         allow(dead_code, reason = "used by the MCP server only")
     )]
     jiggles: AtomicU64,
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    last_gesture: Mutex<Option<crate::gesture::Kind>>,
     /// The red border around the monitor being acted on; `None` when turned off or when its
     /// windows could not be created.
     border: Option<win32::border::Border>,
@@ -306,7 +314,8 @@ impl Desktop {
             running: AtomicU64::new(0),
             cancel: AtomicU64::new(0),
             recording_active: Arc::new(AtomicBool::new(false)),
-            scheduler: tokio::sync::Mutex::new(()),
+            scheduler: Arc::new(tokio::sync::Mutex::new(())),
+            waiting: AtomicU64::new(0),
             journal: Mutex::new(journal),
             steps,
             recordings_dir,
@@ -316,6 +325,7 @@ impl Desktop {
             last_action_ms: AtomicU64::new(0),
             last_jiggle_ms: AtomicU64::new(0),
             jiggles: AtomicU64::new(0),
+            last_gesture: Mutex::new(None),
             border,
         }
     }
@@ -358,6 +368,9 @@ impl Desktop {
         let Some(jiggle) = self.jiggle else {
             return false;
         };
+        // Taken before anything is checked: an input that arrives after this line, even
+        // before the first step, changes it and the gesture does not start.
+        let epoch = self.activity.epoch();
         let now = win32::tick_ms();
         if !idle::due(
             now,
@@ -370,40 +383,87 @@ impl Desktop {
             return false;
         }
         // Never queue behind an agent action: if the scheduler is taken, this is not idle.
-        let Ok(_turn) = self.scheduler.try_lock() else {
+        let Ok(turn) = Arc::clone(&self.scheduler).try_lock_owned() else {
             return false;
         };
         let me = Arc::clone(self);
-        let ran = tokio::task::spawn_blocking(move || me.jiggle_once(jiggle.pixels))
-            .await
-            .unwrap_or(false);
-        self.last_jiggle_ms
-            .store(win32::tick_ms(), Ordering::Release);
-        if ran {
-            self.jiggles.fetch_add(1, Ordering::Relaxed);
-        }
-        ran
+        // The turn goes into the worker and ends with the gesture, not with this future: if
+        // the caller is dropped while the gesture runs, no action starts on top of it.
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            let ran = me.jiggle_once(jiggle, epoch);
+            me.last_jiggle_ms.store(win32::tick_ms(), Ordering::Release);
+            if ran {
+                me.jiggles.fetch_add(1, Ordering::Relaxed);
+            }
+            ran
+        })
+        .await
+        .unwrap_or(false)
     }
 
     #[cfg_attr(
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
     )]
-    fn jiggle_once(&self, pixels: i32) -> bool {
-        let epoch = self.activity.epoch();
-        let Ok((x, y)) = input::cursor_pos() else {
+    fn jiggle_once(&self, jiggle: idle::Jiggle, epoch: u64) -> bool {
+        let yields = || {
+            idle::yields(
+                epoch,
+                self.activity.epoch(),
+                self.emergency.load(Ordering::Acquire),
+                self.waiting.load(Ordering::Acquire),
+            )
+        };
+        if yields() {
+            return false;
+        }
+        let Ok(from) = input::cursor_pos() else {
             return false;
         };
         let screen = win32::virtual_screen();
-        if input::move_to(idle::nudge_x(x, pixels, screen.x, screen.width), y).is_err() {
-            return false;
+        let bounds = Bounds {
+            min_x: screen.x,
+            min_y: screen.y,
+            max_x: screen.x + screen.width - 1,
+            max_y: screen.y + screen.height - 1,
+        };
+        let plan = crate::gesture::plan(
+            from,
+            bounds,
+            jiggle.pixels,
+            jiggle.gestures,
+            &mut Rng::from_entropy(),
+        );
+        for (i, step) in plan.steps.iter().enumerate() {
+            // The person moved, stopped everything, or an agent action wants its turn: the
+            // pointer is theirs, leave it where it is.
+            if yields() {
+                return i > 0;
+            }
+            if input::move_to(step.x, step.y).is_err() {
+                return i > 0;
+            }
+            for slice in idle::slices(step.wait_ms) {
+                if yields() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(u64::from(slice)));
+            }
         }
-        std::thread::sleep(Duration::from_millis(60));
-        // The person moved in the meantime: the pointer is theirs, leave it where they put it.
-        if self.activity.epoch() != epoch {
-            return true;
+        if let Ok(mut last) = self.last_gesture.lock() {
+            *last = Some(plan.kind);
         }
-        input::move_to(x, y).is_ok()
+        true
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    /// The kind of the idle gesture that last ran to its end.
+    pub fn last_gesture(&self) -> Option<crate::gesture::Kind> {
+        self.last_gesture.lock().ok().and_then(|g| *g)
     }
 
     fn last_physical_ms(&self) -> u64 {
@@ -583,7 +643,11 @@ impl Desktop {
             }));
             return serde_json::to_value(&r).unwrap_or(Value::Null);
         }
-        let _turn = self.scheduler.lock().await;
+        let _turn = {
+            // Counted while it waits, so an idle gesture holding the scheduler gives it up.
+            let _waiting = Waiting::enter(&self.waiting);
+            self.scheduler.lock().await
+        };
         if let Some(replayed) = key.as_deref().and_then(|k| self.replay(k)) {
             return replayed;
         }
@@ -1100,6 +1164,22 @@ struct Guard<'a> {
 /// Marks the desktop as executing for as long as it lives.
 struct Running<'a> {
     desktop: &'a Desktop,
+}
+
+/// Counts one agent action waiting for the scheduler, for as long as it lives.
+struct Waiting<'a>(&'a AtomicU64);
+
+impl<'a> Waiting<'a> {
+    fn enter(count: &'a AtomicU64) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Drop for Running<'_> {

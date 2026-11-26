@@ -43,6 +43,7 @@ pub(crate) fn engine(
         jiggle: (config.idle.jiggle_after_seconds > 0).then(|| crate::idle::Jiggle {
             after_ms: config.idle.jiggle_after_seconds.saturating_mul(1000),
             pixels: config.idle.jiggle_pixels,
+            gestures: config.idle.jiggle_gestures,
         }),
         journal: crate::journal::Journal::open(Some(paths.journal.clone())),
         steps: crate::steps::StepLog::open(paths.steps.clone()),
