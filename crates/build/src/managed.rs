@@ -67,8 +67,66 @@ pub fn read(dir: &Path) -> Option<Metadata> {
     meta.is_valid().then_some(meta)
 }
 
-/// Create `dir` if needed and write or refresh its marker.
+fn fresh(workspace_root: &Path, now: String) -> Metadata {
+    Metadata {
+        managed_by: MANAGED_BY.into(),
+        version: META_VERSION,
+        workspace_root: workspace_root.to_path_buf(),
+        created_at: now.clone(),
+        last_used_at: now,
+        size_bytes: None,
+        measured_at: None,
+    }
+}
+
+/// Claims `dir` for `workspace_root` at the start of a run, or refreshes the claim. The marker
+/// is written when the directory is missing or empty, and refreshed when it is valid and
+/// records this workspace ([`crate::policy::same_path`]). In every other case (a directory with
+/// files and no marker, a malformed marker, a marker of another owner or of another workspace)
+/// it is an error that names the directory, and nothing is written: a marker is not made for a
+/// directory that is not already ours.
+///
+/// Deviation: the original wrote a marker over whatever it found.
 pub fn touch(dir: &Path, workspace_root: &Path) -> Result<Metadata> {
+    let refuse = |why: &str| {
+        anyhow::anyhow!(
+            "{} is not this workspace's managed directory ({why}); nothing was written to it",
+            dir.display()
+        )
+    };
+    let now = now_rfc3339();
+    if marker_path(dir).is_some() {
+        let Some(mut meta) = read(dir) else {
+            return Err(refuse("its marker is malformed or has another owner"));
+        };
+        if !crate::policy::same_path(&meta.workspace_root, workspace_root) {
+            return Err(refuse("its marker records another workspace"));
+        }
+        meta.last_used_at = now;
+        write(dir, &meta)?;
+        return Ok(meta);
+    }
+    if dir.exists() {
+        if !dir.is_dir() {
+            return Err(refuse("it is not a directory"));
+        }
+        let mut entries =
+            std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
+        if entries.next().is_some() {
+            return Err(refuse("it is not empty and has no marker"));
+        }
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let meta = fresh(workspace_root, now);
+    write(dir, &meta)?;
+    Ok(meta)
+}
+
+/// Puts the marker back on a directory whose ownership this run already established with
+/// [`touch`], for the case where the run itself removed it (`cargo clean` deletes the whole
+/// target directory, marker included). It checks nothing: do not call it on a directory this run
+/// did not claim.
+pub fn remark(dir: &Path, workspace_root: &Path) -> Result<Metadata> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let now = now_rfc3339();
     let meta = match read(dir) {
@@ -76,15 +134,7 @@ pub fn touch(dir: &Path, workspace_root: &Path) -> Result<Metadata> {
             m.last_used_at = now;
             m
         }
-        None => Metadata {
-            managed_by: MANAGED_BY.into(),
-            version: META_VERSION,
-            workspace_root: workspace_root.to_path_buf(),
-            created_at: now.clone(),
-            last_used_at: now,
-            size_bytes: None,
-            measured_at: None,
-        },
+        None => fresh(workspace_root, now),
     };
     write(dir, &meta)?;
     Ok(meta)
@@ -155,17 +205,89 @@ mod tests {
         aged.last_used_at = "2020-01-01T00:00:00Z".into();
         write(&dir, &aged).unwrap();
 
-        let second = touch(&dir, Path::new("/other")).unwrap();
+        let second = touch(&dir, Path::new("/ws")).unwrap();
         assert_eq!(
             second.created_at, first.created_at,
             "created_at is preserved"
         );
-        assert_eq!(
-            second.workspace_root,
-            PathBuf::from("/ws"),
-            "existing marker is kept"
-        );
         assert_ne!(second.last_used_at, "2020-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn an_empty_existing_directory_is_accepted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("empty");
+        std::fs::create_dir(&dir).unwrap();
+        let meta = touch(&dir, Path::new("/ws")).unwrap();
+        assert_eq!(meta.workspace_root, PathBuf::from("/ws"));
+        assert!(read(&dir).is_some());
+    }
+
+    #[test]
+    fn a_directory_with_files_and_no_marker_is_refused_and_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("someones");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("precious.txt"), "keep").unwrap();
+        let why = touch(&dir, Path::new("/ws")).unwrap_err().to_string();
+        assert!(
+            why.contains("someones") && why.contains("not this workspace's"),
+            "{why}"
+        );
+        assert!(!dir.join(META_FILE).exists(), "a marker was written");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("precious.txt")).unwrap(),
+            "keep"
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_malformed_marker_is_refused_and_its_bytes_are_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("odd");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(META_FILE), b"{ not json \xff").unwrap();
+        assert!(touch(&dir, Path::new("/ws")).is_err());
+        assert_eq!(
+            std::fs::read(dir.join(META_FILE)).unwrap(),
+            b"{ not json \xff"
+        );
+    }
+
+    #[test]
+    fn a_marker_of_another_owner_or_another_workspace_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("theirs");
+        touch(&dir, Path::new("/ws-a")).unwrap();
+        let before = std::fs::read(dir.join(META_FILE)).unwrap();
+        let why = touch(&dir, Path::new("/ws-b")).unwrap_err().to_string();
+        assert!(why.contains("another workspace"), "{why}");
+        assert_eq!(std::fs::read(dir.join(META_FILE)).unwrap(), before);
+
+        let foreign = tmp.path().join("foreign");
+        std::fs::create_dir(&foreign).unwrap();
+        let other_owner = r#"{"managed_by":"someone-else","version":1,"workspace_root":"/ws-a","created_at":"2020-01-01T00:00:00Z","last_used_at":"2020-01-01T00:00:00Z"}"#;
+        std::fs::write(foreign.join(META_FILE), other_owner).unwrap();
+        assert!(touch(&foreign, Path::new("/ws-a")).is_err());
+        assert_eq!(
+            std::fs::read_to_string(foreign.join(META_FILE)).unwrap(),
+            other_owner
+        );
+    }
+
+    #[test]
+    fn remark_puts_the_marker_back_without_asking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("cleaned");
+        touch(&dir, Path::new("/ws")).unwrap();
+        std::fs::remove_file(dir.join(META_FILE)).unwrap();
+        std::fs::write(dir.join("left.o"), "x").unwrap();
+        // `touch` would refuse this directory now; the run that claimed it may restore it.
+        assert!(touch(&dir, Path::new("/ws")).is_err());
+        let back = remark(&dir, Path::new("/ws")).unwrap();
+        assert_eq!(back.workspace_root, PathBuf::from("/ws"));
+        assert!(read(&dir).is_some());
     }
 
     #[test]

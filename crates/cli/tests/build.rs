@@ -20,11 +20,17 @@ fn main() {
     }
     let out = std::env::var("FAKE_CARGO_OUT").expect("FAKE_CARGO_OUT");
     let mut record = format!("args={}\n", args.join(" "));
-    for k in ["CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "RUSTC_WRAPPER"] {
+    for k in ["CARGO_BUILD_JOBS", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "CARGO_INCREMENTAL", "RUSTC_WRAPPER"] {
         record.push_str(&format!("{}={}\n", k, std::env::var(k).unwrap_or_default()));
     }
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap();
     f.write_all(record.as_bytes()).unwrap();
+    // Like `cargo clean`: the target directory, marker included, goes and comes back empty.
+    if std::env::var_os("FAKE_CARGO_CLEAN").is_some() {
+        let target = std::env::var("CARGO_TARGET_DIR").unwrap();
+        std::fs::remove_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+    }
     println!("fake cargo stdout");
     eprintln!("fake cargo stderr");
     let code: i32 = std::env::var("FAKE_CARGO_EXIT").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -168,7 +174,7 @@ fn the_exit_code_is_cargos_and_its_output_streams_through() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("fake cargo stdout"));
     assert!(String::from_utf8_lossy(&out.stderr).contains("fake cargo stderr"));
     let saw = sb.fake_saw();
-    assert_eq!(get(&saw, "args"), "build --release --features x");
+    assert_eq!(get(&saw, "args"), "build -j 3 --release --features x");
     assert_eq!(sb.last_run()["exit_code"], 7);
 }
 
@@ -194,7 +200,7 @@ fn the_target_is_a_marked_directory_under_the_governor_root() {
     );
     let name = target.file_name().unwrap().to_string_lossy().into_owned();
     assert!(
-        name.starts_with("demo-") && name.len() == "demo-".len() + 8,
+        name.starts_with("demo-") && name.len() == "demo-".len() + 16,
         "{name}"
     );
     let marker: serde_json::Value = serde_json::from_str(
@@ -248,11 +254,105 @@ fn a_job_count_written_after_the_cargo_command_cannot_exceed_the_cap() {
 }
 
 #[test]
+fn a_config_override_of_the_job_count_cannot_beat_the_cap() {
+    let sb = sandbox();
+    let out = sb
+        .motus()
+        .args(["test", "--config", "build.jobs=64"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(
+        get(&sb.fake_saw(), "args"),
+        "test -j 3 --config build.jobs=64",
+        "the explicit flag, right after the command, is what wins in Cargo"
+    );
+}
+
+#[test]
+fn a_target_dir_flag_is_refused_before_cargo_starts() {
+    let sb = sandbox();
+    for flag in [
+        &["--target-dir", "elsewhere"][..],
+        &["--target-dir=elsewhere"],
+    ] {
+        let out = sb.motus().args(flag).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("target directory") && err.contains("root"),
+            "{err}"
+        );
+        assert_eq!(err.lines().filter(|l| l.contains("refusing")).count(), 1);
+    }
+    assert!(!sb.out.exists(), "cargo ran");
+    assert!(sb.managed_dirs().is_empty());
+    assert!(!sb.runs().exists());
+}
+
+#[test]
+fn inherited_variables_that_would_move_the_outputs_do_not_reach_cargo() {
+    let sb = sandbox();
+    let out = sb
+        .motus()
+        .env("CARGO_BUILD_TARGET_DIR", "C:\\elsewhere")
+        .env("CARGO_BUILD_BUILD_DIR", "C:\\elsewhere")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let saw = sb.fake_saw();
+    assert_eq!(get(&saw, "CARGO_BUILD_TARGET_DIR"), "");
+    assert_eq!(get(&saw, "CARGO_BUILD_BUILD_DIR"), "");
+    assert!(get(&saw, "CARGO_TARGET_DIR").contains("demo-"));
+}
+
+#[test]
+fn a_directory_that_is_not_ours_is_refused_and_left_alone() {
+    let sb = sandbox();
+    // First run, to learn which directory the governor chooses.
+    let out = sb.motus().output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let target = PathBuf::from(get(&sb.fake_saw(), "CARGO_TARGET_DIR"));
+    // Someone's own files take its place, with no marker.
+    std::fs::remove_dir_all(&target).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("mine.txt"), "keep").unwrap();
+    std::fs::remove_file(&sb.out).unwrap();
+
+    let out = sb.motus().output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("not this workspace's managed directory"),
+        "{err}"
+    );
+    assert!(!sb.out.exists(), "cargo ran");
+    assert!(!target.join(".managed-target.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(target.join("mine.txt")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+fn the_marker_is_restored_after_a_cargo_that_removes_it() {
+    let sb = sandbox();
+    let out = sb.motus().env("FAKE_CARGO_CLEAN", "1").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let target = PathBuf::from(get(&sb.fake_saw(), "CARGO_TARGET_DIR"));
+    assert!(target.is_dir());
+    assert!(
+        target.join(".managed-target.json").is_file(),
+        "the run did not put the marker back"
+    );
+}
+
+#[test]
 fn the_first_cargo_word_is_the_command_and_a_flag_first_means_build() {
     let sb = sandbox();
     let out = sb.motus().args(["test", "-p", "demo"]).output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert_eq!(get(&sb.fake_saw(), "args"), "test -p demo");
+    assert_eq!(get(&sb.fake_saw(), "args"), "test -j 3 -p demo");
     let run = sb.last_run();
     assert_eq!(run["command"], "test");
     assert_eq!(run["args"], serde_json::json!(["-p", "demo"]));

@@ -10,11 +10,13 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-/// Resolve `real_cargo` (a name on PATH or a path) and refuse to run Motus itself.
+/// Resolve `real_cargo` (a name on PATH or a path) and refuse to run Motus itself. A path is
+/// taken as written. A bare name is searched on `PATH` by [`find_on_path`], which skips the
+/// entries inside `avoid` (the current directory and the repository).
 ///
 /// Deviation: the original looked a bare name up with the `which` package; here it is a search
-/// of `PATH` in [`find_on_path`].
-pub fn locate(real_cargo: &str) -> Result<PathBuf> {
+/// of `PATH` that accepts only `<name>.exe`.
+pub fn locate(real_cargo: &str, avoid: &[PathBuf]) -> Result<PathBuf> {
     let as_path = Path::new(real_cargo);
     let resolved = if as_path.components().count() > 1 {
         if !as_path.is_file() {
@@ -22,7 +24,7 @@ pub fn locate(real_cargo: &str) -> Result<PathBuf> {
         }
         as_path.to_path_buf()
     } else {
-        find_on_path(real_cargo).with_context(|| {
+        find_on_path(real_cargo, avoid).with_context(|| {
             format!(
                 "'{real_cargo}' not found on PATH; set `cargo` in build.toml or MOTUS_BUILD_CARGO"
             )
@@ -39,24 +41,29 @@ pub fn locate(real_cargo: &str) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-/// The first file called `name` on `PATH`: the name as given when it has an extension, else
-/// with `.exe`, `.cmd` and `.bat` tried in that order.
-pub fn find_on_path(name: &str) -> Option<PathBuf> {
-    find_in(name, &std::env::var_os("PATH")?)
+/// The first `<name>.exe` on `PATH`. A script (`.cmd`, `.bat`) is never taken.
+pub fn find_on_path(name: &str, avoid: &[PathBuf]) -> Option<PathBuf> {
+    find_in(name, &std::env::var_os("PATH")?, avoid)
 }
 
-/// [`find_on_path`] over the list of directories `path` (separated as `PATH` is).
-pub fn find_in(name: &str, path: &OsStr) -> Option<PathBuf> {
-    let candidates: Vec<String> = if Path::new(name).extension().is_some() {
-        vec![name.to_string()]
+/// [`find_on_path`] over the list of directories `path` (separated as `PATH` is). An entry is
+/// skipped when it is empty, relative, or lies inside one of `avoid` (compared with
+/// [`crate::policy::normalize`]): a program found there would be chosen by whoever wrote the
+/// current directory or the repository, not by the user.
+pub fn find_in(name: &str, path: &OsStr, avoid: &[PathBuf]) -> Option<PathBuf> {
+    let file = if name.to_ascii_lowercase().ends_with(".exe") {
+        name.to_string()
     } else {
-        ["exe", "cmd", "bat"]
-            .iter()
-            .map(|ext| format!("{name}.{ext}"))
-            .collect()
+        format!("{name}.exe")
     };
+    let avoid: Vec<PathBuf> = avoid.iter().map(|a| crate::policy::normalize(a)).collect();
     std::env::split_paths(path)
-        .flat_map(|dir| candidates.iter().map(move |c| dir.join(c)))
+        .filter(|dir| dir.is_absolute())
+        .filter(|dir| {
+            let dir = crate::policy::normalize(dir);
+            !avoid.iter().any(|a| dir.starts_with(a))
+        })
+        .map(|dir| dir.join(&file))
         .find(|p| p.is_file())
 }
 
@@ -77,16 +84,30 @@ pub fn version(bin: &Path) -> Option<String> {
         .map(|l| l.trim().to_string())
 }
 
-fn command(bin: &Path, args: &[OsString], env: &[(String, OsString)]) -> Command {
+fn command(
+    bin: &Path,
+    args: &[OsString],
+    env: &[(String, OsString)],
+    remove: &[String],
+) -> Command {
     let mut c = Command::new(bin);
-    c.args(args)
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_os_str())));
+    c.args(args);
+    for name in remove {
+        c.env_remove(name);
+    }
+    c.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_os_str())));
     c
 }
 
-/// Run Cargo with inherited stdio so its output streams live, and wait for it.
-pub fn run(bin: &Path, args: &[OsString], env: &[(String, OsString)]) -> Result<ExitStatus> {
-    command(bin, args, env)
+/// Run Cargo with inherited stdio so its output streams live, and wait for it. `env` is set in
+/// its environment and the variables named in `remove` are taken out of it.
+pub fn run(
+    bin: &Path,
+    args: &[OsString],
+    env: &[(String, OsString)],
+    remove: &[String],
+) -> Result<ExitStatus> {
+    command(bin, args, env, remove)
         .status()
         .with_context(|| format!("running {}", bin.display()))
 }
@@ -96,8 +117,13 @@ pub fn run(bin: &Path, args: &[OsString], env: &[(String, OsString)]) -> Result<
 ///
 /// Deviation: not in the original, which waited inside `run` and let the console deliver Ctrl+C
 /// to Cargo; the design has Motus end the tree itself.
-pub fn spawn(bin: &Path, args: &[OsString], env: &[(String, OsString)]) -> Result<Child> {
-    command(bin, args, env)
+pub fn spawn(
+    bin: &Path,
+    args: &[OsString],
+    env: &[(String, OsString)],
+    remove: &[String],
+) -> Result<Child> {
+    command(bin, args, env, remove)
         .spawn()
         .with_context(|| format!("running {}", bin.display()))
 }
@@ -187,52 +213,74 @@ pub fn rest_of(args: &[OsString]) -> Vec<String> {
         .collect()
 }
 
-/// A job count the caller wrote into the Cargo arguments (`-j N`, `-jN`, `--jobs N`,
-/// `--jobs=N`, before any `--`) is capped at `cap`, so a build cannot step over the governor by
-/// asking Cargo for more than the environment gave it. Returns the arguments and whether any
-/// number was lowered. A value that is not a number is left for Cargo to reject.
+/// The Cargo commands that take `-j`, with their short aliases.
+const JOB_COMMANDS: &[&str] = &[
+    "build", "check", "test", "bench", "run", "rustc", "rustdoc", "doc", "install", "fix",
+    "clippy", "package", "publish", "b", "c", "t", "r", "d",
+];
+
+/// Whether `command` takes `-j` (see [`JOB_COMMANDS`]).
+pub fn takes_jobs(command: &str) -> bool {
+    JOB_COMMANDS.contains(&command)
+}
+
+/// Makes the job count of a run explicit. For a command that takes `-j`, every job flag the
+/// caller wrote before any `--` (`-j N`, `-jN`, `--jobs N`, `--jobs=N`) is removed and one
+/// `-j <jobs>` is put right after the command word: an explicit flag beats `--config
+/// build.jobs=N`, Cargo's config files and `CARGO_BUILD_JOBS`, so nothing the caller or the
+/// repository writes can raise the count. Returns the arguments and whether a number higher
+/// than `jobs` was removed. Any other command is returned as it came (the environment alone
+/// carries the count).
+///
+/// Limit that remains: a user-defined Cargo alias (`[alias]` in a config file) is not expanded
+/// here, so an alias that carries its own `-j` is not capped.
 ///
 /// Not in the original, where a `-j` after the command went through unchecked.
-pub fn limit_jobs_flag(args: &[OsString], cap: u32) -> (Vec<OsString>, bool) {
-    let mut out = Vec::with_capacity(args.len());
+pub fn pin_jobs(args: &[OsString], jobs: u32) -> (Vec<OsString>, bool) {
+    let at = command_index(args);
+    if !args
+        .get(at)
+        .is_some_and(|c| takes_jobs(&c.to_string_lossy()))
+    {
+        return (args.to_vec(), false);
+    }
+    let mut out: Vec<OsString> = args[..=at].to_vec();
+    out.push(OsString::from("-j"));
+    out.push(OsString::from(jobs.to_string()));
     let mut lowered = false;
-    let mut cap_next = false;
-    let mut after_separator = false;
-    let lower = |value: &str, lowered: &mut bool| -> Option<String> {
-        let n: u32 = value.parse().ok()?;
-        (n > cap).then(|| {
-            *lowered = true;
-            cap.to_string()
-        })
+    let mut note = |value: &str| {
+        if value.parse::<u32>().is_ok_and(|n| n > jobs) {
+            lowered = true;
+        }
     };
-    for arg in args {
+    let mut rest = args[at + 1..].iter();
+    while let Some(arg) = rest.next() {
         let text = arg.to_string_lossy();
-        if after_separator {
+        if text == "--" {
             out.push(arg.clone());
-        } else if cap_next {
-            cap_next = false;
-            out.push(lower(&text, &mut lowered).map_or_else(|| arg.clone(), OsString::from));
-        } else if text == "--" {
-            after_separator = true;
-            out.push(arg.clone());
+            out.extend(rest.by_ref().cloned());
         } else if text == "-j" || text == "--jobs" {
-            cap_next = true;
-            out.push(arg.clone());
+            if let Some(value) = rest.next() {
+                note(&value.to_string_lossy());
+            }
         } else if let Some(value) = text.strip_prefix("--jobs=") {
-            out.push(
-                lower(value, &mut lowered)
-                    .map_or_else(|| arg.clone(), |n| OsString::from(format!("--jobs={n}"))),
-            );
+            note(value);
         } else if let Some(value) = text.strip_prefix("-j").filter(|v| !v.starts_with('-')) {
-            out.push(
-                lower(value, &mut lowered)
-                    .map_or_else(|| arg.clone(), |n| OsString::from(format!("-j{n}"))),
-            );
+            note(value);
         } else {
             out.push(arg.clone());
         }
     }
     (out, lowered)
+}
+
+/// Whether the Cargo arguments carry `--target-dir` (as `--target-dir X` or `--target-dir=X`,
+/// before any `--`), which would override the directory the governor chose.
+pub fn has_target_dir(args: &[OsString]) -> bool {
+    args.iter()
+        .map(|a| a.to_string_lossy())
+        .take_while(|a| a != "--")
+        .any(|a| a == "--target-dir" || a.starts_with("--target-dir="))
 }
 
 #[cfg(test)]
@@ -284,59 +332,135 @@ mod tests {
     }
 
     #[test]
-    fn a_job_count_in_the_arguments_is_capped() {
-        let (args, lowered) = limit_jobs_flag(&os(&["build", "-j", "64"]), 4);
-        assert_eq!(args, os(&["build", "-j", "4"]));
-        assert!(lowered);
-        let (args, _) = limit_jobs_flag(&os(&["build", "--jobs=64"]), 4);
-        assert_eq!(args, os(&["build", "--jobs=4"]));
-        let (args, _) = limit_jobs_flag(&os(&["build", "--jobs", "64"]), 4);
-        assert_eq!(args, os(&["build", "--jobs", "4"]));
-        let (args, _) = limit_jobs_flag(&os(&["build", "-j64"]), 4);
-        assert_eq!(args, os(&["build", "-j4"]));
-
-        let (args, lowered) = limit_jobs_flag(&os(&["build", "-j", "2"]), 4);
-        assert_eq!(args, os(&["build", "-j", "2"]), "a lower number stays");
-        assert!(!lowered);
-        let (args, lowered) = limit_jobs_flag(&os(&["run", "--", "-j", "64"]), 4);
+    fn every_job_flag_is_replaced_by_one_explicit_flag_after_the_command() {
+        for flags in [
+            &["-j", "64"][..],
+            &["--jobs", "64"],
+            &["--jobs=64"],
+            &["-j64"],
+        ] {
+            let mut given = vec!["build"];
+            given.extend_from_slice(flags);
+            given.push("--release");
+            let (args, lowered) = pin_jobs(&os(&given), 4);
+            assert_eq!(args, os(&["build", "-j", "4", "--release"]), "{flags:?}");
+            assert!(lowered, "{flags:?}");
+        }
+        let (args, lowered) = pin_jobs(&os(&["build", "-j", "2"]), 4);
         assert_eq!(
             args,
-            os(&["run", "--", "-j", "64"]),
-            "after -- belongs to the program"
+            os(&["build", "-j", "4"]),
+            "the flag is the effective count"
         );
-        assert!(!lowered);
-        let (args, _) = limit_jobs_flag(&os(&["build", "-j", "many"]), 4);
-        assert_eq!(
-            args,
-            os(&["build", "-j", "many"]),
-            "left for Cargo to reject"
-        );
-        let (args, _) = limit_jobs_flag(&os(&["build", "--keep-going", "-p", "x"]), 4);
-        assert_eq!(args, os(&["build", "--keep-going", "-p", "x"]));
+        assert!(!lowered, "a lower number is not a lowering");
+        let (args, _) = pin_jobs(&os(&["build", "-j", "1", "--jobs=2", "-j3"]), 4);
+        assert_eq!(args, os(&["build", "-j", "4"]), "several flags, one left");
     }
 
     #[test]
-    fn a_name_on_path_is_found_with_its_extension() {
+    fn a_config_override_cannot_beat_the_explicit_flag() {
+        let (args, _) = pin_jobs(&os(&["test", "--config", "build.jobs=64", "-p", "x"]), 2);
+        assert_eq!(
+            args,
+            os(&["test", "-j", "2", "--config", "build.jobs=64", "-p", "x"]),
+            "-j 2 comes right after the command, where it wins over --config"
+        );
+        let (args, _) = pin_jobs(&os(&["+nightly", "check"]), 2);
+        assert_eq!(args, os(&["+nightly", "check", "-j", "2"]));
+    }
+
+    #[test]
+    fn after_the_separator_belongs_to_the_program_and_other_commands_are_left_alone() {
+        let (args, lowered) = pin_jobs(&os(&["run", "--", "-j", "64"]), 4);
+        assert_eq!(args, os(&["run", "-j", "4", "--", "-j", "64"]));
+        assert!(!lowered);
+        for command in ["fmt", "metadata", "tree", "clean"] {
+            let given = os(&[command, "-j", "64"]);
+            let (args, lowered) = pin_jobs(&given, 4);
+            assert_eq!(args, given, "{command} takes no -j");
+            assert!(!lowered);
+        }
+        for alias in ["b", "c", "t", "r", "d", "clippy", "bench"] {
+            assert_eq!(pin_jobs(&os(&[alias]), 3).0, os(&[alias, "-j", "3"]));
+        }
+    }
+
+    #[test]
+    fn a_target_dir_flag_is_seen() {
+        assert!(has_target_dir(&os(&["build", "--target-dir", "x"])));
+        assert!(has_target_dir(&os(&["build", "--target-dir=x"])));
+        assert!(!has_target_dir(&os(&["build", "--target", "x86"])));
+        assert!(!has_target_dir(&os(&["run", "--", "--target-dir", "x"])));
+    }
+
+    #[test]
+    fn only_a_cargo_exe_is_found_on_path() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("fakecargo.exe"), "").unwrap();
         std::fs::write(tmp.path().join("script.cmd"), "").unwrap();
+        std::fs::write(tmp.path().join("other.bat"), "").unwrap();
         let other = tempfile::tempdir().unwrap();
         // The process environment is shared by every test thread, so the directories are
         // given directly instead of through PATH.
         let dirs = std::env::join_paths([other.path(), tmp.path()]).unwrap();
         assert_eq!(
-            find_in("fakecargo", &dirs),
+            find_in("fakecargo", &dirs, &[]),
             Some(tmp.path().join("fakecargo.exe"))
         );
         assert_eq!(
-            find_in("script.cmd", &dirs),
-            Some(tmp.path().join("script.cmd"))
+            find_in("fakecargo.exe", &dirs, &[]),
+            Some(tmp.path().join("fakecargo.exe"))
+        );
+        assert_eq!(find_in("script", &dirs, &[]), None, "a .cmd is not taken");
+        assert_eq!(find_in("script.cmd", &dirs, &[]), None);
+        assert_eq!(find_in("other", &dirs, &[]), None, "a .bat is not taken");
+        assert!(find_in("no-such-program-motus", &dirs, &[]).is_none());
+    }
+
+    #[test]
+    fn path_entries_in_the_current_folder_or_relative_or_empty_are_skipped() {
+        let repo = tempfile::tempdir().unwrap();
+        let inside = repo.path().join("tools");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join("cargo.exe"), "planted").unwrap();
+        let good = tempfile::tempdir().unwrap();
+        std::fs::write(good.path().join("cargo.exe"), "real").unwrap();
+
+        let dirs = std::env::join_paths([&inside, good.path()]).unwrap();
+        assert_eq!(
+            find_in("cargo", &dirs, &[]),
+            Some(inside.join("cargo.exe")),
+            "without the exclusion the planted one wins"
         );
         assert_eq!(
-            find_in("script", &dirs),
-            Some(tmp.path().join("script.cmd"))
+            find_in("cargo", &dirs, &[repo.path().to_path_buf()]),
+            Some(good.path().join("cargo.exe")),
+            "inside the given folder: skipped, the next entry wins"
         );
-        assert!(find_in("no-such-program-motus", &dirs).is_none());
+
+        // A relative entry (and an empty one) is skipped even when it does hold a cargo.exe: a
+        // folder made under the test's current directory, removed when the test ends.
+        struct Remove(PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let name = format!("motus-relative-path-test-{}", std::process::id());
+        let planted = std::env::current_dir().unwrap().join(&name);
+        let _remove = Remove(planted.clone());
+        std::fs::create_dir_all(&planted).unwrap();
+        std::fs::write(planted.join("cargo.exe"), "planted").unwrap();
+        let relative = std::env::join_paths([
+            PathBuf::from(&name),
+            PathBuf::from(""),
+            good.path().to_path_buf(),
+        ])
+        .unwrap();
+        assert_eq!(
+            find_in("cargo", &relative, &[]),
+            Some(good.path().join("cargo.exe"))
+        );
     }
 
     #[test]
@@ -344,8 +468,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bin = tmp.path().join("cargo.exe");
         std::fs::write(&bin, "").unwrap();
-        assert_eq!(locate(bin.to_str().unwrap()).unwrap(), bin);
+        // A path is taken as written, even inside a folder that a PATH search would avoid.
+        assert_eq!(
+            locate(bin.to_str().unwrap(), &[tmp.path().to_path_buf()]).unwrap(),
+            bin
+        );
         let missing = tmp.path().join("nothing").join("cargo.exe");
-        assert!(locate(missing.to_str().unwrap()).is_err());
+        assert!(locate(missing.to_str().unwrap(), &[]).is_err());
     }
 }

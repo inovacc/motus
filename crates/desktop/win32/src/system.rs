@@ -8,8 +8,12 @@ use windows::core::PCWSTR;
 
 /// Bytes available to the current user on the volume holding `path`, or on the volume of its
 /// nearest existing ancestor when `path` itself does not exist yet. `None` when no ancestor
-/// exists (for example a drive letter that is not mounted) or the call fails.
+/// exists (for example a drive letter that is not mounted), the path holds a NUL code unit (the
+/// API would read the name only up to it), or the call fails.
 pub fn free_disk_space(path: &Path) -> Option<u64> {
+    if path.as_os_str().encode_wide().any(|unit| unit == 0) {
+        return None;
+    }
     let mut existing = path;
     while !existing.exists() {
         existing = existing.parent()?;
@@ -44,6 +48,15 @@ mod tests {
             .join("motus-no-such-folder")
             .join("deeper");
         assert!(free_disk_space(&missing).is_some_and(|free| free > 0));
+    }
+
+    #[test]
+    fn a_path_with_a_nul_reports_none() {
+        use std::os::windows::ffi::OsStringExt;
+        // `C:\` then NUL then more: cut at the NUL it would name the system drive's root.
+        let units: Vec<u16> = "C:\\\0Windows".encode_utf16().collect();
+        let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&units));
+        assert_eq!(free_disk_space(&path), None);
     }
 
     #[test]

@@ -32,11 +32,12 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     normalize(a) == normalize(b)
 }
 
-/// Eight hex chars of SHA-256 over the normalized workspace path.
+/// Sixteen hex chars (64 bits) of SHA-256 over the normalized workspace path. The original cut
+/// it to eight (32 bits), where two workspaces of one name could meet.
 pub fn project_hash(workspace_root: &Path) -> String {
     let normalized = normalize(workspace_root);
     let digest = Sha256::digest(normalized.to_string_lossy().as_bytes());
-    digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// `<name>-<hash>`, where name is the workspace directory name reduced to `[A-Za-z0-9._-]` and
@@ -83,6 +84,20 @@ pub fn free_space_verdict(free: Option<u64>, min_free: u64, root: &Path) -> Resu
             crate::disk::human(min_free),
         )),
         _ => Ok(()),
+    }
+}
+
+/// The variables taken out of Cargo's environment, as the other half of [`build_env`]: when the
+/// governor chose a target directory, an inherited `CARGO_BUILD_TARGET_DIR` or
+/// `CARGO_BUILD_BUILD_DIR` would move the outputs elsewhere. With no target directory chosen
+/// (no project found) nothing is removed.
+pub fn env_to_remove(target_dir: Option<&Path>) -> Vec<String> {
+    match target_dir {
+        Some(_) => vec![
+            "CARGO_BUILD_TARGET_DIR".to_string(),
+            "CARGO_BUILD_BUILD_DIR".to_string(),
+        ],
+        None => Vec::new(),
     }
 }
 
@@ -151,7 +166,7 @@ mod tests {
         std::fs::create_dir_all(&b).unwrap();
         assert_eq!(project_hash(&a), project_hash(&a));
         assert_ne!(project_hash(&a), project_hash(&b));
-        assert_eq!(project_hash(&a).len(), 8);
+        assert_eq!(project_hash(&a).len(), 16);
         // A relative spelling of the same directory hashes the same.
         let rel = a.join("..").join("alpha");
         assert_eq!(project_hash(&a), project_hash(&rel));
@@ -197,6 +212,14 @@ mod tests {
         c.sccache = true;
         let env = build_env(&c, 3, None, None);
         assert_eq!(env.len(), 1, "an inherited wrapper is left alone: {env:?}");
+    }
+
+    #[test]
+    fn a_chosen_target_dir_removes_the_variables_that_would_move_it() {
+        let removed = env_to_remove(Some(Path::new("/t")));
+        assert!(removed.contains(&"CARGO_BUILD_TARGET_DIR".to_string()));
+        assert!(removed.contains(&"CARGO_BUILD_BUILD_DIR".to_string()));
+        assert!(env_to_remove(None).is_empty());
     }
 
     #[test]
