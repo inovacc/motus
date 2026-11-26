@@ -1,5 +1,5 @@
 # AGENTS.md: inovacc/motus
-<!-- rev:008 (RFC 3339) 2026-11-26T04:20:02Z -->
+<!-- rev:009 (RFC 3339) 2026-11-26T04:55:16Z -->
 
 Motus is a Rust library for Windows desktop automation by AI agents: an MCP server (HTTP on `127.0.0.1` or stdio)
 and an in-process API (`motus::Hand`), where the person's own input always takes priority. What it is and how it is
@@ -10,7 +10,7 @@ this file adds to them.
 
 - `src/`: the library; `src/lib.rs` is the public surface and is `#![forbid(unsafe_code)]`.
 - `crates/desktop/win32/`: the Win32 bindings (input, hooks, capture, tray). All `unsafe` lives here.
-- `crates/link/`: what Motus knows about the machines it trusts (package `link`): this machine's certificate with its key sealed, the peer files, the grants. Pairing over plain TCP is its only network code so far: no TLS stack, no command line, no dependency on the engine. The commands are in crates/cli (pair.rs, peer.rs); firewall.ps1 at the root makes the inbound rules and is run by the person, elevated.
+- `crates/link/`: what Motus knows about the machines it trusts (package `link`): this machine's certificate with its key sealed, the peer files, the grants. Pairing runs over plain TCP; the protocol (proto/motus/link/v1/link.proto, compiled by build.rs without protoc) and its transport run over gRPC and TLS with pinned certificates (rustls, ring provider only). No command line, no dependency on the engine. The commands are in crates/cli (pair.rs, peer.rs); firewall.ps1 at the root makes the inbound rules and is run by the person, elevated.
 - `crates/build/`: the Cargo governor (package `build`): job cap, target directories under one root with a marker, run records, cleanup of its own directories, a doctor, sccache, `build.toml`. No network, no command line, no dependency on the engine; `crates/cli/src/{build,target,doctor}.rs` are its commands.
 - `crates/cli/`: the program `motus` (package `cli`): the command line only; it calls the library. Its commands
   are [docs/COMMANDS.md](docs/COMMANDS.md), written by `motus commands`; a test fails when the page and the
