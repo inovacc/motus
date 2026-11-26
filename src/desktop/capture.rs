@@ -1,0 +1,505 @@
+//! A screen capture as an engine operation: it has a caller, the emergency stop refuses it, a
+//! peer's captures are budgeted, and every one, taken or refused, is a step in the history
+//! (area and size, never pixels, never a window title: a title is screen content).
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::{Desktop, new_id, unix_ms};
+use crate::{Caller, code, image};
+
+/// The shortest time between two captures for one peer, unless the node sets another.
+pub(super) const DEFAULT_PEER_INTERVAL_MS: u64 = 2000;
+/// The longest side asked for when none is, and the longest a peer is ever given.
+const DEFAULT_SIDE: u32 = 1568;
+const PEER_MAX_SIDE: u32 = DEFAULT_SIDE;
+const MIN_SIDE: u32 = 256;
+const LOCAL_MAX_SIDE: u32 = 4096;
+/// The most a peer receives in one capture, encoded.
+const PEER_MAX_BYTES: usize = 3 * 1024 * 1024;
+/// How long the border shows after a capture.
+const FLASH: Duration = Duration::from_millis(100);
+
+/// What to capture. With neither `window` nor `region`, the whole virtual desktop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptureRequest {
+    /// A window id from `windows_list`; wins over `region`.
+    pub window: Option<i64>,
+    /// `(x, y, width, height)` in screen coordinates.
+    pub region: Option<(i32, i32, i32, i32)>,
+    /// The longest side of the returned image.
+    pub max_side: Option<u32>,
+}
+
+/// How a capture ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CaptureOutcome {
+    /// The image and what a caller needs to map it back to the screen.
+    Taken { png: Vec<u8>, meta: Value },
+    /// Nothing was read: `{ action, status: "refused", code, detail }`.
+    Refused(Value),
+    /// A read was attempted and did not work: `{ action, status: "failed", code, detail }`.
+    Failed(Value),
+}
+
+/// The longest side of the image for a caller that asked for `asked`: a local caller keeps
+/// `256..=4096`; a peer is held to 1568 whatever it asked.
+pub(super) fn budget(caller_is_local: bool, asked: Option<u32>) -> u32 {
+    let wanted = asked.unwrap_or(DEFAULT_SIDE);
+    if caller_is_local {
+        wanted.clamp(MIN_SIDE, LOCAL_MAX_SIDE)
+    } else {
+        wanted.clamp(MIN_SIDE, PEER_MAX_SIDE)
+    }
+}
+
+/// The side to try after an encoding that was too large: three quarters, down to 256, then
+/// nothing.
+pub(super) fn next_side(side: u32) -> Option<u32> {
+    if side <= MIN_SIDE {
+        return None;
+    }
+    Some((side * 3 / 4).max(MIN_SIDE))
+}
+
+/// Whether a peer whose last admitted capture was at `last` may capture at `now`.
+pub(super) fn interval_allows(now: u64, last: Option<u64>, interval_ms: u64) -> bool {
+    last.is_none_or(|last| now.saturating_sub(last) >= interval_ms)
+}
+
+/// `desktop`, `window` or `region`.
+fn target_kind(request: &CaptureRequest) -> &'static str {
+    match (request.window, request.region) {
+        (Some(_), _) => "window",
+        (None, Some(_)) => "region",
+        (None, None) => "desktop",
+    }
+}
+
+/// What a capture's step records. There is no field for pixels or for a title.
+pub(super) struct StepFacts<'a> {
+    pub operation_id: &'a str,
+    pub at_unix_ms: u128,
+    pub caller: &'a Caller,
+    pub status: &'a str,
+    pub code: &'a str,
+    pub elapsed_ms: u64,
+    pub target: &'a str,
+    pub window: Option<i64>,
+    pub area: Option<win32::Rect>,
+    pub image: Option<(u32, u32)>,
+    pub bytes: Option<usize>,
+}
+
+/// The step written for a capture.
+pub(super) fn step_record(facts: &StepFacts<'_>) -> Value {
+    let mut parameters = json!({ "target": facts.target });
+    if let Some(id) = facts.window {
+        parameters["window"] = json!(id);
+    }
+    if let Some(a) = facts.area {
+        parameters["area"] = json!({ "x": a.x, "y": a.y, "width": a.width, "height": a.height });
+    }
+    if let Some((width, height)) = facts.image {
+        parameters["image"] = json!({ "width": width, "height": height });
+    }
+    if let Some(bytes) = facts.bytes {
+        parameters["bytes"] = json!(bytes);
+    }
+    json!({
+        "operation_id": facts.operation_id,
+        "at_unix_ms": facts.at_unix_ms,
+        "action": "screen_capture",
+        "caller": facts.caller,
+        "parameters": parameters,
+        "status": facts.status,
+        "code": facts.code,
+        "elapsed_ms": facts.elapsed_ms,
+    })
+}
+
+/// A capture's pixels, encoded, with what is needed to describe them.
+struct Shot {
+    png: Vec<u8>,
+    area: win32::Rect,
+    /// `"desktop"`, `"region"` or `{ window, title }`: goes to the caller, never to a log.
+    target: Value,
+    width: u32,
+    height: u32,
+    scale: f64,
+    screen: win32::Rect,
+}
+
+fn intersect(a: win32::Rect, b: win32::Rect) -> Option<win32::Rect> {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.width).min(b.x + b.width);
+    let y1 = (a.y + a.height).min(b.y + b.height);
+    (x1 > x0 && y1 > y0).then(|| win32::Rect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    })
+}
+
+/// Reads the pixels and encodes them. A peer's image is held to the budget: when the PNG is
+/// larger than the limit it is encoded again at three quarters of the side, down to 256.
+fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, String> {
+    let screen = win32::virtual_screen();
+    let (area, target) = match (request.window, request.region) {
+        (Some(id), _) => {
+            let info =
+                win32::window::window_info(win32::window::WindowId(id)).ok_or_else(|| {
+                    format!("window {id} does not exist or is not visible; call windows_list again")
+                })?;
+            if info.minimized {
+                return Err(format!(
+                    "window {id} ('{}') is minimized; it has nothing on screen",
+                    info.title
+                ));
+            }
+            (info.bounds, json!({ "window": id, "title": info.title }))
+        }
+        (None, Some((x, y, width, height))) => (
+            win32::Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            json!("region"),
+        ),
+        (None, None) => (screen, json!("desktop")),
+    };
+    let area = intersect(area, screen).ok_or("the area is outside the virtual desktop")?;
+    let shot = win32::capture::capture(area).map_err(|e| e.to_string())?;
+    let mut side = side;
+    loop {
+        let (img, scale) = image::fit(shot.width, shot.height, &shot.pixels, side);
+        let png = image::png(&img).map_err(|e| e.to_string())?;
+        if local || png.len() <= PEER_MAX_BYTES {
+            return Ok(Shot {
+                png,
+                area,
+                target,
+                width: img.width,
+                height: img.height,
+                scale,
+                screen,
+            });
+        }
+        side = next_side(side).ok_or_else(|| {
+            format!("the image does not fit in {PEER_MAX_BYTES} bytes even at {side} px")
+        })?;
+    }
+}
+
+impl Desktop {
+    /// How long a peer must wait between two captures. The node sets it from its configuration.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "called by the node through the engine handle")
+    )]
+    pub fn set_peer_capture_interval(&self, interval: Duration) {
+        self.peer_capture_interval_ms.store(
+            u64::try_from(interval.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Release,
+        );
+    }
+
+    /// Takes the peer's slot when its last capture is far enough back. The slot is taken when
+    /// the capture is admitted, not when it ends, so a slow capture does not let a second in.
+    fn admit_peer_capture(&self, peer: &str) -> bool {
+        let now = win32::tick_ms();
+        let interval = self.peer_capture_interval_ms.load(Ordering::Acquire);
+        let Ok(mut last) = self.peer_captures.lock() else {
+            return false;
+        };
+        if !interval_allows(now, last.get(peer).copied(), interval) {
+            return false;
+        }
+        last.insert(peer.to_owned(), now);
+        true
+    }
+
+    /// Captures the screen for `caller`.
+    ///
+    /// Order: the emergency stop refuses first, before any pixel is read; a peer or task that
+    /// captured less than the minimum interval ago is refused `busy`; then the pixels are read
+    /// and encoded off the async threads. A peer's image is at most 1568 px on its longest side
+    /// and 3 MiB encoded; a local caller keeps its own clamp and no size limit. Every capture
+    /// writes a step with the caller; the operation id is the `snapshot_id` returned.
+    pub async fn capture(
+        self: &Arc<Self>,
+        request: CaptureRequest,
+        caller: Caller,
+    ) -> CaptureOutcome {
+        let operation_id = new_id();
+        let at_unix_ms = unix_ms();
+        let started = Instant::now();
+        let target = target_kind(&request);
+        let step = |status: &str,
+                    outcome: &str,
+                    area: Option<win32::Rect>,
+                    image: Option<(u32, u32)>,
+                    bytes: Option<usize>| {
+            self.steps.append(&step_record(&StepFacts {
+                operation_id: &operation_id,
+                at_unix_ms,
+                caller: &caller,
+                status,
+                code: outcome,
+                elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                target,
+                window: request.window,
+                area,
+                image,
+                bytes,
+            }));
+        };
+        let refuse = |code: &'static str, detail: &str| {
+            step("refused", code, None, None, None);
+            let mut value = code::refusal("screen_capture", code, detail.to_owned());
+            value["operation_id"] = json!(operation_id);
+            CaptureOutcome::Refused(value)
+        };
+        if self.emergency.load(Ordering::Acquire) {
+            return refuse(
+                code::EMERGENCY_STOP,
+                "emergency stop is on; no pixel was read",
+            );
+        }
+        if let Some(peer) = caller.peer()
+            && !self.admit_peer_capture(peer)
+        {
+            return refuse(
+                code::BUSY,
+                "this caller captured too recently; wait before capturing again",
+            );
+        }
+        let side = budget(caller.is_local(), request.max_side);
+        let local = caller.is_local();
+        let done = tokio::task::spawn_blocking(move || take(request, side, local)).await;
+        let failed = |detail: String| {
+            step("failed", code::FAILED, None, None, None);
+            let mut value = code::failure("screen_capture", detail);
+            value["operation_id"] = json!(operation_id);
+            CaptureOutcome::Failed(value)
+        };
+        let shot = match done {
+            Ok(Ok(shot)) => shot,
+            Ok(Err(why)) => return failed(why),
+            Err(e) => return failed(e.to_string()),
+        };
+        step(
+            "completed",
+            code::OK,
+            Some(shot.area),
+            Some((shot.width, shot.height)),
+            Some(shot.png.len()),
+        );
+        self.flash(shot.area);
+        let meta = json!({
+            "snapshot_id": operation_id,
+            "captured_at_unix_ms": at_unix_ms,
+            "target": shot.target,
+            "coordinate_space": "physical pixels of the virtual desktop",
+            "area": { "x": shot.area.x, "y": shot.area.y, "width": shot.area.width, "height": shot.area.height },
+            "image": { "width": shot.width, "height": shot.height },
+            "scale": shot.scale,
+            "to_screen": "x = area.x + image_x * scale; y = area.y + image_y * scale",
+            "virtual_screen": { "x": shot.screen.x, "y": shot.screen.y, "width": shot.screen.width, "height": shot.screen.height },
+            "method": "gdi_bitblt",
+        });
+        CaptureOutcome::Taken {
+            png: shot.png,
+            meta,
+        }
+    }
+
+    /// Shows the border on the monitor of the captured area's centre for 100 ms, after the
+    /// capture was taken, never during it. Only when nothing holds the scheduler: an action in
+    /// progress has its own border up. The capture's answer does not wait for it.
+    fn flash(self: &Arc<Self>, area: win32::Rect) {
+        if self.border.is_none() {
+            return;
+        }
+        let Ok(turn) = Arc::clone(&self.scheduler).try_lock_owned() else {
+            return;
+        };
+        let me = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            let monitor =
+                win32::border::monitor_at(area.x + area.width / 2, area.y + area.height / 2);
+            if let (Some(border), Some(monitor)) = (&me.border, monitor) {
+                border.show(monitor);
+                std::thread::sleep(FLASH);
+                border.hide();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_peer_is_held_to_1568_and_a_local_caller_keeps_its_clamp() {
+        assert_eq!(budget(false, None), 1568);
+        assert_eq!(
+            budget(false, Some(4096)),
+            1568,
+            "a peer cannot ask for more"
+        );
+        assert_eq!(budget(false, Some(1000)), 1000);
+        assert_eq!(budget(false, Some(10)), 256);
+        assert_eq!(budget(true, None), 1568);
+        assert_eq!(budget(true, Some(4096)), 4096);
+        assert_eq!(budget(true, Some(9999)), 4096);
+        assert_eq!(budget(true, Some(10)), 256);
+    }
+
+    #[test]
+    fn an_oversized_encoding_is_retried_at_three_quarters_down_to_256() {
+        let mut sides = vec![1568];
+        while let Some(next) = next_side(*sides.last().expect("one")) {
+            sides.push(next);
+        }
+        assert_eq!(sides, [1568, 1176, 882, 661, 495, 371, 278, 256]);
+        assert_eq!(next_side(256), None);
+        assert_eq!(next_side(300), Some(256), "never below 256");
+    }
+
+    #[test]
+    fn a_peer_waits_the_interval_between_captures_and_a_first_capture_is_free() {
+        assert!(interval_allows(1_000, None, 2_000));
+        assert!(!interval_allows(2_999, Some(1_000), 2_000));
+        assert!(interval_allows(3_000, Some(1_000), 2_000));
+        assert!(
+            !interval_allows(500, Some(1_000), 2_000),
+            "a clock behind the last capture"
+        );
+        assert!(
+            interval_allows(0, Some(0), 0),
+            "an interval of zero allows every capture"
+        );
+    }
+
+    #[test]
+    fn the_step_of_a_capture_holds_no_title_and_no_pixels() {
+        let caller = Caller::Peer { name: "lab".into() };
+        let record = step_record(&StepFacts {
+            operation_id: "op1",
+            at_unix_ms: 7,
+            caller: &caller,
+            status: "completed",
+            code: "ok",
+            elapsed_ms: 12,
+            target: "window",
+            window: Some(42),
+            area: Some(win32::Rect {
+                x: 1,
+                y: 2,
+                width: 30,
+                height: 40,
+            }),
+            image: Some((15, 20)),
+            bytes: Some(900),
+        });
+        assert_eq!(record["action"], "screen_capture");
+        assert_eq!(record["caller"], json!({ "kind": "peer", "name": "lab" }));
+        assert_eq!(record["operation_id"], "op1");
+        let p = &record["parameters"];
+        assert_eq!(p["target"], "window");
+        assert_eq!(p["window"], 42);
+        assert_eq!(
+            p["area"],
+            json!({ "x": 1, "y": 2, "width": 30, "height": 40 })
+        );
+        assert_eq!(p["image"], json!({ "width": 15, "height": 20 }));
+        assert_eq!(p["bytes"], 900);
+        let text = record.to_string();
+        for forbidden in ["title", "pixels", "png", "data"] {
+            assert!(!text.contains(forbidden), "{forbidden} in {text}");
+        }
+    }
+
+    #[test]
+    fn a_refused_capture_records_only_what_is_known() {
+        let caller = Caller::Local {
+            session: "hand".into(),
+        };
+        let record = step_record(&StepFacts {
+            operation_id: "op2",
+            at_unix_ms: 1,
+            caller: &caller,
+            status: "refused",
+            code: "emergency_stop",
+            elapsed_ms: 0,
+            target: "desktop",
+            window: None,
+            area: None,
+            image: None,
+            bytes: None,
+        });
+        assert_eq!(record["parameters"], json!({ "target": "desktop" }));
+        assert_eq!(record["status"], "refused");
+        assert_eq!(record["code"], "emergency_stop");
+    }
+
+    #[test]
+    fn the_target_is_named_by_what_was_asked() {
+        let mut request = CaptureRequest::default();
+        assert_eq!(target_kind(&request), "desktop");
+        request.region = Some((0, 0, 1, 1));
+        assert_eq!(target_kind(&request), "region");
+        request.window = Some(5);
+        assert_eq!(target_kind(&request), "window");
+    }
+
+    #[test]
+    fn intersect_clips_and_rejects_disjoint() {
+        let screen = win32::Rect {
+            x: -100,
+            y: 0,
+            width: 300,
+            height: 100,
+        };
+        let r = intersect(
+            win32::Rect {
+                x: 150,
+                y: 50,
+                width: 100,
+                height: 100,
+            },
+            screen,
+        );
+        assert_eq!(
+            r,
+            Some(win32::Rect {
+                x: 150,
+                y: 50,
+                width: 50,
+                height: 50
+            })
+        );
+        assert_eq!(
+            intersect(
+                win32::Rect {
+                    x: 500,
+                    y: 0,
+                    width: 10,
+                    height: 10
+                },
+                screen
+            ),
+            None
+        );
+    }
+}

@@ -18,8 +18,13 @@ pub const KEEP: usize = 256;
 /// The longest idempotency key accepted.
 pub const MAX_KEY: usize = 128;
 
+/// The scope of a line written before scopes existed: every such line was a local caller's.
+pub const LOCAL_SCOPE: &str = "local";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
+    /// Whose entry this is (`Caller::scope`); keys and operation ids are looked up within it.
+    pub scope: String,
     pub key: Option<String>,
     pub report: Value,
 }
@@ -65,10 +70,15 @@ impl Journal {
                 // A report written before reports had a `code` gets one from its status.
                 crate::code::backfill(&mut report);
                 let key = v.get("key").and_then(Value::as_str).map(str::to_owned);
+                let scope = v
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or(LOCAL_SCOPE)
+                    .to_owned();
                 if entries.len() == KEEP {
                     entries.pop_front();
                 }
-                entries.push_back(Entry { key, report });
+                entries.push_back(Entry { scope, key, report });
             }
         }
         Self {
@@ -114,28 +124,31 @@ impl Journal {
         }
     }
 
-    pub fn by_key(&self, key: &str) -> Option<&Entry> {
+    /// The latest entry of `scope` for `key`; another scope's key is not seen.
+    pub fn by_key(&self, scope: &str, key: &str) -> Option<&Entry> {
         self.entries
             .iter()
             .rev()
-            .find(|e| e.key.as_deref() == Some(key))
+            .find(|e| e.scope == scope && e.key.as_deref() == Some(key))
     }
 
-    pub fn by_id(&self, operation_id: &str) -> Option<&Entry> {
+    /// The entry of `scope` for `operation_id`; another scope's operation is not seen.
+    pub fn by_id(&self, scope: &str, operation_id: &str) -> Option<&Entry> {
         self.entries
             .iter()
             .rev()
-            .find(|e| e.operation_id() == Some(operation_id))
+            .find(|e| e.scope == scope && e.operation_id() == Some(operation_id))
     }
 
     #[cfg_attr(
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
     )]
-    pub fn recent(&self, n: usize) -> Vec<Value> {
+    pub fn recent(&self, scope: &str, n: usize) -> Vec<Value> {
         self.entries
             .iter()
             .rev()
+            .filter(|e| e.scope == scope)
             .take(n)
             .map(|e| e.report.clone())
             .collect()
@@ -143,7 +156,12 @@ impl Journal {
 }
 
 fn line_of(entry: &Entry) -> String {
-    let mut line = serde_json::json!({ "key": entry.key, "report": entry.report }).to_string();
+    let mut line = serde_json::json!({
+        "scope": entry.scope,
+        "key": entry.key,
+        "report": entry.report,
+    })
+    .to_string();
     line.push('\n');
     line
 }
@@ -164,10 +182,58 @@ mod tests {
     }
 
     fn entry(id: &str, key: Option<&str>) -> Entry {
+        scoped("local", id, key)
+    }
+
+    fn scoped(scope: &str, id: &str, key: Option<&str>) -> Entry {
         Entry {
+            scope: scope.to_owned(),
             key: key.map(str::to_owned),
             report: json!({ "operation_id": id, "status": "completed" }),
         }
+    }
+
+    #[test]
+    fn one_scope_never_sees_the_keys_or_operations_of_another() {
+        let mut j = Journal::open(None);
+        j.push(scoped("local", "op-1", Some("same")));
+        j.push(scoped("peer:lab", "op-2", Some("same")));
+        assert_eq!(
+            j.by_key("local", "same")
+                .map(|e| e.report["operation_id"].clone()),
+            Some(json!("op-1"))
+        );
+        assert_eq!(
+            j.by_key("peer:lab", "same")
+                .map(|e| e.report["operation_id"].clone()),
+            Some(json!("op-2"))
+        );
+        assert!(j.by_key("peer:other", "same").is_none());
+        assert!(j.by_id("peer:lab", "op-1").is_none(), "another scope's id");
+        assert!(j.by_id("local", "op-1").is_some());
+        assert_eq!(j.recent("local", 10).len(), 1);
+        assert_eq!(j.recent("peer:lab", 10)[0]["operation_id"], "op-2");
+        assert!(j.recent("task:x", 10).is_empty());
+    }
+
+    #[test]
+    fn the_scope_is_written_and_a_line_without_one_loads_as_local() {
+        let path = temp("scope");
+        let mut j = Journal::open(Some(path.clone()));
+        j.push(scoped("peer:lab", "op-1", Some("k")));
+        let text = std::fs::read_to_string(&path).expect("read");
+        let written: Value =
+            serde_json::from_str(text.lines().next().expect("line")).expect("json");
+        assert_eq!(written["scope"], "peer:lab");
+        std::fs::write(
+            &path,
+            "{\"key\":\"old\",\"report\":{\"operation_id\":\"op-0\",\"status\":\"completed\"}}\n",
+        )
+        .expect("seed");
+        let again = Journal::open(Some(path.clone()));
+        assert!(again.by_key("local", "old").is_some());
+        assert!(again.by_key("peer:lab", "old").is_none());
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 
     #[test]
@@ -186,16 +252,16 @@ mod tests {
         j.push(entry("op-1", Some("k1")));
         j.push(entry("op-2", None));
         assert_eq!(
-            j.by_key("k1")
+            j.by_key("local", "k1")
                 .map(|e| e.report["from_previous_run"].clone()),
             Some(Value::Null)
         );
         let again = Journal::open(Some(path.clone()));
-        let e = again.by_key("k1").expect("key survives");
+        let e = again.by_key("local", "k1").expect("key survives");
         assert_eq!(e.report["operation_id"], "op-1");
         assert_eq!(e.report["from_previous_run"], true);
-        assert!(again.by_id("op-2").is_some());
-        assert_eq!(again.recent(1)[0]["operation_id"], "op-2");
+        assert!(again.by_id("local", "op-2").is_some());
+        assert_eq!(again.recent("local", 1)[0]["operation_id"], "op-2");
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 
@@ -204,7 +270,7 @@ mod tests {
         let path = temp("bounded");
         std::fs::write(&path, "not json\n{\"report\": 5}\n\n").expect("seed");
         let mut j = Journal::open(Some(path.clone()));
-        assert!(j.recent(10).is_empty());
+        assert!(j.recent("local", 10).is_empty());
         for n in 0..(4 * KEEP + 10) {
             j.push(entry(&format!("op-{n}"), Some(&format!("k{n}"))));
         }
@@ -214,9 +280,13 @@ mod tests {
             .count();
         assert!(lines <= 4 * KEEP, "{lines} lines");
         let again = Journal::open(Some(path.clone()));
-        assert_eq!(again.recent(KEEP + 5).len(), KEEP);
-        assert!(again.by_key(&format!("k{}", 4 * KEEP + 9)).is_some());
-        assert!(again.by_key("k0").is_none());
+        assert_eq!(again.recent("local", KEEP + 5).len(), KEEP);
+        assert!(
+            again
+                .by_key("local", &format!("k{}", 4 * KEEP + 9))
+                .is_some()
+        );
+        assert!(again.by_key("local", "k0").is_none());
         let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 
@@ -226,9 +296,10 @@ mod tests {
         j.push(entry("op-1", Some("same")));
         j.push(entry("op-2", Some("same")));
         assert_eq!(
-            j.by_key("same").map(|e| e.report["operation_id"].clone()),
+            j.by_key("local", "same")
+                .map(|e| e.report["operation_id"].clone()),
             Some(json!("op-2"))
         );
-        assert!(j.by_id("op-1").is_some());
+        assert!(j.by_id("local", "op-1").is_some());
     }
 }

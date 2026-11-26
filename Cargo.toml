@@ -29,7 +29,10 @@ workspace = true
 # `motus` CLI is unchanged; a program that only embeds the engine through `motus::Hand` takes
 # `default-features = false` and pulls none of the server's dependencies.
 default = ["server"]
-server = ["dep:rmcp", "dep:hyper", "dep:hyper-util", "dep:http", "dep:http-body-util", "dep:bytes", "dep:png", "dep:base64"]
+server = ["dep:rmcp", "dep:hyper", "dep:hyper-util", "dep:http", "dep:http-body-util", "dep:bytes", "dep:base64", "capture"]
+# Screen capture as an engine operation (`Desktop::capture`, `Hand::capture`): the PNG encoder and
+# nothing of the server, so a program that embeds only the engine can capture too.
+capture = ["dep:png"]
 
 [dependencies]
 # MCP over Streamable HTTP; `server` + `macros` for the tool router. Same SDK the monorepo's

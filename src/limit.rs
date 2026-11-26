@@ -4,6 +4,8 @@
 //! tokenless flood left the real client 3 answers out of 50). Pure arithmetic over a clock
 //! passed in, so it is tested without waiting.
 
+use std::collections::HashMap;
+
 /// The authenticated client's budget: bursts of 60, 30 requests per second.
 pub const AUTHED: Rate = Rate {
     burst: 60.0,
@@ -51,6 +53,40 @@ impl Bucket {
     }
 }
 
+/// Most identities kept before the idle ones are dropped.
+const MAX_IDENTITIES: usize = 64;
+/// How long an identity may sit unused before its bucket is dropped.
+const IDLE_MS: u64 = 60_000;
+
+/// One bucket per caller identity (`Caller::rate_key`), so one caller's burst never spends
+/// another's budget. Bounded: past 64 identities, those unused for 60 s are dropped (a dropped
+/// bucket comes back full, which is what an idle one would have refilled to).
+#[derive(Debug, Default)]
+pub struct PerCaller {
+    buckets: HashMap<String, (Bucket, u64)>,
+}
+
+impl PerCaller {
+    /// Takes one request's worth from `key`'s bucket of `rate`; `false` means refuse as busy.
+    pub fn allow(&mut self, key: &str, rate: Rate, now_ms: u64) -> bool {
+        if self.buckets.len() > MAX_IDENTITIES {
+            self.buckets
+                .retain(|_, (_, used)| now_ms.saturating_sub(*used) < IDLE_MS);
+        }
+        let (bucket, used) = self
+            .buckets
+            .entry(key.to_owned())
+            .or_insert_with(|| (Bucket::new(rate, now_ms), now_ms));
+        *used = now_ms;
+        bucket.allow(now_ms)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.buckets.len()
+    }
+}
+
 /// The two buckets, chosen by whether the request is authenticated.
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -93,6 +129,51 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 60);
+    }
+
+    #[test]
+    fn one_callers_burst_never_spends_anothers_budget() {
+        let mut limits = PerCaller::default();
+        assert!((0..60).all(|_| limits.allow("peer:lab", AUTHED, 0)));
+        assert!(
+            !limits.allow("peer:lab", AUTHED, 0),
+            "the 61st in the same instant"
+        );
+        assert!(
+            limits.allow("peer:other", AUTHED, 0),
+            "another caller is unaffected"
+        );
+        assert!(limits.allow("local:stdio", AUTHED, 0));
+    }
+
+    #[test]
+    fn identities_that_sat_idle_are_dropped_once_there_are_too_many() {
+        let mut limits = PerCaller::default();
+        for n in 0..70 {
+            assert!(limits.allow(&format!("peer:p{n}"), AUTHED, 0));
+        }
+        assert_eq!(limits.len(), 70, "nothing is dropped while they are fresh");
+        // 61 s later, one of the old ones is used again, then a new one arrives.
+        assert!(limits.allow("peer:p0", AUTHED, 61_000));
+        assert!(limits.allow("peer:new", AUTHED, 61_000));
+        assert_eq!(
+            limits.len(),
+            2,
+            "the 69 idle ones are gone, the two used are kept"
+        );
+    }
+
+    #[test]
+    fn a_recently_used_identity_survives_the_cleanup_with_its_spent_budget() {
+        let mut limits = PerCaller::default();
+        for n in 0..70 {
+            limits.allow(&format!("peer:p{n}"), AUTHED, 0);
+        }
+        while limits.allow("peer:busy", AUTHED, 100_000) {}
+        // Past the cap: the 70 idle ones go, `busy` was used this instant, stays, and stays empty.
+        assert!(limits.allow("peer:fresh", AUTHED, 100_000));
+        assert_eq!(limits.len(), 2);
+        assert!(!limits.allow("peer:busy", AUTHED, 100_000));
     }
 
     #[test]

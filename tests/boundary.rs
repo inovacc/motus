@@ -100,6 +100,62 @@ fn the_engine_alone_pulls_no_grpc_no_tls_and_no_program() {
     assert_eq!(named(&tree), Vec::<String>::new());
 }
 
+/// The `capture` feature adds the PNG encoder and nothing of the server: a program that embeds
+/// the engine and captures the screen still compiles no MCP SDK, no HTTP stack, no gRPC, no TLS
+/// and no command line.
+#[test]
+fn the_engine_with_capture_pulls_the_encoder_but_no_mcp_sdk_and_nothing_forbidden() {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .current_dir(ROOT)
+        .args([
+            "tree",
+            "-p",
+            "motus",
+            "--no-default-features",
+            "--features",
+            "capture",
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+        ])
+        .output()
+        .expect("cargo tree could not be run");
+    assert!(
+        out.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tree = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        tree.lines().any(|l| l.starts_with("motus ")),
+        "the listing does not name the engine:\n{tree}"
+    );
+    // The positive half: the feature did add the encoder, so this is the listing it means to read.
+    assert!(
+        tree.lines().any(|l| l.starts_with("png ")),
+        "the capture feature does not reach the PNG encoder:\n{tree}"
+    );
+    let mut found = named(&tree);
+    for sdk in [
+        "rmcp",
+        "rmcp-macros",
+        "base64",
+        "bytes",
+        "http",
+        "http-body-util",
+    ] {
+        if tree
+            .lines()
+            .any(|l| l.split_whitespace().next() == Some(sdk))
+        {
+            found.push(sdk.to_owned());
+        }
+    }
+    assert_eq!(found, Vec::<String>::new());
+}
+
 /// The governor has no network, no TLS, no command line, and does not depend on the engine or
 /// the program: its tests compile without tonic (design, "Packages"). `build` is the root of
 /// this listing, so its own line is the one that is left out.

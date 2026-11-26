@@ -16,8 +16,16 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use win32::input::Button as WinButton;
 
-use crate::Error;
 use crate::desktop::{self, Action, Desktop};
+use crate::{Caller, Error};
+
+/// Every call of a `Hand` is a local caller named `hand`: its idempotency keys and results are
+/// the local scope's, shared with the MCP sessions of the same machine.
+fn caller() -> Caller {
+    Caller::Local {
+        session: "hand".into(),
+    }
+}
 
 /// A mouse button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -79,12 +87,12 @@ impl Hand {
 
     /// The report of an earlier action by operation id.
     pub fn report(&self, operation_id: &str) -> Option<Value> {
-        self.desktop.report(operation_id)
+        self.desktop.report(&caller().scope(), operation_id)
     }
 
     /// Moves the pointer to (x, y) along a natural path.
     pub async fn move_to(&self, x: i32, y: i32, key: Option<String>) -> Value {
-        self.desktop.run(Action::Move { x, y }, key).await
+        self.desktop.run(Action::Move { x, y }, key, caller()).await
     }
 
     /// Moves to (x, y) and clicks once.
@@ -95,7 +103,7 @@ impl Hand {
             button: button.into(),
             clicks: 1,
         };
-        self.desktop.run(action, key).await
+        self.desktop.run(action, key, caller()).await
     }
 
     /// Moves to (x, y) and double-clicks.
@@ -106,7 +114,7 @@ impl Hand {
             button: button.into(),
             clicks: 2,
         };
-        self.desktop.run(action, key).await
+        self.desktop.run(action, key, caller()).await
     }
 
     /// Types `text` into the focused control, exactly as given, at a human rhythm.
@@ -114,7 +122,7 @@ impl Hand {
         let action = Action::Type {
             text: text.to_owned(),
         };
-        self.desktop.run(action, key).await
+        self.desktop.run(action, key, caller()).await
     }
 
     /// Reads the text file at `path` (absolute, UTF-8, at most 64 KiB) and types it into the
@@ -127,7 +135,7 @@ impl Hand {
             Ok(file) => {
                 let report = self
                     .desktop
-                    .run(Action::Type { text: file.text }, key)
+                    .run(Action::Type { text: file.text }, key, caller())
                     .await;
                 crate::text_file::annotate(report, &path, file.bytes)
             }
@@ -137,7 +145,9 @@ impl Hand {
 
     /// Wheel notches at (x, y): positive `dy` scrolls up, positive `dx` right.
     pub async fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32, key: Option<String>) -> Value {
-        self.desktop.run(Action::Scroll { x, y, dx, dy }, key).await
+        self.desktop
+            .run(Action::Scroll { x, y, dx, dy }, key, caller())
+            .await
     }
 
     /// Presses `button` at `from`, moves to `to` and releases; the button is always released.
@@ -153,14 +163,18 @@ impl Hand {
             to,
             button: button.into(),
         };
-        self.desktop.run(action, key).await
+        self.desktop.run(action, key, caller()).await
     }
 
     /// Presses a key combination written as the MCP tool takes it (`"ctrl+l"`, `"enter"`).
     /// A combination that does not parse, or one Motus refuses, comes back `refused`.
     pub async fn key(&self, combo: &str, key: Option<String>) -> Value {
         match crate::keys::parse(combo) {
-            Ok(combo) => self.desktop.run(Action::Keys { combo }, key).await,
+            Ok(combo) => {
+                self.desktop
+                    .run(Action::Keys { combo }, key, caller())
+                    .await
+            }
             Err(e) => crate::code::refused("keyboard_press_keys", e),
         }
     }
@@ -170,6 +184,25 @@ impl Hand {
     /// `elapsed_ms`, `ended_by` (`elapsed` or `emergency_stop`) and the state at the end.
     pub async fn wait(&self, ms: u64) -> Value {
         self.desktop.wait(ms).await
+    }
+
+    /// Captures the whole desktop, a window (an id from the window list) or a region
+    /// `(x, y, width, height)`, as a PNG whose longest side is `max_side` (default 1568,
+    /// clamped to 256..=4096). Refused under the emergency stop; written to the step history
+    /// like every capture (area and size, never pixels or a title).
+    #[cfg(feature = "capture")]
+    pub async fn capture(
+        &self,
+        window: Option<i64>,
+        region: Option<(i32, i32, i32, i32)>,
+        max_side: Option<u32>,
+    ) -> crate::CaptureOutcome {
+        let request = crate::CaptureRequest {
+            window,
+            region,
+            max_side,
+        };
+        self.desktop.capture(request, caller()).await
     }
 }
 

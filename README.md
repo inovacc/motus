@@ -1,5 +1,5 @@
 # motus
-<!-- rev:003 (RFC 3339) 2026-11-26T00:18:22Z -->
+<!-- rev:004 (RFC 3339) 2026-11-26T13:02:43Z -->
 
 Windows desktop automation for AI agents, as a Rust library: a local MCP server (Streamable HTTP
 on `127.0.0.1`, or stdio for one parent process) whose tools capture the screen, list windows,
@@ -28,7 +28,10 @@ let code = motus::run(lines, stop, motus::RunOptions { ctrl_c: false, tray: true
 | `mcp_setup` | registers the endpoint with Claude Code; the token never reaches the line sink |
 
 `motus::Hand` calls the same actions in process, with no server; a program that only needs it takes
-`default-features = false` (the `server` feature carries the MCP and HTTP dependencies). Example:
+`default-features = false` (the `server` feature carries the MCP and HTTP dependencies; `features = ["capture"]`
+adds `Hand::capture` and the PNG encoder, nothing of the server). A program that runs beside the server in its
+process passes `motus::Extension`s to `motus::run_with` and calls the tools through the `EngineHandle` it is given,
+naming the `motus::Caller`. Example:
 [examples/host.rs](examples/host.rs).
 
 Nothing here prints or installs a log subscriber: output goes to the caller's `Lines`, events to

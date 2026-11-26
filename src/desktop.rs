@@ -19,6 +19,13 @@ use win32::input::{self, Button, Press};
 use win32::session::{self, InputDesktop};
 use win32::uia;
 
+#[cfg(feature = "capture")]
+mod capture;
+#[cfg(feature = "capture")]
+pub use capture::{CaptureOutcome, CaptureRequest};
+
+use crate::Caller;
+use crate::callers::Callers;
 use crate::idle;
 use crate::journal::{self, Entry, Journal};
 use crate::keyboard::{Layout, LayoutId};
@@ -235,11 +242,17 @@ pub struct Desktop {
     executing: AtomicBool,
     /// Counts executions; each one gets the next number.
     generation: AtomicU64,
-    /// The number of the execution in progress, 0 when none is.
-    running: AtomicU64,
     /// The number of the execution to end, 0 when none. Naming the execution keeps a late
     /// cancel from ending the one that started after it.
     cancel: AtomicU64,
+    /// Which peer's operation is running, and how often each peer was stopped.
+    callers: Mutex<Callers>,
+    /// The shortest time between two captures for one peer, in milliseconds.
+    #[cfg(feature = "capture")]
+    peer_capture_interval_ms: AtomicU64,
+    /// The tick of each peer's last admitted capture.
+    #[cfg(feature = "capture")]
+    peer_captures: Mutex<std::collections::HashMap<String, u64>>,
     recording_active: Arc<AtomicBool>,
     /// Serializes desktop-changing actions; held for an action's whole run.
     scheduler: Arc<tokio::sync::Mutex<()>>,
@@ -311,8 +324,12 @@ impl Desktop {
             emergency: AtomicBool::new(false),
             executing: AtomicBool::new(false),
             generation: AtomicU64::new(0),
-            running: AtomicU64::new(0),
             cancel: AtomicU64::new(0),
+            callers: Mutex::new(Callers::default()),
+            #[cfg(feature = "capture")]
+            peer_capture_interval_ms: AtomicU64::new(capture::DEFAULT_PEER_INTERVAL_MS),
+            #[cfg(feature = "capture")]
+            peer_captures: Mutex::new(std::collections::HashMap::new()),
             recording_active: Arc::new(AtomicBool::new(false)),
             scheduler: Arc::new(tokio::sync::Mutex::new(())),
             waiting: AtomicU64::new(0),
@@ -527,17 +544,20 @@ impl Desktop {
         })
     }
 
-    pub fn report(&self, operation_id: &str) -> Option<Value> {
+    /// The report of operation `operation_id` of `scope` (`Caller::scope`); another scope's
+    /// operation is not found.
+    pub fn report(&self, scope: &str, operation_id: &str) -> Option<Value> {
         let journal = self.journal.lock().ok()?;
-        journal.by_id(operation_id).map(|e| e.report.clone())
+        journal.by_id(scope, operation_id).map(|e| e.report.clone())
     }
 
     #[cfg_attr(
         not(feature = "server"),
         allow(dead_code, reason = "exposed by MCP history while the server runs")
     )]
-    pub fn recent_steps(&self, n: usize) -> Vec<Value> {
-        self.steps.recent(n.min(100))
+    /// The last `n` steps (at most 100) of `scope`.
+    pub fn recent_steps(&self, scope: &str, n: usize) -> Vec<Value> {
+        self.steps.recent(scope, n.min(100))
     }
 
     #[cfg_attr(
@@ -552,16 +572,20 @@ impl Desktop {
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
     )]
-    pub fn recent_reports(&self, n: usize) -> Vec<Value> {
-        self.journal.lock().map(|j| j.recent(n)).unwrap_or_default()
+    pub fn recent_reports(&self, scope: &str, n: usize) -> Vec<Value> {
+        self.journal
+            .lock()
+            .map(|j| j.recent(scope, n))
+            .unwrap_or_default()
     }
 
-    fn remember(&self, report: &Report) -> Value {
+    fn remember(&self, scope: &str, report: &Report) -> Value {
         let value = serde_json::to_value(report).unwrap_or_else(
             |e| serde_json::json!({ "operation_id": report.operation_id, "error": e.to_string() }),
         );
         if let Ok(mut journal) = self.journal.lock() {
             journal.push(Entry {
+                scope: scope.to_owned(),
                 // A refusal did nothing, so it does not use up the key: retrying the same key
                 // once the desktop is available runs the action.
                 key: (report.status != Status::Refused)
@@ -573,26 +597,33 @@ impl Desktop {
         value
     }
 
-    /// The earlier report for `key`, marked `replayed`, when there is one.
-    fn replay(&self, key: &str) -> Option<Value> {
+    /// The earlier report of `scope` for `key`, marked `replayed`, when there is one.
+    fn replay(&self, scope: &str, key: &str) -> Option<Value> {
         let journal = self.journal.lock().ok()?;
-        let mut report = journal.by_key(key)?.report.clone();
+        let mut report = journal.by_key(scope, key)?.report.clone();
         report["replayed"] = Value::Bool(true);
         Some(report)
     }
+
     /// Runs one action to its end, interruption or refusal, and returns its report.
     ///
-    /// With an idempotency key already in the journal, nothing runs: the earlier report comes
-    /// back marked `replayed`. The key is checked after the scheduler is taken, so a
-    /// duplicate sent while the first is still running waits for it and then replays it.
+    /// With an idempotency key already in the journal for this caller's scope, nothing runs:
+    /// the earlier report comes back marked `replayed`. The key is checked after the scheduler
+    /// is taken, so a duplicate sent while the first is still running waits for it and then
+    /// replays it. Another scope's key is a different key.
     ///
     /// The operation is its own task: a caller that goes away (a cancelled request, a closed
     /// connection) does not end it, so the scheduler turn, the border and the recording are
     /// released only when the action has really ended. Its report stays in the journal.
-    pub async fn run(self: &Arc<Self>, action: Action, key: Option<String>) -> Value {
+    pub async fn run(
+        self: &Arc<Self>,
+        action: Action,
+        key: Option<String>,
+        caller: Caller,
+    ) -> Value {
         let kind = action.kind();
         let me = Arc::clone(self);
-        match crate::code::to_end(async move { me.run_owned(action, key).await }).await {
+        match crate::code::to_end(async move { me.run_owned(action, key, caller).await }).await {
             Some(report) => report,
             None => serde_json::to_value(blank(
                 &new_id(),
@@ -604,20 +635,62 @@ impl Desktop {
         }
     }
 
-    /// Ends the operation that is running now, if one is: it stops at its next check and
-    /// reports `stopped_by_person`. Returns whether an operation was running.
-    #[allow(dead_code, reason = "called by the node when a peer is stopped (D1b)")]
-    pub fn cancel_running(&self) -> bool {
-        // One read names the execution seen; if it ends before the mark is written, the
-        // number matches no later execution, so nothing else is stopped.
-        crate::code::mark_cancel(&self.cancel, self.running.load(Ordering::Acquire))
+    /// Stops what `peer` has in progress: its running operation ends at its next check and
+    /// reports `stopped_by_person`, and any operation of that peer still waiting for its turn
+    /// is refused with the same code when it gets it. Another peer's operation, and every
+    /// local one, is left alone. A request that arrives after this call is not affected.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "called by the node through the engine handle")
+    )]
+    pub fn stop_caller(&self, peer: &str) {
+        let Ok(mut callers) = self.callers.lock() else {
+            return;
+        };
+        // Counted and read under one lock: an operation that registers after this line sees the
+        // new count and does not start; one registered before it is named here. Numbers only
+        // grow, so a mark for an execution that ends first matches no later one.
+        if let Some(generation) = callers.stop(peer) {
+            crate::code::mark_cancel(&self.cancel, generation);
+        }
     }
 
-    async fn run_owned(self: &Arc<Self>, action: Action, key: Option<String>) -> Value {
+    /// Under the callers lock: whether `caller`'s operation may start, and, when it may and it
+    /// is a peer's, registered as the running one. Local operations always may.
+    fn admit(&self, caller: &Caller, seen: Option<u64>, generation: u64) -> bool {
+        let Some(peer) = caller.peer() else {
+            return true;
+        };
+        // No count means the lock was poisoned at arrival: refuse rather than guess.
+        let Some(seen) = seen else {
+            return false;
+        };
+        let Ok(mut callers) = self.callers.lock() else {
+            return false;
+        };
+        if !callers.may_start(peer, seen) {
+            return false;
+        }
+        callers.register(generation, peer);
+        true
+    }
+
+    async fn run_owned(
+        self: &Arc<Self>,
+        action: Action,
+        key: Option<String>,
+        caller: Caller,
+    ) -> Value {
         let operation_id = new_id();
         let kind = action.kind();
         let parameters = action.audit_parameters();
         let requested_at_ms = unix_ms();
+        let scope = caller.scope();
+        let caller_json = serde_json::to_value(&caller).unwrap_or(Value::Null);
+        // Noted when the request arrives, before it waits for the scheduler.
+        let stops_seen = caller
+            .peer()
+            .and_then(|peer| self.callers.lock().ok().map(|c| c.stops_of(peer)));
         if let Some(k) = key.as_deref()
             && !journal::valid_key(k)
         {
@@ -635,6 +708,7 @@ impl Desktop {
                 "operation_id": operation_id,
                 "at_unix_ms": requested_at_ms,
                 "action": kind,
+                "caller": caller_json,
                 "parameters": parameters,
                 "status": "refused",
                 "code": r.code,
@@ -648,17 +722,29 @@ impl Desktop {
             let _waiting = Waiting::enter(&self.waiting);
             self.scheduler.lock().await
         };
-        if let Some(replayed) = key.as_deref().and_then(|k| self.replay(k)) {
+        if let Some(replayed) = key.as_deref().and_then(|k| self.replay(&scope, k)) {
             return replayed;
         }
         let started = Instant::now();
         let mut clip_path: Option<PathBuf> = None;
         let mut recording_error: Option<String> = None;
         let mut recording_frames = 0u64;
+        // Only this task takes numbers, and only while it holds the scheduler turn.
+        let next_generation = self.generation.load(Ordering::Acquire) + 1;
         let report = match self.state() {
+            // The peer was stopped while this operation waited for its turn: nothing is sent.
+            State::Available if !self.admit(&caller, stops_seen, next_generation) => Report {
+                code: crate::code::STOPPED_BY_PERSON,
+                ..blank(
+                    &operation_id,
+                    kind,
+                    Status::Refused,
+                    Some("stopped for this caller by the person at this machine".into()),
+                )
+            },
             State::Available => {
-                let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-                self.running.store(generation, Ordering::Release);
+                let generation = next_generation;
+                self.generation.store(generation, Ordering::Release);
                 self.executing.store(true, Ordering::Release);
                 // Dropped at the end of this arm, and also if anything in it panics: the
                 // border never stays up and the desktop never stays `executing`.
@@ -743,6 +829,7 @@ impl Desktop {
             "operation_id": report.operation_id,
             "at_unix_ms": requested_at_ms,
             "action": report.action,
+            "caller": caller_json,
             "parameters": parameters,
             "status": format!("{:?}", report.status).to_ascii_lowercase(),
             "code": report.code,
@@ -751,7 +838,7 @@ impl Desktop {
             "recording_frames": recording_frames,
             "recording_error": recording_error
         }));
-        self.remember(&report)
+        self.remember(&scope, &report)
     }
 
     fn execute(&self, operation_id: String, action: Action, generation: u64) -> Report {
@@ -1187,7 +1274,9 @@ impl Drop for Running<'_> {
         if let Some(border) = &self.desktop.border {
             border.hide();
         }
-        self.desktop.running.store(0, Ordering::Release);
+        if let Ok(mut callers) = self.desktop.callers.lock() {
+            callers.clear();
+        }
         self.desktop.executing.store(false, Ordering::Release);
     }
 }

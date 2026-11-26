@@ -326,6 +326,12 @@ impl Token {
         Ok(token)
     }
 
+    /// A fresh random token that is never stored, for a test that serves HTTP.
+    #[cfg(test)]
+    pub(crate) fn random_for_tests() -> Self {
+        Self::generate().expect("OS randomness")
+    }
+
     fn parse(plain: &[u8]) -> Option<Self> {
         let value = std::str::from_utf8(plain).ok()?.trim();
         (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
