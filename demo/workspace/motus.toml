@@ -1,0 +1,7 @@
+# The repository's own governor file. It travels with the repository, so only `jobs`
+# (lowering the cap), `incremental` and `sccache` are read.
+jobs = 1
+incremental = true
+
+# Ignored with a warning: a cloned repository must not decide what Motus deletes.
+max_age_days = 99
