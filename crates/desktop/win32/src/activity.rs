@@ -119,15 +119,23 @@ pub fn on_edge(point: (i32, i32), left: i32, top: i32, right: i32, bottom: i32) 
     point.0 <= left || point.1 <= top || point.0 >= right - 1 || point.1 >= bottom - 1
 }
 
-/// Whether the pointer at `point` is held by an edge of its clip area (the virtual desktop,
-/// or the rectangle an application confined it to). When Windows will not say, yes: the
-/// person comes first.
+/// Whether the pointer at `point` may be held by an edge: of its clip area (the virtual
+/// desktop, or the rectangle an application confined it to) or of the monitor it is on. The
+/// monitor is asked too because monitors of different sizes leave edges inside the clip
+/// rectangle; an edge shared with another monitor holds nothing, and counting there is the
+/// safe error. When Windows will not say, yes: the person comes first.
 fn pinned(point: (i32, i32)) -> bool {
     let mut clip = RECT::default();
     // SAFETY: `clip` is a valid RECT for the call to fill.
-    match unsafe { GetClipCursor(&mut clip) } {
-        Ok(()) => on_edge(point, clip.left, clip.top, clip.right, clip.bottom),
-        Err(_) => true,
+    if unsafe { GetClipCursor(&mut clip) }.is_err() {
+        return true;
+    }
+    if on_edge(point, clip.left, clip.top, clip.right, clip.bottom) {
+        return true;
+    }
+    match crate::border::monitor_at(point.0, point.1) {
+        Some(m) => on_edge(point, m.x, m.y, m.x + m.width, m.y + m.height),
+        None => true,
     }
 }
 
@@ -234,6 +242,10 @@ impl ActivityMonitor {
         // A point kept from an earlier monitor in this process says nothing about now: the
         // first move of this one counts.
         POINT_SEEN.store(false, Ordering::Release);
+        // Nor does its last counted event: none was seen since this monitor started.
+        LAST_EVENT.store(0, Ordering::Release);
+        LAST_KIND.store(0, Ordering::Release);
+        LAST_MS.store(0, Ordering::Release);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, Error>>(1);
         let thread = std::thread::Builder::new()
             .name("motus-activity".into())
