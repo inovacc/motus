@@ -4,6 +4,8 @@
 
 mod build;
 mod commands;
+mod doctor;
+mod target;
 
 use std::process::ExitCode;
 use std::sync::Arc;

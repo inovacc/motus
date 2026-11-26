@@ -104,10 +104,10 @@ pub fn env_to_remove(target_dir: Option<&Path>) -> Vec<String> {
 /// The environment the governor adds to the real Cargo invocation. `jobs` is the effective job
 /// count ([`effective_jobs`]), not the cap.
 ///
-/// Deviation: the original always set `RUSTC_WRAPPER`, empty when sccache was off, and added the
-/// shared-cache variables of its swarm. sccache is not wired in this slice, so the wrapper is
-/// cleared only when the setting turns sccache off; with it on and no program given, a wrapper
-/// the shell already set is left alone. The shared-cache variables are not ported.
+/// `RUSTC_WRAPPER` is always set: the sccache program when one is given, else empty, which tells
+/// Cargo "no wrapper" and overrides one inherited from the shell.
+///
+/// Deviation: the original also added the shared-cache variables of its swarm; not ported.
 pub fn build_env(
     settings: &Settings,
     jobs: u32,
@@ -124,13 +124,12 @@ pub fn build_env(
     if !settings.incremental {
         env.push(("CARGO_INCREMENTAL".into(), OsString::from("0")));
     }
-    // An empty value tells Cargo "no wrapper", which overrides a RUSTC_WRAPPER=sccache inherited
-    // from the shell when sccache is off.
-    match sccache {
-        Some(s) => env.push(("RUSTC_WRAPPER".into(), s.as_os_str().to_owned())),
-        None if !settings.sccache => env.push(("RUSTC_WRAPPER".into(), OsString::new())),
-        None => {}
-    }
+    env.push((
+        "RUSTC_WRAPPER".into(),
+        sccache
+            .map(|s| s.as_os_str().to_owned())
+            .unwrap_or_default(),
+    ));
     env
 }
 
@@ -209,9 +208,12 @@ mod tests {
             "sccache off must clear an inherited wrapper"
         );
 
+        // Whatever the setting says, no program means no wrapper, never an inherited one: the
+        // caller gives the program only when it was found.
         c.sccache = true;
         let env = build_env(&c, 3, None, None);
-        assert_eq!(env.len(), 1, "an inherited wrapper is left alone: {env:?}");
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(get("RUSTC_WRAPPER"), Some(OsString::new()));
     }
 
     #[test]

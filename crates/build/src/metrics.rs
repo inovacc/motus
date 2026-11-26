@@ -64,9 +64,51 @@ pub fn last_for(file: &Path, workspace: Option<&Path>) -> Result<Option<Record>>
         }))
 }
 
+/// The latest `count` records that parse, newest first. A missing file is empty.
+///
+/// Not in the original, whose `stats` showed only the last one.
+pub fn recent(file: &Path, count: usize) -> Result<Vec<Record>> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+    };
+    Ok(text
+        .lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<Record>(l).ok())
+        .take(count)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_gives_the_latest_first_and_skips_what_does_not_parse() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("runs.jsonl");
+        assert!(recent(&file, 3).unwrap().is_empty());
+        for (i, cmd) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            append(&file, &rec(cmd, i as i32)).unwrap();
+            if cmd == "b" {
+                std::fs::write(
+                    &file,
+                    format!("{}not json\n", std::fs::read_to_string(&file).unwrap()),
+                )
+                .unwrap();
+            }
+        }
+        let got: Vec<String> = recent(&file, 3)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.command)
+            .collect();
+        assert_eq!(got, ["d", "c", "b"]);
+        assert_eq!(recent(&file, 10).unwrap().len(), 4);
+    }
 
     fn rec(cmd: &str, code: i32) -> Record {
         Record {

@@ -8,15 +8,18 @@ use std::ffi::OsString;
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
-use ::build::config::Settings;
-use ::build::{cargo, disk, effective_jobs, managed, metrics, policy, proc, project};
+use std::path::PathBuf;
 
-use crate::commands::BuildArgs;
+use ::build::config::Settings;
+use ::build::project::Project;
+use ::build::{cargo, disk, effective_jobs, managed, metrics, policy, proc, project, sccache};
+
+use crate::commands::{BuildAction, BuildArgs};
 
 /// What `motus build` exits with, and records, when Ctrl+C ended the run.
 const INTERRUPTED_EXIT: i32 = 130;
 
-fn say(message: impl AsRef<str>) {
+pub(crate) fn say(message: impl AsRef<str>) {
     eprintln!("motus: {}", message.as_ref());
 }
 
@@ -27,33 +30,86 @@ fn environment() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Runs the command and returns the code to exit with: Cargo's own, passed through as the
-/// system gave it, 1 when the build was refused for want of disk space, 130 after Ctrl+C.
-pub fn run(args: BuildArgs) -> Result<i32, motus::Error> {
-    let dir = motus::data_dir()?;
-    let cwd = std::env::current_dir()?;
+/// Everything every `motus build` command starts from: the folder the governor's files live in,
+/// the settings (read twice, see [`Context::load`]), the real Cargo when it was found, and the
+/// project around the current folder.
+pub(crate) struct Context {
+    /// Motus's data folder (`MOTUS_HOME`, else `%APPDATA%\motus`).
+    pub dir: PathBuf,
+    pub cwd: PathBuf,
+    pub settings: Settings,
+    /// Folders a program found on `PATH` is never taken from: the current one and the
+    /// repository around it.
+    pub avoid: Vec<PathBuf>,
+    /// The real Cargo, or why it was not found (a command may go on without it).
+    pub cargo: Result<PathBuf, String>,
+    pub project: Option<Project>,
+}
 
-    // Settings twice: the real Cargo is needed to find the workspace, and the workspace's own
-    // file is part of the settings.
-    let first = Settings::load(&dir, &cwd, environment(), None)?;
-    // A `cargo` found on PATH is never one inside the current folder or the repository around it
-    // (the nearest manifest, found without running anything), which whoever wrote them could
-    // have planted.
-    let mut avoid = vec![cwd.clone()];
-    avoid.extend(project::walk_up(&cwd));
-    let cargo_bin = cargo::locate(&first.cargo, &avoid)?;
-    let project = project::detect(Some(&cargo_bin), &cwd);
-    let workspace = project.as_ref().map(|p| p.workspace_root.as_path());
-    let settings = Settings::load(&dir, &cwd, environment(), workspace)?;
-    // The final settings name the program that runs. They name the same one as the first pass
-    // unless a layer that only the second pass reads (the repository's) changed it, which that
-    // file may not do (`tests/build.rs` holds that).
-    let cargo_bin = if settings.cargo == first.cargo {
-        cargo_bin
-    } else {
-        avoid.extend(workspace.map(std::path::Path::to_path_buf));
-        cargo::locate(&settings.cargo, &avoid)?
-    };
+impl Context {
+    /// Settings twice: the real Cargo is needed to find the workspace, and the workspace's own
+    /// file is part of the settings.
+    pub fn load() -> Result<Context, motus::Error> {
+        let dir = motus::data_dir()?;
+        let cwd = std::env::current_dir()?;
+        let first = Settings::load(&dir, &cwd, environment(), None)?;
+        // A program found on PATH is never one inside the current folder or the repository
+        // around it (the nearest manifest, found without running anything), which whoever wrote
+        // them could have planted.
+        let mut avoid = vec![cwd.clone()];
+        avoid.extend(project::walk_up(&cwd));
+        let cargo = cargo::locate(&first.cargo, &avoid).map_err(|e| format!("{e:#}"));
+        let project = project::detect(cargo.as_deref().ok(), &cwd);
+        let workspace = project.as_ref().map(|p| p.workspace_root.as_path());
+        let settings = Settings::load(&dir, &cwd, environment(), workspace)?;
+        // The final settings name the program that runs. They name the same one as the first
+        // pass unless a layer that only the second pass reads (the repository's) changed it,
+        // which that file may not do (`tests/build.rs` holds that).
+        let cargo = if settings.cargo == first.cargo {
+            cargo
+        } else {
+            avoid.extend(workspace.map(std::path::Path::to_path_buf));
+            cargo::locate(&settings.cargo, &avoid).map_err(|e| format!("{e:#}"))
+        };
+        Ok(Context {
+            dir,
+            cwd,
+            settings,
+            avoid,
+            cargo,
+            project,
+        })
+    }
+
+    pub fn print_warnings(&self) {
+        for warning in &self.settings.warnings {
+            say(format!("warning: {warning}"));
+        }
+    }
+}
+
+/// Runs a `motus build` command and returns the code to exit with. For Cargo it is its own,
+/// passed through as the system gave it, 1 when the build was refused for want of disk space or
+/// a directory that is not ours, 2 for a refused `--target-dir`, 130 after Ctrl+C. The governor's
+/// own commands (`target`, `doctor`) are in `target.rs` and `doctor.rs`.
+pub fn run(args: BuildArgs) -> Result<i32, motus::Error> {
+    match args.action {
+        Some(BuildAction::Doctor) => crate::doctor::run(Context::load()?),
+        Some(BuildAction::Target(action)) => crate::target::run(Context::load()?, action),
+        None => run_cargo_command(args),
+    }
+}
+
+fn run_cargo_command(args: BuildArgs) -> Result<i32, motus::Error> {
+    let ctx = Context::load()?;
+    let Context {
+        settings,
+        avoid,
+        cargo: cargo_bin,
+        project,
+        ..
+    } = ctx;
+    let cargo_bin = cargo_bin?;
     for warning in &settings.warnings {
         say(format!("warning: {warning}"));
     }
@@ -107,7 +163,57 @@ pub fn run(args: BuildArgs) -> Result<i32, motus::Error> {
         }
     };
 
-    let env = policy::build_env(&settings, jobs, target_dir.as_deref(), None);
+    // sccache: the wrapper only when it is wanted and found. Wanted and missing is one warning
+    // and a build without it (an error when `sccache_required` is set).
+    let mut sccache_bin = if settings.sccache {
+        match sccache::locate(&settings.sccache_binary, &avoid) {
+            Some(bin) => Some(bin),
+            None if settings.sccache_required => {
+                return Err(format!(
+                    "sccache is required (sccache_required) but '{}' was not found",
+                    settings.sccache_binary
+                )
+                .into());
+            }
+            None => {
+                if !quiet {
+                    say(format!(
+                        "warning: sccache '{}' not found; building without it",
+                        settings.sccache_binary
+                    ));
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(bin) = &sccache_bin
+        && settings.sccache_start_server
+        && !quiet
+        && let Err(e) = sccache::start_server(bin, &[])
+    {
+        // Deviation: the source kept the wrapper after a failed start, so every compiler call
+        // then went through a program that does not run and the build failed. Here a wrapper
+        // that does not start is not used.
+        if settings.sccache_required {
+            return Err(format!(
+                "sccache is required (sccache_required) but its server did not start: {e:#}"
+            )
+            .into());
+        }
+        say(format!(
+            "warning: sccache --start-server failed, building without it: {e:#}"
+        ));
+        sccache_bin = None;
+    }
+
+    let env = policy::build_env(
+        &settings,
+        jobs,
+        target_dir.as_deref(),
+        sccache_bin.as_deref(),
+    );
     let remove = policy::env_to_remove(target_dir.as_deref());
     if !quiet {
         say(format!("using jobs={jobs}"));
@@ -117,6 +223,14 @@ pub fn run(args: BuildArgs) -> Result<i32, motus::Error> {
         say(format!(
             "incremental={}",
             if settings.incremental {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        ));
+        say(format!(
+            "sccache {}",
+            if sccache_bin.is_some() {
                 "enabled"
             } else {
                 "disabled"
@@ -167,6 +281,24 @@ pub fn run(args: BuildArgs) -> Result<i32, motus::Error> {
         say(format!("cargo exit code={exit_code}"));
     }
 
+    if let Some(bin) = &sccache_bin
+        && settings.show_sccache_stats
+    {
+        match sccache::show_stats(bin) {
+            Ok(text) => match sccache::summarize(&text) {
+                Some(s) => say(format!(
+                    "sccache requests={} hits={} misses={} hit rate={:.0}%",
+                    s.compile_requests,
+                    s.cache_hits,
+                    s.cache_misses,
+                    s.hit_rate_percent()
+                )),
+                None => eprint!("{text}"),
+            },
+            Err(e) => say(format!("warning: sccache --show-stats failed: {e:#}")),
+        }
+    }
+
     let record = metrics::Record {
         started_at,
         workspace: project.as_ref().map(|p| p.workspace_root.clone()),
@@ -177,7 +309,7 @@ pub fn run(args: BuildArgs) -> Result<i32, motus::Error> {
         target_dir,
         target_size_bytes: size,
         jobs,
-        sccache: false,
+        sccache: sccache_bin.is_some(),
     };
     if let Err(e) = metrics::append(&settings.runs_file, &record) {
         say(format!(
