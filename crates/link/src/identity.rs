@@ -220,65 +220,101 @@ pub struct CertInfo {
     pub public_key: Vec<u8>,
 }
 
-/// Reads the few fields of a certificate that identity needs. A small reader of DER, enough for
-/// the certificates this package makes; anything it cannot read is an error.
+/// The AlgorithmIdentifier of a P-256 key, exactly: the content of a SEQUENCE of the OID
+/// id-ecPublicKey (1.2.840.10045.2.1) and the OID prime256v1 (1.2.840.10045.3.1.7).
+const P256_ALGORITHM: [u8; 19] = [
+    0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D,
+    0x03, 0x01, 0x07,
+];
+
+/// Reads the few fields of a certificate that identity needs. A small, strict reader of DER,
+/// enough for the certificates this package makes: no input, however hostile, can make it panic,
+/// and anything it cannot read, or that is not exactly the shape it expects (trailing bytes,
+/// indefinite or non-minimal lengths, wrong tags), is an error.
+///
+/// `p256` is true only when the key's AlgorithmIdentifier is exactly a SEQUENCE of id-ecPublicKey
+/// and prime256v1 and the key is a BIT STRING with no unused bits holding a 65-byte uncompressed
+/// point (it starts with 0x04).
+///
+/// The certificate's own signature is NOT verified here. That is acceptable at this layer: the
+/// certificate is self-signed, so its signature proves nothing a stranger could not forge, and
+/// what trust rests on is different and is checked elsewhere: a peer is the SHA-256 pin of the
+/// whole DER (so no byte of a certificate can change unnoticed), and this machine's own
+/// certificate must carry the public key of the sealed private key (`load` compares them).
 pub fn describe(der: &[u8]) -> Result<CertInfo> {
-    let bad = || anyhow!("not a certificate in DER");
-    let (tag, certificate, _) = tlv(der).ok_or_else(bad)?;
-    if tag != 0x30 {
-        return Err(bad());
+    let bad = |what: &str| anyhow!("not a certificate in DER: {what}");
+    let (certificate, rest) = element(der, 0x30).ok_or_else(|| bad("the outer SEQUENCE"))?;
+    if !rest.is_empty() {
+        return Err(bad("bytes after the certificate"));
     }
-    let (tag, tbs, _) = tlv(certificate).ok_or_else(bad)?;
-    if tag != 0x30 {
-        return Err(bad());
+    let (tbs, rest) = element(certificate, 0x30).ok_or_else(|| bad("tbsCertificate"))?;
+    let (_, rest) = element(rest, 0x30).ok_or_else(|| bad("signatureAlgorithm"))?;
+    let (_, rest) = element(rest, 0x03).ok_or_else(|| bad("signatureValue"))?;
+    if !rest.is_empty() {
+        return Err(bad("bytes after the signature"));
     }
+
     let mut fields = Vec::new();
     let mut rest = tbs;
-    while let Some((tag, content, after)) = tlv(rest) {
+    while !rest.is_empty() {
+        let (tag, content, after) = tlv(rest).ok_or_else(|| bad("an element of tbsCertificate"))?;
         fields.push((tag, content));
         rest = after;
     }
-    // [0] version (optional), serial, signature, issuer, validity, subject, public key.
+    // [0] version (optional), serial, signature, issuer, validity, subject, public key; then
+    // optional extensions, which are not read.
     let skip = usize::from(fields.first().is_some_and(|(tag, _)| *tag == 0xA0));
-    let [
-        (_, _),
-        (_, _),
-        (_, _),
-        (0x30, validity),
-        (_, _),
-        (0x30, spki),
-        ..,
-    ] = fields[skip..]
+    let Some(
+        [
+            (0x02, _),
+            (0x30, _),
+            (0x30, _),
+            (0x30, validity),
+            (0x30, _),
+            (0x30, spki),
+            ..,
+        ],
+    ) = fields.get(skip..)
     else {
-        return Err(bad());
+        return Err(bad("the fields of tbsCertificate"));
     };
-    let (t1, not_before, after) = tlv(validity).ok_or_else(bad)?;
-    let (t2, not_after, _) = tlv(after).ok_or_else(bad)?;
+    let (t1, not_before, after) = tlv(validity).ok_or_else(|| bad("notBefore"))?;
+    let (t2, not_after, after) = tlv(after).ok_or_else(|| bad("notAfter"))?;
+    if !after.is_empty() {
+        return Err(bad("bytes after notAfter"));
+    }
     let not_before = parse_time(t1, not_before)?;
     let not_after = parse_time(t2, not_after)?;
 
-    let (_, algorithm, after) = tlv(spki).ok_or_else(bad)?;
-    let (tag, bits, _) = tlv(after).ok_or_else(bad)?;
-    if tag != 0x03 || bits.first() != Some(&0) {
-        return Err(bad());
+    let (algorithm, after) = element(spki, 0x30).ok_or_else(|| bad("the key algorithm"))?;
+    let (bits, after) = element(after, 0x03).ok_or_else(|| bad("the public key"))?;
+    if !after.is_empty() {
+        return Err(bad("bytes after the public key"));
     }
-    // id-ecPublicKey, then prime256v1.
-    const P256: [u8; 19] = [
-        0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE,
-        0x3D, 0x03, 0x01, 0x07,
-    ];
-    let p256 = algorithm == P256;
+    let (unused, point) = bits
+        .split_first()
+        .ok_or_else(|| bad("an empty public key"))?;
+    let p256 = algorithm == P256_ALGORITHM
+        && *unused == 0
+        && point.len() == 65
+        && point.first() == Some(&4);
     Ok(CertInfo {
         not_before,
         not_after,
         p256,
-        public_key: bits[1..].to_vec(),
+        public_key: point.to_vec(),
     })
 }
 
-/// One DER element: its tag, its content and what follows it.
+/// One DER element: its tag, its content and what follows it. `None` for anything that is not
+/// well-formed DER or runs past the buffer: a high-tag-number tag, an indefinite length, a
+/// non-minimal length, a length of more than four bytes, a length larger than what is left.
+/// Nothing here indexes: every access is a checked `get`.
 fn tlv(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let tag = *bytes.first()?;
+    if tag & 0x1F == 0x1F {
+        return None;
+    }
     let first = *bytes.get(1)?;
     let (len, header) = if first < 0x80 {
         (usize::from(first), 2)
@@ -287,44 +323,63 @@ fn tlv(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
         if count == 0 || count > 4 {
             return None;
         }
-        let mut len = 0usize;
-        for b in bytes.get(2..2 + count)? {
-            len = (len << 8) | usize::from(*b);
+        let digits = bytes.get(2..2 + count)?;
+        if digits.first() == Some(&0) {
+            return None;
+        }
+        let len = digits
+            .iter()
+            .fold(0usize, |len, b| (len << 8) | usize::from(*b));
+        if len < 0x80 {
+            return None;
         }
         (len, 2 + count)
     };
-    let content = bytes.get(header..header.checked_add(len)?)?;
-    Some((tag, content, &bytes[header + len..]))
+    let end = header.checked_add(len)?;
+    Some((tag, bytes.get(header..end)?, bytes.get(end..)?))
 }
 
-/// A UTCTime (`YYMMDDHHMMSSZ`, years 1950 to 2049) or GeneralizedTime (`YYYYMMDDHHMMSSZ`).
+/// An element with this tag: its content and what follows it.
+fn element(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let (found, content, rest) = tlv(bytes)?;
+    (found == tag).then_some((content, rest))
+}
+
+/// A UTCTime (`YYMMDDHHMMSSZ`, years 1950 to 2049) or GeneralizedTime (`YYYYMMDDHHMMSSZ`), read
+/// as bytes: it must be ASCII digits and a final `Z`, so no input is ever sliced as text.
 fn parse_time(tag: u8, content: &[u8]) -> Result<OffsetDateTime> {
-    let text = std::str::from_utf8(content).context("a time that is not text")?;
-    let digits = |s: &str| -> Result<i32> { s.parse().with_context(|| format!("time {text:?}")) };
-    let (year, rest) = match tag {
-        0x17 if text.len() == 13 => {
-            let yy = digits(&text[..2])?;
-            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &text[2..])
-        }
-        0x18 if text.len() == 15 => (digits(&text[..4])?, &text[4..]),
-        _ => bail!("a time in a form this reader does not know: {text:?}"),
+    let shown = String::from_utf8_lossy(content);
+    let bad = || anyhow!("a time in a form this reader does not know: {shown:?}");
+    // `n` ASCII digits at `at`, as a number.
+    let number = |at: usize, n: usize| -> Option<i32> {
+        content.get(at..at + n)?.iter().try_fold(0i32, |acc, b| {
+            b.is_ascii_digit().then(|| acc * 10 + i32::from(b - b'0'))
+        })
     };
-    if !rest.ends_with('Z') {
-        bail!("a time that is not UTC: {text:?}");
+    let (year, at) = match (tag, content.len()) {
+        (0x17, 13) => {
+            let yy = number(0, 2).ok_or_else(bad)?;
+            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, 2)
+        }
+        (0x18, 15) => (number(0, 4).ok_or_else(bad)?, 4),
+        _ => return Err(bad()),
+    };
+    if content.last() != Some(&b'Z') {
+        return Err(bad());
     }
-    let part = |i: usize| digits(&rest[i..i + 2]);
+    let field = |i: usize| number(at + i, 2).ok_or_else(bad);
     let date = Date::from_calendar_date(
         year,
-        Month::try_from(u8::try_from(part(0)?)?).context("month")?,
-        u8::try_from(part(2)?)?,
+        Month::try_from(u8::try_from(field(0)?)?).map_err(|_| bad())?,
+        u8::try_from(field(2)?)?,
     )
-    .context("date")?;
+    .map_err(|_| bad())?;
     let time = Time::from_hms(
-        u8::try_from(part(4)?)?,
-        u8::try_from(part(6)?)?,
-        u8::try_from(part(8)?)?,
+        u8::try_from(field(4)?)?,
+        u8::try_from(field(6)?)?,
+        u8::try_from(field(8)?)?,
     )
-    .context("time of day")?;
+    .map_err(|_| bad())?;
     Ok(PrimitiveDateTime::new(date, time).assume_utc())
 }
 
@@ -561,5 +616,209 @@ mod tests {
         let identity = load_or_create(&tmp.path().join("link"), "d").unwrap();
         let cut = &identity.certificate_der[..identity.certificate_der.len() / 2];
         assert!(describe(cut).is_err());
+    }
+
+    /// A real certificate, made once for the tests below.
+    fn real_certificate() -> Vec<u8> {
+        let tmp = tempfile::tempdir().unwrap();
+        load_or_create(&tmp.path().join("link"), "d")
+            .unwrap()
+            .certificate_der
+            .clone()
+    }
+
+    /// Where `needle` first occurs in `haystack`.
+    fn find(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("the bytes are in the certificate")
+    }
+
+    #[test]
+    fn hostile_input_is_an_error_and_never_a_panic() {
+        // Tag, length and content that lie: nothing may panic, everything is an error.
+        let table: Vec<(&str, Vec<u8>)> = vec![
+            ("empty", vec![]),
+            ("a tag only", vec![0x30]),
+            ("zero length", vec![0x30, 0x00]),
+            ("indefinite length", vec![0x30, 0x80, 0x00, 0x00]),
+            ("length past the buffer", vec![0x30, 0x05, 0x01]),
+            (
+                "long form past the buffer",
+                vec![0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF, 0x01],
+            ),
+            ("five length bytes", vec![0x30, 0x85, 1, 0, 0, 0, 0, 0]),
+            (
+                "a length that overflows usize",
+                [vec![0x30, 0x88], vec![0xFF; 8], vec![0x00]].concat(),
+            ),
+            ("a length with no bytes", vec![0x30, 0x82]),
+            (
+                "a non-minimal long length",
+                vec![0x30, 0x81, 0x02, 0x05, 0x00],
+            ),
+            ("a leading-zero length", vec![0x30, 0x82, 0x00, 0x90, 0x00]),
+            ("a high tag number", vec![0x3F, 0x01, 0x00]),
+            (
+                "a SEQUENCE of nothing inside nothing",
+                vec![0x30, 0x02, 0x30, 0x00],
+            ),
+            ("the wrong outer tag", vec![0x31, 0x00]),
+            ("text", b"-----BEGIN CERTIFICATE-----".to_vec()),
+        ];
+        for (what, bytes) in &table {
+            assert!(describe(bytes).is_err(), "{what}");
+        }
+
+        // Trailing data after a real certificate.
+        let mut with_tail = real_certificate();
+        with_tail.push(0x00);
+        assert!(describe(&with_tail).is_err(), "bytes after the certificate");
+
+        // A multibyte time field, read as text, used to panic: the same number of bytes.
+        let der = real_certificate();
+        let at = find(&der, &[0x17, 0x0D]);
+        let mut multibyte = der.clone();
+        multibyte[at + 2..at + 15].copy_from_slice(
+            "éééééé"
+                .as_bytes()
+                .iter()
+                .chain(b"Z")
+                .copied()
+                .collect::<Vec<_>>()
+                .as_slice(),
+        );
+        assert!(describe(&multibyte).is_err(), "a multibyte UTCTime");
+        // The parser itself, for both forms and for text that is not digits.
+        let cases: [(u8, &[u8]); 11] = [
+            // `:` is not a digit, but it is the byte after `9`: a reader that only subtracts '0'
+            // would read the month "0:" as 10.
+            (0x17, b"260:27000000Z"),
+            (0x17, "éééééé".as_bytes()),
+            (0x17, "ééééééZ".as_bytes()),
+            (0x18, "ééééééé".as_bytes()),
+            (0x18, "éééééééZ".as_bytes()),
+            (0x17, b"26AB27000000Z"),
+            (0x17, b"261327000000Z"),
+            (0x17, b"260230000000Z"),
+            (0x17, b"260227250000Z"),
+            (0x17, b"2602270000000"),
+            (0x19, b"260227000000Z"),
+        ];
+        for (tag, content) in cases {
+            assert!(parse_time(tag, content).is_err(), "{tag:#x} {content:?}");
+        }
+        assert!(parse_time(0x17, b"260227123456Z").is_ok());
+        assert!(parse_time(0x18, b"20260227123456Z").is_ok());
+    }
+
+    #[test]
+    fn every_prefix_of_a_real_certificate_is_an_error() {
+        let der = real_certificate();
+        assert!(describe(&der).is_ok());
+        for n in 0..der.len() {
+            assert!(describe(&der[..n]).is_err(), "a prefix of {n} bytes");
+        }
+    }
+
+    #[test]
+    fn random_byte_flips_of_a_real_certificate_never_panic() {
+        let der = real_certificate();
+        // xorshift64 with a fixed seed: the same flips every run.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut errors = 0;
+        for _ in 0..4000 {
+            let mut hostile = der.clone();
+            for _ in 0..=(next() % 3) {
+                let at = (next() as usize) % hostile.len();
+                hostile[at] = (next() & 0xFF) as u8;
+            }
+            if next() % 7 == 0 {
+                let keep = (next() as usize) % hostile.len();
+                hostile.truncate(keep);
+            }
+            if describe(&hostile).is_err() {
+                errors += 1;
+            }
+        }
+        assert!(
+            errors > 100,
+            "the flips changed nothing the reader notices: {errors}"
+        );
+    }
+
+    #[test]
+    fn lengths_are_read_as_der_wants_them() {
+        // Short and long forms, minimal.
+        assert_eq!(tlv(&[0x04, 0x01, 0xAA]), Some((0x04, &[0xAA][..], &[][..])));
+        let mut long = vec![0x04, 0x81, 0x80];
+        long.extend([0u8; 0x80]);
+        long.push(0x07);
+        let (tag, content, rest) = tlv(&long).unwrap();
+        assert_eq!((tag, content.len(), rest), (0x04, 0x80, &[0x07][..]));
+        // Not minimal, indefinite, too long, past the end.
+        assert!(tlv(&[0x04, 0x81, 0x05, 1, 2, 3, 4, 5]).is_none());
+        assert!(tlv(&[0x04, 0x82, 0x00, 0x80]).is_none());
+        assert!(tlv(&[0x04, 0x80]).is_none());
+        assert!(tlv(&[0x04, 0x85, 1, 0, 0, 0, 0]).is_none());
+        assert!(tlv(&[0x04, 0x03, 1]).is_none());
+        assert!(tlv(&[0x1F, 0x01, 0x00]).is_none());
+    }
+
+    #[test]
+    fn the_key_must_be_exactly_a_p256_key_to_count_as_one() {
+        let der = real_certificate();
+        let info = describe(&der).unwrap();
+        assert!(info.p256);
+        // The AlgorithmIdentifier sits before the BIT STRING: `30 13 <oids> 03 42 00 04 <point>`.
+        let at = find(&der, &P256_ALGORITHM);
+        let patched = |edit: &dyn Fn(&mut Vec<u8>)| {
+            let mut copy = der.clone();
+            edit(&mut copy);
+            describe(&copy)
+        };
+        // Another curve (prime256v1's last byte changed): readable, and not P-256.
+        assert!(!patched(&|d| d[at + 18] = 0x08).unwrap().p256);
+        // Another algorithm OID.
+        assert!(!patched(&|d| d[at + 8] = 0x03).unwrap().p256);
+        // The OIDs in the other order, or with a different tag: not P-256.
+        assert!(!patched(&|d| d[at] = 0x04).unwrap().p256);
+        // Unused bits in the BIT STRING.
+        assert!(!patched(&|d| d[at + 21] = 0x01).unwrap().p256);
+        // A compressed point marker instead of 0x04.
+        assert!(!patched(&|d| d[at + 22] = 0x02).unwrap().p256);
+        // A BIT STRING that is not 65 bytes of point: the length byte shortened (it is a different
+        // structure, so it is an error or not P-256, never accepted).
+        assert!(patched(&|d| d[at + 20] = 0x41).map_or(true, |i| !i.p256));
+        // The algorithm element with another tag (SET instead of SEQUENCE): an error.
+        assert!(patched(&|d| d[at - 2] = 0x31).is_err());
+        // The public key with another tag (OCTET STRING instead of BIT STRING): an error.
+        assert!(patched(&|d| d[at + 19] = 0x04).is_err());
+        // The intact certificate is still read.
+        assert_eq!(describe(&der).unwrap(), info);
+    }
+
+    #[test]
+    fn a_certificate_that_is_not_p256_is_refused_by_load_and_not_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("link");
+        let identity = load_or_create(&dir, "desk").unwrap();
+        let mut der = identity.certificate_der.clone();
+        let at = find(&der, &P256_ALGORITHM);
+        der[at + 18] = 0x08;
+        std::fs::write(dir.join(CERTIFICATE_FILE), &der).unwrap();
+        let err = format!("{:#}", load_or_create(&dir, "desk").unwrap_err());
+        assert!(
+            err.contains(CERTIFICATE_FILE) && err.contains("P-256"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(dir.join(CERTIFICATE_FILE)).unwrap(), der);
     }
 }

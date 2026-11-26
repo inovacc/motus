@@ -151,7 +151,18 @@ impl Store {
             name: name.to_string(),
             reason,
         };
+        // A link (symlink or junction) is never followed, for the folder or for the file: what a
+        // link points at is not what the person paired.
+        if let Some(why) = self.folder_problem() {
+            return unreadable(why);
+        }
         let path = self.path(name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return unreadable(format!(
+                "{} is a link; links are not followed",
+                path.display()
+            ));
+        }
         let text = match read_with_retry(&path) {
             Ok(text) => text,
             Err(e) => return unreadable(format!("cannot read {}: {e}", path.display())),
@@ -164,6 +175,15 @@ impl Store {
         };
         if let Err(why) = check_peer(&peer) {
             return unreadable(format!("{}: {why}", path.display()));
+        }
+        // Written files never repeat a grant (`normalized`); a repeat means someone edited it.
+        let mut seen = Vec::new();
+        if peer.grants.iter().any(|g| {
+            let repeated = seen.contains(g);
+            seen.push(*g);
+            repeated
+        }) {
+            return unreadable(format!("{}: a grant is listed twice", path.display()));
         }
         if peer.name != name {
             return unreadable(format!(
@@ -186,6 +206,13 @@ impl Store {
     /// Every `.toml` file of the folder, sorted by name, with the reason when one cannot be
     /// trusted. A file whose stem is not a valid name is listed as unreadable and never opened.
     pub fn list(&self) -> Vec<Entry> {
+        // A folder that is a link is reported, not listed.
+        if let Some(reason) = self.folder_problem() {
+            return vec![Entry::Unreadable {
+                name: "(peers folder)".into(),
+                reason,
+            }];
+        }
         let Ok(rd) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
         };
@@ -221,7 +248,23 @@ impl Store {
         Ok(peer)
     }
 
+    /// Why the peers folder cannot be trusted, if it cannot: it is a link (symlink or junction)
+    /// or not a folder. A folder that does not exist yet is fine.
+    fn folder_problem(&self) -> Option<String> {
+        match std::fs::symlink_metadata(&self.dir) {
+            Ok(m) if m.file_type().is_symlink() => Some(format!(
+                "the peers folder {} is a link; links are not followed",
+                self.dir.display()
+            )),
+            Ok(m) if !m.is_dir() => Some(format!("{} is not a folder", self.dir.display())),
+            _ => None,
+        }
+    }
+
     fn lock(&self) -> Result<Lock> {
+        if let Some(why) = self.folder_problem() {
+            bail!("{why}");
+        }
         std::fs::create_dir_all(&self.dir)
             .with_context(|| format!("creating {}", self.dir.display()))?;
         Lock::acquire(&self.dir.join(LOCK_FILE))
@@ -270,7 +313,14 @@ impl Store {
 
     fn write(&self, peer: &Peer) -> Result<()> {
         let text = toml::to_string(peer).map_err(|e| anyhow!("writing the peer: {e}"))?;
-        write_atomic(&self.path(&peer.name), text.as_bytes())
+        let path = self.path(&peer.name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            bail!(
+                "{} is a link; nothing is written through it",
+                path.display()
+            );
+        }
+        write_atomic(&path, text.as_bytes())
     }
 }
 
@@ -295,7 +345,33 @@ fn check_peer(peer: &Peer) -> Result<(), String> {
     if !valid_pin(&peer.pin) {
         return Err("the pin is not 64 lower-case hex digits".into());
     }
+    if !valid_host(&peer.host) {
+        return Err(
+            "the host is not a host name or address (1 to 253 of letters, digits, - . : [ ] %)"
+                .into(),
+        );
+    }
+    if let Some(address) = &peer.last_address
+        && !valid_address(address)
+    {
+        return Err("last_address is not an IP address, with or without a port".into());
+    }
     Ok(())
+}
+
+/// What a host name or an IP literal can hold: 1 to 253 ASCII letters, digits and `-`, `.`, `:`,
+/// `[`, `]`, `%`. No whitespace, control character, `/`, `\` or `@`, so a stored host can never
+/// be read as a path, a URL with credentials or two words.
+pub fn valid_host(host: &str) -> bool {
+    (1..=253).contains(&host.len())
+        && host.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b':' | b'[' | b']' | b'%')
+        })
+}
+
+/// An address that parses as an IP address or as one with a port (`192.168.1.2`, `[::1]:47331`).
+pub fn valid_address(address: &str) -> bool {
+    address.parse::<std::net::SocketAddr>().is_ok() || address.parse::<std::net::IpAddr>().is_ok()
 }
 
 fn one_line(text: &str) -> String {
@@ -580,6 +656,281 @@ mod tests {
     }
 
     #[test]
+    fn a_host_and_an_address_are_checked_on_write_and_on_read() {
+        for good in [
+            "desk",
+            "desk.local",
+            "192.168.1.20",
+            "fe80::1%12",
+            "[fe80::1]",
+            "a-b.c-d.example.com",
+            &"a".repeat(253),
+        ] {
+            assert!(valid_host(good), "{good}");
+        }
+        for bad in [
+            "",
+            &"a".repeat(254),
+            "two words",
+            "tab\there",
+            "line\nbreak",
+            "nul\0",
+            "a/b",
+            "a\\b",
+            "user@host",
+            "http://host",
+            "host;rm",
+            "é.local",
+            "host#1",
+            "host?x",
+        ] {
+            assert!(!valid_host(bad), "{bad:?}");
+        }
+        for good in [
+            "192.168.1.2",
+            "192.168.1.2:47331",
+            "[::1]:47331",
+            "::1",
+            "10.0.0.1",
+        ] {
+            assert!(valid_address(good), "{good}");
+        }
+        for bad in [
+            "",
+            "desk",
+            "1.2.3.4:",
+            "1.2.3.4:99999",
+            "1.2.3.4 ",
+            "evil/..",
+            "1.2.3",
+            "::1:::",
+        ] {
+            assert!(!valid_address(bad), "{bad:?}");
+        }
+
+        let (_tmp, store) = store();
+        let mut p = peer("desk", &[Grant::Message]);
+        for bad_host in ["", "a b", "a/b", "x@y", &"h".repeat(254)] {
+            p.host = bad_host.into();
+            assert!(store.put(&p).is_err(), "{bad_host:?}");
+        }
+        p.host = "desk.local".into();
+        p.last_address = Some("not an address".into());
+        assert!(store.put(&p).is_err());
+        assert!(store.list().is_empty(), "something was written");
+        p.last_address = Some("10.0.0.7:47331".into());
+        store.put(&p).unwrap();
+        assert!(
+            store
+                .update("desk", |p| p.host = "bad host".into())
+                .is_err()
+        );
+        assert!(
+            store
+                .update("desk", |p| p.last_address = Some("x".into()))
+                .is_err()
+        );
+        assert_eq!(store.read("desk"), Entry::Readable(p));
+
+        // On read: a file someone edited gives no grants.
+        let text = |host: &str, address: &str| {
+            format!(
+                "name = \"edited\"\npin = \"{}\"\nhost = {host:?}\nlast_address = {address:?}\ngrants = [\"full\"]\n",
+                pin_of('d')
+            )
+        };
+        for (host, address) in [
+            ("", "1.2.3.4"),
+            ("a b", "1.2.3.4"),
+            ("h", "not-an-ip"),
+            ("h", ""),
+        ] {
+            write_raw(&store, "edited.toml", &text(host, address));
+            assert!(
+                matches!(store.read("edited"), Entry::Unreadable { .. }),
+                "{host:?} {address:?}"
+            );
+            assert!(store.grants_of("edited").is_empty());
+        }
+        write_raw(&store, "edited.toml", &text("h", "1.2.3.4"));
+        assert!(matches!(store.read("edited"), Entry::Readable(_)));
+    }
+
+    #[test]
+    fn a_grant_listed_twice_is_normalised_on_write_and_refused_on_read() {
+        let (_tmp, store) = store();
+        store
+            .put(&peer(
+                "desk",
+                &[
+                    Grant::Desktop,
+                    Grant::Message,
+                    Grant::Desktop,
+                    Grant::Message,
+                ],
+            ))
+            .unwrap();
+        assert_eq!(
+            store.grants_of("desk"),
+            vec![Grant::Message, Grant::Desktop]
+        );
+        let file = std::fs::read_to_string(store.dir().join("desk.toml")).unwrap();
+        assert_eq!(file.matches("\"desktop\"").count(), 1, "{file}");
+        store
+            .update("desk", |p| p.grants.extend([Grant::Screen, Grant::Screen]))
+            .unwrap();
+        assert_eq!(
+            store.grants_of("desk"),
+            vec![Grant::Message, Grant::Screen, Grant::Desktop]
+        );
+        // A file edited by hand to repeat a grant is not trusted.
+        write_raw(
+            &store,
+            "twice.toml",
+            &format!(
+                "name = \"twice\"\npin = \"{}\"\nhost = \"h\"\ngrants = [\"message\", \"message\"]\n",
+                pin_of('e')
+            ),
+        );
+        let Entry::Unreadable { reason, .. } = store.read("twice") else {
+            panic!("a repeated grant was accepted");
+        };
+        assert!(reason.contains("twice"), "{reason}");
+        assert!(store.grants_of("twice").is_empty());
+    }
+
+    /// A junction `link` to `target` (no privilege needed). `None`, with the reason printed, when
+    /// it cannot be made.
+    fn junction(link: &Path, target: &Path) -> Option<()> {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .ok()?;
+        if out.status.success() {
+            Some(())
+        } else {
+            eprintln!(
+                "skipped: mklink /J failed: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            None
+        }
+    }
+
+    #[test]
+    fn a_peers_folder_that_is_a_junction_is_not_followed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link_dir = tmp.path().join("link");
+        // A real folder elsewhere holding a peer that would hold the `full` grant.
+        let elsewhere = Store::new(&tmp.path().join("elsewhere"));
+        elsewhere.put(&peer("desk", &[Grant::Full])).unwrap();
+        std::fs::create_dir_all(&link_dir).unwrap();
+        if junction(&link_dir.join(PEERS_DIR), elsewhere.dir()).is_none() {
+            return;
+        }
+        let store = Store::new(&link_dir);
+        let Entry::Unreadable { reason, .. } = store.read("desk") else {
+            panic!("a peer was read through a junction");
+        };
+        // The folder's own name has `link` in it, so the words of the reason are what is read.
+        assert!(reason.contains("links are not followed"), "{reason}");
+        assert!(store.grants_of("desk").is_empty());
+        assert!(store.check("desk", &pin_of('a'), Grant::Message).is_err());
+        let list = store.list();
+        assert!(
+            matches!(list.as_slice(), [Entry::Unreadable { reason, .. }] if reason.contains("links are not followed"))
+        );
+        assert!(store.put(&peer("new", &[Grant::Message])).is_err());
+        assert!(store.update("desk", |p| p.suspended = true).is_err());
+        assert!(store.remove("desk").is_err());
+        // Nothing was written through it.
+        assert!(!elsewhere.dir().join("new.toml").exists());
+        assert_eq!(
+            elsewhere.read("desk"),
+            Entry::Readable(peer("desk", &[Grant::Full]))
+        );
+    }
+
+    /// The file-link branch without a privilege: a junction standing where a peer file should be
+    /// (the check is on the link, whatever it points at).
+    #[test]
+    fn a_junction_in_place_of_a_peer_file_is_not_followed_and_not_written_through() {
+        let (tmp, store) = store();
+        std::fs::create_dir_all(store.dir()).unwrap();
+        let target = tmp.path().join("a-folder");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = store.dir().join("desk.toml");
+        if junction(&link, &target).is_none() {
+            return;
+        }
+        let Entry::Unreadable { reason, .. } = store.read("desk") else {
+            panic!("a link was read");
+        };
+        assert!(reason.contains("links are not followed"), "{reason}");
+        assert!(store.grants_of("desk").is_empty());
+        assert!(matches!(
+            store.list().as_slice(),
+            [Entry::Unreadable { .. }]
+        ));
+        assert!(store.update("desk", |p| p.suspended = true).is_err());
+        let err = store.put(&peer("desk", &[Grant::Message])).unwrap_err();
+        assert!(
+            err.to_string().contains("nothing is written through it"),
+            "{err}"
+        );
+        assert!(
+            std::fs::read_dir(&target).unwrap().next().is_none(),
+            "something was written through it"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn a_peer_file_that_is_a_link_is_not_followed_and_not_written_through() {
+        let (tmp, store) = store();
+        std::fs::create_dir_all(store.dir()).unwrap();
+        let outside = tmp.path().join("outside.toml");
+        let target_text = format!(
+            "name = \"desk\"\npin = \"{}\"\nhost = \"h\"\ngrants = [\"full\"]\n",
+            pin_of('a')
+        );
+        std::fs::write(&outside, &target_text).unwrap();
+        let link = store.dir().join("desk.toml");
+        // A file symlink needs a privilege on Windows; a junction to a folder cannot stand for a
+        // file. Whichever can be made is tested; when neither can, the test says so.
+        if std::os::windows::fs::symlink_file(&outside, &link).is_err() {
+            eprintln!("skipped: a file symlink cannot be made without the privilege");
+            return;
+        }
+        let Entry::Unreadable { reason, .. } = store.read("desk") else {
+            panic!("a peer was read through a link");
+        };
+        assert!(reason.contains("links are not followed"), "{reason}");
+        assert!(store.grants_of("desk").is_empty());
+        assert!(store.check("desk", &pin_of('a'), Grant::Message).is_err());
+        assert!(matches!(
+            store.list().as_slice(),
+            [Entry::Unreadable { .. }]
+        ));
+        assert!(store.update("desk", |p| p.suspended = true).is_err());
+        assert!(store.put(&peer("desk", &[Grant::Message])).is_err());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), target_text);
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
     fn check_needs_the_stored_pin_and_a_covering_grant_and_reads_the_file_each_time() {
         let (_tmp, store) = store();
         store.put(&peer("desk", &[Grant::Screen])).unwrap();
@@ -703,7 +1054,7 @@ mod tests {
                             .update("desk", |p| match w % 4 {
                                 0 => p.grants.push(ALL[w / 4 % 4]),
                                 1 => p.suspended = round % 2 == 0 || p.suspended,
-                                2 => p.last_address = Some(format!("10.0.0.{w}-{round}")),
+                                2 => p.last_address = Some(format!("10.0.{w}.{round}")),
                                 _ => p.host = format!("host-{w}-{round}.local"),
                             })
                             .unwrap();
@@ -727,7 +1078,7 @@ mod tests {
         assert!(
             p.last_address
                 .as_deref()
-                .is_some_and(|a| a.ends_with(&format!("-{}", rounds - 1)))
+                .is_some_and(|a| a.ends_with(&format!(".{}", rounds - 1)))
         );
         assert!(
             p.host.ends_with(&format!("-{}.local", rounds - 1)),
