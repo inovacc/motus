@@ -7,9 +7,13 @@
 //! or a locked session). Menu choices reach the caller through the callback given to
 //! [`Tray::start`]; state changes reach the icon through [`Tray::set`], which only posts a
 //! message. Explorer restarts are followed: the icon is added again on `TaskbarCreated`.
+//! [`Tray::notify`] shows one notification (the icon's balloon, which Windows 10 and 11 present
+//! as a toast) the same way: it queues the text and posts a message, and the icon's thread shows
+//! it.
 
 use std::cell::RefCell;
-use std::sync::mpsc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -20,8 +24,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
@@ -64,6 +68,18 @@ pub enum TrayEvent {
 const WM_TRAY_SET: u32 = WM_APP + 10;
 /// The icon's callback message.
 const WM_TRAY_ICON: u32 = WM_APP + 11;
+/// Thread message: show the notifications that are queued.
+const WM_TRAY_NOTIFY: u32 = WM_APP + 12;
+/// `szInfoTitle` of `NOTIFYICONDATAW`, in UTF-16 units including the terminator.
+const INFO_TITLE_UNITS: usize = 64;
+/// `szInfo` of `NOTIFYICONDATAW`, in UTF-16 units including the terminator.
+const INFO_TEXT_UNITS: usize = 256;
+/// Notifications waiting for the icon's thread; past this the oldest is dropped, so a thread
+/// that does not run cannot make the queue grow.
+const MAX_QUEUED: usize = 8;
+
+/// A notification waiting to be shown: title and text.
+type Pending = Arc<Mutex<VecDeque<(String, String)>>>;
 const ICON_ID: u32 = 1;
 const CMD_PAUSE: usize = 1;
 const CMD_RESUME: usize = 2;
@@ -73,6 +89,7 @@ const CMD_QUIT: usize = 3;
 pub struct Tray {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
+    pending: Pending,
 }
 
 type Callback = Box<dyn Fn(TrayEvent) + Send>;
@@ -82,14 +99,19 @@ impl Tray {
     /// thread for each menu choice; it must return quickly.
     pub fn start(on_event: Callback) -> Result<Self, Error> {
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, Error>>(1);
+        let pending: Pending = Arc::default();
         let thread = std::thread::Builder::new()
             .name("motus-tray".into())
-            .spawn(move || tray_thread(on_event, &ready_tx))
+            .spawn({
+                let pending = Arc::clone(&pending);
+                move || tray_thread(on_event, &pending, &ready_tx)
+            })
             .map_err(|e| Error::new("spawn tray thread", e.to_string()))?;
         match ready_rx.recv() {
             Ok(Ok(thread_id)) => Ok(Self {
                 thread_id,
                 thread: Some(thread),
+                pending,
             }),
             Ok(Err(e)) => {
                 let _ = thread.join();
@@ -123,6 +145,65 @@ impl Tray {
             )
         };
     }
+
+    /// Shows one notification from the icon: `title` over `text`, quietly (no sound). Both are cut
+    /// to what Windows holds (63 and 255 UTF-16 units) on a character boundary. It only queues
+    /// the text and posts a message, so it returns at once and never blocks; when the icon's
+    /// thread is gone the notification is simply not shown.
+    pub fn notify(&self, title: &str, text: &str) {
+        if let Ok(mut queue) = self.pending.lock() {
+            if queue.len() >= MAX_QUEUED {
+                queue.pop_front();
+            }
+            queue.push_back((title.to_owned(), text.to_owned()));
+        }
+        // SAFETY: a thread message carrying no data (the text is in the queue); failure means
+        // the thread is gone.
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_TRAY_NOTIFY, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// `text` as UTF-16 units that fit a fixed buffer of `capacity` units with its terminator: at
+/// most `capacity - 1` units, cut between characters, so a surrogate pair is kept whole or
+/// dropped whole and the result is always valid UTF-16.
+pub fn fit_utf16(text: &str, capacity: usize) -> Vec<u16> {
+    let room = capacity.saturating_sub(1);
+    let mut units = Vec::with_capacity(room.min(text.len()));
+    let mut buffer = [0u16; 2];
+    for c in text.chars() {
+        let encoded = c.encode_utf16(&mut buffer);
+        if units.len() + encoded.len() > room {
+            break;
+        }
+        units.extend_from_slice(encoded);
+    }
+    units
+}
+
+/// Shows the notification on the icon: the balloon, with no sound. Only on the icon's thread.
+fn balloon(hwnd: HWND, title: &str, text: &str) -> bool {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: u32::try_from(std::mem::size_of::<NOTIFYICONDATAW>()).unwrap_or(0),
+        hWnd: hwnd,
+        uID: ICON_ID,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO | NIIF_NOSOUND,
+        ..Default::default()
+    };
+    // The buffers are zeroed, so the terminator is whatever the copy leaves untouched.
+    for (slot, unit) in data
+        .szInfoTitle
+        .iter_mut()
+        .zip(fit_utf16(title, INFO_TITLE_UNITS))
+    {
+        *slot = unit;
+    }
+    for (slot, unit) in data.szInfo.iter_mut().zip(fit_utf16(text, INFO_TEXT_UNITS)) {
+        *slot = unit;
+    }
+    // SAFETY: `data` is a fully initialised NOTIFYICONDATAW for the icon of a window of this
+    // thread; its text buffers hold at most 63 and 255 units and end in a zero.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
 }
 
 impl Drop for Tray {
@@ -278,7 +359,11 @@ unsafe extern "system" fn tray_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-fn tray_thread(on_event: Callback, ready: &mpsc::SyncSender<Result<u32, Error>>) {
+fn tray_thread(
+    on_event: Callback,
+    pending: &Pending,
+    ready: &mpsc::SyncSender<Result<u32, Error>>,
+) {
     let setup = || -> Result<(HWND, [HICON; 3]), Error> {
         // SAFETY: this executable's module handle; no pointers kept.
         let module =
@@ -373,6 +458,17 @@ fn tray_thread(on_event: Callback, ready: &mpsc::SyncSender<Result<u32, Error>>)
             });
             if changed {
                 show(hwnd);
+            }
+            continue;
+        }
+        if msg.hwnd.is_invalid() && msg.message == WM_TRAY_NOTIFY {
+            // Taken out of the lock before the shell is called.
+            let queued: Vec<(String, String)> = pending
+                .lock()
+                .map(|mut queue| queue.drain(..).collect())
+                .unwrap_or_default();
+            for (title, text) in queued {
+                balloon(hwnd, &title, &text);
             }
             continue;
         }
@@ -475,6 +571,44 @@ fn delete(bitmap: HBITMAP) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text_of(units: &[u16]) -> String {
+        String::from_utf16(units).expect("valid UTF-16")
+    }
+
+    #[test]
+    fn a_short_text_is_kept_whole() {
+        assert_eq!(text_of(&fit_utf16("Motus", INFO_TITLE_UNITS)), "Motus");
+        assert!(fit_utf16("", INFO_TEXT_UNITS).is_empty());
+    }
+
+    #[test]
+    fn a_name_of_300_characters_leaves_room_for_the_terminator() {
+        let long = "n".repeat(300);
+        assert_eq!(fit_utf16(&long, INFO_TEXT_UNITS).len(), 255);
+        assert_eq!(fit_utf16(&long, INFO_TITLE_UNITS).len(), 63);
+        // Exactly the limit fits; one more does not.
+        assert_eq!(fit_utf16(&"n".repeat(255), INFO_TEXT_UNITS).len(), 255);
+        assert_eq!(fit_utf16(&"n".repeat(256), INFO_TEXT_UNITS).len(), 255);
+        assert_eq!(fit_utf16("abc", 0), Vec::<u16>::new());
+        assert_eq!(fit_utf16("abc", 1), Vec::<u16>::new());
+    }
+
+    #[test]
+    fn a_surrogate_pair_at_the_cut_is_dropped_whole_never_split() {
+        let pair = "\u{1F600}";
+        assert_eq!(pair.encode_utf16().count(), 2);
+        // 254 units of text, then the pair: 256 units do not fit in 255, and the pair is not cut.
+        let at_the_cut = format!("{}{pair}", "a".repeat(254));
+        let fitted = fit_utf16(&at_the_cut, INFO_TEXT_UNITS);
+        assert_eq!(fitted.len(), 254);
+        assert_eq!(text_of(&fitted), "a".repeat(254));
+        // One unit earlier it fits whole.
+        let fits = format!("{}{pair}", "a".repeat(253));
+        let fitted = fit_utf16(&fits, INFO_TEXT_UNITS);
+        assert_eq!(fitted.len(), 255);
+        assert!(text_of(&fitted).ends_with(pair));
+    }
 
     #[test]
     fn the_circle_is_opaque_inside_and_clear_at_the_corners() {

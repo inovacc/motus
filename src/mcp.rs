@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -45,7 +46,57 @@ wait_change instead of capturing again and again.";
 pub struct MotusMcp {
     tools: Arc<Tools>,
     session: String,
+    /// The client's declared name, for the call being served (see `call_tool`): only the person
+    /// is shown it.
+    client: Option<String>,
     tool_router: ToolRouter<Self>,
+}
+
+/// The name the client behind a request declared, cleaned: the `clientInfo` a request carries in
+/// its `_meta` wins; over HTTP, which keeps no handshake (every request is its own identity,
+/// and rmcp fills the handshake's name with its own), the `User-Agent` product; over stdio, the
+/// `clientInfo.name` of the `initialize` the session began with.
+fn declared_client(context: &RequestContext<RoleServer>) -> Option<String> {
+    let http = context.extensions.get::<http::request::Parts>();
+    let user_agent = http
+        .and_then(|parts| parts.headers.get(http::header::USER_AGENT))
+        .and_then(|value| value.to_str().ok());
+    let meta = context.meta.client_info();
+    let handshake = context.peer.peer_info();
+    pick_client(
+        http.is_some(),
+        user_agent,
+        meta.as_ref().map(|info| info.name.as_str()),
+        handshake
+            .as_ref()
+            .map(|info| info.client_info.name.as_str()),
+    )
+}
+
+/// The rule of [`declared_client`], over plain values so it is tested without a connection.
+fn pick_client(
+    over_http: bool,
+    user_agent: Option<&str>,
+    meta: Option<&str>,
+    handshake: Option<&str>,
+) -> Option<String> {
+    meta.and_then(crate::clean_client_name).or_else(|| {
+        if over_http {
+            user_agent
+                .and_then(user_agent_product)
+                .and_then(crate::clean_client_name)
+        } else {
+            handshake.and_then(crate::clean_client_name)
+        }
+    })
+}
+
+/// The product of a `User-Agent`: the first token, up to its `/` (`claude-code/1.2 (cli)` is
+/// `claude-code`).
+fn user_agent_product(user_agent: &str) -> Option<&str> {
+    let token = user_agent.split_whitespace().next()?;
+    let product = token.split('/').next()?;
+    (!product.is_empty()).then_some(product)
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -230,12 +281,15 @@ fn server_config() -> ServerConfig {
 pub trait Forward: Send + Sync + 'static {
     /// The tools the engine publishes.
     fn tools(&self) -> BoxFuture<'_, Result<Vec<ToolInfo>, String>>;
-    /// Runs one tool in that engine. `Err` means the engine could not be reached or did not
-    /// answer; its text must not hold the arguments.
+    /// Runs one tool in that engine, for the MCP client that declared the name `client` (cleaned
+    /// by [`crate::clean_client_name`]; `None` when it declared none), so the engine can tell the
+    /// person who is using it. `Err` means the engine could not be reached or did not answer; its
+    /// text must not hold the arguments.
     fn call(
         &self,
         tool: &str,
         arguments: serde_json::Value,
+        client: Option<String>,
     ) -> BoxFuture<'_, Result<ToolOutcome, String>>;
 }
 
@@ -308,8 +362,9 @@ impl ServerHandler for ForwardMcp {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let client = declared_client(&context);
         let tool = request.name.into_owned();
         let arguments = serde_json::Value::Object(request.arguments.unwrap_or_default());
         // A tool the running Motus does not publish is the same MCP error the direct server
@@ -325,7 +380,7 @@ impl ServerHandler for ForwardMcp {
                 return Ok(went_away(&tool).into());
             }
         }
-        let result = match self.forward.call(&tool, arguments).await {
+        let result = match self.forward.call(&tool, arguments, client).await {
             Ok(outcome) => tool_result(&tool, &outcome),
             Err(_) => {
                 // The text of the error comes from the other end of the pipe: only the tool's
@@ -344,14 +399,13 @@ impl MotusMcp {
         Self {
             tools,
             session,
+            client: None,
             tool_router: Self::tool_router(),
         }
     }
 
     fn caller(&self) -> Caller {
-        Caller::Local {
-            session: self.session.clone(),
-        }
+        Caller::local(self.session.clone(), self.client.as_deref())
     }
 
     #[tool(
@@ -572,6 +626,22 @@ impl ServerHandler for MotusMcp {
     fn get_info(&self) -> ServerConfig {
         server_config()
     }
+
+    /// What the macro would write, with the client's declared name read from this request and
+    /// carried in a copy of the session that serves it, so the gate can tell the person who is
+    /// using Motus. The copy is cheap and shares the engine.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let serving = Self {
+            client: declared_client(&context),
+            ..self.clone()
+        };
+        let call = ToolCallContext::new(&serving, request, context);
+        self.tool_router.call(call).await
+    }
 }
 
 #[cfg(test)]
@@ -581,8 +651,12 @@ mod tests {
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    /// A `Forward` with made-up answers: no pipe, no engine.
-    struct Fixed;
+    /// A `Forward` with made-up answers: no pipe, no engine. It keeps the client name of each
+    /// call it is given.
+    #[derive(Default)]
+    struct Fixed {
+        clients: std::sync::Mutex<Vec<Option<String>>>,
+    }
 
     impl Forward for Fixed {
         fn tools(&self) -> BoxFuture<'_, Result<Vec<ToolInfo>, String>> {
@@ -599,8 +673,14 @@ mod tests {
             })
         }
 
-        fn call(&self, tool: &str, arguments: Value) -> BoxFuture<'_, Result<ToolOutcome, String>> {
+        fn call(
+            &self,
+            tool: &str,
+            arguments: Value,
+            client: Option<String>,
+        ) -> BoxFuture<'_, Result<ToolOutcome, String>> {
             let tool = tool.to_owned();
+            self.clients.lock().expect("clients").push(client);
             Box::pin(async move {
                 match tool.as_str() {
                     "gone" => Err("MARKER-FROM-THE-OTHER-END".into()),
@@ -626,12 +706,16 @@ mod tests {
         let (client, server) = tokio::io::duplex(1 << 20);
         let (server_read, server_write) = tokio::io::split(server);
         // `serve` returns once the client has initialized, so it runs beside the client.
-        let waiting = tokio::spawn(async move {
-            let service = ForwardMcp::new(Arc::new(Fixed))
-                .serve((server_read, server_write))
-                .await
-                .expect("the server starts");
-            let _ = service.waiting().await;
+        let fixed = Arc::new(Fixed::default());
+        let waiting = tokio::spawn({
+            let fixed = Arc::clone(&fixed);
+            async move {
+                let service = ForwardMcp::new(fixed)
+                    .serve((server_read, server_write))
+                    .await
+                    .expect("the server starts");
+                let _ = service.waiting().await;
+            }
         });
         let (read, mut write) = tokio::io::split(client);
         let mut lines = BufReader::new(read).lines();
@@ -706,9 +790,131 @@ mod tests {
         let nope = ask(call(6, "no_such_tool")).await;
         assert_eq!(nope["error"]["code"], json!(-32602), "{nope}");
         assert!(nope.get("result").is_none(), "{nope}");
+        // Every forwarded call carried the name the client declared in its `initialize`.
+        assert_eq!(
+            *fixed.clients.lock().expect("clients"),
+            [
+                Some("t".to_owned()),
+                Some("t".to_owned()),
+                Some("t".to_owned())
+            ],
+            "screen_capture, mouse_move and gone; the unknown tool is refused before it is forwarded"
+        );
         drop(write);
         drop(lines);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), waiting).await;
+    }
+
+    /// Speaks MCP to a `MotusMcp` that has an announcer which records labels, over an in-memory
+    /// pipe as a stdio client does; calls `wait` for 1 ms `calls` times. Nothing here touches the
+    /// desktop: `wait` only waits.
+    async fn labels_told_for(client_name: &str, calls: u32) -> Vec<String> {
+        use rmcp::ServiceExt;
+        let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let announcer: crate::tools::Announcer = {
+            let told = Arc::clone(&told);
+            Arc::new(move |label: &str| told.lock().expect("told").push(label.to_owned()))
+        };
+        let tools = Arc::new(Tools::with_announcer(
+            crate::testing::desktop(),
+            Some(announcer),
+        ));
+        let (client, server) = tokio::io::duplex(1 << 20);
+        let (server_read, server_write) = tokio::io::split(server);
+        let waiting = tokio::spawn(async move {
+            let service = MotusMcp::new(tools, "stdio".into())
+                .serve((server_read, server_write))
+                .await
+                .expect("the server starts");
+            let _ = service.waiting().await;
+        });
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = BufReader::new(read).lines();
+        let mut ask = async |request: Value| -> Value {
+            write
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .expect("write");
+            if request.get("id").is_none() {
+                return Value::Null;
+            }
+            let line = tokio::time::timeout(std::time::Duration::from_secs(10), lines.next_line())
+                .await
+                .expect("answered in time")
+                .expect("read")
+                .expect("a line");
+            serde_json::from_str(&line).expect("json-rpc")
+        };
+        ask(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18", "capabilities": {},
+                        "clientInfo": { "name": client_name, "version": "0" } }
+        }))
+        .await;
+        ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await;
+        for id in 0..calls {
+            let answer = ask(json!({
+                "jsonrpc": "2.0", "id": id + 2, "method": "tools/call",
+                "params": { "name": "wait", "arguments": { "ms": 1 } }
+            }))
+            .await;
+            assert!(answer.get("result").is_some(), "{answer}");
+        }
+        drop(write);
+        drop(lines);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), waiting).await;
+        told.lock().expect("told").clone()
+    }
+
+    #[tokio::test]
+    async fn a_stdio_session_is_announced_once_by_the_name_its_client_declared_cleaned() {
+        assert_eq!(
+            labels_told_for("  Spy\u{7} Client\n", 3).await,
+            ["Spy Client"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stdio_client_that_declares_nothing_is_announced_by_its_kind_of_connection() {
+        assert_eq!(labels_told_for("\u{7}\u{202E}", 2).await, ["stdio"]);
+    }
+
+    #[test]
+    fn the_declared_name_is_the_requests_meta_then_the_user_agent_over_http_or_the_handshake_over_stdio()
+     {
+        // HTTP keeps no handshake: rmcp fills it with its own name, which is never taken.
+        assert_eq!(
+            pick_client(true, Some("claude-code/1.2 (cli)"), None, Some("rmcp")).as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            pick_client(true, Some("curl/8.4.0"), Some("From Meta"), Some("rmcp")).as_deref(),
+            Some("From Meta"),
+            "a clientInfo in the request's own meta wins"
+        );
+        assert_eq!(pick_client(true, None, None, Some("rmcp")), None);
+        assert_eq!(pick_client(true, Some(" /1.0"), None, None), None);
+        assert_eq!(pick_client(true, Some(""), None, None), None);
+        // stdio has no user agent, and the handshake is the client's own.
+        assert_eq!(
+            pick_client(false, Some("ignored/1"), None, Some("Claude Code")).as_deref(),
+            Some("Claude Code")
+        );
+        assert_eq!(pick_client(false, None, None, Some("\u{7}")), None);
+        assert_eq!(pick_client(false, None, None, None), None);
+    }
+
+    #[test]
+    fn the_product_of_a_user_agent_is_what_precedes_the_first_slash_of_its_first_token() {
+        assert_eq!(user_agent_product("node/20.1 undici"), Some("node"));
+        assert_eq!(
+            user_agent_product("python-httpx/0.27"),
+            Some("python-httpx")
+        );
+        assert_eq!(user_agent_product("bare"), Some("bare"));
+        assert_eq!(user_agent_product("Mozilla/5.0 (X11)"), Some("Mozilla"));
+        assert_eq!(user_agent_product("/1"), None);
+        assert_eq!(user_agent_product("   "), None);
     }
 
     #[test]

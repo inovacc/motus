@@ -64,11 +64,18 @@ pub struct Indicator {
     /// Thickness of the red border drawn around the monitor while an action runs, in physical
     /// pixels; 0 turns it off.
     pub border_pixels: i32,
+    /// Whether the tray icon shows a notification, "<name> está usando Motus", when the
+    /// application using Motus changes, or comes back after 5 minutes without using it. Needs
+    /// the tray icon: there is none with `--no-tray`.
+    pub announce_callers: bool,
 }
 
 impl Default for Indicator {
     fn default() -> Self {
-        Self { border_pixels: 3 }
+        Self {
+            border_pixels: 3,
+            announce_callers: true,
+        }
     }
 }
 
@@ -443,6 +450,21 @@ mod tests {
         let plain = Config::parse("[idle]\njiggle_gestures = false\n").expect("parses");
         assert!(!plain.idle.jiggle_gestures);
         assert_eq!(plain.idle.jiggle_after_seconds, 90);
+    }
+
+    #[test]
+    fn announcing_callers_defaults_on_can_be_turned_off_and_is_shown() {
+        assert!(Config::default().indicator.announce_callers);
+        // A file written before the key existed keeps the default.
+        let old = Config::parse("[indicator]\nborder_pixels = 5\n").expect("parses");
+        assert!(old.indicator.announce_callers);
+        assert_eq!(old.indicator.border_pixels, 5);
+        let off = Config::parse("[indicator]\nannounce_callers = false\n").expect("parses");
+        assert!(!off.indicator.announce_callers);
+        assert_eq!(off.indicator.border_pixels, 3);
+        // `motus config` prints this text.
+        let shown = Config::default().to_toml().expect("serializes");
+        assert!(shown.contains("announce_callers = true"), "{shown}");
     }
 
     #[test]

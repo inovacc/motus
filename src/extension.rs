@@ -80,17 +80,22 @@ impl EngineHandle {
     }
 }
 
-/// The notification-area icon. It has no method yet: the lines that name a peer arrive with the
-/// node; holding the handle keeps the icon alive.
+/// The notification-area icon. Holding the handle keeps the icon alive.
 #[derive(Clone)]
 pub struct TrayHandle {
-    #[allow(dead_code, reason = "the peer lines of the node arrive with D7a")]
     tray: Arc<win32::tray::Tray>,
 }
 
 impl TrayHandle {
     pub(crate) fn new(tray: Arc<win32::tray::Tray>) -> Self {
         Self { tray }
+    }
+
+    /// Shows one notification from the icon, `title` over `text`, without a sound. It returns
+    /// at once; text longer than Windows holds is cut. Never put typed text or screen content in
+    /// it.
+    pub fn notify(&self, title: &str, text: &str) {
+        self.tray.notify(title, text);
     }
 }
 

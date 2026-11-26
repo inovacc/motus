@@ -8,8 +8,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Caller {
-    /// A program on this machine: an MCP session, or the in-process API.
-    Local { session: String },
+    /// A program on this machine: an MCP session, or the in-process API. `client` is the name
+    /// the program declared when it connected (an MCP `clientInfo.name`, or an HTTP
+    /// `User-Agent` product), cleaned by [`clean_client_name`]; it only names the caller to the
+    /// person, and takes no part in the scope or the rate limit.
+    Local {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<String>,
+    },
     /// Another machine, by its paired name.
     Peer { name: String },
     /// A task a peer handed to this machine.
@@ -38,7 +45,7 @@ impl Caller {
     )]
     pub fn rate_key(&self) -> String {
         match self {
-            Self::Local { session } => format!("local:{session}"),
+            Self::Local { session, .. } => format!("local:{session}"),
             Self::Peer { name } => format!("peer:{name}"),
             // A task spends its peer's budget: minting task ids buys no new bucket.
             Self::Task { peer, .. } => format!("peer:{peer}"),
@@ -57,6 +64,81 @@ impl Caller {
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Local { .. })
     }
+
+    /// A local caller named `session`, with the client name it declared, if any. The name is
+    /// cleaned here, so what is stored is already fit to show.
+    pub fn local(session: impl Into<String>, client: Option<&str>) -> Self {
+        Self::Local {
+            session: session.into(),
+            client: client.and_then(clean_client_name),
+        }
+    }
+
+    /// What the person is told this caller is: a peer, or a task of a peer, by the peer's name;
+    /// a local caller by the client name it declared, else by the kind of connection (`HTTP`,
+    /// `stdio`, `in-process`) its session names. Always cleaned and never empty: it is shown in
+    /// a notification.
+    pub fn label(&self) -> String {
+        let named = match self {
+            Self::Local { session, client } => Some(
+                client
+                    .as_deref()
+                    .and_then(clean_client_name)
+                    .unwrap_or_else(|| connection_kind(session).to_owned()),
+            ),
+            Self::Peer { name } => clean_client_name(name),
+            Self::Task { peer, .. } => clean_client_name(peer),
+        };
+        named.unwrap_or_else(|| "peer".to_owned())
+    }
+}
+
+/// The longest declared name shown to the person, in characters.
+pub const MAX_CLIENT_NAME: usize = 48;
+
+/// Characters that draw nothing or reorder the text around them (zero-width and bidirectional
+/// controls, the byte order mark): a name carrying one could pass for another.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+    )
+}
+
+/// A name a program declared, made fit to show to the person: whitespace (and so a line break
+/// or a tab) becomes one space, other control and invisible characters are removed, and it is cut
+/// to [`MAX_CLIENT_NAME`] characters. `None` when nothing is left, which counts as not declared.
+pub fn clean_client_name(raw: &str) -> Option<String> {
+    let spaced: String = raw
+        .chars()
+        .filter_map(|c| {
+            if c.is_whitespace() {
+                Some(' ')
+            } else if c.is_control() || is_invisible(c) {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
+    let collapsed = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = collapsed.chars().take(MAX_CLIENT_NAME).collect();
+    let cut = cut.trim_end();
+    (!cut.is_empty()).then(|| cut.to_owned())
+}
+
+/// The kind of connection a local session name stands for.
+fn connection_kind(session: &str) -> &'static str {
+    if session.starts_with("http:") {
+        "HTTP"
+    } else if session == "stdio" || session.starts_with("stdio:") {
+        "stdio"
+    } else if session == "hand" {
+        "in-process"
+    } else {
+        "local"
+    }
 }
 
 #[cfg(test)]
@@ -64,9 +146,7 @@ mod tests {
     use super::*;
 
     fn local(session: &str) -> Caller {
-        Caller::Local {
-            session: session.into(),
-        }
+        Caller::local(session, None)
     }
 
     #[test]
@@ -122,5 +202,101 @@ mod tests {
         );
         let back: Caller = serde_json::from_value(v).expect("back");
         assert_eq!(back, local("stdio"));
+    }
+
+    #[test]
+    fn a_declared_name_does_not_change_the_scope_or_the_rate_bucket() {
+        let named = Caller::local("stdio:7", Some("Claude Code"));
+        assert_eq!(named.scope(), "local");
+        assert_eq!(named.rate_key(), local("stdio:7").rate_key());
+        assert_ne!(named, local("stdio:7"));
+    }
+
+    #[test]
+    fn the_json_of_a_caller_with_no_name_is_the_old_one_and_an_old_record_still_reads() {
+        // The step history holds this shape: a caller that declared nothing adds no key.
+        let v = serde_json::to_value(local("s")).expect("json");
+        assert!(v.get("client").is_none(), "{v}");
+        let old = serde_json::json!({ "kind": "local", "session": "s" });
+        assert_eq!(
+            serde_json::from_value::<Caller>(old).expect("old form"),
+            local("s")
+        );
+        let named = serde_json::to_value(Caller::local("s", Some("probe"))).expect("json");
+        assert_eq!(named["client"], "probe");
+        assert_eq!(
+            serde_json::from_value::<Caller>(named).expect("back"),
+            Caller::local("s", Some("probe"))
+        );
+    }
+
+    #[test]
+    fn a_peer_and_its_task_are_labelled_by_the_peers_name() {
+        assert_eq!(Caller::Peer { name: "lab".into() }.label(), "lab");
+        let task = Caller::Task {
+            peer: "lab".into(),
+            task_id: "t1".into(),
+        };
+        assert_eq!(task.label(), "lab");
+    }
+
+    #[test]
+    fn a_local_caller_is_labelled_by_its_declared_name_else_by_its_kind_of_connection() {
+        assert_eq!(Caller::local("http:ab12cd34", Some("curl")).label(), "curl");
+        assert_eq!(local("http:ab12cd34").label(), "HTTP");
+        assert_eq!(local("stdio").label(), "stdio");
+        assert_eq!(local("stdio:4242").label(), "stdio");
+        assert_eq!(local("hand").label(), "in-process");
+        // A name that cleans to nothing is not a name.
+        assert_eq!(
+            Caller::local("stdio:1", Some(" \u{202E}\n")).label(),
+            "stdio"
+        );
+        // A caller built by hand with an unclean name is cleaned when it is labelled.
+        let raw = Caller::Local {
+            session: "stdio".into(),
+            client: Some("a\u{7}b".into()),
+        };
+        assert_eq!(raw.label(), "ab");
+    }
+
+    #[test]
+    fn a_declared_name_is_cleaned_before_it_is_shown() {
+        assert_eq!(
+            clean_client_name("claude-code").as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            clean_client_name("  two \t\n words  ").as_deref(),
+            Some("two words"),
+            "whitespace collapses to one space"
+        );
+        assert_eq!(
+            clean_client_name("bel\u{7}l\u{0}nul\u{1b}[31m").as_deref(),
+            Some("bellnul[31m"),
+            "control characters are removed"
+        );
+        assert_eq!(
+            clean_client_name("a\u{202E}b\u{200B}c\u{FEFF}").as_deref(),
+            Some("abc"),
+            "bidirectional and zero-width characters are removed"
+        );
+        assert_eq!(clean_client_name(""), None);
+        assert_eq!(clean_client_name(" \t\r\n\u{7}"), None);
+    }
+
+    #[test]
+    fn a_declared_name_is_cut_to_48_characters_on_a_character_boundary() {
+        let long = "x".repeat(300);
+        let cut = clean_client_name(&long).expect("a name");
+        assert_eq!(cut.chars().count(), MAX_CLIENT_NAME);
+        // Multi-byte characters are counted as characters, never split.
+        let wide = "é".repeat(100);
+        let cut = clean_client_name(&wide).expect("a name");
+        assert_eq!(cut.chars().count(), MAX_CLIENT_NAME);
+        assert!(cut.chars().all(|c| c == 'é'));
+        // A cut that ends on a space leaves no trailing space.
+        let spaced = format!("{} tail", "y".repeat(47));
+        assert_eq!(clean_client_name(&spaced), Some("y".repeat(47)));
     }
 }

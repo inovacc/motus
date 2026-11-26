@@ -4,7 +4,9 @@
 //!
 //! The protocol is JSON lines, one request and one reply per line, each at most 64 MiB, and
 //! `"v": 1` in the first line of each side. Requests: `{"id": n, "op": "tools"}` and `{"id": n,
-//! "op": "call", "tool": "...", "arguments": {...}}`. Replies: `{"id": n, "ok": ...}` or
+//! "op": "call", "tool": "...", "arguments": {...}, "client": "..."?}`, where the optional
+//! `client` is the name the MCP client declared (the server cleans it; an older client sends
+//! none, and the call is the same without it). Replies: `{"id": n, "ok": ...}` or
 //! `{"id": n, "error": "..."}`; a call's `ok` is `{"report": {...}, "is_error": bool,
 //! "png_base64": "..."?}`. An unknown operation is an error reply, not a dropped connection:
 //! later deliverables add operations. Requests on one connection may overlap: each call runs as
@@ -110,12 +112,14 @@ async fn write_line<W: AsyncWrite + Unpin>(
 /// What the server needs of an engine: the engine handle in the program, a fake in the tests.
 pub trait Engine: Send + Sync + 'static {
     fn tools(&self) -> Vec<ToolInfo>;
-    /// Runs `tool` for the local session `session`.
+    /// Runs `tool` for the local session `session`, whose client declared the name `client`
+    /// (already cleaned), if it did.
     fn call(
         &self,
         tool: &str,
         arguments: Value,
         session: String,
+        client: Option<String>,
     ) -> BoxFuture<'static, ToolOutcome>;
 }
 
@@ -129,15 +133,25 @@ impl Engine for EngineHandle {
         tool: &str,
         arguments: Value,
         session: String,
+        client: Option<String>,
     ) -> BoxFuture<'static, ToolOutcome> {
         let handle = self.clone();
         let tool = tool.to_owned();
         Box::pin(async move {
             handle
-                .call(&tool, arguments, motus::Caller::Local { session })
+                .call(&tool, arguments, motus::Caller::Local { session, client })
                 .await
         })
     }
+}
+
+/// The client name a `call` request carries, cleaned: the line is the other end's, and the name
+/// is shown to the person. Absent, not a string, or empty once cleaned: none.
+fn client_of(request: &Value) -> Option<String> {
+    request
+        .get("client")
+        .and_then(Value::as_str)
+        .and_then(motus::clean_client_name)
 }
 
 /// The write half of a connection, and whether the next line is its first (it carries `v`).
@@ -283,7 +297,7 @@ pub async fn serve_connection<S>(
                     let _ = send(&out, reply, max).await;
                     continue;
                 };
-                let running = engine.call(tool, arguments, session.clone());
+                let running = engine.call(tool, arguments, session.clone(), client_of(&request));
                 let out = Arc::clone(&out);
                 calls.spawn(async move {
                     let outcome = running.await;
@@ -497,11 +511,21 @@ impl motus::Forward for PipeForward {
         })
     }
 
-    fn call(&self, tool: &str, arguments: Value) -> BoxFuture<'_, Result<ToolOutcome, String>> {
+    fn call(
+        &self,
+        tool: &str,
+        arguments: Value,
+        client: Option<String>,
+    ) -> BoxFuture<'_, Result<ToolOutcome, String>> {
         let tool = tool.to_owned();
         Box::pin(async move {
+            let mut request =
+                json!({ "id": 1, "op": "call", "tool": tool, "arguments": arguments });
+            if let Some(client) = client {
+                request["client"] = json!(client);
+            }
             let ok = self
-                .ask(json!({ "id": 1, "op": "call", "tool": tool, "arguments": arguments }))
+                .ask(request)
                 .await
                 .map_err(|e| format!("call {tool}: {e}"))?;
             parse_call(&ok).map_err(|e| format!("call {tool}: {e}"))
@@ -587,6 +611,7 @@ mod tests {
             tool: &str,
             arguments: Value,
             session: String,
+            client: Option<String>,
         ) -> BoxFuture<'static, ToolOutcome> {
             let tool = tool.to_owned();
             let gate = Arc::clone(&self.gate);
@@ -597,7 +622,7 @@ mod tests {
                     _ => {}
                 }
                 ToolOutcome {
-                    report: json!({ "tool": tool, "session": session, "arguments": arguments }),
+                    report: json!({ "tool": tool, "session": session, "client": client, "arguments": arguments }),
                     png: (tool == "shot").then(|| vec![0, 1, 2, 255]),
                     is_error: tool == "refused",
                 }
@@ -680,6 +705,47 @@ mod tests {
             Line::End => Value::Null,
             Line::TooLong => panic!("too long"),
         }
+    }
+
+    /// The `client` the fake engine saw for a `call` request carrying `extra` beside its tool.
+    async fn client_seen(extra: Value) -> Value {
+        let (client, server) = pair();
+        serve_on(server, MAX_LINE);
+        let mut request = json!({ "id": 3, "op": "call", "tool": "status", "arguments": {} });
+        if let Value::Object(fields) = extra {
+            for (key, value) in fields {
+                request[key] = value;
+            }
+        }
+        let reply = exchange(client, request, MAX_LINE).await.expect("a reply");
+        parse_call(&reply).expect("outcome").report["client"].clone()
+    }
+
+    #[tokio::test]
+    async fn a_calls_client_name_reaches_the_engine_cleaned_and_an_old_client_sends_none() {
+        assert_eq!(
+            client_seen(json!({ "client": "  Claude\u{7} Code\n" })).await,
+            json!("Claude Code")
+        );
+        assert_eq!(client_seen(json!({})).await, Value::Null, "none sent");
+        assert_eq!(client_seen(json!({ "client": 5 })).await, Value::Null);
+        assert_eq!(
+            client_seen(json!({ "client": "\u{7} \n" })).await,
+            Value::Null
+        );
+        assert_eq!(
+            client_seen(json!({ "client": "z".repeat(300) })).await,
+            json!("z".repeat(48))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_calls_client_name_is_not_taken_from_the_arguments_or_the_session() {
+        // The session is the server's, from the pipe; only the request's own `client` counts.
+        assert_eq!(
+            client_seen(json!({ "arguments": { "client": "from-arguments" } })).await,
+            Value::Null
+        );
     }
 
     #[tokio::test]
@@ -926,13 +992,19 @@ mod tests {
         let tools = forward.tools().await.expect("tools");
         assert_eq!(tools[0].name, "status");
         let outcome = forward
-            .call("anything", json!({ "k": "v" }))
+            .call("anything", json!({ "k": "v" }), Some("Pipe Client".into()))
             .await
             .expect("a call");
         assert_eq!(
             outcome.report["session"],
             format!("stdio:{}", std::process::id())
         );
+        assert_eq!(outcome.report["client"], "Pipe Client");
+        let nameless = forward
+            .call("anything", json!({}), None)
+            .await
+            .expect("a call");
+        assert_eq!(nameless.report["client"], Value::Null);
         stop.stop();
         let ended = tokio::time::timeout(Duration::from_secs(10), server)
             .await
@@ -965,7 +1037,7 @@ mod tests {
     async fn a_forward_with_no_server_says_so_and_names_the_tool_not_the_arguments() {
         let forward = PipeForward::new(pipe_name("nobody"));
         let said = forward
-            .call("mouse_move", json!({ "x": 987_654 }))
+            .call("mouse_move", json!({ "x": 987_654 }), None)
             .await
             .expect_err("nobody serves it");
         assert!(said.contains("mouse_move"), "{said}");

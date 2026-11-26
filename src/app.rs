@@ -36,9 +36,28 @@ pub(crate) fn run(
             lines(&line);
         }
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        // The icon first: the tools are told which notification, if any, to show when the
+        // application using Motus changes.
+        let tray = if options.tray {
+            match start_tray(&desktop, &stop) {
+                Ok(tray) => Some(tray),
+                Err(e) => {
+                    lines(&format!("tray icon unavailable: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         // One `Tools` for the HTTP server and the handle, so a caller's rate limit is the same
         // whichever way it comes in.
-        let tools = Arc::new(Tools::new(Arc::clone(&desktop)));
+        let tools = Arc::new(Tools::with_announcer(
+            Arc::clone(&desktop),
+            announcer(
+                tray_notifier(tray.as_ref()),
+                config.indicator.announce_callers,
+            ),
+        ));
         let server = tokio::spawn(crate::server::serve(
             listener,
             Arc::clone(&tools),
@@ -51,17 +70,6 @@ pub(crate) fn run(
             Arc::clone(&lines),
             Some(state_tx),
         ));
-        let tray = if options.tray {
-            match start_tray(&desktop, &stop) {
-                Ok(tray) => Some(tray),
-                Err(e) => {
-                    lines(&format!("tray icon unavailable: {e}"));
-                    None
-                }
-            }
-        } else {
-            None
-        };
         let tray_updater = tray
             .as_ref()
             .map(|t| tokio::spawn(follow_tray(Arc::clone(&desktop), Arc::clone(t))));
@@ -110,6 +118,38 @@ fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tr
         TrayEvent::Quit => stop.stop(),
     }))?;
     Ok(Arc::new(tray))
+}
+
+/// What shows a notification: its title and its text.
+type Notifier = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// The icon's notification, when there is an icon. It holds the icon weakly, so the tools never
+/// keep it alive past the last handle `run` drops.
+fn tray_notifier(tray: Option<&Arc<win32::tray::Tray>>) -> Option<Notifier> {
+    let weak = Arc::downgrade(tray?);
+    Some(Arc::new(move |title: &str, text: &str| {
+        if let Some(tray) = weak.upgrade() {
+            tray.notify(title, text);
+        }
+    }))
+}
+
+/// What the person reads when `label` starts using Motus: the title and the text, in the
+/// language of the tray menu. Only the label goes in it: never typed text, a window title or
+/// screen content.
+fn announcement(label: &str) -> (&'static str, String) {
+    ("Motus", format!("{label} está usando Motus"))
+}
+
+/// What the tools call when the application using Motus changes: shows the announcement through
+/// `notifier`. None when there is no notifier (no icon, `--no-tray`) or the setting
+/// `indicator.announce_callers` is off.
+fn announcer(notifier: Option<Notifier>, enabled: bool) -> Option<crate::tools::Announcer> {
+    let notifier = notifier.filter(|_| enabled)?;
+    Some(Arc::new(move |label: &str| {
+        let (title, text) = announcement(label);
+        notifier(title, &text);
+    }))
 }
 
 /// What the icon shows for a state: red while an action runs, green when one may start, grey
@@ -262,6 +302,11 @@ fn banner(
         ),
         (None, Some(e)) => format!("  action border  unavailable: {e}"),
         (None, None) => "  action border  off".into(),
+    });
+    out.push(if config.indicator.announce_callers {
+        "  caller notice  a tray notification when another application starts using Motus".into()
+    } else {
+        "  caller notice  off (set indicator.announce_callers = true to enable)".into()
     });
     if config.recording.enabled {
         out.push(format!(
@@ -416,8 +461,73 @@ pub(crate) fn setup(lines: &Lines) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use serde_json::json;
+
     use super::*;
+    use crate::Caller;
     use win32::tray::TrayState;
+
+    /// A notifier that keeps what it is asked to show: no tray, no desktop.
+    type Shown = Arc<Mutex<Vec<(String, String)>>>;
+
+    fn recording() -> (Notifier, Shown) {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let notifier: Notifier = {
+            let shown = Arc::clone(&shown);
+            Arc::new(move |title: &str, text: &str| {
+                shown
+                    .lock()
+                    .expect("shown")
+                    .push((title.to_owned(), text.to_owned()));
+            })
+        };
+        (notifier, shown)
+    }
+
+    #[test]
+    fn the_announcement_is_the_title_motus_and_the_label_and_nothing_else() {
+        assert_eq!(
+            announcement("Claude Code"),
+            ("Motus", "Claude Code está usando Motus".to_owned())
+        );
+    }
+
+    #[test]
+    fn there_is_no_announcer_without_an_icon_or_with_the_setting_off() {
+        let (notifier, _) = recording();
+        assert!(
+            announcer(None, true).is_none(),
+            "no icon, as with --no-tray"
+        );
+        assert!(announcer(Some(Arc::clone(&notifier)), false).is_none());
+        assert!(announcer(Some(notifier), true).is_some());
+        assert!(tray_notifier(None).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_tools_show_one_notification_for_one_caller_and_another_for_the_next() {
+        let (notifier, shown) = recording();
+        let tools =
+            Tools::with_announcer(crate::testing::desktop(), announcer(Some(notifier), true));
+        let first = Caller::local("http:11112222", Some("agent-one"));
+        let second = Caller::local("stdio:77", Some("agent-two"));
+        for caller in [first.clone(), first, second] {
+            tools.dispatch("wait", json!({ "ms": 1 }), caller).await;
+        }
+        // A refused call shows nothing.
+        tools
+            .dispatch("no_such_tool", json!({}), Caller::local("hand", None))
+            .await;
+        assert_eq!(
+            *shown.lock().expect("shown"),
+            [
+                ("Motus".to_owned(), "agent-one está usando Motus".to_owned()),
+                ("Motus".to_owned(), "agent-two está usando Motus".to_owned()),
+            ]
+        );
+    }
 
     #[test]
     fn the_icon_is_red_only_while_acting_and_grey_for_every_hold() {

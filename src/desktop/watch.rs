@@ -556,9 +556,7 @@ mod tests {
         let _lock = crate::testing::state_lock().await;
         let desktop = crate::testing::desktop();
         desktop.set_emergency(true);
-        let caller = Caller::Local {
-            session: "watch-refused".into(),
-        };
+        let caller = Caller::local("watch-refused", None);
         let out = crate::testing::handle()
             .call("wait_change", json!({ "timeout_ms": 1000 }), caller)
             .await;
@@ -566,9 +564,7 @@ mod tests {
             .call(
                 "wait_change",
                 json!({ "timeout_ms": MAX_TIMEOUT_MS + 1 }),
-                Caller::Local {
-                    session: "watch-refused".into(),
-                },
+                Caller::local("watch-refused", None),
             )
             .await;
         desktop.set_emergency(false);
