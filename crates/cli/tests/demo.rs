@@ -84,6 +84,11 @@ max_age_days = 7
             "CARGO_BUILD_JOBS",
             "CARGO_INCREMENTAL",
             "RUSTC_WRAPPER",
+            "RUSTC",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_BUILD_TARGET",
         ] {
             c.env_remove(name);
         }
@@ -182,6 +187,12 @@ fn the_demo_cases_hold_with_the_real_cargo() {
     )
     .unwrap();
     assert_eq!(marker["managed_by"], "motus");
+    assert!(
+        marker["workspace_root"]
+            .as_str()
+            .is_some_and(|r| r.ends_with("hello")),
+        "{marker}"
+    );
     assert!(!demo.projects.join("hello").join("target").exists());
     assert!(hello.join("debug").join("hello.exe").is_file());
     assert_eq!(demo.runs().len(), 1);
@@ -206,7 +217,7 @@ fn the_demo_cases_hold_with_the_real_cargo() {
         said.contains("max_age_days") && said.contains("ignored"),
         "{said}"
     );
-    assert!(!said.contains("incremental=disabled"), "{said}");
+    assert!(said.contains("incremental=enabled"), "{said}");
 
     // 4. The lower of the request and the cap is used, in both directions.
     let out = demo.run("4", "workspace", &["--jobs", "3", "check", "-p", "greeter"]);
@@ -272,7 +283,15 @@ fn the_demo_cases_hold_with_the_real_cargo() {
     );
     assert_eq!(demo.runs().len(), before, "the query was recorded");
 
-    // 8. sccache off and a wrapper inherited from the shell that does not exist.
+    // 8. sccache off and a wrapper in the environment that does not exist. The source is
+    //    changed first, so the compiler has to run and would go through the wrapper.
+    let main = demo.projects.join("hello").join("src").join("main.rs");
+    let mut source = std::fs::read_to_string(&main).unwrap();
+    source.push_str(
+        "// changed for case 8
+",
+    );
+    std::fs::write(&main, source).unwrap();
     let out = demo
         .motus("hello", &["check"])
         .env("RUSTC_WRAPPER", r"C:\does\not\exist\sccache.exe")

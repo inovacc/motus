@@ -1,5 +1,5 @@
 # Motus: demo cases of the build governor
-<!-- rev:001 (RFC 3339) 2026-11-26T02:52:59Z -->
+<!-- rev:002 (RFC 3339) 2026-11-26T03:07:20Z -->
 
 Three small Cargo projects and the cases that drive `motus build` through them with the real
 Cargo. The runner is a test of the program, `crates/cli/tests/demo.rs`: it copies the projects to
@@ -25,7 +25,7 @@ cargo test -p cli --test demo -- --nocapture
 | 5 | The project that does not compile: Cargo's text, exit 101, a record with `exit_code` 101 |
 | 6 | `build target stats`: the directories and the last runs |
 | 7 | `build metadata`: nothing but Cargo's JSON on stdout, nothing recorded |
-| 8 | sccache off and a `RUSTC_WRAPPER` inherited from the shell that does not exist: the build still runs |
+| 8 | sccache off and a `RUSTC_WRAPPER` in the environment that does not exist: the compiler still runs |
 | 9 | `build target clean`: a dry run by default, the age rule, a directory without a marker left, the current workspace kept, `--delete` removes only the stale managed ones |
 
 Left out of the source's cases: the rebuild through a real sccache (it needs the program
