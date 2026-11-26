@@ -383,7 +383,11 @@ fn one_line(text: &str) -> String {
 fn read_with_retry(path: &Path) -> std::io::Result<String> {
     let mut last = None;
     for attempt in 0..5 {
-        match std::fs::read_to_string(path) {
+        let read = crate::files::read_capped(path).and_then(|bytes| {
+            String::from_utf8(bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        });
+        match read {
             Ok(text) => return Ok(text),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 4 => {
                 last = Some(e);
@@ -1112,5 +1116,24 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+    }
+
+    #[test]
+    fn a_peer_file_larger_than_the_limit_gives_no_grants() {
+        let (_tmp, store) = store();
+        std::fs::create_dir_all(store.dir()).unwrap();
+        let mut text = format!(
+            "name = \"big\"\npin = \"{}\"\nhost = \"h\"\ngrants = [\"full\"]\n",
+            pin_of('c')
+        );
+        std::fs::write(store.dir().join("big.toml"), &text).unwrap();
+        assert_eq!(store.grants_of("big"), vec![Grant::Full]);
+        // The same peer, valid TOML still, padded with comments past the limit.
+        while text.len() as u64 <= crate::files::MAX_FILE_BYTES {
+            text.push_str("# padding padding padding padding padding padding padding\n");
+        }
+        std::fs::write(store.dir().join("big.toml"), &text).unwrap();
+        assert!(store.grants_of("big").is_empty());
+        assert!(matches!(store.read("big"), Entry::Unreadable { .. }));
     }
 }

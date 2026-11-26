@@ -70,3 +70,40 @@ impl Drop for Lock {
         let _ = self.file.unlock();
     }
 }
+
+/// The largest file this package reads. A certificate, a sealed key and a peer file are each a
+/// few hundred bytes to a few kilobytes; anything larger is not one of them.
+pub const MAX_FILE_BYTES: u64 = 64 * 1024;
+
+/// Reads a whole file, refusing one larger than [`MAX_FILE_BYTES`] without loading it: a hostile
+/// file in the data folder cannot make the program allocate what it claims to hold.
+pub fn read_capped(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("larger than {MAX_FILE_BYTES} bytes"),
+        ));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_over_the_limit_is_refused_and_one_at_the_limit_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("f");
+        std::fs::write(&path, vec![7u8; MAX_FILE_BYTES as usize]).unwrap();
+        assert_eq!(read_capped(&path).unwrap().len() as u64, MAX_FILE_BYTES);
+        std::fs::write(&path, vec![7u8; MAX_FILE_BYTES as usize + 1]).unwrap();
+        let err = read_capped(&path).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+}

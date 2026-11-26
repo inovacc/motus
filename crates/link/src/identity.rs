@@ -152,9 +152,9 @@ fn create(dir: &Path, name: &str) -> Result<Identity> {
 fn load(dir: &Path) -> Result<Identity> {
     let cert_path = dir.join(CERTIFICATE_FILE);
     let key_path = dir.join(KEY_FILE);
-    let certificate_der = std::fs::read(&cert_path)
+    let certificate_der = crate::files::read_capped(&cert_path)
         .with_context(|| format!("reading the certificate {}", cert_path.display()))?;
-    let sealed = std::fs::read(&key_path)
+    let sealed = crate::files::read_capped(&key_path)
         .with_context(|| format!("reading the sealed key {}", key_path.display()))?;
     let key = KeyBytes(unseal(&sealed).with_context(|| {
         format!(
