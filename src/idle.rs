@@ -1,6 +1,8 @@
 //! Idle jiggle: after a configured quiet period with no input at all — not from the person, not
-//! from an agent action, not from a previous jiggle — the pointer moves a couple of pixels and
-//! comes back, so the session does not go idle while an agent is between tasks.
+//! from an agent action, not from a previous jiggle — the pointer makes one small gesture and
+//! comes back, so the session does not go idle while an agent is between tasks. The gesture is
+//! a nudge of a couple of pixels or, with `gestures` on, sometimes a shake from side to side
+//! or a few loops (`crate::gesture`).
 //!
 //! It never competes with anyone: it runs only when the desktop is `available`, takes the
 //! scheduler only if it is free at that instant, and if the person touches anything between the
@@ -11,6 +13,8 @@
 pub struct Jiggle {
     pub after_ms: u64,
     pub pixels: i32,
+    /// Whether the jiggle is sometimes a shake or a few loops instead of the nudge.
+    pub gestures: bool,
 }
 
 #[cfg_attr(

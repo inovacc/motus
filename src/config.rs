@@ -42,6 +42,10 @@ pub struct Idle {
     pub jiggle_after_seconds: u64,
     /// How far the nudge goes, in physical pixels.
     pub jiggle_pixels: i32,
+    /// Whether the jiggle is sometimes a quick shake from side to side or a few loops, of
+    /// varying size, instead of the nudge; the pointer still ends where it was. Off: always
+    /// the nudge.
+    pub jiggle_gestures: bool,
 }
 
 impl Default for Idle {
@@ -49,6 +53,7 @@ impl Default for Idle {
         Self {
             jiggle_after_seconds: 90,
             jiggle_pixels: 2,
+            jiggle_gestures: true,
         }
     }
 }
@@ -420,6 +425,14 @@ mod tests {
         assert_eq!(off.idle.jiggle_after_seconds, 0);
         let slow = Config::parse("[idle]\njiggle_after_seconds = 30\n").expect("parses");
         assert_eq!(slow.idle.jiggle_after_seconds, 30);
+    }
+
+    #[test]
+    fn idle_gestures_default_on_and_can_be_turned_off() {
+        assert!(Config::default().idle.jiggle_gestures);
+        let plain = Config::parse("[idle]\njiggle_gestures = false\n").expect("parses");
+        assert!(!plain.idle.jiggle_gestures);
+        assert_eq!(plain.idle.jiggle_after_seconds, 90);
     }
 
     #[test]

@@ -265,6 +265,11 @@ pub struct Desktop {
         allow(dead_code, reason = "used by the MCP server only")
     )]
     jiggles: AtomicU64,
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    last_gesture: Mutex<Option<crate::gesture::Kind>>,
     /// The red border around the monitor being acted on; `None` when turned off or when its
     /// windows could not be created.
     border: Option<win32::border::Border>,
@@ -316,6 +321,7 @@ impl Desktop {
             last_action_ms: AtomicU64::new(0),
             last_jiggle_ms: AtomicU64::new(0),
             jiggles: AtomicU64::new(0),
+            last_gesture: Mutex::new(None),
             border,
         }
     }
@@ -374,7 +380,7 @@ impl Desktop {
             return false;
         };
         let me = Arc::clone(self);
-        let ran = tokio::task::spawn_blocking(move || me.jiggle_once(jiggle.pixels))
+        let ran = tokio::task::spawn_blocking(move || me.jiggle_once(jiggle))
             .await
             .unwrap_or(false);
         self.last_jiggle_ms
@@ -389,21 +395,51 @@ impl Desktop {
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
     )]
-    fn jiggle_once(&self, pixels: i32) -> bool {
+    fn jiggle_once(&self, jiggle: idle::Jiggle) -> bool {
         let epoch = self.activity.epoch();
-        let Ok((x, y)) = input::cursor_pos() else {
+        let Ok(from) = input::cursor_pos() else {
             return false;
         };
         let screen = win32::virtual_screen();
-        if input::move_to(idle::nudge_x(x, pixels, screen.x, screen.width), y).is_err() {
-            return false;
+        let bounds = Bounds {
+            min_x: screen.x,
+            min_y: screen.y,
+            max_x: screen.x + screen.width - 1,
+            max_y: screen.y + screen.height - 1,
+        };
+        let plan = crate::gesture::plan(
+            from,
+            bounds,
+            jiggle.pixels,
+            jiggle.gestures,
+            &mut Rng::from_entropy(),
+        );
+        for (i, step) in plan.steps.iter().enumerate() {
+            // The person moved, or stopped everything: the pointer is theirs, leave it where
+            // it is.
+            if self.activity.epoch() != epoch || self.emergency.load(Ordering::Acquire) {
+                return i > 0;
+            }
+            if input::move_to(step.x, step.y).is_err() {
+                return i > 0;
+            }
+            if step.wait_ms > 0 {
+                std::thread::sleep(Duration::from_millis(u64::from(step.wait_ms)));
+            }
         }
-        std::thread::sleep(Duration::from_millis(60));
-        // The person moved in the meantime: the pointer is theirs, leave it where they put it.
-        if self.activity.epoch() != epoch {
-            return true;
+        if let Ok(mut last) = self.last_gesture.lock() {
+            *last = Some(plan.kind);
         }
-        input::move_to(x, y).is_ok()
+        true
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    /// The kind of the idle gesture that last ran to its end.
+    pub fn last_gesture(&self) -> Option<crate::gesture::Kind> {
+        self.last_gesture.lock().ok().and_then(|g| *g)
     }
 
     fn last_physical_ms(&self) -> u64 {

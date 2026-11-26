@@ -183,8 +183,16 @@ fn banner(
     ];
     out.push(if config.idle.jiggle_after_seconds > 0 {
         format!(
-            "  idle jiggle    {} px and back after {} s with no input",
-            config.idle.jiggle_pixels, config.idle.jiggle_after_seconds
+            "  idle jiggle    {} after {} s with no input",
+            if config.idle.jiggle_gestures {
+                format!(
+                    "a nudge of {} px, a shake or a few loops, and back,",
+                    config.idle.jiggle_pixels
+                )
+            } else {
+                format!("{} px and back", config.idle.jiggle_pixels)
+            },
+            config.idle.jiggle_after_seconds
         )
     } else {
         "  idle jiggle    off".into()
