@@ -179,6 +179,7 @@ impl Running {
 fn open_options() -> ServerOptions {
     ServerOptions {
         handshake_timeout: Duration::from_secs(3),
+        max_handshakes: server::MAX_HANDSHAKES,
         // The test's own filter: loopback is not admitted in production.
         admit: Arc::new(|_| true),
         stats: Arc::default(),
@@ -806,5 +807,402 @@ async fn a_message_larger_than_tonics_default_goes_through_and_the_limit_is_32_m
         .unwrap()
         .into_inner();
     assert_eq!(ack.id, text.len().to_string());
+    running.stop().await;
+}
+
+// ---- review fixes (r2) -----------------------------------------------------------------------
+
+/// Waits until `done` holds, for at most five seconds.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+#[tokio::test]
+async fn handshakes_in_progress_are_capped_and_an_over_the_cap_socket_is_closed_at_once() {
+    let (a, b) = paired("alpha", "beta");
+    let options = ServerOptions {
+        handshake_timeout: Duration::from_millis(1500),
+        max_handshakes: 2,
+        ..open_options()
+    };
+    let running = serve(&a, options);
+    // Two clients that connect and say nothing hold the two permits.
+    let mut silent = Vec::new();
+    for _ in 0..2 {
+        silent.push(
+            tokio::net::TcpStream::connect(("127.0.0.1", running.port))
+                .await
+                .unwrap(),
+        );
+    }
+    until("two handshakes begun", || {
+        running.stats.handshakes_begun.load(Ordering::SeqCst) == 2
+    })
+    .await;
+
+    // A third socket is closed promptly: far sooner than the handshake timeout, not queued.
+    let mut third = tokio::net::TcpStream::connect(("127.0.0.1", running.port))
+        .await
+        .unwrap();
+    let mut buf = [0u8; 8];
+    let ended = tokio::time::timeout(Duration::from_millis(700), third.read(&mut buf))
+        .await
+        .expect("the third socket was held, not closed");
+    assert!(matches!(ended, Ok(0) | Err(_)));
+    assert_eq!(running.stats.refused_by_cap.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        running.stats.handshakes_begun.load(Ordering::SeqCst),
+        2,
+        "the refused socket began a handshake"
+    );
+
+    // Once the silent ones time out, their permits are back and a real client is served.
+    until("the silent handshakes timed out", || {
+        running.stats.handshakes_failed.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut client = client::connect(
+        &b.store,
+        &b.identity,
+        "alpha",
+        &client_options(running.port),
+    )
+    .await
+    .unwrap();
+    assert!(hello(&mut client).await.is_ok());
+
+    // An established connection holds no permit: with it open, two more silent handshakes fit.
+    let more = [
+        tokio::net::TcpStream::connect(("127.0.0.1", running.port))
+            .await
+            .unwrap(),
+        tokio::net::TcpStream::connect(("127.0.0.1", running.port))
+            .await
+            .unwrap(),
+    ];
+    until("two more handshakes begun", || {
+        running.stats.handshakes_begun.load(Ordering::SeqCst) == 5
+    })
+    .await;
+    assert_eq!(running.stats.refused_by_cap.load(Ordering::SeqCst), 1);
+    assert!(hello(&mut client).await.is_ok());
+    drop((silent, more));
+    running.stop().await;
+}
+
+/// A resolver that blocks until its sender is dropped.
+fn blocked_resolver() -> (std::sync::mpsc::Sender<()>, Resolver) {
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let resolver: Resolver = Arc::new(move |_, _| {
+        let _ = wait.lock().unwrap().recv();
+        Vec::new()
+    });
+    (release, resolver)
+}
+
+#[tokio::test]
+async fn a_resolver_that_never_returns_is_unreachable_after_the_timeout_and_the_last_address_is_tried()
+ {
+    let (a, b) = paired("alpha", "beta");
+    let running = serve(&a, open_options());
+    let (release, resolver) = blocked_resolver();
+    let options = Options {
+        resolver,
+        timeouts: Timeouts {
+            connect: Duration::from_millis(500),
+            handshake: Duration::from_secs(3),
+        },
+        ..client_options(running.port)
+    };
+
+    // No last address: nothing to try after the timeout.
+    b.store
+        .update("alpha", |p| p.host = "blocked.example".into())
+        .unwrap();
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        client::connect(&b.store, &b.identity, "alpha", &options),
+    )
+    .await
+    .expect("connect waited for the resolver");
+    assert_eq!(refused(result), Code::Unreachable);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the resolver was waited for: {:?}",
+        started.elapsed()
+    );
+
+    // With a last address, that one is tried after the timeout and answers.
+    b.store
+        .update("alpha", |p| p.last_address = Some("127.0.0.1".into()))
+        .unwrap();
+    let started = std::time::Instant::now();
+    let mut client = client::connect(&b.store, &b.identity, "alpha", &options)
+        .await
+        .unwrap();
+    assert!(hello(&mut client).await.is_ok());
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    // Release the blocked threads so that they end.
+    drop(release);
+    running.stop().await;
+}
+
+fn trailered(grpc: tonic::Code, text: &str) -> Status {
+    let mut status = Status::new(grpc, "x");
+    status.metadata_mut().insert(
+        TRAILER,
+        tonic::metadata::MetadataValue::try_from(text).unwrap(),
+    );
+    status
+}
+
+/// A hostile or broken peer: it sets the `motus-code` trailer by hand, as the real service never
+/// does, on statuses the table does not give those codes.
+#[derive(Clone)]
+struct Hostile;
+
+#[tonic::async_trait]
+impl Link for Hostile {
+    async fn hello(&self, _: Request<HelloRequest>) -> Result<Response<HelloReply>, Status> {
+        Err(trailered(tonic::Code::PermissionDenied, "untrusted"))
+    }
+
+    async fn msg_send(&self, request: Request<Message>) -> Result<Response<Ack>, Status> {
+        let text = request.into_inner().text;
+        let long = "z".repeat(5000);
+        Err(match text.as_str() {
+            "unreachable" => trailered(tonic::Code::PermissionDenied, "unreachable"),
+            "dirty_tree" => trailered(tonic::Code::FailedPrecondition, "dirty_tree"),
+            "wrong-status" => trailered(tonic::Code::PermissionDenied, "busy"),
+            "long" => trailered(tonic::Code::Aborted, &long),
+            _ => trailered(tonic::Code::Aborted, "a-code-from-the-future"),
+        })
+    }
+
+    async fn tool_call(
+        &self,
+        _: Request<ToolCallRequest>,
+    ) -> Result<Response<ToolCallReply>, Status> {
+        Err(Status::unimplemented("x"))
+    }
+
+    async fn task_submit(&self, _: Request<TaskRequest>) -> Result<Response<TaskState>, Status> {
+        Err(Status::unimplemented("x"))
+    }
+
+    async fn task_status(&self, _: Request<TaskRef>) -> Result<Response<TaskState>, Status> {
+        Err(Status::unimplemented("x"))
+    }
+
+    async fn task_cancel(&self, _: Request<TaskRef>) -> Result<Response<TaskState>, Status> {
+        Err(Status::unimplemented("x"))
+    }
+
+    async fn build_push(
+        &self,
+        _: Request<Streaming<BundleChunk>>,
+    ) -> Result<Response<BundleRef>, Status> {
+        Err(Status::unimplemented("x"))
+    }
+
+    type BuildRunStream = Events;
+
+    async fn build_run(
+        &self,
+        _: Request<BuildRequest>,
+    ) -> Result<Response<Self::BuildRunStream>, Status> {
+        Err(Status::unimplemented("x"))
+    }
+
+    async fn build_cancel(&self, _: Request<TaskRef>) -> Result<Response<Ack>, Status> {
+        Err(Status::unimplemented("x"))
+    }
+}
+
+#[tokio::test]
+async fn a_trailer_from_a_peer_is_not_trusted_through_a_real_call() {
+    let (a, b) = paired("alpha", "beta");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let (store, identity) = (a.store.clone(), a.reload());
+    let task = tokio::spawn(async move {
+        let _ = server::serve(
+            listener,
+            Hostile,
+            &store,
+            &identity,
+            open_options(),
+            async {
+                let _ = stopped.await;
+            },
+        )
+        .await;
+    });
+    let mut client = client::connect(&b.store, &b.identity, "alpha", &client_options(port))
+        .await
+        .unwrap();
+    let call = |text: &'static str| Message {
+        id: "1".into(),
+        text: text.into(),
+        reply_to: String::new(),
+    };
+
+    // (a) a code of the client side, sent by the peer, is not that code.
+    let status = hello(&mut client).await.unwrap_err();
+    assert_eq!(
+        Code::from_status(&status),
+        Code::Unknown("untrusted".into()),
+        "a peer made this machine's `untrusted` out of a trailer"
+    );
+    for (text, expected) in [
+        ("unreachable", "unreachable"),
+        ("dirty_tree", "dirty_tree"),
+        // (b) a known code on a status the table does not give it.
+        ("wrong-status", "busy"),
+    ] {
+        let status = client.msg_send(call(text)).await.unwrap_err();
+        let code = Code::from_status(&status);
+        assert_eq!(code, Code::Unknown(expected.into()), "{text}");
+        assert_eq!(code.shown(), format!("failed ({expected})"));
+        assert_eq!(LinkError::from(status).code, code);
+    }
+    // (c) a long raw text is bounded.
+    let status = client.msg_send(call("long")).await.unwrap_err();
+    let Code::Unknown(raw) = Code::from_status(&status) else {
+        panic!("a long text is a code");
+    };
+    assert_eq!(raw.len(), code::RAW_LIMIT);
+    // A code this version does not know is shown as failed, with its raw text.
+    let status = client.msg_send(call("future")).await.unwrap_err();
+    assert_eq!(
+        Code::from_status(&status).shown(),
+        "failed (a-code-from-the-future)"
+    );
+
+    let _ = stop.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
+}
+
+/// A server that completes the TLS handshake with this machine's certificate and then does what
+/// `after` says, without ever speaking HTTP/2. Returns its port.
+async fn tls_then(
+    server: &Machine,
+    after: impl FnOnce(tokio_rustls::server::TlsStream<tokio::net::TcpStream>) + Send + 'static,
+) -> u16 {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(
+                server.identity.certificate_der.clone(),
+            )],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                server.identity.private_key_pkcs8().to_vec(),
+            )),
+        )
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        if let Ok((tcp, _)) = listener.accept().await
+            && let Ok(tls) = acceptor.accept(tcp).await
+        {
+            after(tls);
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_close_after_our_completed_handshake_is_untrusted_and_silence_stays_unreachable() {
+    let (a, b) = paired("alpha", "beta");
+    // The server handshake completes (its pin is right) and then it closes without a word: the
+    // only thing that can be is its refusal of this machine's certificate.
+    let port = tls_then(&a, drop).await;
+    let mut options = client_options(port);
+    options.timeouts.handshake = Duration::from_secs(2);
+    assert_eq!(
+        refused(client::connect(&b.store, &b.identity, "alpha", &options).await),
+        Code::Untrusted
+    );
+
+    // Silence after the handshake is not a refusal: unreachable, after the timeout. (The stream
+    // is held open until the test ends.)
+    let (keep, kept) = oneshot::channel::<()>();
+    let port = tls_then(&a, move |tls| {
+        tokio::spawn(async move {
+            let _tls = tls;
+            let _ = kept.await;
+        });
+    })
+    .await;
+    let mut options = client_options(port);
+    options.timeouts.handshake = Duration::from_millis(500);
+    assert_eq!(
+        refused(client::connect(&b.store, &b.identity, "alpha", &options).await),
+        Code::Unreachable
+    );
+    let _ = keep.send(());
+}
+
+#[tokio::test]
+async fn a_message_over_the_limit_is_refused_and_one_under_it_goes_through() {
+    let (a, b) = paired("alpha", "beta");
+    let running = serve(&a, open_options());
+    let mut client = client::connect(
+        &b.store,
+        &b.identity,
+        "alpha",
+        &client_options(running.port),
+    )
+    .await
+    .unwrap();
+    // 33 MiB of text: over the 32 MiB limit. The refusal is a status, not a hang.
+    let over = format!("size:{}", "x".repeat(33 * 1024 * 1024));
+    let status = client
+        .msg_send(Message {
+            id: "1".into(),
+            text: over,
+            reply_to: String::new(),
+        })
+        .await
+        .expect_err("a message over the limit was accepted");
+    // Which layer says no decides the code (the encoder gives OUT_OF_RANGE, the receiving end
+    // RESOURCE_EXHAUSTED or a reset stream); that it is a refusal is what counts.
+    assert_ne!(status.code(), tonic::Code::Ok, "{status:?}");
+    assert_eq!(
+        running.probe.entered.load(Ordering::SeqCst),
+        0,
+        "the handler ran on an oversized message"
+    );
+    // Just under the limit goes through on the same connection.
+    let under = format!("size:{}", "x".repeat(32 * 1024 * 1024 - 1024));
+    let ack = client
+        .msg_send(Message {
+            id: "2".into(),
+            text: under.clone(),
+            reply_to: String::new(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(ack.id, under.len().to_string());
     running.stop().await;
 }

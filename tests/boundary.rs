@@ -151,10 +151,17 @@ fn the_governor_pulls_no_network_no_command_line_and_no_engine() {
 /// The link package holds the transport (the design puts it there): it pulls tonic, prost,
 /// rustls, tokio, hyper, h2 and `ring`, and does NOT pull a command line, any other package of
 /// this workspace, the `aws-lc` provider (which needs cmake and nasm), or another TLS stack
-/// (`openssl`, `native-tls`, `schannel`, `s2n`).
+/// (`openssl`, `native-tls`, `schannel`, `s2n`, `boring`, `quinn`, `wolfssl`, `mbedtls`).
+///
+/// The forbidden part is a LIST OF KNOWN TLS STACKS, not a proof that no other crypto or TLS code
+/// is in the tree: a stack under a name this list does not hold would pass. What is asserted
+/// positively is that exactly one crypto provider is there: `ring` present, `aws-lc-rs` and
+/// `aws-lc-sys` absent.
 #[test]
 fn the_link_holds_the_transport_but_no_command_line_no_other_workspace_package_and_no_other_tls() {
-    const FAMILIES: [&str; 4] = ["clap", "aws-lc", "openssl", "s2n"];
+    const FAMILIES: [&str; 8] = [
+        "clap", "aws-lc", "openssl", "s2n", "boring", "quinn", "wolfssl", "mbedtls",
+    ];
     const EXACT: [&str; 5] = ["motus", "cli", "build", "native-tls", "schannel"];
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
@@ -190,6 +197,18 @@ fn the_link_holds_the_transport_but_no_command_line_no_other_workspace_package_a
             below.iter().any(|l| l.starts_with(needed)),
             "the link does not reach {needed}(the listing is not what this test reads):\n{tree}"
         );
+    }
+    // Exactly one crypto provider: `ring` is there, neither package of the aws-lc provider is.
+    let names: Vec<&str> = below
+        .iter()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert!(
+        names.contains(&"ring"),
+        "the one provider, ring, is not in the tree"
+    );
+    for other in ["aws-lc-rs", "aws-lc-sys"] {
+        assert!(!names.contains(&other), "a second crypto provider: {other}");
     }
     let mut found: Vec<String> = below
         .iter()

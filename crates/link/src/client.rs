@@ -14,7 +14,11 @@
 //! certificate arrives after this side's handshake already completed, so `connect` goes on to
 //! wait for the first bytes of the HTTP/2 connection: a server that accepted us sends its
 //! settings frame at once, and one that rejected us sends a TLS alert instead. An alert (or a
-//! reset) at that point is `untrusted`; the settings frame is replayed to the HTTP/2 layer, so
+//! close or a reset) at that point is `untrusted`: this side has finished its handshake and
+//! verified the server's pin, so it is the right machine and the address filter did not act (that
+//! one drops a socket before any TLS byte, which is `unreachable`), and the only thing left that
+//! ends the connection is the refusal of our certificate. (During OUR handshake, a close or a
+//! reset is `unreachable`.) A server silent after the handshake is `unreachable`. The settings frame is replayed to the HTTP/2 layer, so
 //! nothing is lost. No first-call error mapping is needed for this case.
 //!
 //! Deviation: the original dialed addresses from a node list over an authority-signed TLS; here
@@ -137,13 +141,16 @@ impl AsyncWrite for Replay {
 
 /// The addresses to try, in order: what the host name resolves to, then the last address that
 /// worked (an IP, or IP and port; the port is the link port when there is none).
-fn candidates(host: &str, last_address: Option<&str>, options: &Options) -> Vec<SocketAddr> {
-    let mut addrs = (options.resolver)(host, options.port);
+fn candidates(
+    mut addrs: Vec<SocketAddr>,
+    last_address: Option<&str>,
+    port: u16,
+) -> Vec<SocketAddr> {
     if let Some(last) = last_address {
         let parsed = last.parse::<SocketAddr>().ok().or_else(|| {
             last.parse::<IpAddr>()
                 .ok()
-                .map(|ip| SocketAddr::new(ip, options.port))
+                .map(|ip| SocketAddr::new(ip, port))
         });
         if let Some(addr) = parsed
             && !addrs.contains(&addr)
@@ -154,9 +161,11 @@ fn candidates(host: &str, last_address: Option<&str>, options: &Options) -> Vec<
     addrs
 }
 
-/// A closed or reset connection during the handshake is silence (`unreachable`: the peer does
-/// not answer us, as when an address filter drops the socket); anything else the TLS layer
-/// objected to is `untrusted`.
+/// An error DURING our own TLS handshake. A closed or reset connection there is silence
+/// (`unreachable`: the peer does not answer us, as when an address filter drops the socket before
+/// a TLS byte); anything else the TLS layer objected to (the server's certificate is not the
+/// pinned one) is `untrusted`. After the handshake is complete the same events mean something
+/// else, and `connect` does not use this function for them (see the module documentation).
 fn classify(error: &io::Error) -> Code {
     match error.kind() {
         io::ErrorKind::UnexpectedEof
@@ -198,20 +207,20 @@ pub async fn connect(
     let host = peer.host.clone();
     let resolver = options.resolver.clone();
     let port = options.port;
-    let last = peer.last_address.clone();
-    let addrs = {
-        let options = Options {
-            port,
-            timeouts: options.timeouts,
-            resolver,
-        };
+    let resolved = {
         let host = host.clone();
-        let last = last.clone();
-        // A resolver may block (DNS), so it does not run on the runtime's threads.
-        tokio::task::spawn_blocking(move || candidates(&host, last.as_deref(), &options))
+        // A resolver may block (DNS), so it does not run on the runtime's threads, and it is
+        // under the connect timeout: one that does not return is as good as one that found
+        // nothing, and the last address is still tried. (The blocked thread ends when the
+        // resolver does; it is not waited for.)
+        let task = tokio::task::spawn_blocking(move || resolver(&host, port));
+        tokio::time::timeout(options.timeouts.connect, task)
             .await
+            .ok()
+            .and_then(Result::ok)
             .unwrap_or_default()
     };
+    let addrs = candidates(resolved, peer.last_address.as_deref(), port);
 
     let mut reached = None;
     for addr in addrs {
@@ -249,17 +258,22 @@ pub async fn connect(
     // that took us sends its HTTP/2 settings at once; one that did not sends an alert.
     let mut first = vec![0u8; 1024];
     let read = match tokio::time::timeout(options.timeouts.handshake, tls.read(&mut first)).await {
+        // Our handshake is complete and the server's pin was verified: this is the right machine,
+        // and the address filter (which drops a socket before any TLS byte) did not act. A close,
+        // a reset or an alert before it says anything can only be its answer to OUR certificate,
+        // sent in TLS 1.3 after our side finished (when the alert is lost to a reset, the reset
+        // is all that arrives). So all three are `untrusted`. Only silence (the timeout below)
+        // stays `unreachable`.
         Ok(Ok(0)) => {
             return Err(LinkError::new(
-                Code::Unreachable,
-                "the connection closed before the server said anything",
+                Code::Untrusted,
+                "the server closed the connection without accepting this machine's certificate",
             ));
         }
         Ok(Ok(n)) => n,
-        Ok(Err(e)) => {
+        Ok(Err(_)) => {
             return Err(LinkError::new(
-                // An alert from the server is a refusal of our certificate; a reset is silence.
-                classify(&e),
+                Code::Untrusted,
                 "the server did not accept this machine's certificate",
             ));
         }

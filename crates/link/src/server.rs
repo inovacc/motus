@@ -5,7 +5,8 @@
 //! What happens to a connection, in order:
 //! 1. the address filter judges the source address, before any byte is read; a refused socket is
 //!    closed;
-//! 2. a task of its own runs the TLS handshake under a timeout, so a slow or silent client cannot
+//! 2. at most `max_handshakes` are in progress at once; over that the socket is closed at once;
+//!    a task of its own runs the TLS handshake under a timeout, so a slow or silent client cannot
 //!    stall the listener, and a failed handshake drops that connection only;
 //! 3. the client certificate is accepted only if its pin is stored in the peer files at that
 //!    moment (they are read at each handshake, so a peer removed from the store is refused on its
@@ -50,6 +51,11 @@ pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 /// How long a TLS handshake may take, from the accepted socket to its end.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How many TLS handshakes may be in progress at once. A socket that arrives over the cap is
+/// closed at once, not queued: what is not yet authenticated must not be able to use up the
+/// machine. Established connections hold no permit.
+pub const MAX_HANDSHAKES: usize = 64;
+
 /// Who is calling, as resolved from the peer files at the TLS handshake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
@@ -68,6 +74,9 @@ pub fn caller<T>(request: &Request<T>) -> Option<&Caller> {
 pub struct Options {
     /// How long a handshake may take.
     pub handshake_timeout: Duration,
+    /// How many handshakes may be in progress at once ([`MAX_HANDSHAKES`] in production); a socket
+    /// over the cap is closed at once and counted in `Stats::refused_by_cap`.
+    pub max_handshakes: usize,
     /// Judges a source address before any byte is read from it; `false` closes the socket.
     pub admit: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>,
     /// Counters of what the listener did.
@@ -80,6 +89,7 @@ impl Options {
     pub fn production() -> Options {
         Options {
             handshake_timeout: HANDSHAKE_TIMEOUT,
+            max_handshakes: MAX_HANDSHAKES,
             admit: Arc::new(pairing::lan_only),
             stats: Arc::default(),
         }
@@ -178,6 +188,7 @@ pub fn incoming(
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let (tx, rx) = mpsc::channel(16);
     let store = store.clone();
+    let permits = Arc::new(tokio::sync::Semaphore::new(options.max_handshakes));
     tokio::spawn(async move {
         loop {
             let (tcp, from) = tokio::select! {
@@ -197,6 +208,12 @@ pub fn incoming(
                 drop(tcp);
                 continue;
             }
+            // The cap on handshakes in progress: over it the socket is closed at once, not queued.
+            let Ok(permit) = permits.clone().try_acquire_owned() else {
+                options.stats.refused_by_cap.fetch_add(1, Ordering::SeqCst);
+                drop(tcp);
+                continue;
+            };
             let (acceptor, store, tx, stats, limit) = (
                 acceptor.clone(),
                 store.clone(),
@@ -206,7 +223,10 @@ pub fn incoming(
             );
             // A task of its own, so that a client that is slow or silent holds up nobody.
             tokio::spawn(async move {
-                if let Some(accepted) = handshake(tcp, &acceptor, &store, &stats, limit).await {
+                let accepted = handshake(tcp, &acceptor, &store, &stats, limit).await;
+                // The permit is for the handshake only: an established connection holds none.
+                drop(permit);
+                if let Some(accepted) = accepted {
                     let _ = tx.send(Ok(accepted)).await;
                 }
             });

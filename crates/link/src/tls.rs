@@ -63,6 +63,8 @@ pub fn peer_with_pin(store: &Store, pin: &str) -> Option<Peer> {
 pub struct Stats {
     /// Sockets closed by the address filter before a TLS byte was read.
     pub refused_by_filter: AtomicUsize,
+    /// Sockets closed at once because the handshakes in progress were already at the cap.
+    pub refused_by_cap: AtomicUsize,
     /// TLS handshakes begun.
     pub handshakes_begun: AtomicUsize,
     /// Client certificates the verifier was asked to judge.

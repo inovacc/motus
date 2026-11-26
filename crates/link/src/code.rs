@@ -14,6 +14,9 @@ use crate::peers::{self, Refusal};
 /// The name of the metadata entry that carries a refusal code.
 pub const TRAILER: &str = "motus-code";
 
+/// The most characters of a code's raw text kept in `Code::Unknown`.
+pub const RAW_LIMIT: usize = 64;
+
 /// A refusal: nothing ran. The text form is the design's table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Code {
@@ -88,8 +91,27 @@ impl Code {
             "stale_view" => Code::StaleView,
             "dirty_tree" => Code::DirtyTree,
             "invalid" => Code::Invalid,
-            other => Code::Unknown(other.to_string()),
+            other => Code::unknown(other),
         }
+    }
+
+    /// An unknown code with its raw text made safe to show: at most [`RAW_LIMIT`] characters, each
+    /// one of `[a-z0-9_:-]`, any other replaced by `_`. The raw text comes from a peer, so a
+    /// control character or a long text must not reach a terminal through it.
+    pub fn unknown(raw: &str) -> Code {
+        Code::Unknown(
+            raw.chars()
+                .take(RAW_LIMIT)
+                .map(|c| {
+                    if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | ':' | '-')
+                    {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect(),
+        )
     }
 
     /// The gRPC status of the table. `None` for the codes of the client side (`untrusted`,
@@ -141,14 +163,29 @@ impl Code {
         status
     }
 
-    /// The code a status carries in its `motus-code` trailer. A status with no trailer, or one
-    /// that is not valid text, is `Unknown` with what could be read (the gRPC code's name when
-    /// there is nothing): it is shown as `failed`.
+    /// The code a status carries in its `motus-code` trailer. The trailer is a peer's word, so it
+    /// is not taken as it comes:
+    /// - a code made on the client (`untrusted`, `unreachable`, `dirty_tree`) is never sent, so
+    ///   arriving in a trailer it is `Unknown`, not that code;
+    /// - a known code whose table status is not the status that came with it is `Unknown`;
+    /// - a status with no trailer, or one that is not printable text, is `Unknown` with what
+    ///   could be read (the gRPC code's name when there is nothing);
+    /// - the raw text kept in `Unknown` is bounded and reduced to `[a-z0-9_:-]` ([`Code::unknown`]).
+    ///
+    /// An `Unknown` is shown as `failed`.
     pub fn from_status(status: &Status) -> Code {
         match status.metadata().get(TRAILER).map(|v| v.to_str()) {
-            Some(Ok(text)) => Code::parse(text),
-            Some(Err(_)) => Code::Unknown("(unreadable)".into()),
-            None => Code::Unknown(format!("grpc:{:?}", status.code())),
+            Some(Ok(text)) => {
+                let code = Code::parse(text);
+                let wrong_status = code.grpc().is_some_and(|g| g != status.code());
+                if code.is_client_side() || wrong_status {
+                    Code::unknown(text)
+                } else {
+                    code
+                }
+            }
+            Some(Err(_)) => Code::unknown("unreadable"),
+            None => Code::unknown(&format!("grpc:{:?}", status.code()).to_ascii_lowercase()),
         }
     }
 
@@ -390,17 +427,84 @@ mod tests {
             Code::Unknown("grant_missing:admin".into())
         );
         assert_eq!(Code::parse(""), Code::Unknown(String::new()));
-        assert_eq!(Code::parse("UNTRUSTED"), Code::Unknown("UNTRUSTED".into()));
+        // Not a row of the table; its raw text is reduced to the safe alphabet.
+        assert_eq!(Code::parse("UNTRUSTED"), Code::Unknown("_________".into()));
 
         // A status with no trailer, or with one this version does not know.
         let bare = Status::new(tonic::Code::PermissionDenied, "x");
         assert!(
-            matches!(Code::from_status(&bare), Code::Unknown(raw) if raw.contains("PermissionDenied"))
+            matches!(Code::from_status(&bare), Code::Unknown(raw) if raw.contains("permissiondenied"))
         );
         let mut new = Status::new(tonic::Code::Aborted, "x");
         new.metadata_mut()
             .insert(TRAILER, MetadataValue::from_static("brand_new"));
         assert_eq!(Code::from_status(&new), Code::Unknown("brand_new".into()));
+    }
+
+    fn status_with(grpc: tonic::Code, trailer: &str) -> Status {
+        let mut status = Status::new(grpc, "m");
+        status
+            .metadata_mut()
+            .insert(TRAILER, MetadataValue::try_from(trailer).unwrap());
+        status
+    }
+
+    #[test]
+    fn a_client_side_code_in_a_trailer_is_not_accepted_as_that_code() {
+        for text in ["untrusted", "unreachable", "dirty_tree"] {
+            for grpc in [tonic::Code::PermissionDenied, tonic::Code::Internal] {
+                let code = Code::from_status(&status_with(grpc, text));
+                assert_eq!(code, Code::Unknown(text.into()), "{text} with {grpc:?}");
+                assert_eq!(code.shown(), format!("failed ({text})"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_known_code_with_another_status_than_the_tables_is_unknown() {
+        // busy is RESOURCE_EXHAUSTED in the table; a peer sending it as OK-looking or other status.
+        let wrong = Code::from_status(&status_with(tonic::Code::PermissionDenied, "busy"));
+        assert_eq!(wrong, Code::Unknown("busy".into()));
+        let wrong = Code::from_status(&status_with(tonic::Code::Internal, "grant_missing:full"));
+        assert_eq!(wrong, Code::Unknown("grant_missing:full".into()));
+        // With the table's status it is read.
+        assert_eq!(
+            Code::from_status(&status_with(tonic::Code::ResourceExhausted, "busy")),
+            Code::Busy
+        );
+    }
+
+    #[test]
+    fn the_raw_text_of_an_unknown_code_is_bounded_and_printable() {
+        let long = "a".repeat(500);
+        let Code::Unknown(raw) = Code::from_status(&status_with(tonic::Code::Aborted, &long))
+        else {
+            panic!("a long text is not a code");
+        };
+        assert_eq!(raw.len(), RAW_LIMIT);
+        let Code::Unknown(raw) = Code::parse("a\u{1b}[31mb\ncé 日本\u{7f}") else {
+            panic!()
+        };
+        assert!(
+            raw.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_:-".contains(c)),
+            "{raw:?}"
+        );
+        assert!(!raw.contains('\u{1b}') && !raw.contains('\n'));
+        // A binary or non-ASCII trailer value, as it arrives off the wire, does not panic and is
+        // still a bounded, safe text.
+        use tonic::codegen::http::{HeaderMap, HeaderValue};
+        let mut headers = HeaderMap::new();
+        headers.insert("grpc-status", HeaderValue::from_static("10"));
+        headers.insert(
+            TRAILER,
+            HeaderValue::from_bytes(&[0xff, 0xfe, b'x']).unwrap(),
+        );
+        let status = Status::from_header_map(&headers).expect("a status");
+        let Code::Unknown(raw) = Code::from_status(&status) else {
+            panic!("a binary trailer is not a code");
+        };
+        assert!(raw.chars().all(|c| c.is_ascii_graphic()), "{raw:?}");
     }
 
     #[test]
