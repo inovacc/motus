@@ -65,6 +65,82 @@ Totals: managed directories, size, free space on the root's volume, the last run
 
 Check what the governor needs: real Cargo, root, free space, sccache, settings; exit code 0 when no check failed, 1 otherwise
 
+## `motus pair listen`
+
+Wait for one other machine to pair: prints this machine's name and addresses, opens the pairing port for five minutes or one pairing, and closes it. Makes this machine's identity on first use
+
+| Option | What it does |
+|---|---|
+| `--port` | The port to listen on (default 47332) |
+| `--name` | The name this machine gives itself to the other (default: the host name, lower-cased, reduced to a-z, 0-9 and -) |
+| `--replace` | Replace a peer of the same name that has another certificate (its old grants are not kept) |
+
+## `motus pair dial`
+
+Pair with the machine listening at HOST or HOST:PORT
+
+| Option | What it does |
+|---|---|
+| `<target>` | The listening machine: a host name or address, with a port after a colon if it is not 47332 |
+| `--name` | The name this machine gives itself to the other (default: the host name, lower-cased, reduced to a-z, 0-9 and -) |
+| `--replace` | Replace a peer of the same name that has another certificate (its old grants are not kept) |
+
+## `motus peer list`
+
+List the peers: name, pin, host, last address, grants, suspended. A peer whose file cannot be trusted is shown with the reason and no grants
+
+## `motus peer grant`
+
+Give a peer grants: message, screen, desktop, full. Shows the sentence of each and asks for yes
+
+| Option | What it does |
+|---|---|
+| `<name>` | The peer's name |
+| `<grants>` | What to give: message, screen, desktop, full |
+| `--yes` | Do not ask for yes |
+
+## `motus peer revoke`
+
+Take grants away from a peer. The peer file changes at once and every later check reads it; there is no running node yet to stop work already in progress
+
+| Option | What it does |
+|---|---|
+| `<name>` | The peer's name |
+| `<grants>` | What to take away: message, screen, desktop, full |
+
+## `motus peer remove`
+
+Delete a peer's file. The peer is unknown from then on; there is no running node yet to end work already in progress
+
+| Option | What it does |
+|---|---|
+| `<name>` | The peer's name |
+
+## `motus peer suspend`
+
+Mark a peer suspended in its file. Nothing acts on the mark yet: there is no running node
+
+| Option | What it does |
+|---|---|
+| `<name>` | The peer's name |
+
+## `motus peer resume`
+
+Clear the suspended mark of a peer
+
+| Option | What it does |
+|---|---|
+| `<name>` | The peer's name |
+
+## `motus peer set-address`
+
+Set the address to dial a peer at when its host name does not resolve
+
+| Option | What it does |
+|---|---|
+| `<name>` | The peer's name |
+| `<address>` | An IP address, with or without a port |
+
 ## `motus commands`
 
 Print this program's commands as the Markdown of docs/COMMANDS.md

@@ -15,6 +15,9 @@ anyhow = "1"
 # without aws-lc (which needs a C toolchain with cmake and nasm).
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Randomness for the pairing nonce: the system generator, through the backend rcgen already uses.
+ring = "0.17"
 sha2 = "0.11"
 time = "0.3"
 toml = "0.9"

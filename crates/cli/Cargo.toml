@@ -17,6 +17,7 @@ path = "src/main.rs"
 motus = { path = "../.." }
 clap = { version = "4", features = ["derive"] }
 build = { path = "../build" }
+link = { path = "../link" }
 # Ctrl+C while Cargo runs: the process tree is ended by `motus build`, no network feature.
 tokio = { version = "1", features = ["rt", "signal", "macros", "time"] }
 # The clock `target clean` measures a directory's age against; the build package keeps the dates.

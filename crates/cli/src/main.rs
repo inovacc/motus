@@ -5,6 +5,8 @@
 mod build;
 mod commands;
 mod doctor;
+mod pair;
+mod peer;
 mod target;
 
 use std::process::ExitCode;
@@ -37,6 +39,8 @@ fn main() -> ExitCode {
             Ok(code) => std::process::exit(code),
             Err(error) => Err(error),
         },
+        Command::Pair(action) => pair::run(action),
+        Command::Peer(action) => peer::run(action),
         Command::Commands => {
             print!("{}", commands::markdown());
             Ok(0)

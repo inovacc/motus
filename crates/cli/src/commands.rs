@@ -32,8 +32,101 @@ pub enum Command {
     Mcp(Mcp),
     /// Run Cargo under the build governor: jobs capped, target directory under one root, one record per run.
     Build(BuildArgs),
+    /// Pair this machine with another one on the local network: both persons compare a nine-digit code and choose what the other machine may do.
+    #[command(subcommand)]
+    Pair(PairAction),
+    /// The machines this machine trusts, and what each may do here.
+    #[command(subcommand)]
+    Peer(PeerAction),
     /// Print this program's commands as the Markdown of docs/COMMANDS.md.
     Commands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PairAction {
+    /// Wait for one other machine to pair: prints this machine's name and addresses, opens the pairing port for five minutes or one pairing, and closes it. Makes this machine's identity on first use.
+    Listen(ListenArgs),
+    /// Pair with the machine listening at HOST or HOST:PORT.
+    Dial(DialArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ListenArgs {
+    /// The port to listen on (default 47332).
+    #[arg(long, value_name = "N")]
+    pub port: Option<u16>,
+    /// The name this machine gives itself to the other (default: the host name, lower-cased, reduced to a-z, 0-9 and -).
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+    /// Replace a peer of the same name that has another certificate (its old grants are not kept).
+    #[arg(long)]
+    pub replace: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DialArgs {
+    /// The listening machine: a host name or address, with a port after a colon if it is not 47332.
+    #[arg(value_name = "HOST[:PORT]")]
+    pub target: String,
+    /// The name this machine gives itself to the other (default: the host name, lower-cased, reduced to a-z, 0-9 and -).
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+    /// Replace a peer of the same name that has another certificate (its old grants are not kept).
+    #[arg(long)]
+    pub replace: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PeerAction {
+    /// List the peers: name, pin, host, last address, grants, suspended. A peer whose file cannot be trusted is shown with the reason and no grants.
+    List,
+    /// Give a peer grants: message, screen, desktop, full. Shows the sentence of each and asks for yes.
+    Grant(GrantArgs),
+    /// Take grants away from a peer. The peer file changes at once and every later check reads it; there is no running node yet to stop work already in progress.
+    Revoke(RevokeArgs),
+    /// Delete a peer's file. The peer is unknown from then on; there is no running node yet to end work already in progress.
+    Remove(NameArgs),
+    /// Mark a peer suspended in its file. Nothing acts on the mark yet: there is no running node.
+    Suspend(NameArgs),
+    /// Clear the suspended mark of a peer.
+    Resume(NameArgs),
+    /// Set the address to dial a peer at when its host name does not resolve.
+    SetAddress(SetAddressArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct NameArgs {
+    /// The peer's name.
+    pub name: String,
+}
+
+#[derive(Debug, Args)]
+pub struct GrantArgs {
+    /// The peer's name.
+    pub name: String,
+    /// What to give: message, screen, desktop, full.
+    #[arg(required = true, value_name = "GRANT")]
+    pub grants: Vec<link::grants::Grant>,
+    /// Do not ask for yes.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct RevokeArgs {
+    /// The peer's name.
+    pub name: String,
+    /// What to take away: message, screen, desktop, full.
+    #[arg(required = true, value_name = "GRANT")]
+    pub grants: Vec<link::grants::Grant>,
+}
+
+#[derive(Debug, Args)]
+pub struct SetAddressArgs {
+    /// The peer's name.
+    pub name: String,
+    /// An IP address, with or without a port.
+    pub address: String,
 }
 
 /// `motus build [--jobs N] <cargo arguments...>`, and the governor's own commands `motus build
@@ -186,6 +279,18 @@ mod tests {
             "motus build target clean --older-than 30",
             "motus build target clean --all --dry-run",
             "motus build doctor",
+            "motus pair listen",
+            "motus pair listen --port 5000 --name desk --replace",
+            "motus pair dial bob",
+            "motus pair dial bob:5000 --name desk --replace",
+            "motus peer list",
+            "motus peer grant bob message screen",
+            "motus peer grant bob full --yes",
+            "motus peer revoke bob desktop",
+            "motus peer remove bob",
+            "motus peer suspend bob",
+            "motus peer resume bob",
+            "motus peer set-address bob 192.168.1.5",
             "motus commands",
         ] {
             assert!(
@@ -195,6 +300,23 @@ mod tests {
         }
         assert!(Cli::try_parse_from(["motus", "mcp"]).is_err());
         assert!(Cli::try_parse_from(["motus", "nothing"]).is_err());
+        for bad in [
+            "motus pair",
+            "motus pair dial",
+            "motus pair listen --port x",
+            "motus pair listen --port 70000",
+            "motus peer",
+            "motus peer grant bob",
+            "motus peer grant bob admin",
+            "motus peer revoke bob",
+            "motus peer remove",
+            "motus peer set-address bob",
+        ] {
+            assert!(
+                Cli::try_parse_from(bad.split(' ')).is_err(),
+                "parses but should not: {bad}"
+            );
+        }
         assert!(Cli::try_parse_from(["motus", "build", "target"]).is_err());
         assert!(Cli::try_parse_from(["motus", "build", "target", "nothing"]).is_err());
         assert!(
@@ -294,6 +416,15 @@ mod tests {
             "## `motus build target clean`",
             "## `motus build target stats`",
             "## `motus build doctor`",
+            "## `motus pair listen`",
+            "## `motus pair dial`",
+            "## `motus peer list`",
+            "## `motus peer grant`",
+            "## `motus peer revoke`",
+            "## `motus peer remove`",
+            "## `motus peer suspend`",
+            "## `motus peer resume`",
+            "## `motus peer set-address`",
             "## `motus commands`",
         ] {
             assert!(page.contains(heading), "missing: {heading}");

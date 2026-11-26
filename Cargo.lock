@@ -282,6 +282,7 @@ version = "0.1.0"
 dependencies = [
  "build",
  "clap",
+ "link",
  "motus",
  "serde_json",
  "tempfile",
@@ -803,7 +804,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "rcgen",
+ "ring",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "time",

@@ -138,6 +138,12 @@ impl Store {
         self.dir.join(format!("{name}.toml"))
     }
 
+    /// Whether something is stored under this name, readable or not (a link counts: it is there).
+    /// Pairing uses it to tell "no such peer" from "a peer file that cannot be trusted".
+    pub fn exists(&self, name: &str) -> bool {
+        valid_name(name) && std::fs::symlink_metadata(self.path(name)).is_ok()
+    }
+
     /// Reads one peer. An invalid name is unreadable without any file being touched.
     pub fn read(&self, name: &str) -> Entry {
         if !valid_name(name) {

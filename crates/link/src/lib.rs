@@ -12,6 +12,7 @@
 
 pub mod grants;
 pub mod identity;
+pub mod pairing;
 pub mod peers;
 
 mod files;
