@@ -141,8 +141,9 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/COMMANDS.md");
         let committed = std::fs::read_to_string(path).expect("docs/COMMANDS.md is missing");
         assert_eq!(
-            committed.replace('\r', "").trim_end(),
-            markdown().trim_end(),
+            // Only the line endings a checkout may change are forgiven.
+            committed.replace("\r\n", "\n"),
+            markdown(),
             "docs/COMMANDS.md differs from `motus commands`"
         );
     }

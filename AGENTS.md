@@ -1,5 +1,5 @@
 # AGENTS.md: inovacc/motus
-<!-- rev:002 (RFC 3339) 2026-11-26T00:18:22Z -->
+<!-- rev:003 (RFC 3339) 2026-11-26T00:45:50Z -->
 
 Motus is a Rust library for Windows desktop automation by AI agents: an MCP server (HTTP on `127.0.0.1` or stdio)
 and an in-process API (`motus::Hand`), where the person's own input always takes priority. What it is and how it is
@@ -13,7 +13,7 @@ this file adds to them.
 - `crates/cli/`: the program `motus` (package `cli`): the command line only; it calls the library. Its commands
   are [docs/COMMANDS.md](docs/COMMANDS.md), written by `motus commands`; a test fails when the page and the
   command tree differ.
-- `tests/boundary.rs`: the engine alone (`--no-default-features`) pulls no network stack and no command line.
+- `tests/boundary.rs`: the engine alone (`--no-default-features`) pulls no gRPC, no TLS and no command-line package, as a dependency or a build dependency.
 - `examples/host.rs`: an embedding host for `Hand` and `run`.
 - Own workspace and `Cargo.lock` ([Cargo.toml](Cargo.toml)); the `server` feature (default) carries the MCP and
   HTTP dependencies. `cargo build`, `cargo test` and `cargo clippy` with no `-p` cover the three packages.

@@ -1,5 +1,5 @@
 # Motus wave status
-<!-- rev:022 (RFC 3339) 2026-11-26T00:18:22Z -->
+<!-- rev:023 (RFC 3339) 2026-11-26T00:45:50Z -->
 
 Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
@@ -53,7 +53,7 @@ or of its monitor, or Windows does not answer; `status` shows the last counted e
 On `feat/cli-binary` (D1a, 2026-11-26, self-verified, same model): the program `motus` is the package
 `crates/cli` (commands `run`, `status`, `doctor`, `config`, `mcp stdio`, `mcp setup`, `commands`);
 [COMMANDS.md](COMMANDS.md) is its own output. `cargo test` now covers the three packages: 82 in the library, 4
-in `tests/boundary.rs` (G1, G9), 4 in `cli`, 15 in `win32`; clippy with all targets exit 0. Seven of the eight
+in `tests/boundary.rs` (G1, G9; 5 after the review: package families and build dependencies, bytes instead of text, the checkout checked), 4 in `cli`, 15 in `win32`; clippy with all targets exit 0. Seven of the eight
 new tests fail with their tested line broken; `the_tree_is_well_formed` was not falsified. Seen running:
 `cargo run -p cli -- status` printed the endpoint and `listening yes` against the server already running on
 this machine. Not run from the new program: `run`, `doctor`, `config`, `mcp stdio`, `mcp setup`. Until this

@@ -7,18 +7,29 @@ use std::process::Command;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
-/// Packages the engine must never pull in: the network and TLS stack of the link, and the
-/// program around the engine.
-const FORBIDDEN: [&str; 8] = [
-    "tonic", "prost", "rustls", "ring", "rcgen", "clap", "cli", "link",
-];
+/// Package families the engine must never pull in, the network and TLS stack of the link: a
+/// name counts when it is the family's or starts with it and a `-` or `_` (`tonic-build`,
+/// `prost_types`, `rustls-pki-types`).
+const FAMILIES: [&str; 5] = ["tonic", "prost", "rustls", "rcgen", "clap"];
 
-/// Which of `forbidden` appear in a `cargo tree --prefix none` listing (`name vX.Y.Z ...`).
-fn named(tree: &str, forbidden: &[&str]) -> Vec<String> {
+/// Packages the engine must never pull in, by their exact name: `ring`, and the program and
+/// the link of this workspace.
+const EXACT: [&str; 3] = ["ring", "cli", "link"];
+
+fn forbidden(name: &str) -> bool {
+    EXACT.contains(&name)
+        || FAMILIES.iter().any(|family| {
+            name.strip_prefix(family)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '_']))
+        })
+}
+
+/// The forbidden packages in a `cargo tree --prefix none` listing (`name vX.Y.Z ...`).
+fn named(tree: &str) -> Vec<String> {
     let mut found: Vec<String> = tree
         .lines()
         .filter_map(|line| line.split_whitespace().next())
-        .filter(|name| forbidden.contains(name))
+        .filter(|name| forbidden(name))
         .map(str::to_owned)
         .collect();
     found.sort();
@@ -26,14 +37,27 @@ fn named(tree: &str, forbidden: &[&str]) -> Vec<String> {
     found
 }
 
-/// Whether `text` holds `needle`, whatever the case.
-fn holds(text: &str, needle: &str) -> bool {
-    text.to_lowercase().contains(&needle.to_lowercase())
+/// Whether `bytes` hold `needle`, whatever the case. Bytes, not text: a file that is not
+/// valid UTF-8 is searched all the same.
+fn holds(bytes: &[u8], needle: &str) -> bool {
+    let needle = needle.to_lowercase().into_bytes();
+    bytes
+        .to_ascii_lowercase()
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
-/// G1: a program that embeds only the engine compiles no gRPC, no TLS and no command line.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// G1: a program that embeds only the engine compiles no gRPC, no TLS and no command line,
+/// neither as a dependency nor as a build dependency.
 #[test]
-fn the_engine_alone_pulls_no_network_stack_and_no_program() {
+fn the_engine_alone_pulls_no_grpc_no_tls_and_no_program() {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
         .current_dir(ROOT)
@@ -43,7 +67,7 @@ fn the_engine_alone_pulls_no_network_stack_and_no_program() {
             "motus",
             "--no-default-features",
             "-e",
-            "normal",
+            "normal,build",
             "--prefix",
             "none",
         ])
@@ -59,14 +83,27 @@ fn the_engine_alone_pulls_no_network_stack_and_no_program() {
         tree.lines().any(|l| l.starts_with("motus ")),
         "the listing does not name the engine:\n{tree}"
     );
-    assert_eq!(named(&tree, &FORBIDDEN), Vec::<String>::new());
+    assert_eq!(named(&tree), Vec::<String>::new());
 }
 
-/// G9: one name appears in no tracked file, neither in a path nor in the text. The name is
+/// G9: one name appears in no tracked file, neither in a path nor in its bytes. The name is
 /// put together here so that this file does not hold it.
+///
+/// Not seen: the name broken across two lines, or encoded (UTF-16, base64, compressed).
 #[test]
 fn one_name_is_in_no_tracked_file() {
     let needle: String = ['k', 'e', 'e', 'l'].iter().collect();
+    let top = Command::new("git")
+        .current_dir(ROOT)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .expect("git rev-parse could not be run");
+    assert!(top.status.success(), "not a git checkout");
+    let top = String::from_utf8_lossy(&top.stdout).trim().to_owned();
+    assert!(
+        same_folder(Path::new(&top), Path::new(ROOT)),
+        "git answers for {top}, not for this repository ({ROOT})"
+    );
     let out = Command::new("git")
         .current_dir(ROOT)
         .args(["ls-files", "-z"])
@@ -75,18 +112,15 @@ fn one_name_is_in_no_tracked_file() {
     assert!(out.status.success(), "git ls-files failed");
     let listing = String::from_utf8_lossy(&out.stdout);
     let files: Vec<&str> = listing.split('\0').filter(|f| !f.is_empty()).collect();
-    assert!(
-        files.contains(&"Cargo.toml"),
-        "the listing is not this repository's"
-    );
+    assert!(files.contains(&"Cargo.toml"), "the listing is empty");
     let mut hits = Vec::new();
     for file in files {
-        if holds(file, &needle) {
+        if holds(file.as_bytes(), &needle) {
             hits.push(format!("{file} (path)"));
         }
-        // A file that is not text (an image) has no words to look at.
-        if let Ok(text) = std::fs::read_to_string(Path::new(ROOT).join(file))
-            && holds(&text, &needle)
+        // A tracked file deleted in the working tree has nothing to read.
+        if let Ok(bytes) = std::fs::read(Path::new(ROOT).join(file))
+            && holds(&bytes, &needle)
         {
             hits.push(file.to_owned());
         }
@@ -96,18 +130,40 @@ fn one_name_is_in_no_tracked_file() {
 
 #[test]
 fn the_tree_reader_names_what_is_forbidden() {
-    let tree =
-        "motus v0.1.0 (B:\\x)\nserde v1.0.0\ntonic v0.12.0\nring v0.17.0 (*)\nstring v1.0.0\n";
-    assert_eq!(named(tree, &FORBIDDEN), ["ring", "tonic"]);
+    let tree = "motus v0.1.0 (path)\nserde v1.0.0\ntonic v0.12.0\nring v0.17.0 (*)\n\
+                string v1.0.0\ntonic-build v0.12.0\nprost_types v0.13.0\nrustls-pki-types v1.0.0\n";
     assert_eq!(
-        named("motus v0.1.0\nserde v1.0.0\n", &FORBIDDEN),
+        named(tree),
+        [
+            "prost_types",
+            "ring",
+            "rustls-pki-types",
+            "tonic",
+            "tonic-build"
+        ]
+    );
+    // A name that only begins like one of them is another package.
+    assert_eq!(
+        named(
+            "motus v0.1.0\nserde v1.0.0\nclapper v1.0.0\nringbuf v0.4.0\nlinked-hash-map v0.5.0\n"
+        ),
         Vec::<String>::new()
     );
 }
 
 #[test]
-fn the_name_is_found_whatever_its_case() {
-    assert!(holds("the Old-Name here", "old-name"));
-    assert!(holds("docs/OLD-NAME.md", "old-name"));
-    assert!(!holds("nothing of the kind", "old-name"));
+fn the_name_is_found_whatever_its_case_and_in_bytes_that_are_not_text() {
+    assert!(holds(b"the Old-Name here", "old-name"));
+    assert!(holds(b"docs/OLD-NAME.md", "old-name"));
+    assert!(!holds(b"nothing of the kind", "old-name"));
+    assert!(holds(b"\xff\xfe\x00Old-Name\xff", "old-name"));
+    assert!(!holds(b"old", "old-name"));
+}
+
+#[test]
+fn a_folder_is_itself_and_not_its_parent() {
+    let root = Path::new(ROOT);
+    assert!(same_folder(root, &root.join("src").join("..")));
+    assert!(!same_folder(root, &root.join("src")));
+    assert!(!same_folder(root, &root.join("no-such-folder")));
 }
