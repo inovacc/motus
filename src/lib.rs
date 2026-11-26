@@ -205,15 +205,15 @@ pub fn mcp_stdio_forward(lines: Lines, stop: Stop, forward: Arc<dyn Forward>) ->
 }
 
 /// The name of the control pipe of this Windows user (and of this `MOTUS_HOME`, when set):
-/// `\\.\pipe\motus-control-<user SID>`, with `-<16 hex digits>` of the folder's path appended
-/// when `MOTUS_HOME` is set, so a Motus started on a sandbox folder never meets the person's own.
+/// `\\.\pipe\motus-control-<user SID>`, with `-<16 hex digits>` of the folder's canonical path
+/// (lower-cased, `\` separators, no trailing one) appended when `MOTUS_HOME` is set, so a Motus
+/// started on a sandbox folder never meets the person's own, and two spellings of one folder
+/// meet each other.
 #[cfg(windows)]
 pub fn control_pipe_name() -> Result<String, Error> {
     let sid = win32::session::user_sid()?;
-    Ok(control::pipe_name(
-        &sid,
-        std::env::var_os("MOTUS_HOME").as_deref(),
-    ))
+    let home = std::env::var_os("MOTUS_HOME").map(|h| control::resolved_home(&h));
+    Ok(control::pipe_name(&sid, home.as_deref()))
 }
 
 #[cfg(feature = "server")]

@@ -8,7 +8,7 @@ use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeSer
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 use crate::Error;
-use crate::session::{Owned, UserSid};
+use crate::session::{Owned, UserSid, integrity_of_process, integrity_of_self};
 
 /// Which end of the pipe the process in question holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,10 +42,18 @@ pub fn process_id(handle: RawHandle, side: Side) -> Result<u32, Error> {
     Ok(pid)
 }
 
-/// Whether the process at `side` of the connected pipe `handle` runs as the same user as this
-/// process. Fails closed: when the process cannot be opened or its user cannot be read, the
-/// answer is `Err` (or `Ok(false)`), and a caller refuses in both cases.
-pub fn same_user(handle: RawHandle, side: Side) -> Result<bool, Error> {
+/// Whether a peer at integrity level `theirs` may be trusted by a process at `mine`: only when
+/// it is not lower. A sandboxed process of the same user (lower level) could otherwise create
+/// the pipe name first, or connect and drive the desktop.
+pub fn integrity_allows(mine: u32, theirs: u32) -> bool {
+    theirs >= mine
+}
+
+/// Whether the process at `side` of the connected pipe `handle` may be trusted: it runs as the
+/// same user as this process AND its integrity level is not lower than this process's. Fails
+/// closed: when the process cannot be opened or its user or level cannot be read, the answer is
+/// `Err` (or `Ok(false)`), and a caller refuses in both cases.
+pub fn trusted_peer(handle: RawHandle, side: Side) -> Result<bool, Error> {
     let pid = process_id(handle, side)?;
     // SAFETY: opens a handle with the least access that allows reading the token; closed by
     // `Owned`.
@@ -54,5 +62,22 @@ pub fn same_user(handle: RawHandle, side: Side) -> Result<bool, Error> {
     let other = Owned(other);
     let theirs = UserSid::of_process(other.0)?;
     let mine = UserSid::of_self()?;
-    Ok(mine.same_as(&theirs))
+    if !mine.same_as(&theirs) {
+        return Ok(false);
+    }
+    let their_level = integrity_of_process(other.0)?;
+    Ok(integrity_allows(integrity_of_self()?, their_level))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_equal_or_higher_integrity_peer_is_allowed_and_a_lower_one_is_not() {
+        const MEDIUM: u32 = 0x2000;
+        assert!(integrity_allows(MEDIUM, MEDIUM));
+        assert!(integrity_allows(MEDIUM, 0x3000));
+        assert!(!integrity_allows(MEDIUM, 0x1000));
+    }
 }

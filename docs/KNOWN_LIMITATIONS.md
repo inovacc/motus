@@ -1,5 +1,5 @@
 # Motus known limitations
-<!-- rev:010 (RFC 3339) 2026-11-26T15:14:07Z -->
+<!-- rev:011 (RFC 3339) 2026-11-26T16:00:53Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
@@ -35,16 +35,24 @@
   (`%APPDATA%\motus\token.dpapi`). DPAPI protects it from other users and from a copied disk,
   not from another process running as the same user, which can unseal it; and Claude Code keeps
   the token in plain text in its own config as a header after `motus mcp setup`.
-- **Control pipe.** The pipe `motus run` serves for `motus mcp stdio` is bounded by the Windows user: each
-  end checks that the process at the other end runs as the same user before a byte is sent, and remote
-  clients are refused. Any program running as that user can connect and call every tool, as it could already
-  start `motus mcp stdio` itself. When the other process cannot be inspected (for example it runs elevated
-  and this one does not), the pipe is refused: an elevated `motus run` and a normal `motus mcp stdio` do not
-  meet, and the stdio process ends with an error instead of starting a second engine.
+- **Control pipe.** The pipe `motus run` serves for `motus mcp stdio` is bounded by the Windows user and the
+  integrity level: each end checks, before a byte is sent, that the process at the other end runs as the same
+  user at an integrity level not lower than its own, and remote clients are refused. Any program running as
+  that user at that level can connect and call every tool, as it could already start `motus mcp stdio`
+  itself. When the other process cannot be inspected or is lower, the pipe is refused: an elevated
+  `motus run` and a normal `motus mcp stdio` do not meet, and the stdio process ends with an error instead
+  of starting a second engine. The pipe keeps the access list Windows gives it by default; that check is the
+  barrier. The check reads the other process by its id, so a process that ends and whose id Windows gives to
+  another process inside that instant would be checked in its place. A process of this user that takes the
+  pipe's name before `motus run` starts keeps `motus run` from serving it (it says so and runs without it).
 - **Emergency stop on disk.** The stop is the file `emergency_stop` in the data folder, so it survives a
   restart and holds for every program that uses that folder, an embedding host (`Hand`) included. A file that
-  cannot be written leaves the stop on in memory only, with a warning in the log; removing the file by hand
-  while Motus runs does not lift the stop until the next start.
+  cannot be written leaves the stop on in memory only, with a warning in the log; a file whose state cannot
+  be read at start counts as on; removing the file by hand while Motus runs does not lift the stop until the
+  next start.
+- **Reading the screen and the emergency stop.** A capture and each frame of `wait_change` check the stop
+  before the pixels are read; a stop set inside that read is not seen by it. `wait_change` drops such a
+  frame without comparing it; a capture already under way is returned.
 - **Rate limit** is per kind, not per client: requests without the token cannot spend the
   authenticated budget, but two clients that both hold the token share one. A process opening
   connections faster than a client sends its first byte can still get that client dropped as

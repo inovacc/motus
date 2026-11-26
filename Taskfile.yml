@@ -27,7 +27,7 @@ tasks:
       - cargo run -j{{.JOBS}} -p cli -- {{.CLI_ARGS | default "status"}}
 
   run:dev:
-    desc: Run the MCP server without the tray icon (`motus run --no-tray`)
+    desc: Run the MCP server without the tray icon (`motus run --no-tray`); installs the input hooks, and uses the real data folder unless MOTUS_HOME is set
     cmds:
       - cargo run -j{{.JOBS}} -p cli -- run --no-tray {{.CLI_ARGS}}
 

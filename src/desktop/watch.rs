@@ -28,6 +28,24 @@ const LUMA_STEP: u8 = 8;
 /// The screen has changed when this percent of the pixels differ.
 const CHANGE_PERCENT: u64 = 1;
 
+/// How many `wait_change` calls one engine runs at once; one more is refused `busy`.
+pub const MAX_WAITS: usize = 4;
+
+/// The places for waits in progress. A wait takes one before it reads a pixel and gives it back
+/// when it ends.
+pub struct WaitSlots(Arc<tokio::sync::Semaphore>);
+
+impl WaitSlots {
+    pub fn new(places: usize) -> Self {
+        Self(Arc::new(tokio::sync::Semaphore::new(places)))
+    }
+
+    /// A place for one wait, or `None` when all are taken (nothing is queued).
+    pub fn admit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.0).try_acquire_owned().ok()
+    }
+}
+
 /// The screen changed.
 pub const CHANGED: &str = "changed";
 /// The time ran out with no change.
@@ -144,6 +162,11 @@ where
         return Ok(ended(code::EMERGENCY_STOP, 0.0));
     }
     let first = next().await?;
+    // The stop is looked at again after every frame is read: a frame read while it came on is
+    // dropped unread.
+    if stopped() {
+        return Ok(ended(code::EMERGENCY_STOP, 0.0));
+    }
     let mut fraction = 0.0;
     let mut tick = 1u64;
     loop {
@@ -159,6 +182,9 @@ where
             return Ok(ended(code::EMERGENCY_STOP, fraction));
         }
         let frame = next().await?;
+        if stopped() {
+            return Ok(ended(code::EMERGENCY_STOP, fraction));
+        }
         let difference = compare(&first, &frame);
         fraction = difference.fraction();
         if difference.is_change() {
@@ -234,6 +260,13 @@ impl Desktop {
                 "emergency stop is on; no pixel was read".into(),
             );
         }
+        // At most MAX_WAITS in one engine, counted before any pixel is read.
+        let Some(_place) = self.waits.admit() else {
+            return refuse(
+                code::BUSY,
+                format!("{MAX_WAITS} wait_change calls are already in progress; try again later"),
+            );
+        };
         let frames = {
             let seen = Arc::clone(&seen);
             move || {
@@ -456,6 +489,41 @@ mod tests {
         assert_eq!(ended.by, "emergency_stop");
         assert_eq!(ended.elapsed_ms, 500);
         assert_eq!(calls.load(Ordering::Acquire), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_read_as_the_stop_comes_on_is_dropped_unread() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicU32::new(0));
+        let frames = {
+            let stop = Arc::clone(&stop);
+            let calls = Arc::clone(&calls);
+            move || {
+                // The second frame would be a change, and the stop comes on while it is read.
+                let n = calls.fetch_add(1, Ordering::AcqRel);
+                if n == 1 {
+                    stop.store(true, Ordering::Release);
+                }
+                std::future::ready(Ok(flat(8, 8, if n == 0 { 3 } else { 250 })))
+            }
+        };
+        let ended = watch(60_000, || stop.load(Ordering::Acquire), frames)
+            .await
+            .expect("watched");
+        assert_eq!(ended.by, "emergency_stop", "not changed");
+        assert_eq!(ended.fraction, 0.0, "the frame was not compared");
+        assert_eq!(calls.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn a_fifth_wait_has_no_place_until_one_ends() {
+        let slots = WaitSlots::new(MAX_WAITS);
+        let held: Vec<_> = (0..MAX_WAITS)
+            .map(|_| slots.admit().expect("a place"))
+            .collect();
+        assert!(slots.admit().is_none(), "the fifth is refused, not queued");
+        drop(held);
+        assert!(slots.admit().is_some(), "places come back when waits end");
     }
 
     #[tokio::test(start_paused = true)]

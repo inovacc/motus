@@ -34,6 +34,10 @@ pub const VERSION: u32 = 1;
 pub const MAX_LINE: usize = 64 * 1024 * 1024;
 /// How many connections the server serves at once; more are dropped.
 pub const MAX_CONNECTIONS: usize = 16;
+/// How long a connection may take to send its first line before it is closed.
+pub const FIRST_LINE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many calls one connection may have in progress; a further one is answered `busy`.
+pub const MAX_IN_FLIGHT: usize = 8;
 /// Windows' "all pipe instances are busy".
 const ERROR_PIPE_BUSY: i32 = 231;
 
@@ -202,10 +206,14 @@ pub async fn serve_connection<S>(
     engine: Arc<dyn Engine>,
     stop: Stop,
     max: usize,
+    first_line: Duration,
 ) where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     let (read, write) = tokio::io::split(stream);
+    // A connection that says nothing for `first_line` is closed: it holds one of the sixteen.
+    let deadline = tokio::time::Instant::now() + first_line;
+    let room = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let mut reader = BufReader::new(read);
     let out = Arc::new(Mutex::new(Out {
         writer: write,
@@ -217,7 +225,15 @@ pub async fn serve_connection<S>(
     loop {
         while calls.try_join_next().is_some() {}
         let line = tokio::select! {
-            line = read_line(&mut reader, max) => line,
+            line = async {
+                if first {
+                    tokio::time::timeout_at(deadline, read_line(&mut reader, max))
+                        .await
+                        .unwrap_or(Ok(Line::End))
+                } else {
+                    read_line(&mut reader, max).await
+                }
+            } => line,
             () = stop.stopped() => break,
         };
         let bytes = match line {
@@ -260,11 +276,19 @@ pub async fn serve_connection<S>(
                     continue;
                 };
                 let arguments = request.get("arguments").cloned().unwrap_or(Value::Null);
+                // At most MAX_IN_FLIGHT calls run at once on a connection; one more is answered
+                // at once, not queued, and the connection stays.
+                let Ok(permit) = Arc::clone(&room).try_acquire_owned() else {
+                    let reply = json!({ "id": id, "error": "busy" });
+                    let _ = send(&out, reply, max).await;
+                    continue;
+                };
                 let running = engine.call(tool, arguments, session.clone());
                 let out = Arc::clone(&out);
                 calls.spawn(async move {
                     let outcome = running.await;
                     let _ = send(&out, json!({ "id": id, "ok": call_ok(&outcome) }), max).await;
+                    drop(permit);
                 });
             }
             _ => {
@@ -322,7 +346,7 @@ pub async fn serve(name: &str, engine: Arc<dyn Engine>, stop: Stop) -> Result<()
             instance(name, false).map_err(|e| format!("control pipe {name}: {e}"))?,
         );
         let raw = connected.as_raw_handle();
-        let session = match win32::pipe::same_user(raw, Side::Client) {
+        let session = match win32::pipe::trusted_peer(raw, Side::Client) {
             Ok(true) => match win32::pipe::process_id(raw, Side::Client) {
                 Ok(pid) => format!("stdio:{pid}"),
                 Err(_) => continue,
@@ -336,7 +360,15 @@ pub async fn serve(name: &str, engine: Arc<dyn Engine>, stop: Stop) -> Result<()
         let engine = Arc::clone(&engine);
         let stop = stop.clone();
         tokio::spawn(async move {
-            serve_connection(connected, session, engine, stop, MAX_LINE).await;
+            serve_connection(
+                connected,
+                session,
+                engine,
+                stop,
+                MAX_LINE,
+                FIRST_LINE_TIMEOUT,
+            )
+            .await;
             drop(permit);
         });
     }
@@ -371,8 +403,10 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     if reply.get("id") != request.get("id") {
         return Err("the reply is for another request".into());
     }
-    if let Some(error) = reply.get("error").and_then(Value::as_str) {
-        return Err(error.to_owned());
+    if reply.get("error").is_some() {
+        // The words come from the other end of the pipe: they are not carried anywhere a log
+        // could reach.
+        return Err("the running Motus refused the request".into());
     }
     reply
         .get("ok")
@@ -417,9 +451,12 @@ async fn connect(name: &str) -> Result<tokio::net::windows::named_pipe::NamedPip
     for _ in 0..40 {
         match ClientOptions::new().open(name) {
             Ok(client) => {
-                return match win32::pipe::same_user(client.as_raw_handle(), Side::Server) {
+                return match win32::pipe::trusted_peer(client.as_raw_handle(), Side::Server) {
                     Ok(true) => Ok(client),
-                    Ok(false) => Err("the control pipe is served by another user".into()),
+                    Ok(false) => Err(
+                        "the control pipe is served by another user or by a process of lower integrity"
+                            .into(),
+                    ),
                     Err(e) => Err(format!("could not tell who serves the control pipe: {e}")),
                 };
             }
@@ -479,7 +516,8 @@ pub enum Probe {
     Absent,
     /// A pipe served by this user.
     Ours,
-    /// A pipe that exists and is not this user's, or whose server cannot be told apart. The
+    /// A pipe that exists and is not this user's or is served at a lower integrity level, or
+    /// whose server cannot be told apart. The
     /// caller refuses to go on.
     Foreign(String),
 }
@@ -493,9 +531,11 @@ pub fn probe(name: &str) -> Probe {
             .open(name)
         {
             Ok(file) => {
-                return match win32::pipe::same_user(file.as_raw_handle(), Side::Server) {
+                return match win32::pipe::trusted_peer(file.as_raw_handle(), Side::Server) {
                     Ok(true) => Probe::Ours,
-                    Ok(false) => Probe::Foreign("served by another user".into()),
+                    Ok(false) => Probe::Foreign(
+                        "served by another user or by a process of lower integrity".into(),
+                    ),
                     Err(e) => Probe::Foreign(e.to_string()),
                 };
             }
@@ -570,13 +610,54 @@ mod tests {
     }
 
     fn serve_on(end: DuplexStream, max: usize) {
+        serve_on_within(end, max, FIRST_LINE_TIMEOUT);
+    }
+
+    fn serve_on_within(end: DuplexStream, max: usize, first_line: Duration) {
         tokio::spawn(serve_connection(
             end,
             "stdio:4242".into(),
             Fake::new(),
             Stop::new(),
             max,
+            first_line,
         ));
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_sends_no_first_line_in_time_is_closed() {
+        let (client, server) = pair();
+        serve_on_within(server, MAX_LINE, Duration::from_millis(100));
+        let (mut reader, _write) = lines_of(client).await;
+        // The client keeps its end open and says nothing: the server closes its side.
+        assert_eq!(next(&mut reader).await, Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_ninth_call_in_progress_is_answered_busy_and_the_connection_stays() {
+        let (client, server) = pair();
+        serve_on(server, MAX_LINE);
+        let (mut reader, mut write) = lines_of(client).await;
+        for id in 1..=MAX_IN_FLIGHT {
+            let line = format!(
+                "{{\"v\":1,\"id\":{id},\"op\":\"call\",\"tool\":\"slow\",\"arguments\":{{}}}}\n"
+            );
+            write.write_all(line.as_bytes()).await.expect("write");
+        }
+        write
+            .write_all(b"{\"id\":99,\"op\":\"call\",\"tool\":\"slow\",\"arguments\":{}}\n")
+            .await
+            .expect("write");
+        let busy = next(&mut reader).await;
+        assert_eq!(busy["id"], 99);
+        assert_eq!(busy["error"], "busy");
+        write
+            .write_all(b"{\"id\":100,\"op\":\"tools\"}\n")
+            .await
+            .expect("write");
+        let again = next(&mut reader).await;
+        assert_eq!(again["id"], 100);
+        assert!(again.get("ok").is_some(), "the connection stays");
     }
 
     async fn lines_of(
@@ -770,6 +851,22 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn the_words_of_an_error_reply_do_not_come_out_of_the_client() {
+        let (client, mut server) = pair();
+        tokio::spawn(async move {
+            let mut sink = BufReader::new(&mut server);
+            let _ = read_line(&mut sink, MAX_LINE).await;
+            let _ = server
+                .write_all(b"{\"v\":1,\"id\":1,\"error\":\"SERVER-MARKER-77\"}\n")
+                .await;
+        });
+        let said = exchange(client, json!({ "id": 1, "op": "tools" }), MAX_LINE)
+            .await
+            .expect_err("an error reply");
+        assert!(!said.contains("SERVER-MARKER-77"), "{said}");
     }
 
     #[tokio::test]

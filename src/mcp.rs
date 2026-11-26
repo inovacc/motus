@@ -260,6 +260,20 @@ fn listed(info: ToolInfo) -> Tool {
     Tool::new(info.name, info.description, Arc::new(schema))
 }
 
+/// What a client reads when the tool list of the running Motus cannot be had.
+const WENT_AWAY_LIST: &str = "the running Motus went away while its tools were being listed; \
+start `motus run` again and restart this MCP server";
+
+/// The error rmcp's router answers `tools/call` with for a tool that does not exist
+/// (`invalid_params`, "tool not found"), when `name` is not among `infos`.
+fn unknown_tool(infos: &[ToolInfo], name: &str) -> Option<McpError> {
+    if infos.iter().any(|t| t.name == name) {
+        None
+    } else {
+        Some(McpError::invalid_params("tool not found", None))
+    }
+}
+
 /// What a client reads when the running Motus cannot be reached.
 fn went_away(tool: &str) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(format!(
@@ -282,7 +296,12 @@ impl ServerHandler for ForwardMcp {
             Ok(infos) => Ok(ListToolsResult::with_all_items(
                 infos.into_iter().map(listed).collect(),
             )),
-            Err(why) => Err(McpError::internal_error(why, None)),
+            Err(_) => {
+                // The text of the error comes from the other end of the pipe: not logged, not
+                // passed on.
+                tracing::warn!("forwarded tool list failed");
+                Err(McpError::internal_error(WENT_AWAY_LIST, None))
+            }
         }
     }
 
@@ -293,10 +312,25 @@ impl ServerHandler for ForwardMcp {
     ) -> Result<CallToolResponse, McpError> {
         let tool = request.name.into_owned();
         let arguments = serde_json::Value::Object(request.arguments.unwrap_or_default());
+        // A tool the running Motus does not publish is the same MCP error the direct server
+        // answers with, not a success result holding a refusal report.
+        match self.forward.tools().await {
+            Ok(infos) => {
+                if let Some(error) = unknown_tool(&infos, &tool) {
+                    return Err(error);
+                }
+            }
+            Err(_) => {
+                tracing::warn!(tool = %tool, "forwarded call failed");
+                return Ok(went_away(&tool).into());
+            }
+        }
         let result = match self.forward.call(&tool, arguments).await {
             Ok(outcome) => tool_result(&tool, &outcome),
-            Err(why) => {
-                tracing::warn!(tool = %tool, error = %why, "forwarded call failed");
+            Err(_) => {
+                // The text of the error comes from the other end of the pipe: only the tool's
+                // name is logged, and the client reads a fixed message.
+                tracing::warn!(tool = %tool, "forwarded call failed");
                 went_away(&tool)
             }
         };
@@ -569,7 +603,7 @@ mod tests {
             let tool = tool.to_owned();
             Box::pin(async move {
                 match tool.as_str() {
-                    "gone" => Err("the control pipe closed".into()),
+                    "gone" => Err("MARKER-FROM-THE-OTHER-END".into()),
                     "screen_capture" => Ok(ToolOutcome {
                         report: json!({ "snapshot_id": "x" }),
                         png: Some(vec![1, 2, 3]),
@@ -665,9 +699,30 @@ mod tests {
         let said = gone["result"]["content"][0]["text"].as_str().expect("text");
         assert!(said.contains("went away"), "{said}");
         assert!(!said.contains("\"x\""), "the arguments are not in it");
+        assert!(
+            !said.contains("MARKER-FROM-THE-OTHER-END"),
+            "the other end's text is not in it: {said}"
+        );
+        let nope = ask(call(6, "no_such_tool")).await;
+        assert_eq!(nope["error"]["code"], json!(-32602), "{nope}");
+        assert!(nope.get("result").is_none(), "{nope}");
         drop(write);
         drop(lines);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), waiting).await;
+    }
+
+    #[test]
+    fn a_tool_the_engine_does_not_publish_is_the_invalid_params_error_of_the_router() {
+        let infos = vec![ToolInfo {
+            name: "status".into(),
+            description: String::new(),
+            schema: json!({}),
+            peer: false,
+        }];
+        assert!(unknown_tool(&infos, "status").is_none());
+        let error = unknown_tool(&infos, "no_such_tool").expect("an error");
+        assert_eq!(error.code, McpError::invalid_params("x", None).code);
+        assert_eq!(error.message, "tool not found");
     }
 
     #[test]

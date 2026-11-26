@@ -244,6 +244,9 @@ pub struct Desktop {
     emergency: AtomicBool,
     /// The marker that carries the emergency stop across a restart.
     stop_file: StopFile,
+    /// The `wait_change` calls in progress, at most [`watch::MAX_WAITS`].
+    #[cfg(feature = "server")]
+    waits: watch::WaitSlots,
     executing: AtomicBool,
     /// Counts executions; each one gets the next number.
     generation: AtomicU64,
@@ -333,6 +336,8 @@ impl Desktop {
             started_ms: win32::tick_ms(),
             emergency: AtomicBool::new(stop_file.is_on()),
             stop_file,
+            #[cfg(feature = "server")]
+            waits: watch::WaitSlots::new(watch::MAX_WAITS),
             executing: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             cancel: AtomicU64::new(0),
@@ -524,10 +529,10 @@ impl Desktop {
     /// Turns the emergency stop on or off. On: nothing is sent, and an action in progress
     /// stops at its next check (within a few milliseconds) as if the person had moved. The
     /// flag changes first and always; the marker file follows it, and a file that cannot be
-    /// written is a warning.
+    /// written is a warning. One lock covers both, so concurrent calls leave the flag and the
+    /// file agreeing; readers of the flag stay lock-free.
     pub fn set_emergency(&self, on: bool) {
-        self.emergency.store(on, Ordering::Release);
-        self.stop_file.set(on);
+        self.stop_file.apply(&self.emergency, on);
     }
 
     pub fn state(&self) -> State {

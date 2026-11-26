@@ -99,9 +99,17 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 /// Waits until the pipe of the sandbox `home` is listed under `\\.\pipe\`.
 fn wait_for_pipe(home: &Path) {
     let sid = win32::session::user_sid().expect("sid");
+    // The rule: the canonical path of the folder, lower-cased, with `\` separators, without the
+    // verbatim prefix or a trailing separator.
+    let canonical = std::fs::canonicalize(home).expect("the folder exists");
+    let spelled = canonical
+        .to_string_lossy()
+        .to_lowercase()
+        .replace('/', r"\");
+    let spelled = spelled.strip_prefix(r"\\?\").unwrap_or(&spelled);
     let wanted = format!(
         "motus-control-{sid}-{:016x}",
-        fnv1a(home.to_string_lossy().as_bytes())
+        fnv1a(spelled.trim_end_matches('\\').as_bytes())
     );
     let until = Instant::now() + WAIT;
     while Instant::now() < until {

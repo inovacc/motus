@@ -3,7 +3,8 @@
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
-    EqualSid, GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    EqualSid, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSID,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenUser,
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
@@ -83,6 +84,60 @@ impl UserSid {
     }
 }
 
+/// The integrity level of the process `process` (a handle that allows querying its token): the
+/// last sub-authority of the token's mandatory label SID (0x1000 low, 0x2000 medium, 0x3000
+/// high, 0x4000 system).
+pub(crate) fn integrity_of_process(process: HANDLE) -> Result<u32, Error> {
+    let mut token = HANDLE::default();
+    // SAFETY: `token` is a valid out-pointer; the handle it receives is closed by `Owned`.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }
+        .map_err(|e| Error::os("OpenProcessToken", &e))?;
+    let token = Owned(token);
+    let mut needed = 0u32;
+    // SAFETY: a size query: no buffer is given, `needed` is a valid u32. The call is expected to
+    // fail with "insufficient buffer" and fill `needed`.
+    let _ = unsafe { GetTokenInformation(token.0, TokenIntegrityLevel, None, 0, &mut needed) };
+    if needed == 0 {
+        return Err(Error::new(
+            "GetTokenInformation",
+            "no size for the integrity level",
+        ));
+    }
+    let mut block = vec![0u64; (needed as usize).div_ceil(8)];
+    // SAFETY: `block` is writable for at least `needed` bytes and aligned to 8.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            Some(block.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+    }
+    .map_err(|e| Error::os("GetTokenInformation", &e))?;
+    // SAFETY: `block` holds a `TOKEN_MANDATORY_LABEL` written by `GetTokenInformation`, aligned
+    // to 8 and alive for this function; its SID points inside the same block.
+    let sid = unsafe { (*block.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid };
+    // SAFETY: `sid` is a valid SID inside `block`; the count pointer it returns is valid for a
+    // read while `block` lives.
+    let count = unsafe { *GetSidSubAuthorityCount(sid) };
+    if count == 0 {
+        return Err(Error::new(
+            "GetSidSubAuthorityCount",
+            "the integrity label has no sub-authority",
+        ));
+    }
+    // SAFETY: `count - 1` is below the sub-authority count just read, so the pointer is valid
+    // for a read while `block` lives.
+    Ok(unsafe { *GetSidSubAuthority(sid, u32::from(count) - 1) })
+}
+
+/// The integrity level of this process.
+pub(crate) fn integrity_of_self() -> Result<u32, Error> {
+    // SAFETY: the pseudo-handle of the current process needs no closing.
+    integrity_of_process(unsafe { GetCurrentProcess() })
+}
+
 /// The user this process runs as, as the text form of its SID (`S-1-5-21-...`).
 pub fn user_sid() -> Result<String, Error> {
     let me = UserSid::of_self()?;
@@ -156,6 +211,13 @@ mod tests {
         let sid = user_sid().expect("the user's SID");
         assert!(sid.starts_with("S-1-"), "{sid}");
         assert_eq!(sid, user_sid().expect("again"));
+    }
+
+    #[test]
+    fn this_process_has_a_known_integrity_level() {
+        let level = integrity_of_self().expect("the integrity level");
+        assert!(level >= 0x1000, "{level:#x}");
+        assert_eq!(level, integrity_of_self().expect("again"));
     }
 
     #[test]
