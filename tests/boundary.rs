@@ -10,11 +10,25 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// Package families the engine must never pull in, the network and TLS stack of the link: a
 /// name counts when it is the family's or starts with it and a `-` or `_` (`tonic-build`,
 /// `prost_types`, `rustls-pki-types`).
-const FAMILIES: [&str; 5] = ["tonic", "prost", "rustls", "rcgen", "clap"];
+///
+/// Besides gRPC and rustls: the other TLS stacks (`openssl`, `s2n`, `native-tls`, `schannel`,
+/// `tokio-rustls`, `quinn`) and the HTTP stack that carries them (`hyper`, `h2`).
+const FAMILIES: [&str; 9] = [
+    "tonic", "prost", "rustls", "rcgen", "clap", "openssl", "s2n", "hyper", "quinn",
+];
 
-/// Packages the engine must never pull in, by their exact name: `ring`, and the program, the
-/// link and the build governor of this workspace.
-const EXACT: [&str; 4] = ["ring", "cli", "link", "build"];
+/// Packages the engine must never pull in, by their exact name: `ring`, the TLS packages that are
+/// no family's prefix, and the program, the link and the build governor of this workspace.
+const EXACT: [&str; 8] = [
+    "ring",
+    "cli",
+    "link",
+    "build",
+    "native-tls",
+    "schannel",
+    "h2",
+    "tokio-rustls",
+];
 
 fn forbidden(name: &str) -> bool {
     EXACT.contains(&name)
@@ -129,6 +143,56 @@ fn the_governor_pulls_no_network_no_command_line_and_no_engine() {
     assert_eq!(found, Vec::<String>::new());
 }
 
+/// The link package holds identity, peers and grants and no network: its tree has no command
+/// line, no gRPC, no TLS stack, and neither the engine, the program nor the governor. Allowed
+/// are what its certificate needs: `rcgen`, the `ring` backend, and `rustls-pki-types`, which is
+/// a set of types for certificates and not a TLS stack.
+#[test]
+fn the_link_pulls_no_network_no_command_line_and_no_other_package_of_the_workspace() {
+    const ALLOWED: [&str; 3] = ["rcgen", "ring", "rustls-pki-types"];
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = Command::new(cargo)
+        .current_dir(ROOT)
+        .args([
+            "tree",
+            "-p",
+            "link",
+            "-e",
+            "normal,build",
+            "--prefix",
+            "none",
+        ])
+        .output()
+        .expect("cargo tree could not be run");
+    assert!(
+        out.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tree = String::from_utf8_lossy(&out.stdout);
+    let mut lines = tree.lines();
+    assert!(
+        lines.next().is_some_and(|l| l.starts_with("link ")),
+        "the listing does not start at the link:\n{tree}"
+    );
+    let below: Vec<&str> = lines.collect();
+    for needed in ["win32 ", "rcgen "] {
+        assert!(
+            below.iter().any(|l| l.starts_with(needed)),
+            "the link does not reach {needed}(the listing is not what this test reads):\n{tree}"
+        );
+    }
+    let mut found: Vec<String> = named(&below.join("\n"))
+        .into_iter()
+        .filter(|name| !ALLOWED.contains(&name.as_str()))
+        .collect();
+    // `motus` is no family name, so it is checked on its own.
+    if below.iter().any(|l| l.starts_with("motus ")) {
+        found.push("motus".into());
+    }
+    assert_eq!(found, Vec::<String>::new());
+}
+
 /// G9: one name appears in no tracked file, neither in a path nor in its bytes. The name is
 /// put together here so that this file does not hold it.
 ///
@@ -183,6 +247,26 @@ fn the_tree_reader_names_what_is_forbidden() {
             "rustls-pki-types",
             "tonic",
             "tonic-build"
+        ]
+    );
+    // The other TLS stacks and the HTTP stack are named too, with their sub-packages.
+    assert_eq!(
+        named(
+            "x v1\nnative-tls v0.2\nopenssl v0.10\nopenssl-sys v0.9\nschannel v0.1\ns2n-tls v0.3\n\
+             hyper v1\nhyper-util v0.1\nh2 v0.4\ntokio-rustls v0.26\nquinn v0.11\nquinn-proto v0.11\n"
+        ),
+        [
+            "h2",
+            "hyper",
+            "hyper-util",
+            "native-tls",
+            "openssl",
+            "openssl-sys",
+            "quinn",
+            "quinn-proto",
+            "s2n-tls",
+            "schannel",
+            "tokio-rustls"
         ]
     );
     // A name that only begins like one of them is another package.
