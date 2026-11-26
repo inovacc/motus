@@ -194,7 +194,7 @@ pub struct CleanArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum Mcp {
-    /// Serve the MCP tools over stdin and stdout to the process that started this one.
+    /// Serve the MCP tools over stdin and stdout to the process that started this one; when `motus run` is up, every call is forwarded to it and this process has no engine of its own.
     Stdio,
     /// Register the endpoint with Claude Code; the token is never printed.
     Setup,

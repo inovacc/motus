@@ -19,10 +19,13 @@ clap = { version = "4", features = ["derive"] }
 build = { path = "../build" }
 link = { path = "../link" }
 # Ctrl+C while Cargo runs: the process tree is ended by `motus build`, no network feature.
-tokio = { version = "1", features = ["rt", "signal", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "signal", "macros", "time", "net", "io-util", "sync"] }
+# The control pipe: JSON lines, images as base64, and who is at the other end of the pipe.
+serde_json = "1"
+base64 = "0.22"
+win32 = { path = "../desktop/win32" }
 # The clock `target clean` measures a directory's age against; the build package keeps the dates.
 time = "0.3"
 
 [dev-dependencies]
-serde_json = "1"
 tempfile = "3"

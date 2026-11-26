@@ -1,0 +1,83 @@
+# The commands of this repository: `task --list`. Narrow a run with arguments after `--`
+# (`task test -- -p motus some_filter`). The memory verdict and the build slot are taken by the
+# session before a task and released after it, never here. CARGO_TARGET_DIR comes from the
+# caller's environment (one directory per worktree, outside the repository), and so does
+# MOTUS_HOME, which moves the data folder of the program a `run` task starts: it is passed
+# through untouched, because an empty value would be taken as a folder.
+version: '3'
+
+vars:
+  # Compilations in parallel; the machine's rule is at most 2.
+  JOBS: '{{.JOBS | default "2"}}'
+
+tasks:
+  build:
+    desc: Build every package (debug)
+    cmds:
+      - cargo build -j{{.JOBS}} {{.CLI_ARGS}}
+
+  build:release:
+    desc: Build every package (release)
+    cmds:
+      - cargo build --release -j{{.JOBS}} {{.CLI_ARGS}}
+
+  run:
+    desc: Run the motus program; its command and flags go after `--` (default `status`). MOTUS_HOME moves the data folder
+    cmds:
+      - cargo run -j{{.JOBS}} -p cli -- {{.CLI_ARGS | default "status"}}
+
+  run:dev:
+    desc: Run the MCP server without the tray icon (`motus run --no-tray`); installs the input hooks, and uses the real data folder unless MOTUS_HOME is set
+    cmds:
+      - cargo run -j{{.JOBS}} -p cli -- run --no-tray {{.CLI_ARGS}}
+
+  run:debug:
+    desc: Run the motus program with a backtrace on a panic; its command goes after `--` (default `doctor`)
+    env:
+      RUST_BACKTRACE: '1'
+    cmds:
+      - cargo run -j{{.JOBS}} -p cli -- {{.CLI_ARGS | default "doctor"}}
+
+  test:
+    desc: Run the tests; narrow with `-- -p <package> <filter>`
+    cmds:
+      - cargo test -j{{.JOBS}} {{.CLI_ARGS}}
+
+  lint:
+    desc: Clippy on every target, warnings are errors
+    cmds:
+      - cargo clippy --all-targets -j{{.JOBS}} -- -D warnings
+
+  lint:engine:
+    desc: Clippy on the engine alone, without the server and with only `capture`
+    cmds:
+      - cargo clippy -p motus --no-default-features -j{{.JOBS}} -- -D warnings
+      - cargo clippy -p motus --no-default-features --features capture -j{{.JOBS}} -- -D warnings
+
+  fmt:
+    desc: Format the code
+    cmds:
+      - cargo fmt
+
+  fmt:check:
+    desc: Check the formatting, change nothing
+    cmds:
+      - cargo fmt --check
+
+  check:
+    desc: The whole gate, tests then lints then the format check
+    cmds:
+      - task: test
+      - task: lint
+      - task: lint:engine
+      - task: fmt:check
+
+  package:
+    desc: The release binary of the program (target/release/motus.exe under CARGO_TARGET_DIR)
+    cmds:
+      - cargo build --release -j{{.JOBS}} -p cli
+
+  commands:
+    desc: Print the generated command reference (docs/COMMANDS.md is this output)
+    cmds:
+      - cargo run -j{{.JOBS}} -p cli -- commands

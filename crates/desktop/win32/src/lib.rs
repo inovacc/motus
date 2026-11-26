@@ -17,6 +17,7 @@ pub mod capture;
 pub mod dpapi;
 mod error;
 pub mod input;
+pub mod pipe;
 pub mod session;
 pub mod system;
 pub mod tray;

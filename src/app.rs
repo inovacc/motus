@@ -148,7 +148,6 @@ async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
 /// Claude Code subagent's inline MCP server). No port and no token: the pipe belongs to the
 /// parent alone. stdout carries the protocol, so `lines` must not write there.
 pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
-    use rmcp::ServiceExt;
     let (paths, config) = load()?;
     let (desktop, border_error) = engine(&paths, &config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -167,19 +166,47 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
         }
         let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines), None));
         let tools = Arc::new(Tools::new(Arc::clone(&desktop)));
-        let service = crate::mcp::MotusMcp::new(tools, "stdio".into())
-            .serve(rmcp::transport::stdio())
-            .await
-            .map_err(|e| format!("MCP over stdio did not start: {e}"))?;
-        let cancel = service.cancellation_token();
-        tokio::select! {
-            r = service.waiting() => { r.map_err(|e| format!("MCP over stdio ended: {e}"))?; }
-            () = stop.stopped() => { cancel.cancel(); }
-        }
+        let served = serve_stdio(crate::mcp::MotusMcp::new(tools, "stdio".into()), &stop).await;
         watcher.abort();
-        Ok::<(), Error>(())
+        served
     })?;
     Ok(0)
+}
+
+/// The same MCP server over stdin/stdout, with no engine: every tool is the running Motus's,
+/// reached through `forward`. Nothing here builds an engine or installs the input hooks.
+pub(crate) fn mcp_stdio_forward(
+    lines: &Lines,
+    stop: Stop,
+    forward: Arc<dyn crate::mcp::Forward>,
+) -> Outcome {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    runtime.block_on(async move {
+        lines(&format!(
+            "motus {} serving MCP on stdio, forwarding every tool call to the running Motus",
+            env!("CARGO_PKG_VERSION")
+        ));
+        serve_stdio(crate::mcp::ForwardMcp::new(forward), &stop).await
+    })?;
+    Ok(0)
+}
+
+/// Serves `handler` on stdin/stdout until the client closes them or `stop`.
+async fn serve_stdio<H: rmcp::ServerHandler>(handler: H, stop: &Stop) -> Result<(), Error> {
+    use rmcp::ServiceExt;
+    let service = handler
+        .serve(rmcp::transport::stdio())
+        .await
+        .map_err(|e| format!("MCP over stdio did not start: {e}"))?;
+    let cancel = service.cancellation_token();
+    tokio::select! {
+        r = service.waiting() => { r.map_err(|e| format!("MCP over stdio ended: {e}"))?; }
+        () = stop.stopped() => { cancel.cancel(); }
+    }
+    Ok(())
 }
 
 fn banner(

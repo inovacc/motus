@@ -168,6 +168,9 @@ pub struct Paths {
     pub steps: PathBuf,
     /// Local MP4 clips, one per accepted action.
     pub recordings: PathBuf,
+    /// The marker file of the emergency stop (`emergency_stop`): present while it is on, so a
+    /// restart does not clear it.
+    pub emergency_stop: PathBuf,
 }
 
 impl Paths {
@@ -188,6 +191,7 @@ impl Paths {
             journal: dir.join("operations.jsonl"),
             steps: dir.join("steps.jsonl"),
             recordings: dir.join("recordings"),
+            emergency_stop: dir.join("emergency_stop"),
         }
     }
 }
