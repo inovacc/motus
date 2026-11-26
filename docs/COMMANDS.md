@@ -32,6 +32,15 @@ Serve the MCP tools over stdin and stdout to the process that started this one
 
 Register the endpoint with Claude Code; the token is never printed
 
+## `motus build`
+
+Run Cargo under the build governor: jobs capped, target directory under one root, one record per run
+
+| Option | What it does |
+|---|---|
+| `--jobs` | Ask for at most N compile jobs; the lower of N and the cap (jobs in build.toml) is used. Give it before the Cargo arguments, which are passed untouched |
+| `<cargo_args>` | The Cargo arguments. A first word that is not a flag is the Cargo command (test, check, clippy); a flag first, or nothing, means the command is build (--release runs cargo build --release) |
+
 ## `motus commands`
 
 Print this program's commands as the Markdown of docs/COMMANDS.md

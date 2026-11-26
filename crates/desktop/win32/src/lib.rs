@@ -18,11 +18,13 @@ pub mod dpapi;
 mod error;
 pub mod input;
 pub mod session;
+pub mod system;
 pub mod tray;
 pub mod uia;
 pub mod window;
 
 pub use error::Error;
+pub use system::free_disk_space;
 
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,

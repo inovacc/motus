@@ -16,3 +16,10 @@ path = "src/main.rs"
 [dependencies]
 motus = { path = "../.." }
 clap = { version = "4", features = ["derive"] }
+build = { path = "../build" }
+# Ctrl+C while Cargo runs: the process tree is ended by `motus build`, no network feature.
+tokio = { version = "1", features = ["rt", "signal", "macros", "time"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
