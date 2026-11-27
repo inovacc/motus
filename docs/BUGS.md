@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:023 (RFC 3339) 2026-11-27T14:01:17Z -->
+<!-- rev:024 (RFC 3339) 2026-11-27T20:43:30Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -253,6 +253,9 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
 - **Not known yet:** what UI Automation returns for that `textarea` inside WebView2 (its value, the text of
   another element, an empty value, line ends written differently) and so whether the read-back reads the wrong
   element or compares the right one wrongly. BUG-001 is a different case (the field really differed).
+- **Seen again:** 2026-11-27, casement session: on every typing into the Lumi assistant box, `verification:
+  mismatch` while the capture shows the exact text. Casement now files every Motus interaction as a penalty
+  (`D:\casement\motus\`, with a capture per interaction), so each occurrence has evidence.
 - **Owed:** the report says what kind of difference it saw (longer, shorter, same length different, counts only;
   never the text), so the next occurrence tells which; then the fix.
 
@@ -270,3 +273,19 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   `available`) and actions are refused with `session_locked`. Seen on this machine with the session locked:
   `locked=Some(true) input_desktop=Other("Default (session locked)")`. Not yet seen: the installed server
   answering `session_locked` while locked, and the jiggle count holding still.
+
+## BUG-017: `desktop_release` refuses the lease a session acquired minutes earlier
+
+- **Found:** 2026-11-27, reported by the casement session: `desktop_release` with the `lease_id` that
+  `desktop_acquire` had returned about 4 minutes earlier answered `lease_id does not belong to this session or has
+  expired` (`src/tools.rs:776`), so the lease could not be given back.
+- **Read in the code, not reproduced:** the idle limit is 5 minutes (`src/coordination.rs:29`), so 4 minutes alone
+  does not expire it. `release` matches the owner by `caller.rate_key()` (`src/tools.rs:765`), which for a local
+  caller is `local:<MCP session>` (`src/caller.rs:48`). A client that reconnected between acquire and release gets a
+  new MCP session and so a different key, while idempotency keys deliberately survive a reconnect
+  (`src/caller.rs:27-29`). Likely cause: the turn is bound to the transport session, not to the lease.
+- **Effect:** the turn stays held by a caller that no longer exists until the 5-minute idle expiry; other callers
+  get `desktop_busy` meanwhile, and the one refusal text covers two different causes.
+- **Owed:** a test acquiring as one session and releasing with the same `lease_id` from another; then decide
+  whether the `lease_id` alone proves ownership (it is a secret only the acquirer saw) and split the refusal into
+  `lease_expired` and `lease_not_yours`.
