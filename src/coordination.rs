@@ -664,6 +664,10 @@ mod tests {
             "wait_change",
             "windows_activate",
             "windows_minimize",
+            "windows_set_state",
+            "windows_move",
+            "windows_close",
+            "windows_set_topmost",
             "keyboard_hold_keys",
         ] {
             assert_eq!(gate(tool, "a", Some(&h)), Verdict::Allow, "{tool}");

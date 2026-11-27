@@ -42,7 +42,9 @@ wait_change instead of capturing again and again. windows_activate puts a window
 (restored if minimized, by id or by name) and reads back that it is; use it first when the \
 window you need is covered, and when an elevated window such as Task Manager is in front: \
 Windows drops all input to it, so actions are refused with elevated_window until another window \
-is brought forward. windows_minimize minimizes one; keyboard_hold_keys holds modifiers across \
+is brought forward. windows_minimize minimizes one; windows_set_state, windows_move, windows_close and \
+windows_set_topmost maximize, place, close and pin a window by id without the pointer; \
+keyboard_hold_keys holds modifiers across \
 taps (alt held, tab twice: the window switcher). clipboard_read, clipboard_copy, \
 clipboard_history and clipboard_paste work with text through the clipboard, with a history \
 kept in memory only. Call desktop_acquire before using the desktop \
@@ -275,6 +277,54 @@ pub struct MinimizeArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SetStateArgs {
+    /// The window to change: an `id` from windows_list.
+    pub window_id: i64,
+    /// `maximized`, `restored` (neither maximized nor minimized) or `minimized`.
+    pub state: String,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct MoveWindowArgs {
+    /// The window to move: an `id` from windows_list.
+    pub window_id: i64,
+    /// Left edge in screen coordinates, as `bounds.x` of windows_list. Omit to keep it.
+    pub x: Option<i32>,
+    /// Top edge in screen coordinates, as `bounds.y` of windows_list. Omit to keep it.
+    pub y: Option<i32>,
+    /// Width in pixels, greater than 0. Omit to keep it.
+    pub width: Option<i32>,
+    /// Height in pixels, greater than 0. Omit to keep it.
+    pub height: Option<i32>,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CloseWindowArgs {
+    /// The window to close: an `id` from windows_list.
+    pub window_id: i64,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TopmostArgs {
+    /// The window to change: an `id` from windows_list.
+    pub window_id: i64,
+    /// `true` keeps it above other windows, `false` returns it to the normal order.
+    pub topmost: bool,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AcquireArgs {
     /// A short name for who is using the desktop, shown to the others in desktop_queue and in
     /// their refusals (at most 48 characters).
@@ -501,7 +551,7 @@ impl MotusMcp {
 
     #[tool(
         description = "Visible top-level windows, topmost first: id, title, class, process, \
-        bounds in screen coordinates, minimized, foreground. Also always names the window in \
+        bounds in screen coordinates, minimized, maximized, topmost, foreground. Also always names the window in \
         front (foreground_window_id, foreground_process, foreground_matched_filter), whatever \
         title_contains says."
     )]
@@ -749,6 +799,70 @@ impl MotusMcp {
         self.tools
             .gated("windows_minimize", &self.caller(), |d, c| async move {
                 tools::windows_minimize(&d, &c, m).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Maximize, restore or minimize a window by id (from windows_list) with \
+        state maximized, restored or minimized, without the pointer. Motus reads the state \
+        back; one that did not reach it is failed with the code state_not_reached and the state \
+        it is in. A window of an elevated process is refused with elevated_window."
+    )]
+    async fn windows_set_state(&self, Parameters(a): Parameters<SetStateArgs>) -> String {
+        self.tools
+            .gated("windows_set_state", &self.caller(), |d, c| async move {
+                tools::windows_set_state(&d, &c, a).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Move and resize a window by id (from windows_list), in the screen \
+        coordinates of its bounds. Give at least one of x, y, width, height; a missing value \
+        keeps the current one, width and height must be above 0. A maximized or minimized \
+        window is restored first (restored_first: true). The report has requested and the \
+        bounds read back; when Windows placed it elsewhere (a minimum size, rounding) the code \
+        is adjusted and both rectangles are there. A window of an elevated process is refused \
+        with elevated_window."
+    )]
+    async fn windows_move(&self, Parameters(a): Parameters<MoveWindowArgs>) -> String {
+        self.tools
+            .gated("windows_move", &self.caller(), |d, c| async move {
+                tools::windows_move(&d, &c, a).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Ask a window to close by id (from windows_list), as its close button \
+        does, and wait up to 2 s. Gone: the code is closed. Still there: the status is failed and the code is \
+        still_open; the window may be asking to save, the application decides and Motus does not \
+        insist or end the process. A window of an elevated process is refused with \
+        elevated_window."
+    )]
+    async fn windows_close(&self, Parameters(a): Parameters<CloseWindowArgs>) -> String {
+        self.tools
+            .gated("windows_close", &self.caller(), |d, c| async move {
+                tools::windows_close(&d, &c, a).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Keep a window above the others (topmost true) or return it to the normal \
+        order (false), by id from windows_list, without moving or activating it. Motus reads \
+        the flag back; one that did not take is failed. A window of an elevated process is \
+        refused with elevated_window."
+    )]
+    async fn windows_set_topmost(&self, Parameters(a): Parameters<TopmostArgs>) -> String {
+        self.tools
+            .gated("windows_set_topmost", &self.caller(), |d, c| async move {
+                tools::windows_set_topmost(&d, &c, a).await
             })
             .await
             .text()

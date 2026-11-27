@@ -27,6 +27,16 @@ pub const FAILED: &str = "failed";
 pub const ELEVATED_WINDOW: &str = "elevated_window";
 /// Windows would not put the window in front: another one is still there after the attempt.
 pub const FOREGROUND_REFUSED: &str = "foreground_refused";
+/// The window did not end in the state that was asked, read back after the attempt.
+pub const STATE_NOT_REACHED: &str = "state_not_reached";
+/// A window move was asked with no value to change.
+pub const NOTHING_TO_CHANGE: &str = "nothing_to_change";
+/// The window ended somewhere other than where it was asked to go (Windows adjusted it).
+pub const ADJUSTED: &str = "adjusted";
+/// The window closed after it was asked to.
+pub const CLOSED: &str = "closed";
+/// The window was asked to close and is still open: it may be asking to save.
+pub const STILL_OPEN: &str = "still_open";
 /// Another caller holds the turn of the desktop.
 #[cfg_attr(
     not(feature = "server"),

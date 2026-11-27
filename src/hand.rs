@@ -207,6 +207,61 @@ impl Hand {
             .await
     }
 
+    /// Maximizes, restores or minimizes the window (`state` is `"maximized"`, `"restored"` or
+    /// `"minimized"`) and reads the state back: `state_not_reached` when it is not the one asked.
+    pub async fn set_state(&self, window: i64, state: &str, key: Option<String>) -> Value {
+        match crate::window_act::parse_state(state) {
+            Some(state) => {
+                self.desktop
+                    .run(Action::SetState { window, state }, key, caller())
+                    .await
+            }
+            None => crate::code::refused(
+                "windows_set_state",
+                "state must be maximized, restored or minimized".into(),
+            ),
+        }
+    }
+
+    /// Moves and resizes the window (the coordinates of `windows_list`); a missing value keeps
+    /// the current one. A maximized or minimized window is restored first
+    /// (`restored_first`). The report has `requested` and the `bounds` read back; `adjusted`
+    /// when Windows placed it elsewhere.
+    pub async fn move_window(
+        &self,
+        window: i64,
+        x: Option<i32>,
+        y: Option<i32>,
+        width: Option<i32>,
+        height: Option<i32>,
+        key: Option<String>,
+    ) -> Value {
+        let request = crate::window_act::MoveRequest {
+            x,
+            y,
+            width,
+            height,
+        };
+        self.desktop
+            .run(Action::MoveWindow { window, request }, key, caller())
+            .await
+    }
+
+    /// Asks the window to close (`WM_CLOSE`, as its close button does) and waits up to 2 s:
+    /// `closed`, or `still_open` when the application is asking to save. Never ends a process.
+    pub async fn close(&self, window: i64, key: Option<String>) -> Value {
+        self.desktop
+            .run(Action::Close { window }, key, caller())
+            .await
+    }
+
+    /// Puts the window in or out of the always-on-top group and reads the flag back.
+    pub async fn set_topmost(&self, window: i64, topmost: bool, key: Option<String>) -> Value {
+        self.desktop
+            .run(Action::SetTopmost { window, topmost }, key, caller())
+            .await
+    }
+
     /// Reads the clipboard's Unicode text and records it in Motus's history (memory only, the
     /// newest 100, forgotten at the emergency stop): `{"status":"read","entry":{id, source,
     /// text, created_at_unix_ms}}`, or `empty_or_non_text`. Refused under the emergency stop and
