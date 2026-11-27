@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:022 (RFC 3339) 2026-11-27T11:51:19Z -->
+<!-- rev:023 (RFC 3339) 2026-11-27T14:01:17Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 

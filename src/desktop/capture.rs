@@ -445,9 +445,7 @@ mod tests {
 
     #[test]
     fn a_refused_capture_records_only_what_is_known() {
-        let caller = Caller::Local {
-            session: "hand".into(),
-        };
+        let caller = Caller::local("hand", None);
         let record = step_record(&StepFacts {
             operation_id: "op2",
             at_unix_ms: 1,

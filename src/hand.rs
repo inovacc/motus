@@ -22,9 +22,7 @@ use crate::{Caller, Error};
 /// Every call of a `Hand` is a local caller named `hand`: its idempotency keys and results are
 /// the local scope's, shared with the MCP sessions of the same machine.
 fn caller() -> Caller {
-    Caller::Local {
-        session: "hand".into(),
-    }
+    Caller::local("hand", None)
 }
 
 /// A mouse button.

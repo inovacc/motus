@@ -49,6 +49,8 @@ mod extension;
 #[cfg(all(windows, feature = "server"))]
 mod mcp;
 #[cfg(all(windows, feature = "server"))]
+mod presence;
+#[cfg(all(windows, feature = "server"))]
 mod server;
 #[cfg(all(test, windows, feature = "server"))]
 mod testing;
@@ -61,7 +63,7 @@ pub mod hand;
 #[cfg(windows)]
 pub use hand::{Button, Hand};
 
-pub use caller::Caller;
+pub use caller::{Caller, clean_client_name};
 #[cfg(all(windows, feature = "server"))]
 pub use desktop::State as DesktopState;
 #[cfg(all(windows, feature = "capture"))]

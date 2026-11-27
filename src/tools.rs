@@ -24,6 +24,7 @@ use crate::mcp::{
     MinimizeArgs, MotusMcp, OperationArgs, PointArgs, ReleaseArgs, ScrollArgs, TypeArgs,
     TypeFileArgs, WaitArgs, WaitChangeArgs, WindowsListArgs, button,
 };
+use crate::presence::Presence;
 use crate::window_act;
 
 /// What a tool call returned.
@@ -204,12 +205,27 @@ fn parse<A: DeserializeOwned>(name: &str, arguments: Value) -> Result<A, ToolOut
 pub(crate) struct Tools {
     desktop: Arc<Desktop>,
     limits: Mutex<PerCaller>,
+    /// Which callers were told to be using Motus, and when each last used it.
+    presence: Mutex<Presence>,
+    /// Tells the person who is using Motus (the sentence naming the caller); none when nothing
+    /// shows it.
+    announcer: Option<Announcer>,
     /// Name, description and schema, from the router: one text per tool.
     infos: Vec<ToolInfo>,
 }
 
+/// What tells the person who is using Motus: called with the sentence that names the caller
+/// ([`Caller::announcement`]), from the gate, so
+/// it must return at once (the tray's posts a message to the icon's thread) and keep nothing the
+/// call waits on. A panic in it is caught and does not fail the call.
+pub(crate) type Announcer = Arc<dyn Fn(&str) + Send + Sync>;
+
 impl Tools {
     pub(crate) fn new(desktop: Arc<Desktop>) -> Self {
+        Self::with_announcer(desktop, None)
+    }
+
+    pub(crate) fn with_announcer(desktop: Arc<Desktop>, announcer: Option<Announcer>) -> Self {
         let infos = MotusMcp::tool_router()
             .list_all()
             .into_iter()
@@ -228,7 +244,26 @@ impl Tools {
         Self {
             desktop,
             limits: Mutex::new(PerCaller::default()),
+            presence: Mutex::new(Presence::default()),
+            announcer,
             infos,
+        }
+    }
+
+    /// Tells the person who is using Motus when the rule says so. Runs only for a call the gate
+    /// lets through. Nothing here can fail or hold up the call: a poisoned lock is no notice,
+    /// and a panic in the announcer is caught.
+    fn announce(&self, caller: &Caller, now_ms: u64) {
+        let Some(announcer) = &self.announcer else {
+            return;
+        };
+        let told = self
+            .presence
+            .lock()
+            .is_ok_and(|mut presence| presence.note(&caller.presence_key(), now_ms));
+        if told {
+            let sentence = caller.announcement();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| announcer(&sentence)));
         }
     }
 
@@ -241,8 +276,14 @@ impl Tools {
     }
 
     /// Steps 1 to 3 of the gate: the tool exists, this kind of caller may call it, and the
-    /// caller is inside its rate limit. `now_ms` is the clock, passed in so the rule is tested
-    /// without waiting.
+    /// caller is inside its rate limit; a call that passes all three is announced (see
+    /// [`Presence`]). `now_ms` is the clock, passed in so the rule is tested without waiting.
+    /// Whether the gate lets `caller` call `name` at `now_ms`; for tests of what the gate shows.
+    #[cfg(test)]
+    pub(crate) fn lets_through_at(&self, name: &str, caller: &Caller, now_ms: u64) -> bool {
+        self.admit_at(name, caller, now_ms).is_ok()
+    }
+
     fn admit_at(
         &self,
         name: &str,
@@ -289,6 +330,9 @@ impl Tools {
                 crate::coordination::busy_detail(&label),
             ));
         }
+        // The call is let through (tool, kind of caller, rate limit and turn): this is the
+        // moment the person is told who is using Motus.
+        self.announce(caller, now_ms);
         Ok(entry)
     }
 
@@ -827,13 +871,30 @@ mod tests {
     use crate::testing;
 
     fn local(session: &str) -> Caller {
-        Caller::Local {
-            session: session.into(),
-        }
+        Caller::local(session, None)
     }
 
     fn peer(name: &str) -> Caller {
         Caller::Peer { name: name.into() }
+    }
+
+    /// An announcer that records the sentences it is given.
+    fn recorder() -> (Announcer, Arc<Mutex<Vec<String>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let announcer: Announcer = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |text: &str| seen.lock().expect("seen").push(text.to_owned()))
+        };
+        (announcer, seen)
+    }
+
+    /// The shared engine's desktop with its own gate, so the announcements are this test's.
+    fn announcing() -> (Tools, Arc<Mutex<Vec<String>>>) {
+        let (announcer, seen) = recorder();
+        (
+            Tools::with_announcer(testing::desktop(), Some(announcer)),
+            seen,
+        )
     }
 
     // --- the table and the router -------------------------------------------------------
@@ -1072,6 +1133,111 @@ mod tests {
         assert!(tools.admit_at("status", &who, 0).is_ok());
     }
 
+    // --- who is told ---------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn two_calls_of_one_caller_announce_it_once() {
+        let (tools, seen) = announcing();
+        for _ in 0..2 {
+            let out = tools
+                .dispatch("wait", json!({ "ms": 1 }), local("announce-one"))
+                .await;
+            assert!(!out.is_error, "{}", out.text());
+        }
+        assert_eq!(*seen.lock().expect("seen"), [LOCAL_KIND]);
+    }
+
+    /// What an unnamed local caller whose session is not HTTP, stdio or in-process is told.
+    const LOCAL_KIND: &str = "Una aplicación de este equipo (local) está usando Motus";
+
+    #[test]
+    fn a_second_caller_is_announced_by_its_own_sentence_after_the_floor() {
+        let (tools, seen) = announcing();
+        let first = Caller::local("http:ab12cd34", Some("first-client"));
+        let second = peer("lab");
+        for (caller, at) in [
+            (&first, 0),
+            (&first, 1_000),
+            (&second, 2_000),
+            (&second, 11_000),
+            (&first, 12_000),
+        ] {
+            assert!(tools.admit_at("wait", caller, at).is_ok());
+        }
+        assert_eq!(
+            *seen.lock().expect("seen"),
+            [
+                "first-client (en este equipo) está usando Motus",
+                "El equipo lab está usando Motus",
+            ],
+            "the second caller, held back inside the floor, is announced at its next use"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_call_announces_nothing() {
+        let (tools, seen) = announcing();
+        // An unknown tool, a tool a peer may not call, and a caller over its rate limit.
+        tools
+            .dispatch("no_such_tool", json!({}), local("announce-refused"))
+            .await;
+        tools
+            .dispatch("keyboard_type_file", json!({}), peer("announce-refused"))
+            .await;
+        let busy = local("announce-busy");
+        for _ in 0..60 {
+            assert!(tools.admit_at("status", &busy, 0).is_ok());
+        }
+        let seen_before = seen.lock().expect("seen").len();
+        assert_eq!(seen_before, 1, "only the 60 allowed calls of {busy:?}");
+        assert!(tools.admit_at("status", &busy, 0).is_err(), "the 61st");
+        assert_eq!(seen.lock().expect("seen").len(), seen_before);
+        assert_eq!(*seen.lock().expect("seen"), [LOCAL_KIND]);
+    }
+
+    #[tokio::test]
+    async fn a_caller_refused_first_is_announced_when_it_is_let_through() {
+        let (tools, seen) = announcing();
+        let who = peer("announce-late");
+        let refused = tools
+            .dispatch("keyboard_type_file", json!({}), who.clone())
+            .await;
+        assert_eq!(refused.code(), "tool_not_allowed");
+        assert!(seen.lock().expect("seen").is_empty());
+        tools.dispatch("wait", json!({ "ms": 1 }), who).await;
+        assert_eq!(
+            *seen.lock().expect("seen"),
+            ["El equipo announce-late está usando Motus"]
+        );
+    }
+
+    #[test]
+    fn the_same_caller_after_the_window_is_announced_again_through_the_gate() {
+        let (tools, seen) = announcing();
+        let who = local("announce-window");
+        for at in [0, 60_000, 120_000] {
+            assert!(tools.admit_at("status", &who, at).is_ok());
+        }
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+        assert!(tools.admit_at("status", &who, 120_000 + 300_001).is_ok());
+        assert_eq!(seen.lock().expect("seen").len(), 2);
+    }
+
+    #[test]
+    fn a_panic_in_the_announcer_does_not_fail_the_call_and_the_gate_still_works() {
+        let announcer: Announcer = Arc::new(|_: &str| panic!("the announcer failed"));
+        let tools = Tools::with_announcer(testing::desktop(), Some(announcer));
+        let who = peer("announce-panic");
+        assert!(tools.admit_at("status", &who, 0).is_ok());
+        assert!(tools.admit_at("status", &who, 1).is_ok());
+    }
+
+    #[test]
+    fn with_no_announcer_the_gate_is_as_it_was() {
+        let tools = testing::tools();
+        assert!(tools.admit_at("status", &local("announce-none"), 0).is_ok());
+    }
+
     // --- the turn of the desktop -----------------------------------------------------------
 
     #[tokio::test]
@@ -1208,7 +1374,13 @@ mod tests {
 
     /// One request of the Streamable HTTP exchange, over a raw socket. Returns the head and the
     /// body (the chunks joined when the answer is chunked).
-    async fn post(port: u16, token: &str, session: Option<&str>, body: &str) -> (String, String) {
+    async fn post(
+        port: u16,
+        token: &str,
+        session: Option<&str>,
+        user_agent: Option<&str>,
+        body: &str,
+    ) -> (String, String) {
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connect");
@@ -1222,6 +1394,9 @@ mod tests {
             request.push_str(&format!(
                 "Mcp-Session-Id: {id}\r\nMCP-Protocol-Version: 2025-06-18\r\n"
             ));
+        }
+        if let Some(agent) = user_agent {
+            request.push_str(&format!("User-Agent: {agent}\r\n"));
         }
         request.push_str("\r\n");
         request.push_str(body);
@@ -1272,13 +1447,23 @@ mod tests {
 
     /// The MCP exchange over HTTP, against the fixture's tools, with a token made now.
     async fn over_http(name: &str, arguments: Value) -> String {
+        over_http_as(testing::tools(), None, name, arguments).await
+    }
+
+    /// [`over_http`] against `tools`, with the `User-Agent` the client sends (none when `None`).
+    async fn over_http_as(
+        tools: Arc<Tools>,
+        user_agent: Option<&str>,
+        name: &str,
+        arguments: Value,
+    ) -> String {
         let token = crate::config::Token::random_for_tests();
         let listener = crate::server::bind(0).await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let server = tokio::spawn(crate::server::serve(
             listener,
-            testing::tools(),
+            tools,
             token.clone(),
             stop_rx,
         ));
@@ -1291,7 +1476,7 @@ mod tests {
                 "clientInfo": { "name": "tools-test", "version": "0" }
             }
         });
-        let (head, body) = post(port, &secret, None, &initialize.to_string()).await;
+        let (head, body) = post(port, &secret, None, user_agent, &initialize.to_string()).await;
         assert!(
             head.starts_with("HTTP/1.1 200"),
             "initialize: {head}\n{body}"
@@ -1303,13 +1488,27 @@ mod tests {
         });
         // Stateless mode (no legacy sessions) hands out no session id; one is used when given.
         let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-        let (head, _) = post(port, &secret, session.as_deref(), &initialized.to_string()).await;
+        let (head, _) = post(
+            port,
+            &secret,
+            session.as_deref(),
+            user_agent,
+            &initialized.to_string(),
+        )
+        .await;
         assert!(head.starts_with("HTTP/1.1 202"), "initialized: {head}");
         let call = json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": { "name": name, "arguments": arguments }
         });
-        let (head, body) = post(port, &secret, session.as_deref(), &call.to_string()).await;
+        let (head, body) = post(
+            port,
+            &secret,
+            session.as_deref(),
+            user_agent,
+            &call.to_string(),
+        )
+        .await;
         assert!(
             head.starts_with("HTTP/1.1 200"),
             "tools/call: {head}\n{body}"
@@ -1322,6 +1521,25 @@ mod tests {
         let _ = stop_tx.send(true);
         let _ = server.await;
         text
+    }
+
+    #[tokio::test]
+    async fn an_http_caller_is_announced_by_its_user_agent_product_else_as_http() {
+        let call = json!({ "ms": 1 });
+        let unnamed = "Una aplicación de este equipo (HTTP) está usando Motus";
+        for (user_agent, expected) in [
+            (
+                Some("probe-agent/9.1 (test)"),
+                "probe-agent (en este equipo) está usando Motus",
+            ),
+            (Some("/9.1"), unnamed),
+            (None, unnamed),
+        ] {
+            let (announcer, seen) = recorder();
+            let tools = Arc::new(Tools::with_announcer(testing::desktop(), Some(announcer)));
+            over_http_as(tools, user_agent, "wait", call.clone()).await;
+            assert_eq!(*seen.lock().expect("seen"), [expected], "{user_agent:?}");
+        }
     }
 
     #[tokio::test]

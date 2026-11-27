@@ -1,5 +1,5 @@
 # Motus known limitations
-<!-- rev:012 (RFC 3339) 2026-11-27T07:01:16Z -->
+<!-- rev:013 (RFC 3339) 2026-11-27T14:17:19Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
@@ -73,3 +73,8 @@
   turn length, only the 5-minute idle limit, the emergency stop and the person's input first.
 - **Held keys and a panic.** `keyboard_hold_keys` releases what it held on a stop, an error or a refusal
   mid-sequence; a panic between a key-down and the release would skip the release.
+- **The "who is using Motus" notification** is shown once a call passes the allow-list, the rate limit and
+  the desktop turn; a call refused after that for its arguments still counts as use. A declared name is
+  cleaned of control, invisible, bidirectional and the common combining-mark ranges (U+0300–036F, 1AB0–1AFF,
+  1DC0–1DFF, 20D0–20FF, FE20–FE2F) and cut to 48 characters; marks outside those ranges and look-alike
+  letters survive, which is why the sentence also names the caller's kind (this computer or a peer).
