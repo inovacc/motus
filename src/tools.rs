@@ -263,8 +263,7 @@ impl Tools {
             .is_ok_and(|mut presence| presence.note(&caller.presence_key(), now_ms));
         if told {
             let sentence = caller.announcement();
-            let _ =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| announcer(&sentence)));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| announcer(&sentence)));
         }
     }
 

@@ -82,7 +82,7 @@ fn invisible(c: char) -> bool {
 
 /// Whether this caller can hold a turn: an HTTP session cannot (each request is a new identity).
 pub fn can_hold(caller: &Caller) -> bool {
-    !matches!(caller, Caller::Local { session } if session.starts_with("http:"))
+    !matches!(caller, Caller::Local { session, .. } if session.starts_with("http:"))
 }
 
 /// The tools that only read: never refused for a turn someone else holds, and not touching the
@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn an_http_session_cannot_hold_a_turn_but_stdio_and_peers_can() {
-        let local = |s: &str| Caller::Local { session: s.into() };
+        let local = |s: &str| Caller::local(s, None);
         assert!(!can_hold(&local("http:ab12cd34")));
         assert!(can_hold(&local("stdio:4242")));
         assert!(can_hold(&local("stdio")));

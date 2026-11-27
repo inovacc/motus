@@ -477,7 +477,10 @@ mod tests {
         .announcement();
         assert_eq!(
             announcement(&sentence),
-            ("Motus", "El equipo Claude Code está usando Motus".to_owned())
+            (
+                "Motus",
+                "El equipo Claude Code está usando Motus".to_owned()
+            )
         );
     }
 

@@ -97,10 +97,12 @@ impl Caller {
     /// told apart from one that declared the name `HTTP`.
     pub fn presence_key(&self) -> String {
         match self {
-            Self::Local { session, client } => match client.as_deref().and_then(clean_client_name) {
-                Some(name) => format!("local-named:{name}"),
-                None => format!("local-kind:{}", connection_kind(session)),
-            },
+            Self::Local { session, client } => {
+                match client.as_deref().and_then(clean_client_name) {
+                    Some(name) => format!("local-named:{name}"),
+                    None => format!("local-kind:{}", connection_kind(session)),
+                }
+            }
             Self::Peer { .. } | Self::Task { .. } => format!("peer:{}", self.label()),
         }
     }
@@ -376,7 +378,10 @@ mod tests {
         assert_ne!(peer.presence_key(), local.presence_key());
         assert_ne!(peer.announcement(), local.announcement());
         assert_eq!(peer.announcement(), "El equipo lab está usando Motus");
-        assert_eq!(local.announcement(), "lab (en este equipo) está usando Motus");
+        assert_eq!(
+            local.announcement(),
+            "lab (en este equipo) está usando Motus"
+        );
     }
 
     #[test]
@@ -386,7 +391,10 @@ mod tests {
             http.announcement(),
             "Una aplicación de este equipo (HTTP) está usando Motus"
         );
-        assert_ne!(http.presence_key(), Caller::local("stdio:9", None).presence_key());
+        assert_ne!(
+            http.presence_key(),
+            Caller::local("stdio:9", None).presence_key()
+        );
         // A client that declares the name `HTTP` is not an unnamed HTTP caller.
         let declared = Caller::local("http:ab12cd34", Some("HTTP"));
         assert_ne!(http.presence_key(), declared.presence_key());
@@ -395,7 +403,10 @@ mod tests {
             peer: "lab".into(),
             task_id: "t".into(),
         };
-        assert_eq!(task.presence_key(), Caller::Peer { name: "lab".into() }.presence_key());
+        assert_eq!(
+            task.presence_key(),
+            Caller::Peer { name: "lab".into() }.presence_key()
+        );
         assert_eq!(task.announcement(), "El equipo lab está usando Motus");
     }
 }

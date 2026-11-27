@@ -203,7 +203,10 @@ mod tests {
         let mut presence = Presence::default();
         assert!(presence.note("a", 10 * MINUTE));
         assert!(!presence.note("a", 0));
-        assert!(!presence.note("b", 0), "inside the floor of the first notice");
+        assert!(
+            !presence.note("b", 0),
+            "inside the floor of the first notice"
+        );
         assert!(!presence.note("a", 0));
     }
 }
