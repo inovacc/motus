@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:024 (RFC 3339) 2026-11-27T20:43:30Z -->
+<!-- rev:025 (RFC 3339) 2026-11-27T20:44:42Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -274,18 +274,23 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   `locked=Some(true) input_desktop=Other("Default (session locked)")`. Not yet seen: the installed server
   answering `session_locked` while locked, and the jiggle count holding still.
 
-## BUG-017: `desktop_release` refuses the lease a session acquired minutes earlier
+## BUG-017: two callers on one MCP connection share one turn, and the first release ends it for both
 
-- **Found:** 2026-11-27, reported by the casement session: `desktop_release` with the `lease_id` that
-  `desktop_acquire` had returned about 4 minutes earlier answered `lease_id does not belong to this session or has
-  expired` (`src/tools.rs:776`), so the lease could not be given back.
-- **Read in the code, not reproduced:** the idle limit is 5 minutes (`src/coordination.rs:29`), so 4 minutes alone
-  does not expire it. `release` matches the owner by `caller.rate_key()` (`src/tools.rs:765`), which for a local
-  caller is `local:<MCP session>` (`src/caller.rs:48`). A client that reconnected between acquire and release gets a
-  new MCP session and so a different key, while idempotency keys deliberately survive a reconnect
-  (`src/caller.rs:27-29`). Likely cause: the turn is bound to the transport session, not to the lease.
-- **Effect:** the turn stays held by a caller that no longer exists until the 5-minute idle expiry; other callers
-  get `desktop_busy` meanwhile, and the one refusal text covers two different causes.
-- **Owed:** a test acquiring as one session and releasing with the same `lease_id` from another; then decide
-  whether the `lease_id` alone proves ownership (it is a secret only the acquirer saw) and split the refusal into
-  `lease_expired` and `lease_not_yours`.
+- **Found:** 2026-11-27, reported by the casement session. Two subagents of one Claude session used the same MCP
+  connection at once. Agent X called `desktop_acquire` with label `casement` and got a lease (about 17:30). While X
+  held it, agent Y called `desktop_acquire` with label `casement-zip` and got "acquired on the first try" with the
+  same `lease_id`; Y clicked and released it (about 17:34). X's later `desktop_release` with that id was refused
+  `lease_id does not belong to this session or has expired` (`src/tools.rs:776`). X saw Motus's state turn to
+  `executing` during one of its own waits: two callers acted on the desktop at once. No reconnect happened.
+- **Cause, read in the code (not yet reproduced in a test):** the turn's owner is `caller.rate_key()`
+  (`src/tools.rs:765`), which for a local caller is `local:<MCP session>` (`src/caller.rs:48`): one id per
+  connection, not per agent. `Turns::try_take` (`src/coordination.rs:227`) treats an acquire from the id that
+  already owns the turn as a renewal: it returns the owner's `lease_id` and overwrites the owner's label instead of
+  queueing the caller. `release` then ends the turn for every caller on that connection.
+- **Effect:** the desktop turn does not separate agents that share a connection, which is the normal shape of an
+  agent with subagents; they act at once, a label is silently replaced, and the agent that acquired first cannot
+  release what it holds. The one refusal text also covers two causes (expired, not yours).
+- **Owed:** a test in `src/coordination.rs` where one id acquires with label `a`, the same id acquires with label
+  `b`, and the second is not granted the first's lease. Then decide what identifies a holder: the `lease_id` (a
+  secret only the acquirer saw) carried on each act, or a re-acquire from the same id that is refused `busy` with
+  the holder's label instead of renewed. Split the release refusal into `lease_expired` and `lease_not_yours`.
