@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:021 (RFC 3339) 2026-11-27T07:01:16Z -->
+<!-- rev:022 (RFC 3339) 2026-11-27T11:51:19Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -255,3 +255,18 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   element or compares the right one wrongly. BUG-001 is a different case (the field really differed).
 - **Owed:** the report says what kind of difference it saw (longer, shorter, same length different, counts only;
   never the text), so the next occurrence tells which; then the fix.
+
+## BUG-014: a locked session reads as `available`, so the idle jiggle and agents keep moving the pointer
+
+- **Found:** 2026-11-27, reported by the operator ("it keeps trying to move the mouse while the account is
+  locked") and by the hubblr session (`windows_activate` refused with LockApp.exe in front).
+- **Observed:** with the session locked (LogonUI.exe and LockApp.exe running since 01:39), `status` answered
+  `"state": "available"`, the idle jiggle had run 183 times, and the pointer sat at the lock screen's centre.
+- **Cause:** the lock was read only from the input desktop's name. On Windows 11 the lock screen runs on the
+  `Default` desktop, so the name stays `Default` while locked.
+- **Fix (2026-11-27, `fix/session-locked`):** `win32::session::input_desktop` also asks Windows' session flag
+  (`WTSQuerySessionInformationW`, `WTSSessionInfoEx`, `WTS_SESSIONSTATE_LOCK`); a locked `Default` desktop is
+  reported as `Default (session locked)`, the state is `session_locked`, the jiggle does not run (it needs
+  `available`) and actions are refused with `session_locked`. Seen on this machine with the session locked:
+  `locked=Some(true) input_desktop=Other("Default (session locked)")`. Not yet seen: the installed server
+  answering `session_locked` while locked, and the jiggle count holding still.
