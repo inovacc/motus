@@ -235,22 +235,6 @@ fn banner(
             config.activity.resume_after_seconds
         ),
     ];
-    out.push(if config.idle.jiggle_after_seconds > 0 {
-        format!(
-            "  idle jiggle    {} after {} s with no input",
-            if config.idle.jiggle_gestures {
-                format!(
-                    "a nudge of {} px, a shake or a few loops, and back,",
-                    config.idle.jiggle_pixels
-                )
-            } else {
-                format!("{} px and back", config.idle.jiggle_pixels)
-            },
-            config.idle.jiggle_after_seconds
-        )
-    } else {
-        "  idle jiggle    off".into()
-    });
     out.push(match (desktop.border_status(), border_error) {
         (Some(true), _) => format!(
             "  action border  {} px red around the monitor while an action runs (kept out of captures)",
@@ -276,7 +260,8 @@ fn banner(
     out
 }
 
-/// Reports the automation state when it changes and runs the idle jiggle when due; every 500 ms.
+/// Reports the automation state when it changes; every 500 ms. It only reads: it never moves the
+/// pointer.
 /// A `feed`, when given, is sent the state each time it changes.
 async fn watch_state(
     desktop: Arc<Desktop>,
@@ -287,9 +272,6 @@ async fn watch_state(
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     loop {
         tick.tick().await;
-        if desktop.idle_tick().await {
-            tracing::debug!(count = desktop.jiggles(), "idle jiggle");
-        }
         let state = desktop.state();
         if let Some(feed) = &feed {
             feed.send_if_modified(|current| {

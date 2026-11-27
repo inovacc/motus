@@ -14,6 +14,8 @@ pub const DEFAULT_PORT: u16 = 47321;
 pub struct Config {
     pub server: Server,
     pub activity: Activity,
+    /// Deprecated and ignored (support ends 2026-12-31); never written.
+    #[serde(skip_serializing)]
     pub idle: Idle,
     pub indicator: Indicator,
     pub recording: Recording,
@@ -34,28 +36,19 @@ pub struct Activity {
     pub resume_after_seconds: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// DEPRECATED, removal date 2026-12-31: the `[idle]` section is read so that existing files
+/// still start, and every value is ignored. Motus no longer moves the pointer when the computer
+/// is idle; it moves it only for an action a caller asked for. A new `config.toml` does not
+/// write the section.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Idle {
-    /// Seconds with no input at all (person, agent or previous jiggle) before the pointer is
-    /// nudged and put back; 0 turns the jiggle off.
+    /// Ignored. The old idle period of the jiggle, in seconds; 0 was off.
     pub jiggle_after_seconds: u64,
-    /// How far the nudge goes, in physical pixels.
+    /// Ignored. The old size of the nudge, in pixels.
     pub jiggle_pixels: i32,
-    /// Whether the jiggle is sometimes a quick shake from side to side or a few loops, of
-    /// varying size, instead of the nudge; the pointer still ends where it was. Off: always
-    /// the nudge.
+    /// Ignored. The old choice of shake and loops instead of the nudge.
     pub jiggle_gestures: bool,
-}
-
-impl Default for Idle {
-    fn default() -> Self {
-        Self {
-            jiggle_after_seconds: 90,
-            jiggle_pixels: 2,
-            jiggle_gestures: true,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,10 +87,6 @@ pub const RECORDING_FPS: std::ops::RangeInclusive<u8> = 1..=15;
 
 /// The thinnest and thickest border accepted (besides 0, off).
 pub const BORDER_PIXELS: std::ops::RangeInclusive<i32> = 2..=20;
-
-/// The shortest jiggle period accepted: shorter would move the pointer under a person who is
-/// reading.
-pub const MIN_JIGGLE_AFTER_SECONDS: u64 = 30;
 
 impl Default for Server {
     fn default() -> Self {
@@ -212,13 +201,26 @@ impl Config {
             std::fs::write(&paths.config, text).map_err(io(&paths.config))?;
         }
         let text = std::fs::read_to_string(&paths.config).map_err(io(&paths.config))?;
-        Self::parse(&text).map_err(|e| match e {
+        let config = Self::parse(&text).map_err(|e| match e {
             ConfigError::Parse { message, .. } => ConfigError::Parse {
                 path: paths.config.clone(),
                 message,
             },
             other => other,
-        })
+        })?;
+        if config.sets_idle_jiggle() {
+            tracing::warn!(
+                path = %paths.config.display(),
+                "[idle] is deprecated and ignored: Motus no longer moves the pointer when the computer is idle; remove the section (support ends 2026-12-31)"
+            );
+        }
+        Ok(config)
+    }
+
+    /// Whether the file asks for the old idle jiggle (`jiggle_after_seconds` other than 0).
+    /// Nothing acts on it; it only decides whether the deprecation warning is logged.
+    fn sets_idle_jiggle(&self) -> bool {
+        self.idle.jiggle_after_seconds != 0
     }
 
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
@@ -231,17 +233,6 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
-        let idle = &self.idle;
-        if idle.jiggle_after_seconds != 0 && idle.jiggle_after_seconds < MIN_JIGGLE_AFTER_SECONDS {
-            return Err(ConfigError::Invalid(format!(
-                "idle.jiggle_after_seconds must be 0 (off) or at least {MIN_JIGGLE_AFTER_SECONDS}"
-            )));
-        }
-        if !(1..=10).contains(&idle.jiggle_pixels) {
-            return Err(ConfigError::Invalid(
-                "idle.jiggle_pixels must be 1 to 10".into(),
-            ));
-        }
         let border = self.indicator.border_pixels;
         if border != 0 && !BORDER_PIXELS.contains(&border) {
             return Err(ConfigError::Invalid(format!(
@@ -415,34 +406,34 @@ mod tests {
             Config::parse("[activity]\nresume_after_seconds = 1\n"),
             Err(ConfigError::Invalid(_))
         ));
-        for bad in [
+    }
+
+    #[test]
+    fn an_old_file_with_the_idle_section_still_parses_and_nothing_reads_it() {
+        let old = Config::parse(
+            "[server]\nport = 5000\n[idle]\njiggle_after_seconds = 90\njiggle_pixels = 2\njiggle_gestures = true\n",
+        )
+        .expect("an existing file with [idle] must start");
+        assert_eq!(old.server.port, 5000);
+        assert_eq!(old.idle.jiggle_after_seconds, 90);
+        assert!(old.sets_idle_jiggle());
+        // Any value is accepted: it is ignored.
+        for odd in [
             "[idle]\njiggle_after_seconds = 10\n",
             "[idle]\njiggle_pixels = 0\n",
             "[idle]\njiggle_pixels = 11\n",
         ] {
-            assert!(
-                matches!(Config::parse(bad), Err(ConfigError::Invalid(_))),
-                "{bad}"
-            );
+            assert!(Config::parse(odd).is_ok(), "{odd}");
         }
-    }
-
-    #[test]
-    fn idle_jiggle_defaults_on_and_can_be_turned_off() {
-        let c = Config::default();
-        assert_eq!((c.idle.jiggle_after_seconds, c.idle.jiggle_pixels), (90, 2));
+        // Without the section, or with the jiggle at 0, there is nothing to warn about.
+        let none = Config::parse("[server]\nport = 5000\n").expect("parses");
+        assert!(!none.sets_idle_jiggle());
         let off = Config::parse("[idle]\njiggle_after_seconds = 0\n").expect("parses");
-        assert_eq!(off.idle.jiggle_after_seconds, 0);
-        let slow = Config::parse("[idle]\njiggle_after_seconds = 30\n").expect("parses");
-        assert_eq!(slow.idle.jiggle_after_seconds, 30);
-    }
-
-    #[test]
-    fn idle_gestures_default_on_and_can_be_turned_off() {
-        assert!(Config::default().idle.jiggle_gestures);
-        let plain = Config::parse("[idle]\njiggle_gestures = false\n").expect("parses");
-        assert!(!plain.idle.jiggle_gestures);
-        assert_eq!(plain.idle.jiggle_after_seconds, 90);
+        assert!(!off.sets_idle_jiggle());
+        // A new file never carries the section.
+        let text = Config::default().to_toml().expect("serializes");
+        assert!(!text.contains("idle"), "{text}");
+        assert!(!text.contains("jiggle"), "{text}");
     }
 
     #[test]

@@ -13,8 +13,6 @@ mod code;
 mod config;
 #[cfg(windows)]
 mod coordination;
-mod gesture;
-mod idle;
 #[cfg(feature = "capture")]
 mod image;
 mod journal;

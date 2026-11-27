@@ -30,7 +30,6 @@ fn fixture() -> &'static Fixture {
             // A day: the start counts as the person's input, so the engine is never `available`
             // in this binary and an action tool called by mistake is refused, not carried out.
             resume_after: Duration::from_secs(24 * 60 * 60),
-            jiggle: None,
             journal: Journal::open(None),
             steps: StepLog::open(dir.join("steps.jsonl")),
             recordings_dir: dir.join("recordings"),
