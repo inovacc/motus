@@ -134,11 +134,12 @@ fn tray_notifier(tray: Option<&Arc<win32::tray::Tray>>) -> Option<Notifier> {
     }))
 }
 
-/// What the person reads when `label` starts using Motus: the title and the text, in the
-/// language of the tray menu. Only the label goes in it: never typed text, a window title or
-/// screen content.
-fn announcement(label: &str) -> (&'static str, String) {
-    ("Motus", format!("{label} está usando Motus"))
+/// What the person reads when a caller starts using Motus: the title and `sentence`
+/// ([`Caller::announcement`](crate::caller::Caller::announcement), in the language of the tray
+/// menu, which says what kind of caller it is). Only the caller's name goes in it: never typed
+/// text, a window title or screen content.
+fn announcement(sentence: &str) -> (&'static str, String) {
+    ("Motus", sentence.to_owned())
 }
 
 /// What the tools call when the application using Motus changes: shows the announcement through
@@ -146,8 +147,8 @@ fn announcement(label: &str) -> (&'static str, String) {
 /// `indicator.announce_callers` is off.
 fn announcer(notifier: Option<Notifier>, enabled: bool) -> Option<crate::tools::Announcer> {
     let notifier = notifier.filter(|_| enabled)?;
-    Some(Arc::new(move |label: &str| {
-        let (title, text) = announcement(label);
+    Some(Arc::new(move |sentence: &str| {
+        let (title, text) = announcement(sentence);
         notifier(title, &text);
     }))
 }
@@ -487,10 +488,14 @@ mod tests {
     }
 
     #[test]
-    fn the_announcement_is_the_title_motus_and_the_label_and_nothing_else() {
+    fn the_announcement_is_the_title_motus_and_the_callers_sentence_and_nothing_else() {
+        let sentence = Caller::Peer {
+            name: "Claude Code".into(),
+        }
+        .announcement();
         assert_eq!(
-            announcement("Claude Code"),
-            ("Motus", "Claude Code está usando Motus".to_owned())
+            announcement(&sentence),
+            ("Motus", "El equipo Claude Code está usando Motus".to_owned())
         );
     }
 
@@ -513,8 +518,9 @@ mod tests {
             Tools::with_announcer(crate::testing::desktop(), announcer(Some(notifier), true));
         let first = Caller::local("http:11112222", Some("agent-one"));
         let second = Caller::local("stdio:77", Some("agent-two"));
-        for caller in [first.clone(), first, second] {
-            tools.dispatch("wait", json!({ "ms": 1 }), caller).await;
+        // Times are injected: the second caller comes after the floor between notices.
+        for (caller, at) in [(&first, 0), (&first, 1_000), (&second, 20_000)] {
+            assert!(tools.lets_through_at("wait", caller, at));
         }
         // A refused call shows nothing.
         tools
@@ -523,8 +529,14 @@ mod tests {
         assert_eq!(
             *shown.lock().expect("shown"),
             [
-                ("Motus".to_owned(), "agent-one está usando Motus".to_owned()),
-                ("Motus".to_owned(), "agent-two está usando Motus".to_owned()),
+                (
+                    "Motus".to_owned(),
+                    "agent-one (en este equipo) está usando Motus".to_owned()
+                ),
+                (
+                    "Motus".to_owned(),
+                    "agent-two (en este equipo) está usando Motus".to_owned()
+                ),
             ]
         );
     }

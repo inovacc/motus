@@ -183,15 +183,17 @@ fn parse<A: DeserializeOwned>(name: &str, arguments: Value) -> Result<A, ToolOut
 pub(crate) struct Tools {
     desktop: Arc<Desktop>,
     limits: Mutex<PerCaller>,
-    /// Who was told last to be using Motus, and when it last used it.
+    /// Which callers were told to be using Motus, and when each last used it.
     presence: Mutex<Presence>,
-    /// Tells the person who is using Motus (the label of the caller); none when nothing shows it.
+    /// Tells the person who is using Motus (the sentence naming the caller); none when nothing
+    /// shows it.
     announcer: Option<Announcer>,
     /// Name, description and schema, from the router: one text per tool.
     infos: Vec<ToolInfo>,
 }
 
-/// What tells the person who is using Motus: called with the caller's label, from the gate, so
+/// What tells the person who is using Motus: called with the sentence that names the caller
+/// ([`Caller::announcement`]), from the gate, so
 /// it must return at once (the tray's posts a message to the icon's thread) and keep nothing the
 /// call waits on. A panic in it is caught and does not fail the call.
 pub(crate) type Announcer = Arc<dyn Fn(&str) + Send + Sync>;
@@ -233,13 +235,14 @@ impl Tools {
         let Some(announcer) = &self.announcer else {
             return;
         };
-        let label = caller.label();
         let told = self
             .presence
             .lock()
-            .is_ok_and(|mut presence| presence.note(&label, now_ms));
+            .is_ok_and(|mut presence| presence.note(&caller.presence_key(), now_ms));
         if told {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| announcer(&label)));
+            let sentence = caller.announcement();
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| announcer(&sentence)));
         }
     }
 
@@ -254,6 +257,12 @@ impl Tools {
     /// Steps 1 to 3 of the gate: the tool exists, this kind of caller may call it, and the
     /// caller is inside its rate limit; a call that passes all three is announced (see
     /// [`Presence`]). `now_ms` is the clock, passed in so the rule is tested without waiting.
+    /// Whether the gate lets `caller` call `name` at `now_ms`; for tests of what the gate shows.
+    #[cfg(test)]
+    pub(crate) fn lets_through_at(&self, name: &str, caller: &Caller, now_ms: u64) -> bool {
+        self.admit_at(name, caller, now_ms).is_ok()
+    }
+
     fn admit_at(
         &self,
         name: &str,
@@ -676,12 +685,12 @@ mod tests {
         Caller::Peer { name: name.into() }
     }
 
-    /// An announcer that records the labels it is given.
+    /// An announcer that records the sentences it is given.
     fn recorder() -> (Announcer, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let announcer: Announcer = {
             let seen = Arc::clone(&seen);
-            Arc::new(move |label: &str| seen.lock().expect("seen").push(label.to_owned()))
+            Arc::new(move |text: &str| seen.lock().expect("seen").push(text.to_owned()))
         };
         (announcer, seen)
     }
@@ -932,18 +941,34 @@ mod tests {
                 .await;
             assert!(!out.is_error, "{}", out.text());
         }
-        assert_eq!(*seen.lock().expect("seen"), ["local"]);
+        assert_eq!(*seen.lock().expect("seen"), [LOCAL_KIND]);
     }
 
-    #[tokio::test]
-    async fn a_second_caller_is_announced_by_its_own_label() {
+    /// What an unnamed local caller whose session is not HTTP, stdio or in-process is told.
+    const LOCAL_KIND: &str = "Una aplicación de este equipo (local) está usando Motus";
+
+    #[test]
+    fn a_second_caller_is_announced_by_its_own_sentence_after_the_floor() {
         let (tools, seen) = announcing();
         let first = Caller::local("http:ab12cd34", Some("first-client"));
         let second = peer("lab");
-        for caller in [first.clone(), first, second.clone(), second] {
-            tools.dispatch("wait", json!({ "ms": 1 }), caller).await;
+        for (caller, at) in [
+            (&first, 0),
+            (&first, 1_000),
+            (&second, 2_000),
+            (&second, 11_000),
+            (&first, 12_000),
+        ] {
+            assert!(tools.admit_at("wait", caller, at).is_ok());
         }
-        assert_eq!(*seen.lock().expect("seen"), ["first-client", "lab"]);
+        assert_eq!(
+            *seen.lock().expect("seen"),
+            [
+                "first-client (en este equipo) está usando Motus",
+                "El equipo lab está usando Motus",
+            ],
+            "the second caller, held back inside the floor, is announced at its next use"
+        );
     }
 
     #[tokio::test]
@@ -964,7 +989,7 @@ mod tests {
         assert_eq!(seen_before, 1, "only the 60 allowed calls of {busy:?}");
         assert!(tools.admit_at("status", &busy, 0).is_err(), "the 61st");
         assert_eq!(seen.lock().expect("seen").len(), seen_before);
-        assert_eq!(*seen.lock().expect("seen"), ["local"]);
+        assert_eq!(*seen.lock().expect("seen"), [LOCAL_KIND]);
     }
 
     #[tokio::test]
@@ -977,7 +1002,10 @@ mod tests {
         assert_eq!(refused.code(), "tool_not_allowed");
         assert!(seen.lock().expect("seen").is_empty());
         tools.dispatch("wait", json!({ "ms": 1 }), who).await;
-        assert_eq!(*seen.lock().expect("seen"), ["announce-late"]);
+        assert_eq!(
+            *seen.lock().expect("seen"),
+            ["El equipo announce-late está usando Motus"]
+        );
     }
 
     #[test]
@@ -1215,10 +1243,14 @@ mod tests {
     #[tokio::test]
     async fn an_http_caller_is_announced_by_its_user_agent_product_else_as_http() {
         let call = json!({ "ms": 1 });
+        let unnamed = "Una aplicación de este equipo (HTTP) está usando Motus";
         for (user_agent, expected) in [
-            (Some("probe-agent/9.1 (test)"), "probe-agent"),
-            (Some("/9.1"), "HTTP"),
-            (None, "HTTP"),
+            (
+                Some("probe-agent/9.1 (test)"),
+                "probe-agent (en este equipo) está usando Motus",
+            ),
+            (Some("/9.1"), unnamed),
+            (None, unnamed),
         ] {
             let (announcer, seen) = recorder();
             let tools = Arc::new(Tools::with_announcer(testing::desktop(), Some(announcer)));

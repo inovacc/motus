@@ -813,7 +813,7 @@ mod tests {
         let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let announcer: crate::tools::Announcer = {
             let told = Arc::clone(&told);
-            Arc::new(move |label: &str| told.lock().expect("told").push(label.to_owned()))
+            Arc::new(move |text: &str| told.lock().expect("told").push(text.to_owned()))
         };
         let tools = Arc::new(Tools::with_announcer(
             crate::testing::desktop(),
@@ -870,13 +870,16 @@ mod tests {
     async fn a_stdio_session_is_announced_once_by_the_name_its_client_declared_cleaned() {
         assert_eq!(
             labels_told_for("  Spy\u{7} Client\n", 3).await,
-            ["Spy Client"]
+            ["Spy Client (en este equipo) está usando Motus"]
         );
     }
 
     #[tokio::test]
     async fn a_stdio_client_that_declares_nothing_is_announced_by_its_kind_of_connection() {
-        assert_eq!(labels_told_for("\u{7}\u{202E}", 2).await, ["stdio"]);
+        assert_eq!(
+            labels_told_for("\u{7}\u{202E}", 2).await,
+            ["Una aplicación de este equipo (stdio) está usando Motus"]
+        );
     }
 
     #[test]

@@ -91,6 +91,36 @@ impl Caller {
         };
         named.unwrap_or_else(|| "peer".to_owned())
     }
+
+    /// What the presence rule remembers this caller by. The kind is part of it: a local client
+    /// that declares the name of a peer is not that peer, and a local caller with no name is
+    /// told apart from one that declared the name `HTTP`.
+    pub fn presence_key(&self) -> String {
+        match self {
+            Self::Local { session, client } => match client.as_deref().and_then(clean_client_name) {
+                Some(name) => format!("local-named:{name}"),
+                None => format!("local-kind:{}", connection_kind(session)),
+            },
+            Self::Peer { .. } | Self::Task { .. } => format!("peer:{}", self.label()),
+        }
+    }
+
+    /// The sentence the person reads when this caller starts using Motus: it says what kind of
+    /// caller it is, because a local client chooses the name it declares.
+    pub fn announcement(&self) -> String {
+        let label = self.label();
+        match self {
+            Self::Local { session, client } => {
+                if client.as_deref().and_then(clean_client_name).is_some() {
+                    format!("{label} (en este equipo) está usando Motus")
+                } else {
+                    let kind = connection_kind(session);
+                    format!("Una aplicación de este equipo ({kind}) está usando Motus")
+                }
+            }
+            Self::Peer { .. } | Self::Task { .. } => format!("El equipo {label} está usando Motus"),
+        }
+    }
 }
 
 /// The longest declared name shown to the person, in characters.
@@ -110,22 +140,42 @@ fn is_invisible(c: char) -> bool {
 /// or a tab) becomes one space, other control and invisible characters are removed, and it is cut
 /// to [`MAX_CLIENT_NAME`] characters. `None` when nothing is left, which counts as not declared.
 pub fn clean_client_name(raw: &str) -> Option<String> {
-    let spaced: String = raw
-        .chars()
-        .filter_map(|c| {
-            if c.is_whitespace() {
-                Some(' ')
-            } else if c.is_control() || is_invisible(c) {
-                None
-            } else {
-                Some(c)
+    let mut out = String::new();
+    let mut count = 0;
+    let mut pending_space = false;
+    for c in raw.chars() {
+        if count >= MAX_CLIENT_NAME {
+            break;
+        }
+        if c.is_whitespace() {
+            pending_space = count > 0;
+        } else if c.is_control() || is_invisible(c) || is_combining(c) {
+            // Removed: draws nothing, or stacks on the letter before it.
+        } else {
+            if pending_space {
+                // A space with no room for the letter after it would only be trimmed.
+                if count + 1 >= MAX_CLIENT_NAME {
+                    break;
+                }
+                out.push(' ');
+                count += 1;
+                pending_space = false;
             }
-        })
-        .collect();
-    let collapsed = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cut: String = collapsed.chars().take(MAX_CLIENT_NAME).collect();
-    let cut = cut.trim_end();
-    (!cut.is_empty()).then(|| cut.to_owned())
+            out.push(c);
+            count += 1;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Combining marks: a long stack of them on one letter would overflow the line of the
+/// notification.
+fn is_combining(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}'
+    )
 }
 
 /// The kind of connection a local session name stands for.
@@ -298,5 +348,54 @@ mod tests {
         // A cut that ends on a space leaves no trailing space.
         let spaced = format!("{} tail", "y".repeat(47));
         assert_eq!(clean_client_name(&spaced), Some("y".repeat(47)));
+    }
+
+    #[test]
+    fn combining_marks_are_removed_so_a_stack_of_them_cannot_ride_one_letter() {
+        let stacked = format!("e{}", "\u{0301}".repeat(500));
+        assert_eq!(clean_client_name(&stacked).as_deref(), Some("e"));
+        for mark in ['\u{1AB0}', '\u{1DC0}', '\u{20D0}', '\u{FE20}'] {
+            let name = format!("a{mark}b");
+            assert_eq!(clean_client_name(&name).as_deref(), Some("ab"), "{mark:?}");
+        }
+    }
+
+    #[test]
+    fn a_ten_mebibyte_name_is_cut_while_it_is_read() {
+        let huge = "ab ".repeat(10 * 1024 * 1024 / 3);
+        let cut = clean_client_name(&huge).expect("a name");
+        assert!(cut.chars().count() <= MAX_CLIENT_NAME);
+        let marks = format!("x{}", "\u{0301}".repeat(10 * 1024 * 1024 / 2));
+        assert_eq!(clean_client_name(&marks).as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn a_local_client_named_like_a_peer_has_another_key_and_another_sentence() {
+        let peer = Caller::Peer { name: "lab".into() };
+        let local = Caller::local("stdio:1", Some("lab"));
+        assert_ne!(peer.presence_key(), local.presence_key());
+        assert_ne!(peer.announcement(), local.announcement());
+        assert_eq!(peer.announcement(), "El equipo lab está usando Motus");
+        assert_eq!(local.announcement(), "lab (en este equipo) está usando Motus");
+    }
+
+    #[test]
+    fn a_local_caller_with_no_name_is_told_by_its_kind_and_keyed_by_it() {
+        let http = Caller::local("http:ab12cd34", None);
+        assert_eq!(
+            http.announcement(),
+            "Una aplicación de este equipo (HTTP) está usando Motus"
+        );
+        assert_ne!(http.presence_key(), Caller::local("stdio:9", None).presence_key());
+        // A client that declares the name `HTTP` is not an unnamed HTTP caller.
+        let declared = Caller::local("http:ab12cd34", Some("HTTP"));
+        assert_ne!(http.presence_key(), declared.presence_key());
+        assert_ne!(http.announcement(), declared.announcement());
+        let task = Caller::Task {
+            peer: "lab".into(),
+            task_id: "t".into(),
+        };
+        assert_eq!(task.presence_key(), Caller::Peer { name: "lab".into() }.presence_key());
+        assert_eq!(task.announcement(), "El equipo lab está usando Motus");
     }
 }
