@@ -219,11 +219,13 @@ pub fn input_desktop() -> InputDesktop {
     }
     // On Windows 11 the lock screen (LockApp) runs on the Default desktop, so the name alone
     // says nothing while the session is locked: Windows' own session flag is asked too.
-    // An unreadable flag leaves the answer to the desktop name, as before.
-    if session_locked() == Some(true) {
-        InputDesktop::Other(LOCKED.into())
-    } else {
-        InputDesktop::Interactive
+    // An unreadable flag counts as not interactive (fail closed), like an input desktop that
+    // cannot be opened. (Windows 7 and Server 2008 R2 report the flag inverted; Motus targets
+    // Windows 10 and 11.)
+    match session_locked() {
+        Some(false) => InputDesktop::Interactive,
+        Some(true) => InputDesktop::Other(LOCKED.into()),
+        None => InputDesktop::Unavailable,
     }
 }
 
