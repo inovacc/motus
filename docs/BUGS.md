@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:017 (RFC 3339) 2026-11-26T15:14:07Z -->
+<!-- rev:019 (RFC 3339) 2026-11-27T03:10:09Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -189,3 +189,37 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   kind, area, image size and byte count (never a title, never pixels). The border flashes after the pixels are
   read. A test holds the refusal and the step; the check itself was not broken to see the test fail, because that
   would read the real screen. Not observed on a desktop.
+
+## BUG-011: with an elevated window in front, input is dropped and Motus says nothing
+
+- **Found:** 2026-11-26, reported by the specs session from a run of its operator agent on this machine (the
+  installed Motus, an older build of another branch); not reproduced by this repository's session.
+- **Observed there:** Alt+Esc put the focus on a minimized, elevated Task Manager. From then on Windows dropped
+  every injected event: key presses came back `completed` with no effect, a click failed with "the pointer ended
+  at … instead of …; something else moved or confined it", and `status` kept saying `available`.
+- **Effect:** an agent keeps acting on a desktop that takes none of its input, and its reports say the keys were
+  delivered. [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) says UIPI drops such input and that the action fails
+  with the count Windows accepted; for keys that is not what was seen.
+- **Owed:** before an action, look at the integrity level of the foreground window's process; when it is higher
+  than Motus's, refuse the action with a code of its own and say so in `status`. With `windows_activate`
+  (backlog M-1) the agent can then put its own window back in front.
+- **Test:** the comparison of levels as a pure function; the refusal with a foreground process reported as
+  higher.
+- **Second occurrence (2026-11-27, reported by the hubblr session, its tickets 127-128):** with no way to bring
+  Hubblr forward (BUG-004), an operator agent clicked the taskbar, hit the wrong button and restored an elevated
+  Task Manager. From then on clicks and pointer moves came back `failed` ("something else moved or confined it")
+  and the agent could not undo what it had done. Hubblr, restored by its own link, stayed under Task Manager, and
+  a `screen_capture` of Hubblr's window returned Task Manager's pixels (GDI reads the screen as shown,
+  [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)). Also owed: say, when an action has just brought an elevated
+  window to the front, that Motus cannot put it back; and a capture of a window that is covered says so. A
+  warning before the click that opens an elevated window is not possible in general (Motus cannot know what a
+  click will open); the refusal before the next action is.
+
+## BUG-012: `windows_list` with `title_contains` hides which window is in front
+
+- **Found:** 2026-11-26, same report.
+- **Observed there:** with a title filter, a foreground window that does not match the filter is not in the
+  answer, so the agent cannot tell that something else has the focus.
+- **Owed:** the answer always says which window is in front (id, process and whether it matched the filter),
+  whatever the filter. The title of a window outside the filter is not given.
+- **Test:** a filtered list whose foreground window does not match still names the foreground window's id.
