@@ -1,5 +1,5 @@
 # Motus wave status
-<!-- rev:047 (RFC 3339) 2026-11-27T14:10:49Z -->
+<!-- rev:048 (RFC 3339) 2026-11-27T16:26:12Z -->
 
 Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
@@ -90,6 +90,17 @@ elevated comparison, the turn gate) made 7 tests fail, restored. Codex review: n
 read-back, no title leak; its findings fixed here (the lone Alt key-up checked and retried) or recorded in
 [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Not observed: any of it on a desktop, above all activation past an
 elevated window; the turn with a real `motus mcp stdio`.
+
+## Clipboard tools (`feat/clipboard`, 2026-11-27)
+
+`clipboard_read`, `clipboard_copy`, `clipboard_paste` (Ctrl+V as an action) and `clipboard_history`, ported from
+`feat/clipboard-history` onto main's dispatch with its arguments and answers. Changes from that branch: the
+history is in memory only (it was a DPAPI file on disk), paste writes the clipboard only after the action's checks,
+`GlobalFree` instead of `LocalFree`, an unterminated clipboard block is refused. Machine results (self-verified,
+same model): `task check` exit 0, 541 tests; four rules broken with the editor (the history bound, the emergency
+clear, paste counted as input, paste steps without text) made 4 tests fail, restored. Codex review: no text leak,
+the `unsafe` paths paired; its race (a stop while a read waited for its turn) and the unterminated block are fixed.
+Not observed: any of it on the real clipboard.
 
 ## Not on `main` (2026-11-25)
 

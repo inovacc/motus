@@ -81,6 +81,12 @@ impl Desktop {
             (refused, json!({}))
         } else {
             let _turn = self.scheduler.lock().await;
+            // The stop may have come while this call waited for its turn: check again, so
+            // nothing is read or recorded after the history was cleared.
+            if let Some(refused) = self.clipboard_refusal("clipboard_read") {
+                self.note_clipboard("clipboard_read", caller, &json!({}), &refused, at, started);
+                return refused;
+            }
             let me = Arc::clone(self);
             let joined = tokio::task::spawn_blocking(move || {
                 clipboard::read(&SystemBoard, &me.clipboard, new_id(), now_ms())
@@ -109,6 +115,11 @@ impl Desktop {
             refused
         } else {
             let _turn = self.scheduler.lock().await;
+            // The stop may have come while this call waited for its turn: check again.
+            if let Some(refused) = self.clipboard_refusal("clipboard_copy") {
+                self.note_clipboard("clipboard_copy", caller, &parameters, &refused, at, started);
+                return refused;
+            }
             let me = Arc::clone(self);
             let joined = tokio::task::spawn_blocking(move || {
                 clipboard::copy(&SystemBoard, &me.clipboard, &text, new_id(), now_ms())

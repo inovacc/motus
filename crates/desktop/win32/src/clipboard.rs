@@ -67,11 +67,17 @@ pub fn read_text() -> Result<Option<String>, Error> {
     let units = size / size_of::<u16>();
     // SAFETY: GlobalSize bounds the pointer; the block stays locked until GlobalUnlock below.
     let slice = unsafe { std::slice::from_raw_parts(locked.cast::<u16>(), units) };
-    // The text ends at the first UTF-16 NUL.
-    let end = slice.iter().position(|unit| *unit == 0).unwrap_or(units);
-    let text = String::from_utf16_lossy(&slice[..end]);
+    // The text ends at the first UTF-16 NUL; a block without one is refused rather than read
+    // to the end of its allocation.
+    let text = slice
+        .iter()
+        .position(|unit| *unit == 0)
+        .map(|end| String::from_utf16_lossy(&slice[..end]));
     // SAFETY: balances GlobalLock for the same HGLOBAL.
     let _ = unsafe { GlobalUnlock(global) };
+    let Some(text) = text else {
+        return Err(Error::new("GetClipboardData", "the text has no terminator"));
+    };
     Ok(Some(text))
 }
 
