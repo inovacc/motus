@@ -21,8 +21,9 @@ use crate::extension::BoxFuture;
 use crate::limit::{self, PerCaller};
 use crate::mcp::{
     AcquireArgs, ActivateArgs, CaptureArgs, ClickArgs, ClipboardCopyArgs, ClipboardHistoryArgs,
-    ClipboardPasteArgs, DragArgs, HoldKeysArgs, KeysArgs, MinimizeArgs, MotusMcp, OperationArgs, PointArgs, ReleaseArgs, ScrollArgs, TypeArgs,
-    TypeFileArgs, WaitArgs, WaitChangeArgs, WindowsListArgs, button,
+    ClipboardPasteArgs, DragArgs, HoldKeysArgs, KeysArgs, MinimizeArgs, MotusMcp, OperationArgs,
+    PointArgs, ReleaseArgs, ScrollArgs, TypeArgs, TypeFileArgs, WaitArgs, WaitChangeArgs,
+    WindowsListArgs, button,
 };
 use crate::presence::Presence;
 use crate::window_act;
@@ -186,9 +187,11 @@ static TABLE: [Entry; 25] = [
     tool!("clipboard_copy", false, |d, c, a: ClipboardCopyArgs| {
         clipboard_copy(&d, &c, a)
     }),
-    tool!("clipboard_history", false, |d, c, a: ClipboardHistoryArgs| {
-        clipboard_history(&d, &c, a)
-    }),
+    tool!(
+        "clipboard_history",
+        false,
+        |d, c, a: ClipboardHistoryArgs| { clipboard_history(&d, &c, a) }
+    ),
     tool!("clipboard_paste", false, |d, c, a: ClipboardPasteArgs| {
         clipboard_paste(&d, &c, a)
     }),
@@ -1095,7 +1098,11 @@ mod tests {
         let who = local("clip-args");
         // Reaches the body, which refuses an id nobody recorded; nothing touches the clipboard.
         let unknown = tools
-            .dispatch("clipboard_paste", json!({ "entry_id": "nope" }), who.clone())
+            .dispatch(
+                "clipboard_paste",
+                json!({ "entry_id": "nope" }),
+                who.clone(),
+            )
             .await;
         assert!(unknown.is_error);
         assert_eq!(unknown.code(), "invalid");
@@ -1124,7 +1131,10 @@ mod tests {
         assert!(unknown_keys(&schema("clipboard_history"), &json!({})).is_empty());
         assert!(unknown_keys(&schema("clipboard_paste"), &json!({ "entry_id": "a" })).is_empty());
         assert_eq!(
-            unknown_keys(&schema("clipboard_paste"), &json!({ "entry_id": "a", "zz": 1 })),
+            unknown_keys(
+                &schema("clipboard_paste"),
+                &json!({ "entry_id": "a", "zz": 1 })
+            ),
             ["zz"]
         );
         assert!(unknown_keys(&schema("clipboard_read"), &json!({})).is_empty());

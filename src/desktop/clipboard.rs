@@ -77,8 +77,7 @@ impl Desktop {
     /// `clipboard_read`: the clipboard's text, recorded in the history.
     pub(crate) async fn clipboard_read(self: &Arc<Self>, caller: &Caller) -> Value {
         let (started, at) = (Instant::now(), now_ms());
-        let (report, parameters) = if let Some(refused) = self.clipboard_refusal("clipboard_read")
-        {
+        let (report, parameters) = if let Some(refused) = self.clipboard_refusal("clipboard_read") {
             (refused, json!({}))
         } else {
             let _turn = self.scheduler.lock().await;
@@ -88,7 +87,10 @@ impl Desktop {
             })
             .await;
             let report = joined.unwrap_or_else(|e| {
-                code::failure("clipboard_read", format!("the clipboard thread failed: {e}"))
+                code::failure(
+                    "clipboard_read",
+                    format!("the clipboard thread failed: {e}"),
+                )
             });
             let parameters = report["entry"]["text"]
                 .as_str()
@@ -113,7 +115,10 @@ impl Desktop {
             })
             .await;
             joined.unwrap_or_else(|e| {
-                code::failure("clipboard_copy", format!("the clipboard thread failed: {e}"))
+                code::failure(
+                    "clipboard_copy",
+                    format!("the clipboard thread failed: {e}"),
+                )
             })
         };
         self.note_clipboard("clipboard_copy", caller, &parameters, &report, at, started);
@@ -144,7 +149,14 @@ impl Desktop {
     pub(crate) async fn clipboard_paste(self: &Arc<Self>, entry_id: &str, caller: Caller) -> Value {
         if let Some(refused) = self.clipboard_refusal("clipboard_paste") {
             let (started, at) = (Instant::now(), now_ms());
-            self.note_clipboard("clipboard_paste", &caller, &json!({}), &refused, at, started);
+            self.note_clipboard(
+                "clipboard_paste",
+                &caller,
+                &json!({}),
+                &refused,
+                at,
+                started,
+            );
             return refused;
         }
         let entry = self
@@ -159,7 +171,14 @@ impl Desktop {
                 code::INVALID,
                 "clipboard history entry not found".into(),
             );
-            self.note_clipboard("clipboard_paste", &caller, &json!({}), &refused, at, started);
+            self.note_clipboard(
+                "clipboard_paste",
+                &caller,
+                &json!({}),
+                &refused,
+                at,
+                started,
+            );
             return refused;
         };
         // The step is written by `run`, with the size of the text and nothing else.

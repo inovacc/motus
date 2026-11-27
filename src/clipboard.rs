@@ -277,12 +277,18 @@ mod tests {
     fn the_limit_is_clamped_to_one_through_one_hundred() {
         let mut h = History::default();
         for n in 0..3 {
-            h.record("read", "x", format!("id{n}"), 0).expect("recorded");
+            h.record("read", "x", format!("id{n}"), 0)
+                .expect("recorded");
         }
         assert_eq!(h.recent(0).len(), 1, "0 is raised to 1");
-        assert_eq!(h.recent(1_000).len(), 3, "more than held returns what is held");
+        assert_eq!(
+            h.recent(1_000).len(),
+            3,
+            "more than held returns what is held"
+        );
         for n in 3..150 {
-            h.record("read", "x", format!("id{n}"), 0).expect("recorded");
+            h.record("read", "x", format!("id{n}"), 0)
+                .expect("recorded");
         }
         assert_eq!(h.recent(1_000).len(), MAX_ENTRIES);
     }
@@ -381,7 +387,10 @@ mod tests {
         let entries = answer["entries"].as_array().expect("entries");
         assert_eq!(entries.len(), DEFAULT_LIMIT);
         assert_eq!(entries[0]["id"], "id24");
-        assert_eq!(recent(&h, Some(2))["entries"].as_array().expect("e").len(), 2);
+        assert_eq!(
+            recent(&h, Some(2))["entries"].as_array().expect("e").len(),
+            2
+        );
     }
 
     #[test]

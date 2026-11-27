@@ -155,10 +155,7 @@ impl Action {
                 win32::border::monitor_at(*x, *y)
             }
             Self::Drag { from, .. } => win32::border::monitor_at(from.0, from.1),
-            Self::Type { .. }
-            | Self::Keys { .. }
-            | Self::HoldKeys { .. }
-            | Self::Paste { .. } => {
+            Self::Type { .. } | Self::Keys { .. } | Self::HoldKeys { .. } | Self::Paste { .. } => {
                 win32::border::foreground_monitor()
             }
             Self::Activate { window, .. } | Self::Minimize { window } => {
@@ -1048,7 +1045,11 @@ impl Desktop {
     /// action has started (the person's input and the emergency stop are checked first); when
     /// the keys then do not go out, the clipboard holds the text all the same, and the report
     /// says what happened to the keys.
-    fn do_paste(&self, guard: &Guard<'_>, text: &str) -> Result<((i32, i32), Option<String>), Stop> {
+    fn do_paste(
+        &self,
+        guard: &Guard<'_>,
+        text: &str,
+    ) -> Result<((i32, i32), Option<String>), Stop> {
         let at = input::cursor_pos().map_err(Stop::os)?;
         guard.check(Some(at), false)?;
         win32::clipboard::write_text(text).map_err(Stop::os)?;

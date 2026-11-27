@@ -218,7 +218,9 @@ impl Hand {
     /// Puts `text` (at most 1 MiB) on the clipboard and records it in the history:
     /// `{"status":"copied","entry":{..}}`. Refused like [`Hand::clipboard_read`].
     pub async fn clipboard_copy(&self, text: &str) -> Value {
-        self.desktop.clipboard_copy(text.to_owned(), &caller()).await
+        self.desktop
+            .clipboard_copy(text.to_owned(), &caller())
+            .await
     }
 
     /// The newest `limit` history entries (1 to 100, default 20), newest first, with their text,
