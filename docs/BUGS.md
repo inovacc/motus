@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:017 (RFC 3339) 2026-11-26T15:14:07Z -->
+<!-- rev:021 (RFC 3339) 2026-11-27T07:01:16Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -90,6 +90,9 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   a window by id, each verified by a fresh `windows_list`. Same capability as [BACKLOG M-1](BACKLOG.md); the
   branch `feat/window-switch` (ff4e1e9, `windows_activate`, `windows_minimize`) is not merged into `main`.
 - **Impact:** a run stops, or disturbs another session's window, whenever the target is not already in front.
+- **Fix (2026-11-27, `feat/window-activate`):** `windows_activate` (by id or by name, with the foreground read
+  back; `foreground_refused` when the target did not come to front) and `windows_minimize`, written on main's
+  dispatch. Not yet seen on a desktop, in particular not against an elevated window in front.
 
 ## BUG-005: a procedure cannot be recorded as video
 
@@ -189,3 +192,66 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   kind, area, image size and byte count (never a title, never pixels). The border flashes after the pixels are
   read. A test holds the refusal and the step; the check itself was not broken to see the test fail, because that
   would read the real screen. Not observed on a desktop.
+
+## BUG-011: with an elevated window in front, input is dropped and Motus says nothing
+
+- **Found:** 2026-11-26, reported by the specs session from a run of its operator agent on this machine (the
+  installed Motus, an older build of another branch); not reproduced by this repository's session.
+- **Observed there:** Alt+Esc put the focus on a minimized, elevated Task Manager. From then on Windows dropped
+  every injected event: key presses came back `completed` with no effect, a click failed with "the pointer ended
+  at … instead of …; something else moved or confined it", and `status` kept saying `available`.
+- **Effect:** an agent keeps acting on a desktop that takes none of its input, and its reports say the keys were
+  delivered. [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) says UIPI drops such input and that the action fails
+  with the count Windows accepted; for keys that is not what was seen.
+- **Owed:** before an action, look at the integrity level of the foreground window's process; when it is higher
+  than Motus's, refuse the action with a code of its own and say so in `status`. With `windows_activate`
+  (backlog M-1) the agent can then put its own window back in front.
+- **Test:** the comparison of levels as a pure function; the refusal with a foreground process reported as
+  higher.
+- **Second occurrence (2026-11-27, reported by the hubblr session, its tickets 127-128):** with no way to bring
+  Hubblr forward (BUG-004), an operator agent clicked the taskbar, hit the wrong button and restored an elevated
+  Task Manager. From then on clicks and pointer moves came back `failed` ("something else moved or confined it")
+  and the agent could not undo what it had done. Hubblr, restored by its own link, stayed under Task Manager, and
+  a `screen_capture` of Hubblr's window returned Task Manager's pixels (GDI reads the screen as shown,
+  [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)). Also owed: say, when an action has just brought an elevated
+  window to the front, that Motus cannot put it back; and a capture of a window that is covered says so. A
+  warning before the click that opens an elevated window is not possible in general (Motus cannot know what a
+  click will open); the refusal before the next action is.
+- **Third occurrence (2026-11-27, reported by the casement session):** with Task Manager in front (absent from
+  `windows_list`, so most likely elevated) every pointer action ended at its taskbar button, (385, 1057), wherever
+  it was aimed: a click at (604, 1057) and a move to (900, 500) both ended there. Casement's window could not be
+  brought forward. Also owed from this: `windows_list` names the foreground window even when it cannot read it
+  (BUG-012), so an elevated window in front is visible to the agent.
+
+- **Fix (2026-11-27, `feat/window-activate`):** every input action (mouse and keyboard) is refused with
+  `elevated_window` when the foreground process's integrity level is higher than Motus's, or cannot be read;
+  `status` says `foreground_elevated`. `windows_activate` is the way out it names. Not yet seen on a desktop.
+  Still owed: saying that a capture of a covered window shows what covers it.
+
+## BUG-012: `windows_list` with `title_contains` hides which window is in front
+
+- **Found:** 2026-11-26, same report.
+- **Observed there:** with a title filter, a foreground window that does not match the filter is not in the
+  answer, so the agent cannot tell that something else has the focus.
+- **Owed:** the answer always says which window is in front (id, process and whether it matched the filter),
+  whatever the filter. The title of a window outside the filter is not given.
+- **Test:** a filtered list whose foreground window does not match still names the foreground window's id.
+- **Fix (2026-11-27, `feat/window-activate`):** the answer carries `foreground_window_id`, `foreground_process`
+  and `foreground_matched_filter` whatever the filter, with no title outside it.
+
+## BUG-013: `keyboard_type_text` reports `mismatch` when the text on the screen is exact
+
+- **Found:** 2026-11-27, reported by the casement session (the installed Motus, an older build of another
+  branch); not reproduced by this repository's session, and no target application or text was given.
+- **Observed there:** the read-back said `mismatch` while a capture showed exactly the text that was typed. It is
+  said to happen more than once ("still open").
+- **Effect:** an agent cannot trust the verification and either retypes (duplicating text) or ignores it.
+- **Where (same session, later the same day):** Casement, a Tauri application (WebView2), the input of its
+  assistant panel, a `textarea`, empty before each message; texts of about 20 to 400 characters, the longer ones
+  with accented letters and quotes. On every message of at least three runs (2026-11-26 and 2026-11-27); the
+  capture showed the exact text and the session's own length check matched.
+- **Not known yet:** what UI Automation returns for that `textarea` inside WebView2 (its value, the text of
+  another element, an empty value, line ends written differently) and so whether the read-back reads the wrong
+  element or compares the right one wrongly. BUG-001 is a different case (the field really differed).
+- **Owed:** the report says what kind of difference it saw (longer, shorter, same length different, counts only;
+  never the text), so the next occurrence tells which; then the fix.

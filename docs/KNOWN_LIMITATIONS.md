@@ -1,5 +1,5 @@
 # Motus known limitations
-<!-- rev:011 (RFC 3339) 2026-11-26T16:00:53Z -->
+<!-- rev:012 (RFC 3339) 2026-11-27T07:01:16Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
@@ -61,3 +61,15 @@
   the GUI without Motus; Motus cannot prevent that.
 - **Tool names** use underscores (`mouse_click`), not the dotted `motus.mouse.click` of the brief:
   Claude's tool-name grammar has no dots.
+- **An elevated window in front.** Motus runs without elevation, and Windows drops its input to an elevated
+  window (UIPI), so input actions are refused with `elevated_window` then. Whether `windows_activate` can
+  put another window in front of an elevated one depends on Windows' foreground lock; the answer reads the
+  foreground back and says `foreground_refused` when it could not. The foreground is checked once before an
+  action, not during it.
+- **A window id is a handle.** A window closed and its handle reused between the check and the act can make
+  `windows_activate` or `windows_minimize` act on the new window; the read-back then describes that one.
+- **The desktop turn** belongs to a `motus mcp stdio` process (the operator agent) or a peer. An HTTP caller
+  cannot hold it (each request is its own caller). A holder that keeps calling keeps it: there is no maximum
+  turn length, only the 5-minute idle limit, the emergency stop and the person's input first.
+- **Held keys and a panic.** `keyboard_hold_keys` releases what it held on a stop, an error or a refusal
+  mid-sequence; a panic between a key-down and the release would skip the release.

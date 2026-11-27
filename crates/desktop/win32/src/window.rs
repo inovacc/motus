@@ -5,15 +5,29 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible,
+    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_MINIMIZE, SW_RESTORE,
+    SetForegroundWindow, ShowWindow,
 };
 use windows::core::{BOOL, PWSTR};
 
+use std::time::{Duration, Instant};
+
+use crate::input::Press;
 use crate::{Error, Rect};
+
+/// The Alt key's virtual-key code.
+const VK_MENU: u16 = 0x12;
+/// How long [`raise`] waits for Windows to put the window in front.
+const FRONT_WAIT_MS: u64 = 600;
+/// How long the first attempt gets before the lone-Alt fallback is tried.
+const FIRST_TRY_MS: u64 = 120;
+/// How long [`minimize`] waits for the window to report itself minimized.
+const MINIMIZE_WAIT_MS: u64 = 400;
 
 /// An opaque window handle, stable for the window's lifetime. Windows may reuse a value after
 /// the window is destroyed, so a caller that kept one re-checks it with [`window_info`].
@@ -70,6 +84,150 @@ pub fn window_info(id: WindowId) -> Option<WindowInfo> {
     }
     // SAFETY: no preconditions.
     describe(hwnd, unsafe { GetForegroundWindow() })
+}
+
+/// The window in front and the process that owns it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foreground {
+    pub id: WindowId,
+    /// 0 when Windows would not say.
+    pub pid: u32,
+    /// The executable's file name; `None` when the process cannot be opened.
+    pub process: Option<String>,
+}
+
+/// The window that has the foreground now, `None` when there is none (a moment of transition).
+pub fn foreground() -> Option<Foreground> {
+    // SAFETY: no preconditions.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a valid u32; a stale handle leaves it 0.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    Some(Foreground {
+        id: WindowId(hwnd.0 as isize as i64),
+        pid,
+        process: if pid == 0 { None } else { process_name(pid) },
+    })
+}
+
+/// Whether `id` is a window that exists (listed or not).
+pub fn exists(id: WindowId) -> bool {
+    // SAFETY: IsWindow accepts any value and only reports validity.
+    unsafe { IsWindow(Some(id.hwnd())) }.as_bool()
+}
+
+/// Whether the window is minimized; `None` when it does not exist.
+pub fn is_minimized(id: WindowId) -> Option<bool> {
+    // SAFETY: IsIconic only reads the window's state; a stale handle gives false.
+    exists(id).then(|| unsafe { IsIconic(id.hwnd()) }.as_bool())
+}
+
+/// Restores the window when it is minimized and asks Windows to put it in front, past the
+/// foreground lock, then waits up to about 600 ms. It does NOT say whether that worked: the
+/// caller reads the foreground back ([`foreground`]). Windows lets only the foreground thread
+/// (or a thread attached to its input) take the foreground, so the first attempt attaches this
+/// thread's input to the current foreground window's thread and the target's, raises the window
+/// and detaches; if another window is still in front, a lone Alt tap (Windows counts it as the
+/// person's last input) and a second `SetForegroundWindow` follow.
+///
+/// Call it from one thread at a time: it attaches and detaches the calling thread's input queue.
+pub fn raise(id: WindowId) -> Result<(), Error> {
+    let hwnd = id.hwnd();
+    if !exists(id) {
+        return Err(Error::new("raise", "the window does not exist"));
+    }
+    // SAFETY: IsIconic and ShowWindow only act on the window handle; a stale handle fails.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+    }
+    raise_attached(hwnd);
+    if !wait_front(hwnd, FIRST_TRY_MS) {
+        // The Alt key-up is sent only after a delivered key-down, and retried, so Alt is never
+        // left held. Windows drops it when an elevated window is in front, and then the
+        // read-back reports the refusal.
+        if crate::input::key(VK_MENU, Press::Down).is_ok() {
+            for _ in 0..3 {
+                if crate::input::key(VK_MENU, Press::Up).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        // SAFETY: SetForegroundWindow only acts on the window handle; a stale handle fails.
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+        wait_front(hwnd, FRONT_WAIT_MS - FIRST_TRY_MS);
+    }
+    Ok(())
+}
+
+/// Asks the window to minimize and waits up to about 400 ms for it to say it is. Whether it
+/// ended minimized is for the caller to read back ([`is_minimized`]).
+pub fn minimize(id: WindowId) -> Result<(), Error> {
+    let hwnd = id.hwnd();
+    if !exists(id) {
+        return Err(Error::new("minimize", "the window does not exist"));
+    }
+    // SAFETY: ShowWindow only acts on the window handle; a stale handle fails.
+    let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+    let deadline = Instant::now() + Duration::from_millis(MINIMIZE_WAIT_MS);
+    // SAFETY: IsIconic only reads the window's state.
+    while !unsafe { IsIconic(hwnd) }.as_bool() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// Raises `hwnd` with this thread's input queue attached to the foreground window's thread and
+/// to the target's, so `SetForegroundWindow` is allowed; always detaches again.
+fn raise_attached(hwnd: HWND) {
+    // SAFETY: thread ids come from live windows or the calling thread; a failed attach is
+    // skipped, and every successful attach is detached on the return path. Nothing between
+    // the attach and the detach panics (only Win32 calls whose results are ignored).
+    unsafe {
+        let me = GetCurrentThreadId();
+        let front = GetForegroundWindow();
+        let front_thread = if front.is_invalid() {
+            0
+        } else {
+            GetWindowThreadProcessId(front, None)
+        };
+        let target_thread = GetWindowThreadProcessId(hwnd, None);
+        let mut attached = Vec::new();
+        for other in [front_thread, target_thread] {
+            if other != 0
+                && other != me
+                && !attached.contains(&other)
+                && AttachThreadInput(me, other, true).as_bool()
+            {
+                attached.push(other);
+            }
+        }
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        for other in attached {
+            let _ = AttachThreadInput(me, other, false);
+        }
+    }
+}
+
+/// Polls `GetForegroundWindow` every 20 ms for up to `ms`; whether it became `hwnd`.
+fn wait_front(hwnd: HWND, ms: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    loop {
+        // SAFETY: no preconditions.
+        if unsafe { GetForegroundWindow() } == hwnd {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {

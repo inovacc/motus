@@ -10,7 +10,9 @@ use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
     OpenInputDesktop, UOI_NAME,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 use crate::Error;
 
@@ -136,6 +138,23 @@ pub(crate) fn integrity_of_process(process: HANDLE) -> Result<u32, Error> {
 pub(crate) fn integrity_of_self() -> Result<u32, Error> {
     // SAFETY: the pseudo-handle of the current process needs no closing.
     integrity_of_process(unsafe { GetCurrentProcess() })
+}
+
+/// The integrity level of the process `pid`. `Err` when the process cannot be opened or its token
+/// cannot be read, which Windows does for a process at a higher level than this one: a caller
+/// that compares levels treats `Err` as higher.
+pub fn integrity_of_pid(pid: u32) -> Result<u32, Error> {
+    // SAFETY: opens a handle with the least access that allows reading the token; closed by
+    // `Owned`.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .map_err(|e| Error::os("OpenProcess", &e))?;
+    let process = Owned(process);
+    integrity_of_process(process.0)
+}
+
+/// The integrity level of this process (0x2000 medium, 0x3000 high).
+pub fn own_integrity() -> Result<u32, Error> {
+    integrity_of_self()
 }
 
 /// The user this process runs as, as the text form of its SID (`S-1-5-21-...`).

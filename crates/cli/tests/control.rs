@@ -208,6 +208,12 @@ fn the_fifteen_tools() -> Vec<String> {
         "wait_change",
         "actions_status",
         "actions_history",
+        "windows_activate",
+        "windows_minimize",
+        "keyboard_hold_keys",
+        "desktop_acquire",
+        "desktop_release",
+        "desktop_queue",
     ]
     .map(str::to_owned)
     .to_vec();
