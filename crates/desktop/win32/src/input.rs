@@ -5,17 +5,21 @@
 //! higher integrity level (an elevated program, the UAC prompt) is dropped. Windows reports
 //! that only as fewer events inserted, which these functions turn into an error.
 
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW,
-    SendInput, VIRTUAL_KEY, VK_BACK, VK_RETURN, VK_TAB,
+    IsWindowEnabled, SendInput, VIRTUAL_KEY, VK_BACK, VK_RETURN, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
+    CWP_ALL, ChildWindowFromPointEx, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE,
+    WindowFromPoint,
 };
 
 use crate::{Error, Rect, virtual_screen};
@@ -226,6 +230,120 @@ fn send(inputs: &[INPUT]) -> Result<(), Error> {
             ),
         ))
     }
+}
+
+/// The window a posted click would go to: the deepest child window at a screen point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClickWindow {
+    hwnd: isize,
+    /// The window class name, for the report (never the title).
+    pub class: String,
+    /// The process that owns the window.
+    pub pid: u32,
+    pub visible: bool,
+    pub enabled: bool,
+    /// The screen point in the window's client coordinates.
+    pub client: (i32, i32),
+}
+
+impl ClickWindow {
+    /// A window description with no handle, for the decision tests.
+    pub fn described(class: &str, pid: u32, visible: bool, enabled: bool) -> Self {
+        Self {
+            hwnd: 0,
+            class: class.to_owned(),
+            pid,
+            visible,
+            enabled,
+            client: (0, 0),
+        }
+    }
+}
+
+/// The deepest child window at the screen point `(x, y)`, found from the window under it, or
+/// `None` when there is none or its client point does not fit a button message.
+pub fn window_at(x: i32, y: i32) -> Option<ClickWindow> {
+    let screen_pt = POINT { x, y };
+    // SAFETY: a plain query taking the point by value.
+    let mut hwnd = unsafe { WindowFromPoint(screen_pt) };
+    if hwnd.is_invalid() {
+        return None;
+    }
+    // A parent reports its child only through the child's own parent coordinates, so each step
+    // converts the screen point again. Bounded, so a pathological tree cannot loop.
+    for _ in 0..32 {
+        let mut client = screen_pt;
+        // SAFETY: `hwnd` came from the OS a moment ago; `client` is a valid, writable POINT. A
+        // window destroyed meanwhile makes the call return FALSE, which ends the descent.
+        if !unsafe { ScreenToClient(hwnd, &mut client) }.as_bool() {
+            break;
+        }
+        // SAFETY: plain query on a window handle and a point passed by value.
+        let child = unsafe { ChildWindowFromPointEx(hwnd, client, CWP_ALL) };
+        if child.is_invalid() || child == hwnd {
+            break;
+        }
+        hwnd = child;
+    }
+    let mut client = screen_pt;
+    // SAFETY: as above.
+    if !unsafe { ScreenToClient(hwnd, &mut client) }.as_bool() {
+        return None;
+    }
+    // The point travels in the two 16-bit halves of lParam.
+    if i16::try_from(client.x).is_err() || i16::try_from(client.y).is_err() {
+        return None;
+    }
+    let mut class = [0u16; 256];
+    // SAFETY: `class` is a valid, writable buffer; the length it returns is how much was filled.
+    let len = unsafe { GetClassNameW(hwnd, &mut class) };
+    let len = usize::try_from(len).unwrap_or(0).min(class.len());
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a valid, writable u32.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    Some(ClickWindow {
+        hwnd: hwnd.0 as isize,
+        class: String::from_utf16_lossy(&class[..len]),
+        pid,
+        // SAFETY: plain queries on a window handle.
+        visible: unsafe { IsWindowVisible(hwnd) }.as_bool(),
+        enabled: unsafe { IsWindowEnabled(hwnd) }.as_bool(),
+        client: (client.x, client.y),
+    })
+}
+
+/// Posts the mouse move that announces the pointer at the window's client point. Some windows
+/// (a VMware dialog's button, measured) ignore a posted press that no move came before.
+pub fn post_mouse_move(window: &ClickWindow) -> Result<(), Error> {
+    post_left(window, WM_MOUSEMOVE, 0)
+}
+
+/// Posts a left-button press to the window, with no pointer movement. For a program that
+/// refuses injected pointer input; the window's own message loop sees a click.
+pub fn post_left_down(window: &ClickWindow) -> Result<(), Error> {
+    post_left(window, WM_LBUTTONDOWN, MK_LBUTTON)
+}
+
+/// Posts the left-button release that ends [`post_left_down`].
+pub fn post_left_up(window: &ClickWindow) -> Result<(), Error> {
+    post_left(window, WM_LBUTTONUP, 0)
+}
+
+/// The `MK_LBUTTON` key-state flag.
+const MK_LBUTTON: usize = 0x0001;
+
+fn post_left(window: &ClickWindow, message: u32, keys: usize) -> Result<(), Error> {
+    let (x, y) = window.client;
+    // MAKELPARAM: x in the low word, y in the high word, each a signed 16-bit value.
+    let lparam = isize::try_from(
+        u32::from(x as i16 as u16) | (u32::from(y as i16 as u16) << 16),
+    )
+    .unwrap_or(0);
+    let hwnd = windows::Win32::Foundation::HWND(window.hwnd as *mut core::ffi::c_void);
+    // SAFETY: PostMessageW takes the handle and two integers by value and keeps no pointer; a
+    // window destroyed since `window_at` makes it fail, which is returned.
+    unsafe { PostMessageW(Some(hwnd), message, WPARAM(keys), LPARAM(lparam)) }
+        .map_err(|e| Error::os("PostMessageW", &e))
 }
 
 /// Presses and releases Backspace (a real key, so the target edits as it would for a person).

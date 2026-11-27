@@ -17,9 +17,12 @@ pub(crate) fn load() -> Result<(Paths, Config), Error> {
 
 /// The engine both transports share: input hooks, the action border, the idle jiggle and the
 /// journal. Returns why the border is missing when it could not start.
+/// `count_start_as_input` is true when a person launched this process and false when an MCP
+/// client spawned it (see `EngineParts::count_start_as_input`).
 pub(crate) fn engine(
     paths: &Paths,
     config: &Config,
+    count_start_as_input: bool,
 ) -> Result<(Arc<Desktop>, Option<String>), Error> {
     win32::make_process_dpi_aware()?;
     let activity = win32::activity::ActivityMonitor::start()?;
@@ -52,6 +55,7 @@ pub(crate) fn engine(
         recording_fps: config.recording.frames_per_second,
         border,
         emergency_file: Some(paths.emergency_stop.clone()),
+        count_start_as_input,
     }));
     Ok((desktop, border_error))
 }

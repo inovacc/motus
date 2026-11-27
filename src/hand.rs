@@ -59,7 +59,8 @@ impl Hand {
     /// for example because another `Hand` or a Motus server already runs in this process.
     pub fn start() -> Result<Self, Error> {
         let (paths, config) = crate::engine::load()?;
-        let (desktop, border_error) = crate::engine::engine(&paths, &config)?;
+        // The embedding program is launched by a person: the start counts as their input.
+        let (desktop, border_error) = crate::engine::engine(&paths, &config, true)?;
         Ok(Self {
             desktop,
             border_error,

@@ -93,6 +93,18 @@ pub fn decide(
     }
 }
 
+/// The tick of the last input that counts as the person's. The start counts only when a person
+/// launched Motus; a physical event after the start counts either way. Pure, so it is tested
+/// without the OS.
+fn last_physical(event_ms: Option<u64>, started_ms: u64, count_start_as_input: bool) -> u64 {
+    let event = event_ms.unwrap_or(0);
+    if count_start_as_input {
+        event.max(started_ms)
+    } else {
+        event
+    }
+}
+
 /// What an agent asked for.
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -225,6 +237,10 @@ pub struct Report {
     /// exactly (`typing::plan` with `Rng::seeded(seed)`, the same text, layout and profile).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typing_seed: Option<u64>,
+    /// How a click was delivered when it was not by moving the pointer: `posted`, button
+    /// messages sent to the window under the point because the pointer was blocked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// The caller's idempotency key, when one was given.
@@ -239,8 +255,11 @@ pub const MAX_NOTCHES: i32 = 50;
 pub struct Desktop {
     activity: ActivityMonitor,
     resume_after_ms: u64,
-    /// The tick Motus started at; counted as physical input, since the person just launched it.
+    /// The tick Motus started at.
     started_ms: u64,
+    /// Whether the start counts as physical input: true when a person launched Motus (the
+    /// tray or an embedding host), false when an MCP client spawned it over stdio.
+    count_start_as_input: bool,
     emergency: AtomicBool,
     /// The marker that carries the emergency stop across a restart.
     stop_file: StopFile,
@@ -313,6 +332,10 @@ pub struct EngineParts {
     /// The marker file of the emergency stop; `None` keeps it in memory only. The stop starts
     /// on when the file exists.
     pub emergency_file: Option<PathBuf>,
+    /// Whether the start counts as the person's input, so the engine waits out the quiet
+    /// period before its first action. True when a person launched this process; false when
+    /// an MCP client spawned it, because nobody touched anything then (BUG-011).
+    pub count_start_as_input: bool,
 }
 
 impl Desktop {
@@ -328,12 +351,14 @@ impl Desktop {
             recording_fps,
             border,
             emergency_file,
+            count_start_as_input,
         } = parts;
         let stop_file = StopFile::new(emergency_file);
         Self {
             activity,
             resume_after_ms: u64::try_from(resume_after.as_millis()).unwrap_or(u64::MAX),
             started_ms: win32::tick_ms(),
+            count_start_as_input,
             emergency: AtomicBool::new(stop_file.is_on()),
             stop_file,
             #[cfg(feature = "server")]
@@ -500,10 +525,11 @@ impl Desktop {
     }
 
     fn last_physical_ms(&self) -> u64 {
-        self.activity
-            .last_physical_ms()
-            .unwrap_or(0)
-            .max(self.started_ms)
+        last_physical(
+            self.activity.last_physical_ms(),
+            self.started_ms,
+            self.count_start_as_input,
+        )
     }
 
     /// The event that last counted as the person's (device, message, pointer delta, how long
@@ -867,6 +893,7 @@ impl Desktop {
             epoch: self.activity.epoch(),
         };
         let kind = action.kind();
+        let mut method = None;
         let result = match action {
             Action::Move { x, y } => self.do_move(&guard, x, y).map(|at| (at, None)),
             Action::Click {
@@ -874,7 +901,12 @@ impl Desktop {
                 y,
                 button,
                 clicks,
-            } => self.do_click(&guard, x, y, button, clicks),
+            } => self
+                .do_click(&guard, x, y, button, clicks)
+                .map(|(at, detail, how)| {
+                    method = how;
+                    (at, detail)
+                }),
             Action::Type { text } => return self.do_type(&guard, &operation_id, &text),
             Action::Scroll { x, y, dx, dy } => self.do_scroll(&guard, x, y, dx, dy),
             Action::Drag { from, to, button } => self.do_drag(&guard, from, to, button),
@@ -883,6 +915,7 @@ impl Desktop {
         match result {
             Ok((at, partial)) => Report {
                 final_position: Some([at.0, at.1]),
+                method,
                 ..blank(&operation_id, kind, Status::Completed, partial)
             },
             Err(Stop::Human { at, sent_button }) => Report {
@@ -905,9 +938,18 @@ impl Desktop {
     }
 
     fn do_move(&self, guard: &Guard<'_>, x: i32, y: i32) -> Result<(i32, i32), Stop> {
+        self.move_pointer(guard, x, y).map_err(|e| match e {
+            MoveError::Stop(stop) => stop,
+            MoveError::Missed(why) => Stop::Os(why),
+        })
+    }
+
+    /// Moves the pointer to `(x, y)`. A pointer that cannot get there (input blocked, or
+    /// something else moved it) is `Missed`, apart from the stops, so a click can try posting.
+    fn move_pointer(&self, guard: &Guard<'_>, x: i32, y: i32) -> Result<(i32, i32), MoveError> {
         let screen = win32::virtual_screen();
         if !screen.contains(x, y) {
-            return Err(Stop::Os(out_of_screen(x, y, &screen)));
+            return Err(Stop::Os(out_of_screen(x, y, &screen)).into());
         }
         let from = input::cursor_pos().map_err(Stop::os)?;
         let bounds = Bounds {
@@ -920,11 +962,11 @@ impl Desktop {
         let mut at = from;
         for step in steps {
             guard.check(Some(at), false)?;
-            at = input::move_to(step.x, step.y).map_err(Stop::os)?;
+            at = input::move_to(step.x, step.y).map_err(|e| MoveError::Missed(e.to_string()))?;
             guard.wait(u64::from(step.wait_ms), Some(at), false)?;
         }
         if at != (x, y) {
-            return Err(Stop::Os(missed(x, y, at)));
+            return Err(MoveError::Missed(missed(x, y, at)));
         }
         Ok(at)
     }
@@ -936,8 +978,14 @@ impl Desktop {
         y: i32,
         button: Button,
         clicks: u8,
-    ) -> Result<((i32, i32), Option<String>), Stop> {
-        let at = self.do_move(guard, x, y)?;
+    ) -> Result<((i32, i32), Option<String>, Option<&'static str>), Stop> {
+        let at = match self.move_pointer(guard, x, y) {
+            Ok(at) => at,
+            Err(MoveError::Stop(stop)) => return Err(stop),
+            Err(MoveError::Missed(why)) => {
+                return self.post_click(guard, x, y, button, clicks, why);
+            }
+        };
         let mut rng = Rng::from_entropy();
         // A short hesitation between arriving and pressing.
         guard.wait(rng.range(40.0, 120.0) as u64, Some(at), false)?;
@@ -961,7 +1009,54 @@ impl Desktop {
             held?;
             up.map_err(Stop::os)?;
         }
-        Ok((at, None))
+        Ok((at, None, None))
+    }
+
+    /// The pointer could not reach `(x, y)` (`why`): a plain left click goes as posted button
+    /// messages to the window under the point, when that window is another process's, visible
+    /// and enabled; anything else fails with `why` and the reason nothing was posted. Only
+    /// reached with the engine available and no physical input since the action began
+    /// (`guard.check`), so the person's priority holds.
+    fn post_click(
+        &self,
+        guard: &Guard<'_>,
+        x: i32,
+        y: i32,
+        button: Button,
+        clicks: u8,
+        why: String,
+    ) -> Result<((i32, i32), Option<String>, Option<&'static str>), Stop> {
+        // Where the pointer really is: it did not move, so the report says so.
+        let at = input::cursor_pos().map_err(Stop::os)?;
+        guard.check(Some(at), false)?;
+        let window = input::window_at(x, y);
+        match click_fallback(true, button, clicks, window.as_ref(), std::process::id()) {
+            Fallback::Post => {}
+            Fallback::Fail(reason) => {
+                return Err(Stop::Os(format!("{why}; no click was posted: {reason}")));
+            }
+        }
+        let Some(window) = window else {
+            return Err(Stop::Os(why));
+        };
+        let mut rng = Rng::from_entropy();
+        // Some windows ignore a press that no move announced: the move comes first.
+        input::post_mouse_move(&window).map_err(Stop::os)?;
+        guard.wait(rng.range(40.0, 120.0) as u64, Some(at), false)?;
+        input::post_left_down(&window).map_err(Stop::os)?;
+        // Held for a human-length press; the release is always posted, because Motus pressed.
+        let held = guard.wait(rng.range(55.0, 115.0) as u64, Some(at), true);
+        let up = input::post_left_up(&window);
+        held?;
+        up.map_err(Stop::os)?;
+        Ok((
+            at,
+            Some(format!(
+                "the pointer was blocked ({why}); the click was posted to a window of class {} as mouse-move, button-down and button-up messages",
+                window.class
+            )),
+            Some("posted"),
+        ))
     }
 
     /// Moves to the point, then turns the wheel one notch at a time, in short bursts that
@@ -1253,6 +1348,58 @@ enum Stop {
     Os(String),
 }
 
+/// Why moving the pointer ended: a stop, or the pointer not reaching its point.
+enum MoveError {
+    Stop(Stop),
+    Missed(String),
+}
+
+impl From<Stop> for MoveError {
+    fn from(stop: Stop) -> Self {
+        Self::Stop(stop)
+    }
+}
+
+/// What a click does after the pointer missed its target.
+#[derive(Debug, PartialEq, Eq)]
+enum Fallback {
+    /// Post button messages to the window under the point.
+    Post,
+    /// Fail; the reason says why nothing could be posted.
+    Fail(&'static str),
+}
+
+/// Decides whether a click whose pointer did not arrive is posted to the window under the
+/// point. Pure, so the rule is tested without the OS: only a plain left click (one press), and
+/// only to a window of another process that is visible and enabled.
+fn click_fallback(
+    pointer_missed: bool,
+    button: Button,
+    clicks: u8,
+    window: Option<&input::ClickWindow>,
+    own_pid: u32,
+) -> Fallback {
+    if !pointer_missed {
+        return Fallback::Fail("the pointer reached its target");
+    }
+    if button != Button::Left || clicks > 1 {
+        return Fallback::Fail("only a plain left click can be posted");
+    }
+    let Some(window) = window else {
+        return Fallback::Fail("there is no window at that point");
+    };
+    if window.pid == own_pid {
+        return Fallback::Fail("the window belongs to Motus");
+    }
+    if !window.visible {
+        return Fallback::Fail("the window at that point is not visible");
+    }
+    if !window.enabled {
+        return Fallback::Fail("the window at that point is disabled");
+    }
+    Fallback::Post
+}
+
 impl Stop {
     fn os(e: win32::Error) -> Self {
         Self::Os(e.to_string())
@@ -1388,6 +1535,7 @@ fn blank(
         layout: None,
         typos_corrected: None,
         typing_seed: None,
+        method: None,
         detail,
         idempotency_key: None,
         elapsed_ms: 0,
@@ -1491,6 +1639,97 @@ mod tests {
                 resumes_in_ms: RESUME
             }
         );
+    }
+
+    // BUG-011: the start counts as input only for a person-launched process.
+    const STARTED: u64 = 1_000_000;
+
+    fn state_at(now: u64, event: Option<u64>, count_start: bool) -> State {
+        decide(
+            now,
+            last_physical(event, STARTED, count_start),
+            RESUME,
+            false,
+            &InputDesktop::Interactive,
+            false,
+        )
+    }
+
+    #[test]
+    fn bug011_an_mcp_client_start_is_available_at_once() {
+        assert_eq!(state_at(STARTED, None, false), State::Available);
+        assert_eq!(state_at(STARTED + 1, None, false), State::Available);
+    }
+
+    #[test]
+    fn bug011_a_person_launched_start_pauses_for_the_quiet_period() {
+        assert_eq!(
+            state_at(STARTED + 10_000, None, true),
+            State::PausedByHuman {
+                resumes_in_ms: RESUME - 10_000
+            }
+        );
+        assert_eq!(state_at(STARTED + RESUME, None, true), State::Available);
+    }
+
+    #[test]
+    fn bug011_a_physical_event_after_the_start_pauses_both() {
+        for count_start in [false, true] {
+            let event = STARTED + 5_000;
+            assert_eq!(
+                state_at(event + 1_000, Some(event), count_start),
+                State::PausedByHuman {
+                    resumes_in_ms: RESUME - 1_000
+                },
+                "count_start_as_input {count_start}"
+            );
+            assert_eq!(
+                state_at(event + RESUME, Some(event), count_start),
+                State::Available,
+                "count_start_as_input {count_start}"
+            );
+        }
+    }
+
+    // BUG-012: the pure decision of the posted-click fallback.
+    const MOTUS: u32 = 100;
+
+    fn other(visible: bool, enabled: bool) -> input::ClickWindow {
+        input::ClickWindow::described("Button", 200, visible, enabled)
+    }
+
+    #[test]
+    fn bug012_a_missed_plain_left_click_on_an_eligible_window_is_posted() {
+        assert_eq!(
+            click_fallback(true, Button::Left, 1, Some(&other(true, true)), MOTUS),
+            Fallback::Post
+        );
+    }
+
+    #[test]
+    fn bug012_every_other_case_fails_with_a_reason() {
+        let ok = other(true, true);
+        let fails = |missed, button, clicks, window: Option<&input::ClickWindow>| {
+            matches!(
+                click_fallback(missed, button, clicks, window, MOTUS),
+                Fallback::Fail(_)
+            )
+        };
+        assert!(fails(false, Button::Left, 1, Some(&ok)), "pointer arrived");
+        assert!(fails(true, Button::Right, 1, Some(&ok)), "right button");
+        assert!(fails(true, Button::Middle, 1, Some(&ok)), "middle button");
+        assert!(fails(true, Button::Left, 2, Some(&ok)), "double click");
+        assert!(fails(true, Button::Left, 1, None), "no window");
+        assert!(
+            fails(true, Button::Left, 1, Some(&other(false, true))),
+            "hidden"
+        );
+        assert!(
+            fails(true, Button::Left, 1, Some(&other(true, false))),
+            "disabled"
+        );
+        let own = input::ClickWindow::described("Motus", MOTUS, true, true);
+        assert!(fails(true, Button::Left, 1, Some(&own)), "own process");
     }
 
     #[test]

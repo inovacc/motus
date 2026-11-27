@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:018 (RFC 3339) 2026-11-26T16:31:20Z -->
+<!-- rev:019 (RFC 3339) 2026-11-26T16:44:10Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -208,16 +208,43 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   agent knows to wait rather than read a person at the computer.
 - **Impact:** with an agent that gives up on a pause, Motus cannot act at all. The run above changed method to
   window messages instead, which the operator did not want.
+- **Change on `docs/bug-startup-pause-no-cursor` (2026-11-26):** `EngineParts::count_start_as_input` says whether the
+  start counts as the person's input. `motus run` (tray or console) and `Hand::start` (an embedding host) pass
+  true, as before; `mcp_stdio`, the process an MCP client spawns, passes false, so it is `available` at once. A
+  physical event after the start pauses in both modes. `last_physical` is a pure function; tests
+  `bug011_an_mcp_client_start_is_available_at_once`, `bug011_a_person_launched_start_pauses_for_the_quiet_period`
+  and `bug011_a_physical_event_after_the_start_pauses_both` hold the three cases through `decide`. With no start
+  floor, an idle jiggle can run as soon as the process starts. Not observed on a desktop.
 
-## BUG-012: the pointer cannot be moved on a host with no mouse attached
+## BUG-012: the pointer cannot be moved while VMware Workstation is in the foreground
 
 - **Found:** 2026-11-26, same host and session as BUG-011.
-- **Observed outside Motus:** `SetCursorPos(1103, 549)` returned `FALSE` with `GetLastError` 0. Three `SendInput`
-  absolute moves with clicks returned 3, but the pointer stayed at (599, 1346), below the 1920x1080 primary screen.
-  `GetClipCursor` reported 0,0-1920,1848. The one `motus-operator` run that outlasted the BUG-011 pause reported
-  "Click reported failed; pointer did not move". Keyboard input sent through `SendInput` was accepted by Windows.
-- **Cause:** not established. To be checked: whether Windows suppresses the cursor when no pointing device is
-  present (`CURSORINFO.flags` = `CURSOR_SUPPRESSED`), and where the 1848-pixel virtual height comes from.
-- **Owed:** `status` reports when the pointer cannot be moved (no device, suppressed cursor), and a mouse action
-  refuses up front with that reason instead of failing after the move. Record the limitation and its workaround
-  (a virtual pointing device) in KNOWN_LIMITATIONS.md.
+- **Observed outside Motus:**
+  - With `vmware.exe` in the foreground, `SetCursorPos` returned `FALSE` with `GetLastError` 0, and three
+    `SendInput` absolute moves with clicks returned 3. The pointer stayed at (599, 1346), which is on the second
+    monitor: the virtual screen is 1920x1848, with 2 monitors. Enter, Space and Escape sent with `SendInput` did
+    not close the VMware dialog.
+  - With `explorer` in the foreground, the same `SetCursorPos(300, 600)` returned `TRUE` and the pointer moved.
+  - `GetCursorInfo` reports the cursor showing; `SM_MOUSEPRESENT` = 1, and two HID mice are present.
+  - The one `motus-operator` run that outlasted the BUG-011 pause reported "Click reported failed; pointer did not
+    move".
+- **Cause:** likely, not proven: VMware Workstation, while its window is in the foreground, refuses injected pointer
+  and key input. A low-level hook that blocks `LLMHF_INJECTED` events also blocks `SetCursorPos`. A click on one of
+  VMware's own dialogs therefore cannot be delivered by moving the pointer.
+- **Worked outside Motus:** UI Automation finds the dialog's "OK" element (a Pane with its own HWND).
+  `PostMessage` with `WM_LBUTTONDOWN`/`WM_LBUTTONUP` at its centre closed the dialog.
+- **Owed:** when the pointer cannot reach the target because the foreground window blocks injected input, a click
+  is delivered as posted button messages to the window under the point. The report says
+  `method: posted` (never a plain `completed`), and an action that can do neither refuses with the reason.
+- **Measured on a second VMware dialog (`#32770`, the OK button a `Button` child, control id 7001):** posting only
+  `WM_LBUTTONDOWN` and `WM_LBUTTONUP` did not close it; posting `WM_MOUSEMOVE` at the same client point first, then
+  `WM_LBUTTONDOWN` (`MK_LBUTTON`), about 120 ms, `WM_LBUTTONUP`, did.
+- **Change on `docs/bug-startup-pause-no-cursor` (2026-11-26):** a plain left click (one press) whose pointer did
+  not arrive (the "pointer ended at" check, or a failed move) is posted, when the engine is available and no
+  physical input arrived: `WindowFromPoint`, then the deepest child through `ChildWindowFromPointEx`, then
+  `WM_MOUSEMOVE`, a short pause, `WM_LBUTTONDOWN` and `WM_LBUTTONUP` at the client point (`win32::input::window_at`,
+  `post_mouse_move`, `post_left_down`, `post_left_up`). Only when the window belongs to another process, is
+  visible and is enabled. The report carries `method: "posted"` and a detail naming the window class; any other case
+  fails with the pointer reason plus why nothing was posted. The decision is the pure `click_fallback`; tests
+  `bug012_a_missed_plain_left_click_on_an_eligible_window_is_posted` and
+  `bug012_every_other_case_fails_with_a_reason`. Not observed on a desktop.

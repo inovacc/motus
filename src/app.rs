@@ -19,7 +19,8 @@ pub(crate) fn run(
 ) -> Outcome {
     let (paths, config) = load()?;
     let token = Token::load_or_create(&paths, seal_token, open_token)?;
-    let (desktop, border_error) = engine(&paths, &config)?;
+    // A person launched this server (the tray or a console): the start counts as their input.
+    let (desktop, border_error) = engine(&paths, &config, true)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -149,7 +150,8 @@ async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
 /// parent alone. stdout carries the protocol, so `lines` must not write there.
 pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
     let (paths, config) = load()?;
-    let (desktop, border_error) = engine(&paths, &config)?;
+    // An MCP client spawned this process: nobody touched anything, so the start is not input.
+    let (desktop, border_error) = engine(&paths, &config, false)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
