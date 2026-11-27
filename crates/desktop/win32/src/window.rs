@@ -147,8 +147,17 @@ pub fn raise(id: WindowId) -> Result<(), Error> {
     }
     raise_attached(hwnd);
     if !wait_front(hwnd, FIRST_TRY_MS) {
-        let _ = crate::input::key(VK_MENU, Press::Down);
-        let _ = crate::input::key(VK_MENU, Press::Up);
+        // The Alt key-up is sent only after a delivered key-down, and retried, so Alt is never
+        // left held. Windows drops it when an elevated window is in front, and then the
+        // read-back reports the refusal.
+        if crate::input::key(VK_MENU, Press::Down).is_ok() {
+            for _ in 0..3 {
+                if crate::input::key(VK_MENU, Press::Up).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         // SAFETY: SetForegroundWindow only acts on the window handle; a stale handle fails.
         let _ = unsafe { SetForegroundWindow(hwnd) };
         wait_front(hwnd, FRONT_WAIT_MS - FIRST_TRY_MS);
@@ -176,8 +185,9 @@ pub fn minimize(id: WindowId) -> Result<(), Error> {
 /// Raises `hwnd` with this thread's input queue attached to the foreground window's thread and
 /// to the target's, so `SetForegroundWindow` is allowed; always detaches again.
 fn raise_attached(hwnd: HWND) {
-    // SAFETY: thread ids come from live windows or the calling thread; every attach below is
-    // matched by a detach before returning, and a failed attach is skipped.
+    // SAFETY: thread ids come from live windows or the calling thread; a failed attach is
+    // skipped, and every successful attach is detached on the return path. Nothing between
+    // the attach and the detach panics (only Win32 calls whose results are ignored).
     unsafe {
         let me = GetCurrentThreadId();
         let front = GetForegroundWindow();

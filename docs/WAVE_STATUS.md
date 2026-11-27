@@ -1,5 +1,5 @@
 # Motus wave status
-<!-- rev:043 (RFC 3339) 2026-11-26T16:00:53Z -->
+<!-- rev:044 (RFC 3339) 2026-11-27T07:01:16Z -->
 
 Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
@@ -75,6 +75,19 @@ this machine. Not run from the new program: `run`, `doctor`, `config`, `mcp stdi
 change `cargo test` and `cargo clippy` at the root covered only the library package, so the earlier lines above
 that say "clippy exit 0" did not lint `win32`'s tests; the one error that hid there (items after a test module
 in `activity.rs`, from D0d) is fixed here.
+
+## Window tools and the desktop turn (`feat/window-activate`, 2026-11-27)
+
+`windows_activate` (by id or name; foreground read back, `foreground_refused` otherwise), `windows_minimize`,
+`keyboard_hold_keys`, `desktop_acquire` / `desktop_release` / `desktop_queue` (FIFO turn per stdio process or
+peer, 5-minute idle lease, `desktop_busy` for others), the `elevated_window` refusal (BUG-011) and the foreground
+in `windows_list` (BUG-012), written on main's dispatch; `motus::Hand` gains `activate`, `minimize` and
+`hold_keys`. Machine results (self-verified, same model): `task check` exit 0, 491 tests passed across 16 test
+binaries (213 in the library); three deciding rules broken with the editor (the activation read-back, the
+elevated comparison, the turn gate) made 7 tests fail, restored. Codex review: no completion without the
+read-back, no title leak; its findings fixed here (the lone Alt key-up checked and retried) or recorded in
+[KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Not observed: any of it on a desktop, above all activation past an
+elevated window; the turn with a real `motus mcp stdio`.
 
 ## Not on `main` (2026-11-25)
 

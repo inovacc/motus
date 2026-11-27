@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:020 (RFC 3339) 2026-11-27T03:20:48Z -->
+<!-- rev:021 (RFC 3339) 2026-11-27T07:01:16Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -90,6 +90,9 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   a window by id, each verified by a fresh `windows_list`. Same capability as [BACKLOG M-1](BACKLOG.md); the
   branch `feat/window-switch` (ff4e1e9, `windows_activate`, `windows_minimize`) is not merged into `main`.
 - **Impact:** a run stops, or disturbs another session's window, whenever the target is not already in front.
+- **Fix (2026-11-27, `feat/window-activate`):** `windows_activate` (by id or by name, with the foreground read
+  back; `foreground_refused` when the target did not come to front) and `windows_minimize`, written on main's
+  dispatch. Not yet seen on a desktop, in particular not against an elevated window in front.
 
 ## BUG-005: a procedure cannot be recorded as video
 
@@ -220,6 +223,11 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   brought forward. Also owed from this: `windows_list` names the foreground window even when it cannot read it
   (BUG-012), so an elevated window in front is visible to the agent.
 
+- **Fix (2026-11-27, `feat/window-activate`):** every input action (mouse and keyboard) is refused with
+  `elevated_window` when the foreground process's integrity level is higher than Motus's, or cannot be read;
+  `status` says `foreground_elevated`. `windows_activate` is the way out it names. Not yet seen on a desktop.
+  Still owed: saying that a capture of a covered window shows what covers it.
+
 ## BUG-012: `windows_list` with `title_contains` hides which window is in front
 
 - **Found:** 2026-11-26, same report.
@@ -228,6 +236,8 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
 - **Owed:** the answer always says which window is in front (id, process and whether it matched the filter),
   whatever the filter. The title of a window outside the filter is not given.
 - **Test:** a filtered list whose foreground window does not match still names the foreground window's id.
+- **Fix (2026-11-27, `feat/window-activate`):** the answer carries `foreground_window_id`, `foreground_process`
+  and `foreground_matched_filter` whatever the filter, with no title outside it.
 
 ## BUG-013: `keyboard_type_text` reports `mismatch` when the text on the screen is exact
 
