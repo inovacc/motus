@@ -43,7 +43,9 @@ wait_change instead of capturing again and again. windows_activate puts a window
 window you need is covered, and when an elevated window such as Task Manager is in front: \
 Windows drops all input to it, so actions are refused with elevated_window until another window \
 is brought forward. windows_minimize minimizes one; keyboard_hold_keys holds modifiers across \
-taps (alt held, tab twice: the window switcher). Call desktop_acquire before using the desktop \
+taps (alt held, tab twice: the window switcher). clipboard_read, clipboard_copy, \
+clipboard_history and clipboard_paste work with text through the clipboard, with a history \
+kept in memory only. Call desktop_acquire before using the desktop \
 and desktop_release after: while another caller holds the turn your desktop tools are refused \
 with desktop_busy.";
 
@@ -179,6 +181,24 @@ pub struct TypeFileArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ClipboardCopyArgs {
+    /// Text to place on the Windows clipboard (at most 1 MiB). Motus records this explicit copy.
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ClipboardHistoryArgs {
+    /// Number of recent entries to return, from 1 to 100 (default 20).
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ClipboardPasteArgs {
+    /// Entry id from clipboard_history.
+    pub entry_id: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -574,6 +594,67 @@ impl MotusMcp {
         self.tools
             .gated("keyboard_type_file", &self.caller(), |d, c| async move {
                 tools::keyboard_type_file(&d, &c, f).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Read Unicode text from the Windows clipboard and record this explicit \
+        Motus read in the local history (memory only, the newest 100, forgotten at the \
+        emergency stop). No background clipboard monitoring occurs. Returns the entry with \
+        its text, or empty_or_non_text."
+    )]
+    async fn clipboard_read(&self) -> String {
+        self.tools
+            .gated("clipboard_read", &self.caller(), |d, c| async move {
+                tools::clipboard_read(&d, &c).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Put supplied Unicode text on the Windows clipboard (at most 1 MiB) and \
+        record this explicit Motus copy in the local history (memory only)."
+    )]
+    async fn clipboard_copy(&self, Parameters(args): Parameters<ClipboardCopyArgs>) -> String {
+        self.tools
+            .gated("clipboard_copy", &self.caller(), |d, c| async move {
+                tools::clipboard_copy(&d, &c, args).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Return recent clipboard entries created by explicit Motus copy/read \
+        tools, newest first (memory only, the newest 100). Entries include their text and can \
+        be pasted by id."
+    )]
+    async fn clipboard_history(
+        &self,
+        Parameters(args): Parameters<ClipboardHistoryArgs>,
+    ) -> String {
+        self.tools
+            .gated("clipboard_history", &self.caller(), |d, c| async move {
+                tools::clipboard_history(&d, &c, args).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Restore a clipboard_history entry to the Windows clipboard and press \
+        Ctrl+V in the focused window: input like any other action, so it is refused while the \
+        person is using the computer, under the emergency stop, while the session is locked \
+        and while an elevated window is in front. The focused window receives the text; the \
+        clipboard keeps it afterwards. Returns `paste`, the action's report."
+    )]
+    async fn clipboard_paste(&self, Parameters(args): Parameters<ClipboardPasteArgs>) -> String {
+        self.tools
+            .gated("clipboard_paste", &self.caller(), |d, c| async move {
+                tools::clipboard_paste(&d, &c, args).await
             })
             .await
             .text()

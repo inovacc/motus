@@ -207,6 +207,37 @@ impl Hand {
             .await
     }
 
+    /// Reads the clipboard's Unicode text and records it in Motus's history (memory only, the
+    /// newest 100, forgotten at the emergency stop): `{"status":"read","entry":{id, source,
+    /// text, created_at_unix_ms}}`, or `empty_or_non_text`. Refused under the emergency stop and
+    /// while the session is locked. The text is in the answer and nowhere else.
+    pub async fn clipboard_read(&self) -> Value {
+        self.desktop.clipboard_read(&caller()).await
+    }
+
+    /// Puts `text` (at most 1 MiB) on the clipboard and records it in the history:
+    /// `{"status":"copied","entry":{..}}`. Refused like [`Hand::clipboard_read`].
+    pub async fn clipboard_copy(&self, text: &str) -> Value {
+        self.desktop
+            .clipboard_copy(text.to_owned(), &caller())
+            .await
+    }
+
+    /// The newest `limit` history entries (1 to 100, default 20), newest first, with their text,
+    /// so a caller can pass an id to [`Hand::clipboard_paste`]. Refused like
+    /// [`Hand::clipboard_read`].
+    pub fn clipboard_history(&self, limit: Option<usize>) -> Value {
+        self.desktop.clipboard_history(limit, &caller())
+    }
+
+    /// Restores the history entry `entry_id` to the clipboard and presses Ctrl+V in the focused
+    /// window. Input like any other action: refused while the person is using the computer,
+    /// under the emergency stop, while the session is locked and while an elevated window is in
+    /// front. The answer's `paste` is the action's report.
+    pub async fn clipboard_paste(&self, entry_id: &str) -> Value {
+        self.desktop.clipboard_paste(entry_id, caller()).await
+    }
+
     /// Lets `ms` milliseconds (at most 120 000) pass without touching the desktop: no pointer
     /// motion, no input, in every state. Ends early only on the emergency stop. Returns
     /// `elapsed_ms`, `ended_by` (`elapsed` or `emergency_stop`) and the state at the end.

@@ -20,9 +20,10 @@ use crate::desktop::{Action, CaptureOutcome, CaptureRequest, Desktop, describe};
 use crate::extension::BoxFuture;
 use crate::limit::{self, PerCaller};
 use crate::mcp::{
-    AcquireArgs, ActivateArgs, CaptureArgs, ClickArgs, DragArgs, HoldKeysArgs, KeysArgs,
-    MinimizeArgs, MotusMcp, OperationArgs, PointArgs, ReleaseArgs, ScrollArgs, TypeArgs,
-    TypeFileArgs, WaitArgs, WaitChangeArgs, WindowsListArgs, button,
+    AcquireArgs, ActivateArgs, CaptureArgs, ClickArgs, ClipboardCopyArgs, ClipboardHistoryArgs,
+    ClipboardPasteArgs, DragArgs, HoldKeysArgs, KeysArgs, MinimizeArgs, MotusMcp, OperationArgs,
+    PointArgs, ReleaseArgs, ScrollArgs, TypeArgs, TypeFileArgs, WaitArgs, WaitChangeArgs,
+    WindowsListArgs, button,
 };
 use crate::presence::Presence;
 use crate::window_act;
@@ -112,7 +113,7 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 21] = [
+static TABLE: [Entry; 25] = [
     tool!("status", true, |d, c, _a: NoArgs| status(&d, &c)),
     tool!("windows_list", true, |_d, _c, a: WindowsListArgs| {
         windows_list(a)
@@ -179,6 +180,21 @@ static TABLE: [Entry; 21] = [
     tool!("desktop_queue", false, |d, c, _a: NoArgs| desktop_queue(
         &d, &c
     )),
+    // The clipboard is the person's too: local callers only, never a peer's.
+    tool!("clipboard_read", false, |d, c, _a: NoArgs| clipboard_read(
+        &d, &c
+    )),
+    tool!("clipboard_copy", false, |d, c, a: ClipboardCopyArgs| {
+        clipboard_copy(&d, &c, a)
+    }),
+    tool!(
+        "clipboard_history",
+        false,
+        |d, c, a: ClipboardHistoryArgs| { clipboard_history(&d, &c, a) }
+    ),
+    tool!("clipboard_paste", false, |d, c, a: ClipboardPasteArgs| {
+        clipboard_paste(&d, &c, a)
+    }),
 ];
 
 /// A tool with no parameters.
@@ -699,6 +715,38 @@ pub(crate) async fn desktop_queue(d: &Arc<Desktop>, caller: &Caller) -> ToolOutc
     ToolOutcome::of(report)
 }
 
+/// The clipboard's text, recorded in the history. See `Desktop::clipboard_read`.
+pub(crate) async fn clipboard_read(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
+    ToolOutcome::of(d.clipboard_read(caller).await)
+}
+
+/// Text put on the clipboard and recorded in the history.
+pub(crate) async fn clipboard_copy(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: ClipboardCopyArgs,
+) -> ToolOutcome {
+    ToolOutcome::of(d.clipboard_copy(a.text, caller).await)
+}
+
+/// The newest history entries, newest first.
+pub(crate) async fn clipboard_history(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: ClipboardHistoryArgs,
+) -> ToolOutcome {
+    ToolOutcome::of(d.clipboard_history(a.limit, caller))
+}
+
+/// A history entry restored to the clipboard and pasted with Ctrl+V: an action.
+pub(crate) async fn clipboard_paste(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: ClipboardPasteArgs,
+) -> ToolOutcome {
+    ToolOutcome::of(d.clipboard_paste(&a.entry_id, caller.clone()).await)
+}
+
 pub(crate) async fn screen_capture(
     d: &Arc<Desktop>,
     caller: &Caller,
@@ -1030,6 +1078,10 @@ mod tests {
                 "desktop_acquire",
                 "desktop_release",
                 "desktop_queue",
+                "clipboard_read",
+                "clipboard_copy",
+                "clipboard_history",
+                "clipboard_paste",
             ] {
                 let out = tools.dispatch(name, json!({}), caller.clone()).await;
                 assert!(out.is_error, "{name}");
@@ -1037,6 +1089,59 @@ mod tests {
                 assert!(out.png.is_none());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_clipboard_tools_take_their_arguments_and_a_missing_one_is_named() {
+        let _lock = testing::state_lock().await;
+        let tools = testing::tools();
+        let who = local("clip-args");
+        // Reaches the body, which refuses an id nobody recorded; nothing touches the clipboard.
+        let unknown = tools
+            .dispatch(
+                "clipboard_paste",
+                json!({ "entry_id": "nope" }),
+                who.clone(),
+            )
+            .await;
+        assert!(unknown.is_error);
+        assert_eq!(unknown.code(), "invalid");
+        assert!(unknown.text().contains("history entry not found"));
+        let missing = tools
+            .dispatch("clipboard_paste", json!({}), who.clone())
+            .await;
+        assert_eq!(missing.code(), "invalid");
+        assert!(missing.text().contains("entry_id"));
+        let missing = tools.dispatch("clipboard_copy", json!({}), who).await;
+        assert_eq!(missing.code(), "invalid");
+        assert!(missing.text().contains("text"));
+    }
+
+    #[test]
+    fn the_clipboard_schemas_name_the_published_arguments() {
+        let info = testing::tools().list();
+        let schema = |name: &str| {
+            info.iter()
+                .find(|t| t.name == name)
+                .map(|t| t.schema.clone())
+                .expect("tool")
+        };
+        assert!(unknown_keys(&schema("clipboard_copy"), &json!({ "text": "x" })).is_empty());
+        assert!(unknown_keys(&schema("clipboard_history"), &json!({ "limit": 3 })).is_empty());
+        assert!(unknown_keys(&schema("clipboard_history"), &json!({})).is_empty());
+        assert!(unknown_keys(&schema("clipboard_paste"), &json!({ "entry_id": "a" })).is_empty());
+        assert_eq!(
+            unknown_keys(
+                &schema("clipboard_paste"),
+                &json!({ "entry_id": "a", "zz": 1 })
+            ),
+            ["zz"]
+        );
+        assert!(unknown_keys(&schema("clipboard_read"), &json!({})).is_empty());
+        assert_eq!(
+            unknown_keys(&schema("clipboard_read"), &json!({ "zz": 1 })),
+            ["zz"]
+        );
     }
 
     #[tokio::test]

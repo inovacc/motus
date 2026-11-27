@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 
 mod caller;
+#[cfg(windows)]
+mod clipboard;
 mod code;
 mod config;
 #[cfg(windows)]

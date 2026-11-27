@@ -14,6 +14,7 @@
 pub mod activity;
 pub mod border;
 pub mod capture;
+pub mod clipboard;
 pub mod dpapi;
 mod error;
 pub mod input;

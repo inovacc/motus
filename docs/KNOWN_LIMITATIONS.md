@@ -1,5 +1,5 @@
 # Motus known limitations
-<!-- rev:013 (RFC 3339) 2026-11-27T14:17:19Z -->
+<!-- rev:014 (RFC 3339) 2026-11-27T16:26:12Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
@@ -78,3 +78,7 @@
   cleaned of control, invisible, bidirectional and the common combining-mark ranges (U+0300–036F, 1AB0–1AFF,
   1DC0–1DFF, 20D0–20FF, FE20–FE2F) and cut to 48 characters; marks outside those ranges and look-alike
   letters survive, which is why the sentence also names the caller's kind (this computer or a peer).
+- **The clipboard history** is held in memory only (at most 100 entries of up to 1 MiB each), is lost when
+  Motus restarts and is cleared by the emergency stop. It is one history for the machine: any local caller
+  can read what another local caller copied. Reading the history does not wait for an action in progress.
+  A paste interrupted after the clipboard was written leaves that text on the clipboard.

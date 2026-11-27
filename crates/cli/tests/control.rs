@@ -193,6 +193,10 @@ impl Mcp {
 
 fn the_fifteen_tools() -> Vec<String> {
     let mut names: Vec<String> = [
+        "clipboard_read",
+        "clipboard_copy",
+        "clipboard_paste",
+        "clipboard_history",
         "status",
         "windows_list",
         "screen_capture",
