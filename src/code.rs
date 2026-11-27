@@ -23,6 +23,16 @@ pub const BUSY: &str = "busy";
 pub const INVALID: &str = "invalid";
 /// Windows refused, or the result did not match.
 pub const FAILED: &str = "failed";
+/// An elevated window is in front: Windows drops the input an unelevated program sends to it.
+pub const ELEVATED_WINDOW: &str = "elevated_window";
+/// Windows would not put the window in front: another one is still there after the attempt.
+pub const FOREGROUND_REFUSED: &str = "foreground_refused";
+/// Another caller holds the turn of the desktop.
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the tool dispatch of the MCP server")
+)]
+pub const DESKTOP_BUSY: &str = "desktop_busy";
 /// The tool is not on the list a peer may call.
 #[cfg_attr(
     not(feature = "server"),
@@ -166,6 +176,29 @@ mod tests {
             "session_locked"
         );
         assert_eq!(for_state(&State::EmergencyStop), "emergency_stop");
+    }
+
+    #[test]
+    fn every_code_is_its_own_word_and_the_new_ones_are_spelled_as_agents_read_them() {
+        let all = [
+            OK,
+            HUMAN_PAUSED,
+            STOPPED_BY_PERSON,
+            EMERGENCY_STOP,
+            SESSION_LOCKED,
+            BUSY,
+            INVALID,
+            FAILED,
+            TOOL_NOT_ALLOWED,
+            ELEVATED_WINDOW,
+            FOREGROUND_REFUSED,
+            DESKTOP_BUSY,
+        ];
+        let distinct: std::collections::BTreeSet<&str> = all.into_iter().collect();
+        assert_eq!(distinct.len(), all.len(), "a code twice");
+        assert_eq!(ELEVATED_WINDOW, "elevated_window");
+        assert_eq!(FOREGROUND_REFUSED, "foreground_refused");
+        assert_eq!(DESKTOP_BUSY, "desktop_busy");
     }
 
     #[test]

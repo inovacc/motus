@@ -15,13 +15,16 @@ use serde_json::{Value, json};
 
 use crate::Caller;
 use crate::code;
+use crate::coordination;
 use crate::desktop::{Action, CaptureOutcome, CaptureRequest, Desktop, describe};
 use crate::extension::BoxFuture;
 use crate::limit::{self, PerCaller};
 use crate::mcp::{
-    CaptureArgs, ClickArgs, DragArgs, KeysArgs, MotusMcp, OperationArgs, PointArgs, ScrollArgs,
-    TypeArgs, TypeFileArgs, WaitArgs, WaitChangeArgs, WindowsListArgs, button,
+    AcquireArgs, ActivateArgs, CaptureArgs, ClickArgs, DragArgs, HoldKeysArgs, KeysArgs,
+    MinimizeArgs, MotusMcp, OperationArgs, PointArgs, ReleaseArgs, ScrollArgs, TypeArgs,
+    TypeFileArgs, WaitArgs, WaitChangeArgs, WindowsListArgs, button,
 };
+use crate::window_act;
 
 /// What a tool call returned.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,7 +111,7 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 15] = [
+static TABLE: [Entry; 21] = [
     tool!("status", true, |d, c, _a: NoArgs| status(&d, &c)),
     tool!("windows_list", true, |_d, _c, a: WindowsListArgs| {
         windows_list(a)
@@ -156,6 +159,25 @@ static TABLE: [Entry; 15] = [
         false,
         |d, c, _a: NoArgs| actions_history(&d, &c)
     ),
+    // Window acts, held keys and the turn of the desktop: local callers only for now.
+    tool!("windows_activate", false, |d, c, a: ActivateArgs| {
+        windows_activate(&d, &c, a)
+    }),
+    tool!("windows_minimize", false, |d, c, a: MinimizeArgs| {
+        windows_minimize(&d, &c, a)
+    }),
+    tool!("keyboard_hold_keys", false, |d, c, a: HoldKeysArgs| {
+        keyboard_hold_keys(&d, &c, a)
+    }),
+    tool!("desktop_acquire", false, |d, c, a: AcquireArgs| {
+        desktop_acquire(&d, &c, a)
+    }),
+    tool!("desktop_release", false, |d, c, a: ReleaseArgs| {
+        desktop_release(&d, &c, a)
+    }),
+    tool!("desktop_queue", false, |d, c, _a: NoArgs| desktop_queue(
+        &d, &c
+    )),
 ];
 
 /// A tool with no parameters.
@@ -250,6 +272,21 @@ impl Tools {
                 name,
                 code::BUSY,
                 "too many calls from this caller; slow down".into(),
+            ));
+        }
+        // The turn of the desktop: while another caller holds it, a tool that touches the desktop
+        // is refused; the holder's own calls renew it.
+        let now = crate::coordination::Now {
+            tick_ms: now_ms,
+            unix_ms: crate::coordination::Now::real().unix_ms,
+        };
+        if let crate::coordination::Verdict::Busy { label } =
+            self.desktop.turns().check(name, &caller.rate_key(), now)
+        {
+            return Err(ToolOutcome::refused(
+                name,
+                code::DESKTOP_BUSY,
+                crate::coordination::busy_detail(&label),
             ));
         }
         Ok(entry)
@@ -422,6 +459,8 @@ pub(crate) async fn status(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
             "last": d.last_gesture().map(crate::gesture::Kind::name),
             "count": d.jiggles(),
         })),
+        "foreground_elevated": crate::window_act::foreground_elevated_now(),
+        "desktop_turn": d.turns().summary(crate::coordination::Now::real()),
         "action_border": d.border_status().map(|excluded| json!({
             "shown": "around the monitor being acted on, while an action runs",
             "excluded_from_capture": excluded,
@@ -432,34 +471,195 @@ pub(crate) async fn status(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
 }
 
 pub(crate) async fn windows_list(args: WindowsListArgs) -> ToolOutcome {
-    let listed = tokio::task::spawn_blocking(win32::window::list_windows).await;
-    let windows = match listed {
+    let listed = tokio::task::spawn_blocking(|| {
+        win32::window::list_windows().map(|w| (w, win32::window::foreground()))
+    })
+    .await;
+    let (windows, front) = match listed {
         Ok(Ok(w)) => w,
         Ok(Err(e)) => return ToolOutcome::of(code::failure("windows_list", e.to_string())),
         Err(e) => return ToolOutcome::of(code::failure("windows_list", e.to_string())),
     };
-    let needle = args.title_contains.map(|t| t.to_lowercase());
-    let rows: Vec<Value> = windows
-        .into_iter()
-        .filter(|w| {
-            needle
-                .as_ref()
-                .is_none_or(|n| w.title.to_lowercase().contains(n))
-        })
-        .map(|w| {
-            json!({
-                "id": w.id.0,
-                "title": w.title,
-                "class": w.class,
-                "process": w.process,
-                "pid": w.pid,
-                "bounds": { "x": w.bounds.x, "y": w.bounds.y, "width": w.bounds.width, "height": w.bounds.height },
-                "minimized": w.minimized,
-                "foreground": w.foreground,
-            })
-        })
-        .collect();
-    ToolOutcome::of(json!({ "windows": rows }))
+    ToolOutcome::of(window_act::list_report(
+        &windows,
+        args.title_contains.as_deref(),
+        front.as_ref(),
+    ))
+}
+
+/// Puts a window in front: by `window_id`, or by `name` (the process first, then the title; more
+/// than one match or none is refused and nothing is activated). An action: it goes through
+/// `Desktop::run`.
+pub(crate) async fn windows_activate(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: ActivateArgs,
+) -> ToolOutcome {
+    let (window, by_name) = match (a.window_id, a.name) {
+        (Some(_), Some(_)) | (None, None) => {
+            return ToolOutcome::refused(
+                "windows_activate",
+                code::INVALID,
+                "give exactly one of window_id (an id from windows_list) or name (an application \
+                 or window title)"
+                    .into(),
+            );
+        }
+        (Some(id), None) => (id, false),
+        (None, Some(name)) => {
+            let listed = tokio::task::spawn_blocking(win32::window::list_windows).await;
+            let windows = match listed {
+                Ok(Ok(w)) => w,
+                Ok(Err(e)) => {
+                    return ToolOutcome::of(code::failure("windows_activate", e.to_string()));
+                }
+                Err(e) => {
+                    return ToolOutcome::of(code::failure("windows_activate", e.to_string()));
+                }
+            };
+            let named: Vec<window_act::Named<'_>> = windows
+                .iter()
+                .map(|w| window_act::Named {
+                    title: &w.title,
+                    process: w.process.as_deref(),
+                })
+                .collect();
+            match window_act::resolve(&name, &named) {
+                window_act::Found::One(i) => (windows[i].id.0, true),
+                other => {
+                    return ToolOutcome::of(
+                        window_act::name_refusal(&other, &windows).unwrap_or_else(|| {
+                            code::refused("windows_activate", "the name did not resolve".into())
+                        }),
+                    );
+                }
+            }
+        }
+    };
+    let action = Action::Activate { window, by_name };
+    ToolOutcome::of(d.run(action, a.idempotency_key, caller.clone()).await)
+}
+
+/// Minimizes a window by id and reads back that it is minimized.
+pub(crate) async fn windows_minimize(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    m: MinimizeArgs,
+) -> ToolOutcome {
+    let action = Action::Minimize {
+        window: m.window_id,
+    };
+    ToolOutcome::of(d.run(action, m.idempotency_key, caller.clone()).await)
+}
+
+/// Holds modifiers while tapping several keys, then releases them.
+pub(crate) async fn keyboard_hold_keys(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    k: HoldKeysArgs,
+) -> ToolOutcome {
+    match crate::keys::parse_sequence(&k.hold, &k.keys) {
+        Ok(sequence) => ToolOutcome::of(
+            d.run(
+                Action::HoldKeys { sequence },
+                k.idempotency_key,
+                caller.clone(),
+            )
+            .await,
+        ),
+        Err(e) => ToolOutcome::of(code::refused("keyboard_hold_keys", e)),
+    }
+}
+
+/// Joins the queue and answers when the caller holds the turn, or after the wait limit.
+pub(crate) async fn desktop_acquire(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: AcquireArgs,
+) -> ToolOutcome {
+    if !coordination::can_hold(caller) {
+        return ToolOutcome::refused(
+            "desktop_acquire",
+            code::INVALID,
+            "a turn of the desktop needs a stdio session (`motus mcp stdio`): over HTTP every \
+             request is a new caller, so it cannot hold one"
+                .into(),
+        );
+    }
+    let Some(label) = a.label.or(a.repository) else {
+        return ToolOutcome::refused(
+            "desktop_acquire",
+            code::INVALID,
+            "label is required: a short name for who is using the desktop".into(),
+        );
+    };
+    let me = caller.rate_key();
+    match coordination::acquire(
+        d.turns(),
+        &me,
+        &label,
+        coordination::WAIT_LIMIT_MS,
+        coordination::Now::real,
+    )
+    .await
+    {
+        coordination::Acquired::Granted(grant) => ToolOutcome::of(json!({
+            "action": "desktop_acquire",
+            "status": "acquired",
+            "code": code::OK,
+            "lease_id": grant.lease_id,
+            "repository": grant.label,
+            "label": grant.label,
+            "ticket": grant.ticket,
+            "operator_comments": [],
+            "instructions": "call desktop_release when this task is complete",
+        })),
+        coordination::Acquired::TimedOut => {
+            let mut report = d.turns().view(&me, coordination::Now::real());
+            report["action"] = json!("desktop_acquire");
+            report["status"] = json!("waiting");
+            report["code"] = json!(code::BUSY);
+            report["detail"] = json!(
+                "the turn is still held by someone else after the wait limit; this call left the \
+                 queue. Call desktop_acquire again to join it"
+            );
+            ToolOutcome::of(report)
+        }
+    }
+}
+
+/// Ends the caller's turn.
+pub(crate) async fn desktop_release(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    r: ReleaseArgs,
+) -> ToolOutcome {
+    if d.turns()
+        .release(&caller.rate_key(), &r.lease_id, coordination::Now::real())
+    {
+        ToolOutcome::of(json!({
+            "action": "desktop_release",
+            "status": "released",
+            "code": code::OK,
+        }))
+    } else {
+        let mut report = code::refused(
+            "desktop_release",
+            "lease_id does not belong to this session or has expired".into(),
+        );
+        report["error"] = report["detail"].clone();
+        ToolOutcome::of(report)
+    }
+}
+
+/// Who holds the turn and who waits, in order.
+pub(crate) async fn desktop_queue(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
+    let mut report = d
+        .turns()
+        .view(&caller.rate_key(), coordination::Now::real());
+    report["action"] = json!("desktop_queue");
+    report["code"] = json!(code::OK);
+    ToolOutcome::of(report)
 }
 
 pub(crate) async fn screen_capture(
@@ -766,7 +966,17 @@ mod tests {
             },
         ];
         for caller in who {
-            for name in ["keyboard_type_file", "actions_status", "actions_history"] {
+            for name in [
+                "keyboard_type_file",
+                "actions_status",
+                "actions_history",
+                "windows_activate",
+                "windows_minimize",
+                "keyboard_hold_keys",
+                "desktop_acquire",
+                "desktop_release",
+                "desktop_queue",
+            ] {
                 let out = tools.dispatch(name, json!({}), caller.clone()).await;
                 assert!(out.is_error, "{name}");
                 assert_eq!(out.code(), "tool_not_allowed", "{name} for {caller:?}");
@@ -867,6 +1077,86 @@ mod tests {
             assert_eq!(refused.code(), "tool_not_allowed");
         }
         assert!(tools.admit_at("status", &who, 0).is_ok());
+    }
+
+    // --- the turn of the desktop -----------------------------------------------------------
+
+    #[tokio::test]
+    async fn while_a_turn_is_held_another_callers_desktop_tool_is_refused_and_a_reading_tool_is_not()
+     {
+        let _lock = testing::state_lock().await;
+        let tools = testing::tools();
+        let turns = tools.desktop().turns();
+        let holder = local("stdio:turn-holder");
+        let other = local("stdio:turn-other");
+        let now = coordination::Now::real();
+        let grant = match turns.try_take(&holder.rate_key(), "the holder", now) {
+            coordination::Take::Granted(g) => g,
+            other => panic!("the turn was not free: {other:?}"),
+        };
+        let refused = tools.admit_at("windows_activate", &other, 0).err();
+        let reading = tools.admit_at("windows_list", &other, 0).is_ok();
+        let holders_own = tools.admit_at("windows_activate", &holder, 0).is_ok();
+        let capture = tools.admit_at("screen_capture", &other, 0).err();
+        turns.release(
+            &holder.rate_key(),
+            &grant.lease_id,
+            coordination::Now::real(),
+        );
+        let refused = refused.expect("refused while held");
+        assert_eq!(refused.code(), "desktop_busy");
+        assert!(refused.text().contains("the holder"));
+        assert!(refused.text().contains("desktop_acquire"));
+        assert_eq!(capture.expect("refused").code(), "desktop_busy");
+        assert!(reading, "windows_list is a reading tool");
+        assert!(holders_own, "the holder's own calls are never refused");
+        // Released: everyone may act again.
+        assert!(tools.admit_at("windows_activate", &other, 0).is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_http_caller_cannot_acquire_a_turn() {
+        let out = testing::tools()
+            .dispatch(
+                "desktop_acquire",
+                json!({ "label": "web" }),
+                local("http:ab12cd34"),
+            )
+            .await;
+        assert!(out.is_error);
+        assert_eq!(out.code(), "invalid");
+        assert!(out.text().contains("stdio"));
+    }
+
+    #[tokio::test]
+    async fn acquire_queue_and_release_keep_the_answers_of_the_source() {
+        let _lock = testing::state_lock().await;
+        let tools = testing::tools();
+        let me = local("stdio:answers");
+        let got = tools
+            .dispatch(
+                "desktop_acquire",
+                json!({ "repository": "a-repo" }),
+                me.clone(),
+            )
+            .await;
+        assert_eq!(got.report["status"], "acquired", "{}", got.text());
+        assert_eq!(got.report["repository"], "a-repo");
+        assert_eq!(got.report["operator_comments"], json!([]));
+        let lease = got.report["lease_id"].as_str().expect("lease").to_owned();
+        let queue = tools.dispatch("desktop_queue", json!({}), me.clone()).await;
+        assert_eq!(queue.report["owns_desktop"], true);
+        assert_eq!(queue.report["position"], 0);
+        assert_eq!(queue.report["held_by"]["label"], "a-repo");
+        let wrong = tools
+            .dispatch("desktop_release", json!({ "lease_id": "nope" }), me.clone())
+            .await;
+        assert!(wrong.is_error);
+        assert_eq!(wrong.code(), "invalid");
+        let released = tools
+            .dispatch("desktop_release", json!({ "lease_id": lease }), me)
+            .await;
+        assert_eq!(released.report["status"], "released");
     }
 
     // --- one dispatch, two ways in -------------------------------------------------------

@@ -38,6 +38,7 @@ use crate::steps::StepLog;
 use crate::stopfile::StopFile;
 use crate::typing::{self, Profile};
 use crate::verify;
+use crate::window_act::{self, WindowOutcome};
 
 /// The automation state an agent sees.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -124,19 +125,48 @@ pub enum Action {
     Keys {
         combo: keys::Combo,
     },
+    /// Modifiers held across several taps, released in reverse order whatever happens.
+    HoldKeys {
+        sequence: keys::Sequence,
+    },
+    /// Restore the window if minimized and put it in front (an id from `windows_list`). `by_name`
+    /// says the id was found from a name, for the step history; neither is a title.
+    Activate {
+        window: i64,
+        by_name: bool,
+    },
+    /// Minimize the window (an id from `windows_list`).
+    Minimize {
+        window: i64,
+    },
 }
 
 impl Action {
-    /// The monitor this action lands on: where the pointer goes, or, for keys, the monitor of
-    /// the foreground window that receives them.
+    /// The monitor this action lands on: where the pointer goes, for keys the monitor of the
+    /// foreground window that receives them, and for a window act the monitor of that window.
     fn monitor(&self) -> Option<win32::Rect> {
         match self {
             Self::Move { x, y } | Self::Click { x, y, .. } | Self::Scroll { x, y, .. } => {
                 win32::border::monitor_at(*x, *y)
             }
             Self::Drag { from, .. } => win32::border::monitor_at(from.0, from.1),
-            Self::Type { .. } | Self::Keys { .. } => win32::border::foreground_monitor(),
+            Self::Type { .. } | Self::Keys { .. } | Self::HoldKeys { .. } => {
+                win32::border::foreground_monitor()
+            }
+            Self::Activate { window, .. } | Self::Minimize { window } => {
+                let w = win32::window::window_info(win32::window::WindowId(*window))?;
+                win32::border::monitor_at(
+                    w.bounds.x + w.bounds.width / 2,
+                    w.bounds.y + w.bounds.height / 2,
+                )
+            }
         }
+    }
+
+    /// Whether the action sends mouse or keyboard input, which Windows drops when an elevated
+    /// window is in front. A window act does not: it is how an agent gets out of that state.
+    pub(crate) fn sends_input(&self) -> bool {
+        !matches!(self, Self::Activate { .. } | Self::Minimize { .. })
     }
 
     fn kind(&self) -> &'static str {
@@ -148,6 +178,9 @@ impl Action {
             Self::Scroll { .. } => "mouse_scroll",
             Self::Drag { .. } => "mouse_drag",
             Self::Keys { .. } => "keyboard_press_keys",
+            Self::HoldKeys { .. } => "keyboard_hold_keys",
+            Self::Activate { .. } => "windows_activate",
+            Self::Minimize { .. } => "windows_minimize",
         }
     }
 
@@ -173,6 +206,17 @@ impl Action {
                 serde_json::json!({"from": from, "to": to, "button": format!("{button:?}")})
             }
             Self::Keys { combo } => serde_json::json!({"keys": combo.label}),
+            Self::HoldKeys { sequence } => {
+                serde_json::json!({"keys": sequence.label, "taps": sequence.taps.len()})
+            }
+            // The target's kind and its id, never a title or the name that was given.
+            Self::Activate { window, by_name } => serde_json::json!({
+                "window_id": window,
+                "target": if *by_name { "name" } else { "window_id" },
+            }),
+            Self::Minimize { window } => {
+                serde_json::json!({"window_id": window, "target": "window_id"})
+            }
         }
     }
 }
@@ -225,6 +269,15 @@ pub struct Report {
     /// exactly (`typing::plan` with `Rng::seeded(seed)`, the same text, layout and profile).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typing_seed: Option<u64>,
+    /// For a held key sequence: taps completed and taps asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taps_sent: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taps_total: Option<usize>,
+    /// For activating or minimizing a window: the window and what was read back after the act
+    /// (`window_id`, and `foreground_window_id` and `foreground_is_target`, or `minimized`).
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// The caller's idempotency key, when one was given.
@@ -297,6 +350,8 @@ pub struct Desktop {
     /// The red border around the monitor being acted on; `None` when turned off or when its
     /// windows could not be created.
     border: Option<win32::border::Border>,
+    /// Who holds the turn of the desktop and who waits for it.
+    turns: Arc<crate::coordination::Turns>,
 }
 
 /// What an engine is built from.
@@ -360,7 +415,17 @@ impl Desktop {
             jiggles: AtomicU64::new(0),
             last_gesture: Mutex::new(None),
             border,
+            turns: crate::coordination::Turns::new(),
         }
+    }
+
+    /// The turn of the desktop.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the tool dispatch of the MCP server")
+    )]
+    pub(crate) fn turns(&self) -> &Arc<crate::coordination::Turns> {
+        &self.turns
     }
 
     #[cfg_attr(
@@ -533,6 +598,10 @@ impl Desktop {
     /// file agreeing; readers of the flag stay lock-free.
     pub fn set_emergency(&self, on: bool) {
         self.stop_file.apply(&self.emergency, on);
+        if on {
+            // The stop ends the turn in progress; whoever waits keeps their place.
+            self.turns.end_turn();
+        }
     }
 
     pub fn state(&self) -> State {
@@ -663,6 +732,8 @@ impl Desktop {
         allow(dead_code, reason = "called by the node through the engine handle")
     )]
     pub fn stop_caller(&self, peer: &str) {
+        // A stopped peer also loses its turn of the desktop and its place in the queue.
+        self.turns.end_identity(&format!("peer:{peer}"));
         let Ok(mut callers) = self.callers.lock() else {
             return;
         };
@@ -751,6 +822,17 @@ impl Desktop {
         // Only this task takes numbers, and only while it holds the scheduler turn.
         let next_generation = self.generation.load(Ordering::Acquire) + 1;
         let report = match self.state() {
+            // An elevated window is in front: Windows would drop the input and report nothing,
+            // so nothing is sent and the caller is told why.
+            State::Available if self.elevated_in_front(&action) => Report {
+                code: crate::code::ELEVATED_WINDOW,
+                ..blank(
+                    &operation_id,
+                    kind,
+                    Status::Refused,
+                    Some(window_act::ELEVATED_DETAIL.into()),
+                )
+            },
             // The peer was stopped while this operation waited for its turn: nothing is sent.
             State::Available if !self.admit(&caller, stops_seen, next_generation) => Report {
                 code: crate::code::STOPPED_BY_PERSON,
@@ -860,6 +942,14 @@ impl Desktop {
         self.remember(&scope, &report)
     }
 
+    /// Whether `action` sends input and an elevated window holds the foreground. Reads the
+    /// foreground only for an action that sends input.
+    fn elevated_in_front(&self, action: &Action) -> bool {
+        action.sends_input()
+            && window_act::input_gate(true, &window_act::front_now(), window_act::own_level())
+                == window_act::Gate::Elevated
+    }
+
     fn execute(&self, operation_id: String, action: Action, generation: u64) -> Report {
         let guard = Guard {
             desktop: self,
@@ -879,6 +969,15 @@ impl Desktop {
             Action::Scroll { x, y, dx, dy } => self.do_scroll(&guard, x, y, dx, dy),
             Action::Drag { from, to, button } => self.do_drag(&guard, from, to, button),
             Action::Keys { combo } => self.do_keys(&guard, &combo),
+            Action::HoldKeys { sequence } => {
+                return self.do_hold_keys(&guard, &operation_id, &sequence);
+            }
+            Action::Activate { window, .. } => {
+                return self.do_window(&guard, &operation_id, kind, window, true);
+            }
+            Action::Minimize { window } => {
+                return self.do_window(&guard, &operation_id, kind, window, false);
+            }
         };
         match result {
             Ok((at, partial)) => Report {
@@ -1092,6 +1191,132 @@ impl Desktop {
         })?;
         released.map_err(Stop::os)?;
         Ok((at, Some(format!("pressed {}", combo.label))))
+    }
+
+    /// Holds the sequence's modifiers down, taps each key with the pacing of a single
+    /// combination (plus a pause between taps, which the window switcher needs to follow), and
+    /// lets go of everything still down, last pressed first. Every key pressed is released,
+    /// whatever stops it: the person's input, the emergency stop, a cancelled task or an OS error.
+    fn do_hold_keys(
+        &self,
+        guard: &Guard<'_>,
+        operation_id: &str,
+        sequence: &keys::Sequence,
+    ) -> Report {
+        let kind = "keyboard_hold_keys";
+        let total = sequence.taps.len();
+        let mut rng = Rng::from_entropy();
+        let at = match input::cursor_pos() {
+            Ok(at) => at,
+            Err(e) => return blank(operation_id, kind, Status::Failed, Some(e.to_string())),
+        };
+        let events = keys::hold_events(sequence);
+        let driven = keys::drive(&events, |event| match *event {
+            keys::Ev::Down(vk) => {
+                guard.check(Some(at), true)?;
+                input::key(vk, Press::Down).map_err(Stop::os)
+            }
+            keys::Ev::Up(vk) => input::key(vk, Press::Up).map_err(Stop::os),
+            keys::Ev::Pause(pause) => {
+                let (low, high) = match pause {
+                    keys::Pause::AfterHold => (35.0, 90.0),
+                    keys::Pause::BetweenTaps => (90.0, 180.0),
+                    keys::Pause::AfterShift => (20.0, 50.0),
+                    keys::Pause::KeyDown => (50.0, 110.0),
+                };
+                guard.wait(rng.range(low, high) as u64, Some(at), true)
+            }
+            keys::Ev::TapDone => Ok(()),
+        });
+        let anything_sent = driven.held.any() || driven.taps > 0;
+        let mut released = Ok(());
+        for vk in driven.held.release_order() {
+            let up = input::key(vk, Press::Up);
+            if released.is_ok() {
+                released = up;
+            }
+            std::thread::sleep(Duration::from_millis(rng.range(15.0, 45.0) as u64));
+        }
+        let report = |status, interrupted, code, detail| Report {
+            final_position: Some([at.0, at.1]),
+            taps_sent: Some(driven.taps),
+            taps_total: Some(total),
+            interrupted,
+            code,
+            ..blank(operation_id, kind, status, detail)
+        };
+        match (driven.stopped.as_ref(), released) {
+            (None, Ok(())) => report(
+                Status::Completed,
+                false,
+                crate::code::OK,
+                Some(format!(
+                    "held {}; {} of {total} taps",
+                    sequence.label, driven.taps
+                )),
+            ),
+            (Some(Stop::Human { .. }), _) => report(
+                if anything_sent {
+                    Status::Partial
+                } else {
+                    Status::Interrupted
+                },
+                true,
+                guard.code(),
+                Some(guard.why().into()),
+            ),
+            (Some(Stop::Os(e)), _) => report(
+                if anything_sent {
+                    Status::Partial
+                } else {
+                    Status::Failed
+                },
+                false,
+                crate::code::FAILED,
+                Some(e.clone()),
+            ),
+            (None, Err(e)) => report(
+                Status::Failed,
+                false,
+                crate::code::FAILED,
+                Some(e.to_string()),
+            ),
+        }
+    }
+
+    /// Activates or minimizes one window by id and reads the result back
+    /// ([`window_act::activate`], [`window_act::minimize`]). The act is one OS call sequence with
+    /// no step to stop in, so the person's input and the emergency stop are checked before it.
+    fn do_window(
+        &self,
+        guard: &Guard<'_>,
+        operation_id: &str,
+        kind: &'static str,
+        window: i64,
+        activate: bool,
+    ) -> Report {
+        if guard.check(None, false).is_err() {
+            return Report {
+                interrupted: true,
+                code: guard.code(),
+                ..blank(
+                    operation_id,
+                    kind,
+                    Status::Interrupted,
+                    Some(guard.why().into()),
+                )
+            };
+        }
+        let done = if activate {
+            window_act::activate(&window_act::Real, window)
+        } else {
+            window_act::minimize(&window_act::Real, window)
+        };
+        Report {
+            code: done.code,
+            window: done.window,
+            ..blank(operation_id, kind, done.status, done.detail)
+        }
     }
 
     fn do_type(&self, guard: &Guard<'_>, operation_id: &str, text: &str) -> Report {
@@ -1388,6 +1613,9 @@ fn blank(
         layout: None,
         typos_corrected: None,
         typing_seed: None,
+        taps_sent: None,
+        taps_total: None,
+        window: None,
         detail,
         idempotency_key: None,
         elapsed_ms: 0,

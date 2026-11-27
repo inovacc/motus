@@ -37,7 +37,14 @@ the keyboard or mouse Motus stops the current action and refuses new ones until 
 been idle for the configured period (60 s by default); do not retry in a tight loop — check \
 status, call wait, re-observe, and never repeat a partial or interrupted action without looking \
 at the screen first. To wait for the screen to react (a page loading, a dialog opening), call \
-wait_change instead of capturing again and again.";
+wait_change instead of capturing again and again. windows_activate puts a window in front \
+(restored if minimized, by id or by name) and reads back that it is; use it first when the \
+window you need is covered, and when an elevated window such as Task Manager is in front: \
+Windows drops all input to it, so actions are refused with elevated_window until another window \
+is brought forward. windows_minimize minimizes one; keyboard_hold_keys holds modifiers across \
+taps (alt held, tab twice: the window switcher). Call desktop_acquire before using the desktop \
+and desktop_release after: while another caller holds the turn your desktop tools are refused \
+with desktop_busy.";
 
 /// One MCP session. `session` names it in the step history and in its rate-limit bucket:
 /// `stdio`, or `http:` and 8 hex digits for each HTTP session.
@@ -154,11 +161,61 @@ pub struct DragArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct KeysArgs {
     /// A key or combination joined by '+': "enter", "ctrl+s", "shift+tab", "alt+f4",
-    /// "ctrl+shift+t". The Windows key is not available.
+    /// "ctrl+shift+t". The Windows key is not available, except "win+tab".
     pub keys: String,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct HoldKeysArgs {
+    /// The modifiers to keep down for the whole sequence: ctrl, shift or alt, joined by '+'
+    /// ("alt", "ctrl+shift"). The Windows key cannot be held.
+    pub hold: String,
+    /// What to tap while they are held, in order, 1 to 20 entries: a key ("tab", "left") or
+    /// "shift+<key>" ("shift+tab") for a tap with shift added for that tap only.
+    pub keys: Vec<String>,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ActivateArgs {
+    /// The window to bring to the front: an `id` from windows_list. Give this or `name`, not both.
+    pub window_id: Option<i64>,
+    /// An application or window title to go to ("notepad", "notepad.exe"), matched without
+    /// regard to case: first the process name, then the exact title, then a title that contains
+    /// it. Give this or `window_id`, not both.
+    pub name: Option<String>,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct MinimizeArgs {
+    /// The window to minimize: an `id` from windows_list.
+    pub window_id: i64,
+    /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
+    /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AcquireArgs {
+    /// A short name for who is using the desktop, shown to the others in desktop_queue and in
+    /// their refusals (at most 48 characters).
+    pub label: Option<String>,
+    /// The same as `label`, under the name earlier versions used.
+    pub repository: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ReleaseArgs {
+    /// The lease_id returned by desktop_acquire.
+    pub lease_id: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -370,7 +427,9 @@ impl MotusMcp {
 
     #[tool(
         description = "Visible top-level windows, topmost first: id, title, class, process, \
-        bounds in screen coordinates, minimized, foreground."
+        bounds in screen coordinates, minimized, foreground. Also always names the window in \
+        front (foreground_window_id, foreground_process, foreground_matched_filter), whatever \
+        title_contains says."
     )]
     async fn windows_list(&self, Parameters(args): Parameters<WindowsListArgs>) -> String {
         self.tools
@@ -496,12 +555,107 @@ impl MotusMcp {
     #[tool(
         description = "Press a key or a combination in the focused window, e.g. \"enter\", \
         \"ctrl+s\", \"shift+tab\". Modifiers go down in order and come up in reverse. The \
-        Windows key, Ctrl+Shift+Esc and Ctrl+Alt+Delete are refused."
+        Windows key (except win+tab, the task view), Ctrl+Shift+Esc and Ctrl+Alt+Delete are \
+        refused. Refused with elevated_window while an elevated window is in front."
     )]
     async fn keyboard_press_keys(&self, Parameters(k): Parameters<KeysArgs>) -> String {
         self.tools
             .gated("keyboard_press_keys", &self.caller(), |d, c| async move {
                 tools::keyboard_press_keys(&d, &c, k).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Hold modifiers down while tapping several keys, then release them: \
+        hold is ctrl, shift or alt joined by '+' (never the Windows key); keys is 1 to 20 taps, \
+        each a key or \"shift+<key>\". The window switcher: hold \"alt\" with keys [\"tab\", \
+        \"tab\"] walks to the second window back and releasing picks it; each extra \"tab\" \
+        goes one window further, \"shift+tab\" goes back. After \"win+tab\" (sent with \
+        keyboard_press_keys) the task view is moved through with keyboard_press_keys. Every key \
+        pressed is released, also when the person interrupts. The report says how many taps went \
+        out. Refused with elevated_window while an elevated window is in front."
+    )]
+    async fn keyboard_hold_keys(&self, Parameters(k): Parameters<HoldKeysArgs>) -> String {
+        self.tools
+            .gated("keyboard_hold_keys", &self.caller(), |d, c| async move {
+                tools::keyboard_hold_keys(&d, &c, k).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Bring a window to the front, restoring it first when it is minimized. \
+        Give exactly one of window_id (an id from windows_list) or name (an application or \
+        window title; matched without regard to case against the process name first, then the \
+        exact title, then a title that contains it). When a name fits more than one window \
+        nothing is activated and the candidates (id and process) come back, so call again with \
+        a window_id; when it fits none it is refused too. After the attempt Motus reads back \
+        which window is in front: the report has window_id, foreground_window_id and \
+        foreground_is_target. When Windows did not put it in front (an elevated window, a \
+        foreground lock) the status is failed with the code foreground_refused."
+    )]
+    async fn windows_activate(&self, Parameters(a): Parameters<ActivateArgs>) -> String {
+        self.tools
+            .gated("windows_activate", &self.caller(), |d, c| async move {
+                tools::windows_activate(&d, &c, a).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Minimize a window by id (from windows_list). Motus reads back that the \
+        window is minimized; one that is not is reported failed."
+    )]
+    async fn windows_minimize(&self, Parameters(m): Parameters<MinimizeArgs>) -> String {
+        self.tools
+            .gated("windows_minimize", &self.caller(), |d, c| async move {
+                tools::windows_minimize(&d, &c, m).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Join Motus's FIFO queue for the desktop and answer when this session \
+        holds the turn. Call it before using the desktop and desktop_release when done: while \
+        one caller holds the turn, the desktop tools of every other caller are refused with \
+        desktop_busy. label names you to the others. Needs a stdio session. A turn ends after \
+        five minutes without a request from its holder."
+    )]
+    async fn desktop_acquire(&self, Parameters(a): Parameters<AcquireArgs>) -> String {
+        self.tools
+            .gated("desktop_acquire", &self.caller(), |d, c| async move {
+                tools::desktop_acquire(&d, &c, a).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "End this session's turn of the desktop and let the next in the queue \
+        proceed. A wrong lease_id is refused and changes nothing."
+    )]
+    async fn desktop_release(&self, Parameters(r): Parameters<ReleaseArgs>) -> String {
+        self.tools
+            .gated("desktop_release", &self.caller(), |d, c| async move {
+                tools::desktop_release(&d, &c, r).await
+            })
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Who holds the turn of the desktop (label, since when), who waits in \
+        order, and this session's own position."
+    )]
+    async fn desktop_queue(&self) -> String {
+        self.tools
+            .gated("desktop_queue", &self.caller(), |d, c| async move {
+                tools::desktop_queue(&d, &c).await
             })
             .await
             .text()

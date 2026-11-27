@@ -179,6 +179,36 @@ impl Hand {
         }
     }
 
+    /// Holds `hold` (`"alt"`, `"ctrl+shift"`) while tapping each of `keys` in order, then
+    /// releases what it held, last pressed first, also on a stop or an error.
+    pub async fn hold_keys(&self, hold: &str, keys: &[String], key: Option<String>) -> Value {
+        match crate::keys::parse_sequence(hold, keys) {
+            Ok(sequence) => {
+                self.desktop
+                    .run(Action::HoldKeys { sequence }, key, caller())
+                    .await
+            }
+            Err(e) => crate::code::refused("keyboard_hold_keys", e),
+        }
+    }
+
+    /// Restores the window (an id from `windows_list`) if minimized and puts it in front, then
+    /// reads back which window is in front: `foreground_refused` when it is not this one.
+    pub async fn activate(&self, window: i64, key: Option<String>) -> Value {
+        let action = Action::Activate {
+            window,
+            by_name: false,
+        };
+        self.desktop.run(action, key, caller()).await
+    }
+
+    /// Minimizes the window (an id from `windows_list`) and reads back that it is minimized.
+    pub async fn minimize(&self, window: i64, key: Option<String>) -> Value {
+        self.desktop
+            .run(Action::Minimize { window }, key, caller())
+            .await
+    }
+
     /// Lets `ms` milliseconds (at most 120 000) pass without touching the desktop: no pointer
     /// motion, no input, in every state. Ends early only on the emergency stop. Returns
     /// `elapsed_ms`, `ended_by` (`elapsed` or `emergency_stop`) and the state at the end.
