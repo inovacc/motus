@@ -695,6 +695,27 @@ mod tests {
     }
 
     #[test]
+    fn the_four_clipboard_tools_touch_the_desktop_and_are_held_back_for_another_turn() {
+        let h = holder("a", "the agent");
+        for tool in [
+            "clipboard_read",
+            "clipboard_copy",
+            "clipboard_history",
+            "clipboard_paste",
+        ] {
+            assert!(touches_desktop(tool), "{tool}");
+            assert_eq!(
+                gate(tool, "b", Some(&h)),
+                Verdict::Busy {
+                    label: "the agent".into()
+                },
+                "{tool}"
+            );
+            assert_eq!(gate(tool, "a", Some(&h)), Verdict::Allow, "{tool}");
+        }
+    }
+
+    #[test]
     fn an_http_session_cannot_hold_a_turn_but_stdio_and_peers_can() {
         let local = |s: &str| Caller::local(s, None);
         assert!(!can_hold(&local("http:ab12cd34")));

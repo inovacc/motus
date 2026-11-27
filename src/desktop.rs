@@ -21,6 +21,7 @@ use win32::uia;
 
 #[cfg(feature = "capture")]
 mod capture;
+mod clipboard;
 #[cfg(feature = "capture")]
 pub use capture::{CaptureOutcome, CaptureRequest};
 #[cfg(feature = "server")]
@@ -138,6 +139,11 @@ pub enum Action {
     Minimize {
         window: i64,
     },
+    /// Put `text` on the clipboard and press Ctrl+V in the focused window. Input like any
+    /// other: the text is never recorded, only its size.
+    Paste {
+        text: String,
+    },
 }
 
 impl Action {
@@ -149,7 +155,10 @@ impl Action {
                 win32::border::monitor_at(*x, *y)
             }
             Self::Drag { from, .. } => win32::border::monitor_at(from.0, from.1),
-            Self::Type { .. } | Self::Keys { .. } | Self::HoldKeys { .. } => {
+            Self::Type { .. }
+            | Self::Keys { .. }
+            | Self::HoldKeys { .. }
+            | Self::Paste { .. } => {
                 win32::border::foreground_monitor()
             }
             Self::Activate { window, .. } | Self::Minimize { window } => {
@@ -167,7 +176,6 @@ impl Action {
     pub(crate) fn sends_input(&self) -> bool {
         !matches!(self, Self::Activate { .. } | Self::Minimize { .. })
     }
-
     fn kind(&self) -> &'static str {
         match self {
             Self::Move { .. } => "mouse_move",
@@ -180,6 +188,7 @@ impl Action {
             Self::HoldKeys { .. } => "keyboard_hold_keys",
             Self::Activate { .. } => "windows_activate",
             Self::Minimize { .. } => "windows_minimize",
+            Self::Paste { .. } => "clipboard_paste",
         }
     }
 
@@ -216,6 +225,7 @@ impl Action {
             Self::Minimize { window } => {
                 serde_json::json!({"window_id": window, "target": "window_id"})
             }
+            Self::Paste { text } => crate::clipboard::text_parameters(text),
         }
     }
 }
@@ -326,6 +336,8 @@ pub struct Desktop {
     border: Option<win32::border::Border>,
     /// Who holds the turn of the desktop and who waits for it.
     turns: Arc<crate::coordination::Turns>,
+    /// What Motus read from and put on the clipboard: memory only, cleared by the emergency stop.
+    clipboard: Mutex<crate::clipboard::History>,
 }
 
 /// What an engine is built from.
@@ -382,6 +394,7 @@ impl Desktop {
             recording_fps,
             border,
             turns: crate::coordination::Turns::new(),
+            clipboard: Mutex::new(crate::clipboard::History::default()),
         }
     }
 
@@ -442,6 +455,8 @@ impl Desktop {
         if on {
             // The stop ends the turn in progress; whoever waits keeps their place.
             self.turns.end_turn();
+            // And it makes Motus forget the clipboard text it held.
+            self.clear_clipboard_history();
         }
     }
 
@@ -813,6 +828,7 @@ impl Desktop {
             Action::Minimize { window } => {
                 return self.do_window(&guard, &operation_id, kind, window, false);
             }
+            Action::Paste { text } => self.do_paste(&guard, &text),
         };
         match result {
             Ok((at, partial)) => Report {
@@ -1026,6 +1042,22 @@ impl Desktop {
         })?;
         released.map_err(Stop::os)?;
         Ok((at, Some(format!("pressed {}", combo.label))))
+    }
+
+    /// Puts `text` on the clipboard and presses Ctrl+V. The clipboard is written only once the
+    /// action has started (the person's input and the emergency stop are checked first); when
+    /// the keys then do not go out, the clipboard holds the text all the same, and the report
+    /// says what happened to the keys.
+    fn do_paste(&self, guard: &Guard<'_>, text: &str) -> Result<((i32, i32), Option<String>), Stop> {
+        let at = input::cursor_pos().map_err(Stop::os)?;
+        guard.check(Some(at), false)?;
+        win32::clipboard::write_text(text).map_err(Stop::os)?;
+        let combo = keys::parse("ctrl+v").map_err(Stop::Os)?;
+        let (at, _) = self.do_keys(guard, &combo)?;
+        Ok((
+            at,
+            Some(format!("pasted {} characters", text.chars().count())),
+        ))
     }
 
     /// Holds the sequence's modifiers down, taps each key with the pacing of a single
@@ -1538,6 +1570,31 @@ mod tests {
                 resumes_in_ms: RESUME
             }
         );
+    }
+
+    #[test]
+    fn a_paste_is_input_so_the_elevated_window_refusal_covers_it() {
+        let paste = Action::Paste {
+            text: "anything".into(),
+        };
+        assert!(paste.sends_input());
+        assert_eq!(paste.kind(), "clipboard_paste");
+        // The window acts are the only ones that send none.
+        assert!(!Action::Minimize { window: 1 }.sends_input());
+    }
+
+    #[test]
+    fn a_paste_steps_carry_the_size_of_the_text_and_never_the_text() {
+        let paste = Action::Paste {
+            text: "pass word\nline two".into(),
+        };
+        let parameters = paste.audit_parameters();
+        assert_eq!(parameters["characters"], 18);
+        assert_eq!(parameters["lines"], 2);
+        assert_eq!(parameters["content_recorded"], false);
+        let said = parameters.to_string();
+        assert!(!said.contains("pass"));
+        assert!(!said.contains("line two"));
     }
 
     #[test]
