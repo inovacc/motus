@@ -452,13 +452,6 @@ pub(crate) async fn status(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
         "last_physical_event": d.last_physical_event(),
         "virtual_screen": { "x": screen.x, "y": screen.y, "width": screen.width, "height": screen.height },
         "pointer": win32::input::cursor_pos().ok().map(|p| [p.0, p.1]),
-        "idle_jiggle": d.jiggle_config().map(|j| json!({
-            "after_seconds": j.after_ms / 1000,
-            "pixels": j.pixels,
-            "gestures": j.gestures,
-            "last": d.last_gesture().map(crate::gesture::Kind::name),
-            "count": d.jiggles(),
-        })),
         "foreground_elevated": crate::window_act::foreground_elevated_now(),
         "desktop_turn": d.turns().summary(crate::coordination::Now::real()),
         "action_border": d.border_status().map(|excluded| json!({
