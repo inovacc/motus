@@ -1,10 +1,15 @@
 //! Key combinations as agents write them — `"ctrl+s"`, `"shift+tab"`, `"enter"`, `"f5"`,
 //! `"ctrl+shift+t"` — parsed into Windows virtual-key codes.
 //!
-//! The Windows key is refused: Win+R opens a run box, Win+X a system menu, and Motus does not
-//! hand agents a way to start programs. Ctrl+Alt+Delete is handled by Windows itself and cannot
-//! be injected; Ctrl+Shift+Esc (Task Manager) and Alt+F4 on the desktop are refused for the same
-//! reason as the Windows key.
+//! The Windows key is refused, with one exception: exactly `win+tab`, the task view, which only
+//! shows the open windows. Win+R opens a run box, Win+X a system menu, and Motus does not hand
+//! agents a way to start programs, so every other Windows-key combination (`win+shift+tab`,
+//! `win+d`, a bare `win`) stays refused. Ctrl+Alt+Delete is handled by Windows itself and cannot
+//! be injected; Ctrl+Shift+Esc (Task Manager) is refused for the same reason as the Windows key.
+//!
+//! A held sequence ([`parse_sequence`]) keeps ctrl, shift or alt down across several taps (the
+//! window switcher: Alt held, Tab pressed more than once). Every held-plus-tapped pair goes
+//! through [`parse`], so the refusals above have one source.
 
 /// A parsed combination: modifiers held in order, then one key tapped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +23,148 @@ pub struct Combo {
 pub const VK_SHIFT: u16 = 0x10;
 pub const VK_CONTROL: u16 = 0x11;
 pub const VK_MENU: u16 = 0x12;
+/// The left Windows key; only `win+tab` may use it.
+pub const VK_LWIN: u16 = 0x5B;
+
+/// The most taps one held sequence may send.
+pub const MAX_TAPS: usize = 20;
+
+/// One tap of a held sequence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tap {
+    pub key: u16,
+    /// Shift is pressed for this tap only (the sequence does not hold it).
+    pub shift: bool,
+}
+
+/// Modifiers held down while several keys are tapped, then released in reverse order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sequence {
+    pub hold: Vec<u16>,
+    pub taps: Vec<Tap>,
+    /// The canonical spelling, for reports (`"alt+[tab, tab]"`).
+    pub label: String,
+}
+
+/// Why a sequence waits between two events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pause {
+    /// After a held modifier went down.
+    AfterHold,
+    /// Between two taps: the switcher needs time to follow.
+    BetweenTaps,
+    /// After shift went down for one tap.
+    AfterShift,
+    /// How long a key stays down.
+    KeyDown,
+}
+
+/// One step of a held sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ev {
+    Down(u16),
+    Up(u16),
+    Pause(Pause),
+    /// A tap is complete (its key, and shift when it had it, are up again).
+    TapDone,
+}
+
+/// The events of a held sequence, up to and including the last tap. The held modifiers are not
+/// released here: whatever is still down is released by the caller from [`Held`], in reverse
+/// order, so a stop or an error part way and a normal end take the same path.
+pub fn hold_events(seq: &Sequence) -> Vec<Ev> {
+    let mut events = Vec::new();
+    for &m in &seq.hold {
+        events.push(Ev::Down(m));
+        events.push(Ev::Pause(Pause::AfterHold));
+    }
+    for (i, tap) in seq.taps.iter().enumerate() {
+        if i > 0 {
+            events.push(Ev::Pause(Pause::BetweenTaps));
+        }
+        if tap.shift {
+            events.push(Ev::Down(VK_SHIFT));
+            events.push(Ev::Pause(Pause::AfterShift));
+        }
+        events.push(Ev::Down(tap.key));
+        events.push(Ev::Pause(Pause::KeyDown));
+        events.push(Ev::Up(tap.key));
+        if tap.shift {
+            events.push(Ev::Up(VK_SHIFT));
+        }
+        events.push(Ev::TapDone);
+    }
+    events
+}
+
+/// The keys this run has pressed and not yet released, in the order they went down.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Held(Vec<u16>);
+
+impl Held {
+    /// A key went down.
+    pub fn pressed(&mut self, vk: u16) {
+        self.0.push(vk);
+    }
+
+    /// A key came up. Only the last one pressed with that code is removed.
+    pub fn released(&mut self, vk: u16) {
+        if let Some(at) = self.0.iter().rposition(|&k| k == vk) {
+            self.0.remove(at);
+        }
+    }
+
+    /// Whether anything is still down.
+    pub fn any(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// What to let go of, last pressed first.
+    pub fn release_order(&self) -> Vec<u16> {
+        self.0.iter().rev().copied().collect()
+    }
+}
+
+/// What [`drive`] did: what is still down, how many taps completed, and why it stopped early.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Driven<E> {
+    pub held: Held,
+    pub taps: usize,
+    pub stopped: Option<E>,
+}
+
+/// Runs `events` through `step`, which sends a key or waits. A key is recorded as down only
+/// after `step` returned `Ok` for its `Down`, and as up only after `Ok` for its `Up`, so what
+/// [`Held`] lists is what Windows was told is down. Stops at the first `Err`.
+pub fn drive<E>(events: &[Ev], mut step: impl FnMut(&Ev) -> Result<(), E>) -> Driven<E> {
+    let mut held = Held::default();
+    let mut taps = 0;
+    for ev in events {
+        match step(ev) {
+            Ok(()) => match *ev {
+                Ev::Down(vk) => held.pressed(vk),
+                Ev::Up(vk) => held.released(vk),
+                Ev::TapDone => taps += 1,
+                Ev::Pause(_) => {}
+            },
+            Err(e) => {
+                return Driven {
+                    held,
+                    taps,
+                    stopped: Some(e),
+                };
+            }
+        }
+    }
+    Driven {
+        held,
+        taps,
+        stopped: None,
+    }
+}
+
+/// Every spelling of the Windows key.
+const WINDOWS_KEY: [&str; 7] = ["win", "windows", "super", "meta", "cmd", "lwin", "rwin"];
 
 fn modifier(name: &str) -> Option<(u16, &'static str)> {
     match name {
@@ -76,12 +223,18 @@ pub fn parse(text: &str) -> Result<Combo, String> {
     let Some((last, mods)) = parts.split_last() else {
         return Err("no key given".into());
     };
-    if ["win", "windows", "super", "meta", "cmd", "lwin", "rwin"]
-        .iter()
-        .any(|w| parts.contains(w))
-    {
+    if matches!(parts.as_slice(), ["win" | "windows", "tab"]) {
+        return Ok(Combo {
+            modifiers: vec![VK_LWIN],
+            key: 0x09,
+            label: "win+tab".into(),
+        });
+    }
+    if WINDOWS_KEY.iter().any(|w| parts.contains(w)) {
         return Err(
-            "the Windows key is not available: it opens the run box and system menus".into(),
+            "the Windows key is not available except win+tab: it opens the run box and system \
+             menus"
+                .into(),
         );
     }
     let mut modifiers = Vec::new();
@@ -116,9 +269,233 @@ pub fn parse(text: &str) -> Result<Combo, String> {
     })
 }
 
+/// Parses a held sequence: `hold` is one or more of ctrl, shift, alt joined by `+`; each entry of
+/// `keys` is a key or `shift+<key>` (shift for that tap only). The error says what was wrong in
+/// words an agent can act on.
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP tools of the server")
+)]
+pub fn parse_sequence(hold: &str, keys: &[String]) -> Result<Sequence, String> {
+    let lower = hold.trim().to_ascii_lowercase();
+    let mut held: Vec<(u16, &'static str)> = Vec::new();
+    for part in lower.split('+').map(str::trim) {
+        if WINDOWS_KEY.contains(&part) {
+            return Err(
+                "the Windows key cannot be held; hold ctrl, shift or alt (win+tab goes \
+                 through keyboard_press_keys)"
+                    .into(),
+            );
+        }
+        let Some((vk, name)) = modifier(part) else {
+            return Err(format!(
+                "'{part}' cannot be held; hold is ctrl, shift or alt joined by '+', e.g. alt"
+            ));
+        };
+        if held.iter().any(|(v, _)| *v == vk) {
+            return Err(format!("'{part}' appears twice in hold"));
+        }
+        held.push((vk, name));
+    }
+    if keys.is_empty() || keys.len() > MAX_TAPS {
+        return Err(format!(
+            "keys must hold 1 to {MAX_TAPS} entries, got {}",
+            keys.len()
+        ));
+    }
+    let hold_names: Vec<&str> = held.iter().map(|(_, n)| *n).collect();
+    let shift_held = held.iter().any(|(v, _)| *v == VK_SHIFT);
+    let mut taps = Vec::new();
+    let mut spelled = Vec::new();
+    for entry in keys {
+        let entry = entry.trim().to_ascii_lowercase();
+        let parts: Vec<&str> = entry.split('+').map(str::trim).collect();
+        let (shift, name) = match parts.as_slice() {
+            [name] => (false, *name),
+            ["shift", name] => (!shift_held, *name),
+            _ => {
+                return Err(format!(
+                    "'{entry}' is not a tap; each entry is a key or shift+key (put ctrl and alt \
+                     in hold)"
+                ));
+            }
+        };
+        // The same refusals as one combination: build the pair and let `parse` judge it.
+        let mut pair = hold_names.clone();
+        if shift {
+            pair.push("shift");
+        }
+        pair.push(name);
+        let combo = parse(&pair.join("+"))?;
+        taps.push(Tap {
+            key: combo.key,
+            shift,
+        });
+        spelled.push(if shift {
+            format!("shift+{name}")
+        } else {
+            name.to_owned()
+        });
+    }
+    Ok(Sequence {
+        hold: held.iter().map(|(v, _)| *v).collect(),
+        taps,
+        label: format!("{}+[{}]", hold_names.join("+"), spelled.join(", ")),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn win_tab_is_the_only_windows_key_combination() {
+        for ok in ["win+tab", "Windows+Tab", " win + tab "] {
+            let c = parse(ok).unwrap_or_else(|e| panic!("{ok:?}: {e}"));
+            assert_eq!(c.modifiers, vec![VK_LWIN], "{ok:?}");
+            assert_eq!(c.key, 0x09, "{ok:?}");
+            assert_eq!(c.label, "win+tab", "{ok:?}");
+        }
+        for bad in [
+            "win+shift+tab",
+            "win+d",
+            "win+tab+tab",
+            "ctrl+win+tab",
+            "win",
+            "win+r",
+            "super+tab",
+        ] {
+            assert!(
+                parse(bad).is_err_and(|e| e.contains("Windows key")),
+                "{bad:?} should be refused as a Windows key"
+            );
+        }
+    }
+
+    fn seq(hold: &str, keys: &[&str]) -> Result<Sequence, String> {
+        let keys: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
+        parse_sequence(hold, &keys)
+    }
+
+    #[test]
+    fn held_sequences_parse() {
+        let s = seq("alt", &["tab", "tab", "tab"]).expect("alt+tab x3");
+        assert_eq!(s.hold, vec![VK_MENU]);
+        assert_eq!(s.taps.len(), 3);
+        assert!(s.taps.iter().all(|t| t.key == 0x09 && !t.shift));
+        assert_eq!(s.label, "alt+[tab, tab, tab]");
+        let s = seq("alt", &["tab", "shift+tab"]).expect("alt then alt+shift+tab");
+        assert_eq!(
+            s.taps[1],
+            Tap {
+                key: 0x09,
+                shift: true
+            }
+        );
+        // Shift already held: the tap adds nothing.
+        let s = seq("shift", &["shift+tab"]).expect("shift held");
+        assert!(!s.taps[0].shift);
+        assert_eq!(
+            seq("ctrl+alt", &["tab"]).map(|s| s.hold),
+            Ok(vec![VK_CONTROL, VK_MENU])
+        );
+        assert!(seq("alt", &["tab"; MAX_TAPS]).is_ok());
+    }
+
+    #[test]
+    fn held_sequences_keep_every_refusal() {
+        assert!(seq("alt", &[]).is_err(), "no keys");
+        assert!(seq("alt", &["tab"; MAX_TAPS + 1]).is_err(), "21 keys");
+        assert!(seq("win", &["tab"]).is_err_and(|e| e.contains("Windows key")));
+        assert!(seq("alt+alt", &["tab"]).is_err_and(|e| e.contains("twice")));
+        assert!(seq("tab", &["tab"]).is_err(), "tab is not a modifier");
+        assert!(seq("", &["tab"]).is_err(), "empty hold");
+        assert!(seq("ctrl+shift", &["esc"]).is_err_and(|e| e.contains("Task Manager")));
+        assert!(seq("ctrl+alt", &["delete"]).is_err_and(|e| e.contains("reserved")));
+        assert!(seq("ctrl", &["shift+esc"]).is_err_and(|e| e.contains("Task Manager")));
+        assert!(seq("alt", &["ctrl+tab"]).is_err());
+        assert!(seq("alt", &["win+tab"]).is_err());
+        assert!(seq("alt", &["tab+tab"]).is_err());
+    }
+
+    #[test]
+    fn the_events_of_the_window_switcher_hold_alt_and_never_release_it_themselves() {
+        let s = seq("alt", &["tab", "shift+tab"]).expect("sequence");
+        assert_eq!(
+            hold_events(&s),
+            vec![
+                Ev::Down(VK_MENU),
+                Ev::Pause(Pause::AfterHold),
+                Ev::Down(0x09),
+                Ev::Pause(Pause::KeyDown),
+                Ev::Up(0x09),
+                Ev::TapDone,
+                Ev::Pause(Pause::BetweenTaps),
+                Ev::Down(VK_SHIFT),
+                Ev::Pause(Pause::AfterShift),
+                Ev::Down(0x09),
+                Ev::Pause(Pause::KeyDown),
+                Ev::Up(0x09),
+                Ev::Up(VK_SHIFT),
+                Ev::TapDone,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_normal_end_leaves_only_the_held_modifiers_to_release() {
+        let s = seq("ctrl+alt", &["tab", "tab"]).expect("sequence");
+        let done = drive(&hold_events(&s), |_| Ok::<(), ()>(()));
+        assert_eq!(done.stopped, None);
+        assert_eq!(done.taps, 2);
+        assert_eq!(done.held.release_order(), vec![VK_MENU, VK_CONTROL]);
+    }
+
+    #[test]
+    fn a_stop_part_way_releases_everything_down_last_pressed_first() {
+        let s = seq("alt", &["tab", "shift+tab"]).expect("sequence");
+        let events = hold_events(&s);
+        // Stop at the pause after shift went down in the second tap: alt, shift are down.
+        let stop_at = events
+            .iter()
+            .position(|e| *e == Ev::Pause(Pause::AfterShift))
+            .expect("the pause");
+        let mut seen = 0;
+        let done = drive(&events, |_| {
+            let this = seen;
+            seen += 1;
+            if this == stop_at {
+                Err("person")
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(done.stopped, Some("person"));
+        assert_eq!(done.taps, 1);
+        assert_eq!(done.held.release_order(), vec![VK_SHIFT, VK_MENU]);
+    }
+
+    #[test]
+    fn a_key_whose_release_failed_is_still_listed_as_down() {
+        let s = seq("alt", &["tab"]).expect("sequence");
+        let done = drive(&hold_events(&s), |ev| match ev {
+            Ev::Up(0x09) => Err("os"),
+            _ => Ok(()),
+        });
+        assert_eq!(done.stopped, Some("os"));
+        assert_eq!(done.held.release_order(), vec![0x09, VK_MENU]);
+    }
+
+    #[test]
+    fn a_key_that_did_not_go_down_is_not_listed() {
+        let s = seq("alt", &["tab"]).expect("sequence");
+        let done = drive(&hold_events(&s), |ev| match ev {
+            Ev::Down(0x09) => Err("os"),
+            _ => Ok(()),
+        });
+        assert_eq!(done.held.release_order(), vec![VK_MENU]);
+        assert!(!Held::default().any());
+    }
 
     #[test]
     fn common_combinations_parse() {

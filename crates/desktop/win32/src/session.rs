@@ -10,7 +10,9 @@ use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
     OpenInputDesktop, UOI_NAME,
 };
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 use crate::Error;
 
@@ -138,6 +140,23 @@ pub(crate) fn integrity_of_self() -> Result<u32, Error> {
     integrity_of_process(unsafe { GetCurrentProcess() })
 }
 
+/// The integrity level of the process `pid`. `Err` when the process cannot be opened or its token
+/// cannot be read, which Windows does for a process at a higher level than this one: a caller
+/// that compares levels treats `Err` as higher.
+pub fn integrity_of_pid(pid: u32) -> Result<u32, Error> {
+    // SAFETY: opens a handle with the least access that allows reading the token; closed by
+    // `Owned`.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+        .map_err(|e| Error::os("OpenProcess", &e))?;
+    let process = Owned(process);
+    integrity_of_process(process.0)
+}
+
+/// The integrity level of this process (0x2000 medium, 0x3000 high).
+pub fn own_integrity() -> Result<u32, Error> {
+    integrity_of_self()
+}
+
 /// The user this process runs as, as the text form of its SID (`S-1-5-21-...`).
 pub fn user_sid() -> Result<String, Error> {
     let me = UserSid::of_self()?;
@@ -195,16 +214,81 @@ pub fn input_desktop() -> InputDesktop {
     }
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     let name = String::from_utf16_lossy(&buf[..len]);
-    if name.eq_ignore_ascii_case("Default") {
-        InputDesktop::Interactive
-    } else {
-        InputDesktop::Other(name)
+    if !name.eq_ignore_ascii_case("Default") {
+        return InputDesktop::Other(name);
     }
+    // On Windows 11 the lock screen (LockApp) runs on the Default desktop, so the name alone
+    // says nothing while the session is locked: Windows' own session flag is asked too.
+    // An unreadable flag counts as not interactive (fail closed), like an input desktop that
+    // cannot be opened. (Windows 7 and Server 2008 R2 report the flag inverted; Motus targets
+    // Windows 10 and 11.)
+    match session_locked() {
+        Some(false) => InputDesktop::Interactive,
+        Some(true) => InputDesktop::Other(LOCKED.into()),
+        None => InputDesktop::Unavailable,
+    }
+}
+
+/// The name [`input_desktop`] gives the Default desktop while the session is locked.
+pub const LOCKED: &str = "Default (session locked)";
+
+/// Whether Windows says this session is locked (`WTSSessionInfoEx`, `SessionFlags`).
+/// `None` when it cannot be read.
+pub fn session_locked() -> Option<bool> {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory,
+        WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+    };
+    use windows::core::PWSTR;
+    let mut buf = PWSTR::null();
+    let mut bytes = 0u32;
+    // SAFETY: the out-pointers are valid locals; on success Windows allocates `buf`, which is
+    // freed below with WTSFreeMemory, once.
+    unsafe {
+        WTSQuerySessionInformationW(
+            Some(WTS_CURRENT_SERVER_HANDLE),
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buf,
+            &mut bytes,
+        )
+    }
+    .ok()?;
+    if buf.is_null() {
+        return None;
+    }
+    let size_ok = usize::try_from(bytes).is_ok_and(|b| b >= std::mem::size_of::<WTSINFOEXW>());
+    // SAFETY: Windows returned at least `bytes` bytes holding a WTSINFOEXW (checked above);
+    // Level 1 is the only level, and its union member is read only when Level says so.
+    let flags = size_ok
+        .then(|| unsafe {
+            let info = &*(buf.0 as *const WTSINFOEXW);
+            if info.Level == 1 {
+                Some(info.Data.WTSInfoExLevel1.SessionFlags)
+            } else {
+                None
+            }
+        })
+        .flatten();
+    // SAFETY: `buf` was allocated by WTSQuerySessionInformationW and is freed once.
+    unsafe { WTSFreeMemory(buf.0.cast()) };
+    flags
+        .and_then(|f| u32::try_from(f).ok())
+        .map(|f| f == WTS_SESSIONSTATE_LOCK)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads Windows' session flag (it sends nothing and shows nothing). Run with the session
+    /// locked, it must print `locked=Some(true)`; that is the check of the lock reading.
+    #[test]
+    fn the_session_lock_flag_can_be_read() {
+        let locked = session_locked();
+        println!("locked={locked:?} input_desktop={:?}", input_desktop());
+        assert!(locked.is_some(), "WTSSessionInfoEx could not be read");
+    }
 
     #[test]
     fn the_user_sid_is_a_sid_and_the_same_every_time() {

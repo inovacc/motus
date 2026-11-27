@@ -11,8 +11,8 @@
 mod caller;
 mod code;
 mod config;
-mod gesture;
-mod idle;
+#[cfg(windows)]
+mod coordination;
 #[cfg(feature = "capture")]
 mod image;
 mod journal;
@@ -31,6 +31,8 @@ mod text_file;
 mod typing;
 mod verify;
 mod wait;
+#[cfg(windows)]
+mod window_act;
 
 #[cfg(all(windows, feature = "server"))]
 mod app;

@@ -6,7 +6,7 @@
 //! Every program here runs with `MOTUS_HOME` in a temp folder, so it has its own data and its own
 //! control pipe. Nothing sends input, moves the pointer, reads the screen or records: the
 //! emergency stop is on from the marker file before the programs start (and the engine counts its
-//! own start as the person's input besides), recording, the border and the idle jiggle are off,
+//! own start as the person's input besides), recording and the border are off,
 //! and the only tool called is `mouse_move`, which both refuse.
 
 use std::io::{BufRead, BufReader, Write};
@@ -37,7 +37,7 @@ fn home(port: u16) -> tempfile::TempDir {
     std::fs::write(
         dir.path().join("config.toml"),
         format!(
-            "[server]\nport = {port}\n[idle]\njiggle_after_seconds = 0\n\
+            "[server]\nport = {port}\n\
              [indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n"
         ),
     )
@@ -208,6 +208,12 @@ fn the_fifteen_tools() -> Vec<String> {
         "wait_change",
         "actions_status",
         "actions_history",
+        "windows_activate",
+        "windows_minimize",
+        "keyboard_hold_keys",
+        "desktop_acquire",
+        "desktop_release",
+        "desktop_queue",
     ]
     .map(str::to_owned)
     .to_vec();

@@ -1,5 +1,5 @@
 //! The engine every way of driving Motus shares: the person's settings, the input hooks that give
-//! the person priority, the action border, the idle jiggle and the journal. Outside the `server`
+//! the person priority, the action border and the journal. Outside the `server`
 //! feature, so `motus::Hand` builds without the MCP server.
 
 use std::sync::Arc;
@@ -15,8 +15,7 @@ pub(crate) fn load() -> Result<(Paths, Config), Error> {
     Ok((paths, config))
 }
 
-/// The engine both transports share: input hooks, the action border, the idle jiggle and the
-/// journal. Returns why the border is missing when it could not start.
+/// The engine both transports share: input hooks, the action border and the journal. Returns why the border is missing when it could not start.
 pub(crate) fn engine(
     paths: &Paths,
     config: &Config,
@@ -40,11 +39,6 @@ pub(crate) fn engine(
     let desktop = Arc::new(Desktop::new(crate::desktop::EngineParts {
         activity,
         resume_after: Duration::from_secs(config.activity.resume_after_seconds),
-        jiggle: (config.idle.jiggle_after_seconds > 0).then(|| crate::idle::Jiggle {
-            after_ms: config.idle.jiggle_after_seconds.saturating_mul(1000),
-            pixels: config.idle.jiggle_pixels,
-            gestures: config.idle.jiggle_gestures,
-        }),
         journal: crate::journal::Journal::open(Some(paths.journal.clone())),
         steps: crate::steps::StepLog::open(paths.steps.clone()),
         recordings_dir: paths.recordings.clone(),
