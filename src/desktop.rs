@@ -139,6 +139,25 @@ pub enum Action {
     Minimize {
         window: i64,
     },
+    /// Maximize, restore or minimize the window and read the state back.
+    SetState {
+        window: i64,
+        state: win32::window::WindowState,
+    },
+    /// Move and resize the window; a missing value keeps the current one.
+    MoveWindow {
+        window: i64,
+        request: window_act::MoveRequest,
+    },
+    /// Ask the window to close (`WM_CLOSE` only) and wait up to 2 s for it to go.
+    Close {
+        window: i64,
+    },
+    /// Put the window in or out of the always-on-top group.
+    SetTopmost {
+        window: i64,
+        topmost: bool,
+    },
     /// Put `text` on the clipboard and press Ctrl+V in the focused window. Input like any
     /// other: the text is never recorded, only its size.
     Paste {
@@ -158,7 +177,12 @@ impl Action {
             Self::Type { .. } | Self::Keys { .. } | Self::HoldKeys { .. } | Self::Paste { .. } => {
                 win32::border::foreground_monitor()
             }
-            Self::Activate { window, .. } | Self::Minimize { window } => {
+            Self::Activate { window, .. }
+            | Self::Minimize { window }
+            | Self::SetState { window, .. }
+            | Self::MoveWindow { window, .. }
+            | Self::Close { window }
+            | Self::SetTopmost { window, .. } => {
                 let w = win32::window::window_info(win32::window::WindowId(*window))?;
                 win32::border::monitor_at(
                     w.bounds.x + w.bounds.width / 2,
@@ -171,7 +195,15 @@ impl Action {
     /// Whether the action sends mouse or keyboard input, which Windows drops when an elevated
     /// window is in front. A window act does not: it is how an agent gets out of that state.
     pub(crate) fn sends_input(&self) -> bool {
-        !matches!(self, Self::Activate { .. } | Self::Minimize { .. })
+        !matches!(
+            self,
+            Self::Activate { .. }
+                | Self::Minimize { .. }
+                | Self::SetState { .. }
+                | Self::MoveWindow { .. }
+                | Self::Close { .. }
+                | Self::SetTopmost { .. }
+        )
     }
     fn kind(&self) -> &'static str {
         match self {
@@ -185,6 +217,10 @@ impl Action {
             Self::HoldKeys { .. } => "keyboard_hold_keys",
             Self::Activate { .. } => "windows_activate",
             Self::Minimize { .. } => "windows_minimize",
+            Self::SetState { .. } => "windows_set_state",
+            Self::MoveWindow { .. } => "windows_move",
+            Self::Close { .. } => "windows_close",
+            Self::SetTopmost { .. } => "windows_set_topmost",
             Self::Paste { .. } => "clipboard_paste",
         }
     }
@@ -221,6 +257,21 @@ impl Action {
             }),
             Self::Minimize { window } => {
                 serde_json::json!({"window_id": window, "target": "window_id"})
+            }
+            // The window id and the value asked for, never a title.
+            Self::SetState { window, state } => {
+                serde_json::json!({"window_id": window, "state": state.name()})
+            }
+            Self::MoveWindow { window, request } => serde_json::json!({
+                "window_id": window,
+                "x": request.x,
+                "y": request.y,
+                "width": request.width,
+                "height": request.height,
+            }),
+            Self::Close { window } => serde_json::json!({"window_id": window}),
+            Self::SetTopmost { window, topmost } => {
+                serde_json::json!({"window_id": window, "topmost": topmost})
             }
             Self::Paste { text } => crate::clipboard::text_parameters(text),
         }
@@ -820,10 +871,34 @@ impl Desktop {
                 return self.do_hold_keys(&guard, &operation_id, &sequence);
             }
             Action::Activate { window, .. } => {
-                return self.do_window(&guard, &operation_id, kind, window, true);
+                return self.do_window(&guard, &operation_id, kind, || {
+                    window_act::activate(&window_act::Real, window)
+                });
             }
             Action::Minimize { window } => {
-                return self.do_window(&guard, &operation_id, kind, window, false);
+                return self.do_window(&guard, &operation_id, kind, || {
+                    window_act::minimize(&window_act::Real, window)
+                });
+            }
+            Action::SetState { window, state } => {
+                return self.do_window(&guard, &operation_id, kind, || {
+                    window_act::set_state(&window_act::Real, window, state)
+                });
+            }
+            Action::MoveWindow { window, request } => {
+                return self.do_window(&guard, &operation_id, kind, || {
+                    window_act::move_window(&window_act::Real, window, request)
+                });
+            }
+            Action::Close { window } => {
+                return self.do_window(&guard, &operation_id, kind, || {
+                    window_act::close(&window_act::Real, window)
+                });
+            }
+            Action::SetTopmost { window, topmost } => {
+                return self.do_window(&guard, &operation_id, kind, || {
+                    window_act::set_topmost(&window_act::Real, window, topmost)
+                });
             }
             Action::Paste { text } => self.do_paste(&guard, &text),
         };
@@ -1152,16 +1227,15 @@ impl Desktop {
         }
     }
 
-    /// Activates or minimizes one window by id and reads the result back
-    /// ([`window_act::activate`], [`window_act::minimize`]). The act is one OS call sequence with
-    /// no step to stop in, so the person's input and the emergency stop are checked before it.
+    /// Runs one window act by id (`act`, one of the functions of [`window_act`]) and reports
+    /// what it read back. The act is one OS call sequence with no step to stop in, so the
+    /// person's input and the emergency stop are checked before it.
     fn do_window(
         &self,
         guard: &Guard<'_>,
         operation_id: &str,
         kind: &'static str,
-        window: i64,
-        activate: bool,
+        act: impl FnOnce() -> window_act::ActOutcome,
     ) -> Report {
         if guard.check(None, false).is_err() {
             return Report {
@@ -1175,11 +1249,7 @@ impl Desktop {
                 )
             };
         }
-        let done = if activate {
-            window_act::activate(&window_act::Real, window)
-        } else {
-            window_act::minimize(&window_act::Real, window)
-        };
+        let done = act();
         Report {
             code: done.code,
             window: done.window,
@@ -1582,6 +1652,58 @@ mod tests {
         assert_eq!(paste.kind(), "clipboard_paste");
         // The window acts are the only ones that send none.
         assert!(!Action::Minimize { window: 1 }.sends_input());
+    }
+
+    fn window_acts() -> Vec<Action> {
+        vec![
+            Action::SetState {
+                window: 7,
+                state: win32::window::WindowState::Maximized,
+            },
+            Action::MoveWindow {
+                window: 7,
+                request: window_act::MoveRequest {
+                    x: Some(1),
+                    width: Some(300),
+                    ..window_act::MoveRequest::default()
+                },
+            },
+            Action::Close { window: 7 },
+            Action::SetTopmost {
+                window: 7,
+                topmost: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn the_four_new_window_acts_send_no_input_and_carry_their_tool_name() {
+        let names = [
+            "windows_set_state",
+            "windows_move",
+            "windows_close",
+            "windows_set_topmost",
+        ];
+        for (action, name) in window_acts().iter().zip(names) {
+            assert!(!action.sends_input(), "{name}");
+            assert_eq!(action.kind(), name);
+        }
+    }
+
+    #[test]
+    fn the_steps_of_the_four_window_acts_carry_ids_and_values_and_never_a_title() {
+        for action in window_acts() {
+            let parameters = action.audit_parameters();
+            assert_eq!(parameters["window_id"], 7, "{}", action.kind());
+            let said = parameters.to_string();
+            assert!(!said.contains("title"), "{said}");
+        }
+        let moved = window_acts()[1].audit_parameters();
+        assert_eq!(moved["x"], 1);
+        assert_eq!(moved["y"], Value::Null);
+        assert_eq!(moved["width"], 300);
+        assert_eq!(window_acts()[0].audit_parameters()["state"], "maximized");
+        assert_eq!(window_acts()[3].audit_parameters()["topmost"], true);
     }
 
     #[test]

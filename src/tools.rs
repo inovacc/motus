@@ -21,7 +21,8 @@ use crate::extension::BoxFuture;
 use crate::limit::{self, PerCaller};
 use crate::mcp::{
     AcquireArgs, ActivateArgs, CaptureArgs, ClickArgs, ClipboardCopyArgs, ClipboardHistoryArgs,
-    ClipboardPasteArgs, DragArgs, HoldKeysArgs, KeysArgs, MinimizeArgs, MotusMcp, OperationArgs,
+    ClipboardPasteArgs, CloseWindowArgs, DragArgs, HoldKeysArgs, KeysArgs, MinimizeArgs,
+    MotusMcp, MoveWindowArgs, OperationArgs, SetStateArgs, TopmostArgs,
     PointArgs, ReleaseArgs, ScrollArgs, TypeArgs, TypeFileArgs, WaitArgs, WaitChangeArgs,
     WindowsListArgs, button,
 };
@@ -113,7 +114,7 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 25] = [
+static TABLE: [Entry; 29] = [
     tool!("status", true, |d, c, _a: NoArgs| status(&d, &c)),
     tool!("windows_list", true, |_d, _c, a: WindowsListArgs| {
         windows_list(a)
@@ -167,6 +168,18 @@ static TABLE: [Entry; 25] = [
     }),
     tool!("windows_minimize", false, |d, c, a: MinimizeArgs| {
         windows_minimize(&d, &c, a)
+    }),
+    tool!("windows_set_state", false, |d, c, a: SetStateArgs| {
+        windows_set_state(&d, &c, a)
+    }),
+    tool!("windows_move", false, |d, c, a: MoveWindowArgs| {
+        windows_move(&d, &c, a)
+    }),
+    tool!("windows_close", false, |d, c, a: CloseWindowArgs| {
+        windows_close(&d, &c, a)
+    }),
+    tool!("windows_set_topmost", false, |d, c, a: TopmostArgs| {
+        windows_set_topmost(&d, &c, a)
     }),
     tool!("keyboard_hold_keys", false, |d, c, a: HoldKeysArgs| {
         keyboard_hold_keys(&d, &c, a)
@@ -603,6 +616,68 @@ pub(crate) async fn windows_minimize(
         window: m.window_id,
     };
     ToolOutcome::of(d.run(action, m.idempotency_key, caller.clone()).await)
+}
+
+/// Maximizes, restores or minimizes a window by id and reads the state back.
+pub(crate) async fn windows_set_state(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: SetStateArgs,
+) -> ToolOutcome {
+    let Some(state) = window_act::parse_state(&a.state) else {
+        return ToolOutcome::of(code::refused(
+            "windows_set_state",
+            "state must be maximized, restored or minimized".into(),
+        ));
+    };
+    let action = Action::SetState {
+        window: a.window_id,
+        state,
+    };
+    ToolOutcome::of(d.run(action, a.idempotency_key, caller.clone()).await)
+}
+
+/// Moves and resizes a window by id; a missing value keeps the current one.
+pub(crate) async fn windows_move(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: MoveWindowArgs,
+) -> ToolOutcome {
+    let action = Action::MoveWindow {
+        window: a.window_id,
+        request: window_act::MoveRequest {
+            x: a.x,
+            y: a.y,
+            width: a.width,
+            height: a.height,
+        },
+    };
+    ToolOutcome::of(d.run(action, a.idempotency_key, caller.clone()).await)
+}
+
+/// Asks a window to close, as its close button does, and waits up to 2 s for it to go.
+pub(crate) async fn windows_close(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: CloseWindowArgs,
+) -> ToolOutcome {
+    let action = Action::Close {
+        window: a.window_id,
+    };
+    ToolOutcome::of(d.run(action, a.idempotency_key, caller.clone()).await)
+}
+
+/// Puts a window in or out of the always-on-top group and reads the flag back.
+pub(crate) async fn windows_set_topmost(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: TopmostArgs,
+) -> ToolOutcome {
+    let action = Action::SetTopmost {
+        window: a.window_id,
+        topmost: a.topmost,
+    };
+    ToolOutcome::of(d.run(action, a.idempotency_key, caller.clone()).await)
 }
 
 /// Holds modifiers while tapping several keys, then releases them.
@@ -1074,6 +1149,10 @@ mod tests {
                 "actions_history",
                 "windows_activate",
                 "windows_minimize",
+                "windows_set_state",
+                "windows_move",
+                "windows_close",
+                "windows_set_topmost",
                 "keyboard_hold_keys",
                 "desktop_acquire",
                 "desktop_release",

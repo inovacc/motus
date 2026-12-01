@@ -1,5 +1,5 @@
 # Motus wave status
-<!-- rev:048 (RFC 3339) 2026-11-27T16:26:12Z -->
+<!-- rev:049 (RFC 3339) 2026-11-27T17:59:10Z -->
 
 Measured state of the tree, not a plan. "Seen running" means observed on DESKTOP-V9275JM
 (Windows 11, two monitors, virtual desktop 2097x2160 at (-177, 0)) through the live check
@@ -90,6 +90,18 @@ elevated comparison, the turn gate) made 7 tests fail, restored. Codex review: n
 read-back, no title leak; its findings fixed here (the lone Alt key-up checked and retried) or recorded in
 [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Not observed: any of it on a desktop, above all activation past an
 elevated window; the turn with a real `motus mcp stdio`.
+
+## Window state, move, close and topmost (`feat/window-state`, 2026-11-27)
+
+`windows_set_state` (maximized, restored, minimized; `state_not_reached` when the read-back differs),
+`windows_move` (x, y, width, height, any subset; restores a maximized or minimized window first; `adjusted` with both
+rectangles when Windows placed it elsewhere), `windows_close` (`WM_CLOSE` only; `closed`, or failed with `still_open`
+after 2 s) and `windows_set_topmost`, plus `maximized` and `topmost` in `windows_list` and the `Hand` methods
+`set_state`, `move_window`, `close`, `set_topmost` ([BACKLOG](BACKLOG.md) M-9). State and placement use
+`ShowWindowAsync` and `SWP_ASYNCWINDOWPOS` so a hung window cannot block Motus, and the read-back is repeated for
+about 500 ms. A target at a higher integrity level, or one that cannot be read, is refused `elevated_window`. Local
+callers only. Machine results: NOT RUN, the memory verdict stayed `wait` (3.8 GiB available, held by the system file
+cache) for over 25 minutes, so nothing was compiled. Not observed: any of it on a desktop.
 
 ## Clipboard tools (`feat/clipboard`, 2026-11-27)
 

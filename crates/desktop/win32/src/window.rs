@@ -9,9 +9,12 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_MINIMIZE, SW_RESTORE,
-    SetForegroundWindow, ShowWindow,
+    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST,
+    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_ASYNCWINDOWPOS, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, WM_CLOSE,
+    WS_EX_TOPMOST,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -53,7 +56,29 @@ pub struct WindowInfo {
     /// The visible frame, without the invisible resize borders, in physical pixels.
     pub bounds: Rect,
     pub minimized: bool,
+    pub maximized: bool,
+    /// Whether the window has the always-on-top style.
+    pub topmost: bool,
     pub foreground: bool,
+}
+
+/// The show state of a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowState {
+    Maximized,
+    Restored,
+    Minimized,
+}
+
+impl WindowState {
+    /// The word the tools use for the state.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Maximized => "maximized",
+            Self::Restored => "restored",
+            Self::Minimized => "minimized",
+        }
+    }
 }
 
 /// Every visible, uncloaked top-level window with a title, in Z order (topmost first).
@@ -123,6 +148,169 @@ pub fn exists(id: WindowId) -> bool {
 pub fn is_minimized(id: WindowId) -> Option<bool> {
     // SAFETY: IsIconic only reads the window's state; a stale handle gives false.
     exists(id).then(|| unsafe { IsIconic(id.hwnd()) }.as_bool())
+}
+
+/// The show state of the window; `None` when it does not exist. Minimized is read first: a
+/// window minimized from the maximized state still answers `IsZoomed`.
+pub fn state(id: WindowId) -> Option<WindowState> {
+    let hwnd = id.hwnd();
+    // SAFETY: IsIconic and IsZoomed only read the window's state; a stale handle gives false.
+    exists(id).then(|| unsafe {
+        if IsIconic(hwnd).as_bool() {
+            WindowState::Minimized
+        } else if IsZoomed(hwnd).as_bool() {
+            WindowState::Maximized
+        } else {
+            WindowState::Restored
+        }
+    })
+}
+
+/// Asks the window to take `state` (`SW_MAXIMIZE`, `SW_RESTORE`, `SW_MINIMIZE`) with
+/// `ShowWindowAsync`, which returns at once: `ShowWindow` sends a message to the window's own
+/// thread and waits, so a hung window would hang Motus. The window changes a moment later;
+/// whether it did is for the caller to read back, polling ([`state`]).
+pub fn set_state(id: WindowId, state: WindowState) -> Result<(), Error> {
+    let hwnd = id.hwnd();
+    if !exists(id) {
+        return Err(Error::new("set_state", "the window does not exist"));
+    }
+    let command = match state {
+        WindowState::Maximized => SW_MAXIMIZE,
+        WindowState::Restored => SW_RESTORE,
+        WindowState::Minimized => SW_MINIMIZE,
+    };
+    // SAFETY: ShowWindowAsync only queues the request for the window's thread; a stale handle
+    // fails.
+    if unsafe { ShowWindowAsync(hwnd, command) }.as_bool() {
+        Ok(())
+    } else {
+        Err(Error::new("set_state", "ShowWindowAsync was refused"))
+    }
+}
+
+/// The window's frame as `windows_list` reports it (the visible frame, without the invisible
+/// resize borders); `None` when the window does not exist.
+pub fn frame(id: WindowId) -> Option<Rect> {
+    let hwnd = id.hwnd();
+    if !exists(id) {
+        return None;
+    }
+    frame_bounds(hwnd).or_else(|| outer_rect(hwnd).map(rect_of))
+}
+
+/// Moves and resizes the window so that its visible frame becomes `to` (the same space and
+/// measure as `bounds` in `windows_list`). `SetWindowPos` takes the outer rectangle, which has
+/// invisible borders the frame lacks, so they are added back. Never changes the Z order or the
+/// activation. Whether Windows kept the rectangle is for the caller to read back ([`frame`]).
+pub fn move_to(id: WindowId, to: Rect) -> Result<(), Error> {
+    let hwnd = id.hwnd();
+    if !exists(id) {
+        return Err(Error::new("move_to", "the window does not exist"));
+    }
+    let outer = outer_rect(hwnd);
+    let visible = frame_bounds(hwnd);
+    let (dl, dt, dw, dh) = match (outer, visible) {
+        (Some(o), Some(v)) => (
+            v.x - o.left,
+            v.y - o.top,
+            (o.right - o.left) - v.width,
+            (o.bottom - o.top) - v.height,
+        ),
+        _ => (0, 0, 0, 0),
+    };
+    // SAFETY: SetWindowPos only acts on the window handle; a stale handle fails.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            to.x - dl,
+            to.y - dt,
+            to.width + dw,
+            to.height + dh,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+    }
+    .map_err(|e| Error::os("SetWindowPos", &e))
+}
+
+/// Posts `WM_CLOSE`, which is what the window's close button does: the application decides
+/// whether to close (it may ask to save). Never ends the process, never destroys the window.
+pub fn post_close(id: WindowId) -> Result<(), Error> {
+    if !exists(id) {
+        return Err(Error::new("post_close", "the window does not exist"));
+    }
+    // SAFETY: PostMessageW only queues a message for the window; a stale handle fails.
+    unsafe {
+        PostMessageW(
+            Some(id.hwnd()),
+            WM_CLOSE,
+            Default::default(),
+            Default::default(),
+        )
+    }
+    .map_err(|e| Error::os("PostMessageW", &e))
+}
+
+/// Whether the window has the always-on-top style; `None` when it does not exist.
+pub fn is_topmost(id: WindowId) -> Option<bool> {
+    exists(id).then(|| has_topmost_style(id.hwnd()))
+}
+
+/// Puts the window in or out of the always-on-top group without moving, resizing or activating
+/// it. Whether it took is for the caller to read back ([`is_topmost`]).
+pub fn set_topmost(id: WindowId, topmost: bool) -> Result<(), Error> {
+    if !exists(id) {
+        return Err(Error::new("set_topmost", "the window does not exist"));
+    }
+    let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    // SAFETY: SetWindowPos only acts on the window handle; a stale handle fails.
+    unsafe {
+        SetWindowPos(
+            id.hwnd(),
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+    }
+    .map_err(|e| Error::os("SetWindowPos", &e))
+}
+
+/// The process that owns the window; `None` when the window does not exist or Windows would not
+/// say.
+pub fn owner_pid(id: WindowId) -> Option<u32> {
+    if !exists(id) {
+        return None;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a valid u32; a stale handle leaves it 0.
+    unsafe { GetWindowThreadProcessId(id.hwnd(), Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
+fn has_topmost_style(hwnd: HWND) -> bool {
+    // SAFETY: GetWindowLongPtrW only reads the window's extended style; a stale handle gives 0.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+    style & WS_EX_TOPMOST.0 != 0
+}
+
+fn outer_rect(hwnd: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    // SAFETY: `r` is a writable RECT.
+    unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
+    Some(r)
+}
+
+fn rect_of(r: RECT) -> Rect {
+    Rect {
+        x: r.left,
+        y: r.top,
+        width: (r.right - r.left).max(0),
+        height: (r.bottom - r.top).max(0),
+    }
 }
 
 /// Restores the window when it is minimized and asks Windows to put it in front, past the
@@ -259,6 +447,9 @@ fn describe(hwnd: HWND, foreground: HWND) -> Option<WindowInfo> {
             process: process_name(pid),
             bounds: frame_bounds(hwnd)?,
             minimized: IsIconic(hwnd).as_bool(),
+            // A window minimized from the maximized state still answers IsZoomed.
+            maximized: IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool(),
+            topmost: has_topmost_style(hwnd),
             foreground: hwnd == foreground,
         })
     }

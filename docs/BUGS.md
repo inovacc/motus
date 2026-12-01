@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:023 (RFC 3339) 2026-11-27T14:01:17Z -->
+<!-- rev:025 (RFC 3339) 2026-11-27T20:44:42Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -253,6 +253,9 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
 - **Not known yet:** what UI Automation returns for that `textarea` inside WebView2 (its value, the text of
   another element, an empty value, line ends written differently) and so whether the read-back reads the wrong
   element or compares the right one wrongly. BUG-001 is a different case (the field really differed).
+- **Seen again:** 2026-11-27, casement session: on every typing into the Lumi assistant box, `verification:
+  mismatch` while the capture shows the exact text. Casement now files every Motus interaction as a penalty
+  (`D:\casement\motus\`, with a capture per interaction), so each occurrence has evidence.
 - **Owed:** the report says what kind of difference it saw (longer, shorter, same length different, counts only;
   never the text), so the next occurrence tells which; then the fix.
 
@@ -270,3 +273,24 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   `available`) and actions are refused with `session_locked`. Seen on this machine with the session locked:
   `locked=Some(true) input_desktop=Other("Default (session locked)")`. Not yet seen: the installed server
   answering `session_locked` while locked, and the jiggle count holding still.
+
+## BUG-017: two callers on one MCP connection share one turn, and the first release ends it for both
+
+- **Found:** 2026-11-27, reported by the casement session. Two subagents of one Claude session used the same MCP
+  connection at once. Agent X called `desktop_acquire` with label `casement` and got a lease (about 17:30). While X
+  held it, agent Y called `desktop_acquire` with label `casement-zip` and got "acquired on the first try" with the
+  same `lease_id`; Y clicked and released it (about 17:34). X's later `desktop_release` with that id was refused
+  `lease_id does not belong to this session or has expired` (`src/tools.rs:776`). X saw Motus's state turn to
+  `executing` during one of its own waits: two callers acted on the desktop at once. No reconnect happened.
+- **Cause, read in the code (not yet reproduced in a test):** the turn's owner is `caller.rate_key()`
+  (`src/tools.rs:765`), which for a local caller is `local:<MCP session>` (`src/caller.rs:48`): one id per
+  connection, not per agent. `Turns::try_take` (`src/coordination.rs:227`) treats an acquire from the id that
+  already owns the turn as a renewal: it returns the owner's `lease_id` and overwrites the owner's label instead of
+  queueing the caller. `release` then ends the turn for every caller on that connection.
+- **Effect:** the desktop turn does not separate agents that share a connection, which is the normal shape of an
+  agent with subagents; they act at once, a label is silently replaced, and the agent that acquired first cannot
+  release what it holds. The one refusal text also covers two causes (expired, not yours).
+- **Owed:** a test in `src/coordination.rs` where one id acquires with label `a`, the same id acquires with label
+  `b`, and the second is not granted the first's lease. Then decide what identifies a holder: the `lease_id` (a
+  secret only the acquirer saw) carried on each act, or a re-acquire from the same id that is refused `busy` with
+  the holder's label instead of renewed. Split the release refusal into `lease_expired` and `lease_not_yours`.
