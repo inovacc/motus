@@ -999,7 +999,8 @@ mod tests {
         }
         fn state(&self, _: i64) -> Option<WindowState> {
             self.calls.borrow_mut().push("state");
-            if let Some(next) = *self.pending_state.borrow() {
+            let pending_state = *self.pending_state.borrow();
+            if let Some(next) = pending_state {
                 if *self.reads.borrow() >= self.settles_after_reads {
                     *self.shown.borrow_mut() = next;
                     *self.pending_state.borrow_mut() = None;
@@ -1019,7 +1020,8 @@ mod tests {
         }
         fn frame(&self, _: i64) -> Option<Rect> {
             self.calls.borrow_mut().push("frame");
-            if let Some(next) = *self.pending_frame.borrow() {
+            let pending_frame = *self.pending_frame.borrow();
+            if let Some(next) = pending_frame {
                 if *self.reads.borrow() >= self.settles_after_reads {
                     *self.at.borrow_mut() = next;
                     *self.pending_frame.borrow_mut() = None;
@@ -1624,18 +1626,17 @@ mod tests {
 
     #[test]
     fn the_outcomes_serialize_flat_and_never_carry_a_title() {
-        let sys = Fake::new();
         let said = [
-            set_state(&sys, 5, WindowState::Minimized),
+            set_state(&Fake::new(), 5, WindowState::Minimized),
             move_window(
-                &sys,
+                &Fake::new(),
                 5,
                 MoveRequest {
                     x: Some(1),
                     ..MoveRequest::default()
                 },
             ),
-            set_topmost(&sys, 5, true),
+            set_topmost(&Fake::new(), 5, true),
         ]
         .map(|o| serde_json::to_value(o.window).expect("json"));
         assert_eq!(

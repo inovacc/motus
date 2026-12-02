@@ -35,6 +35,7 @@ fn fixture() -> &'static Fixture {
             recordings_dir: dir.join("recordings"),
             recording_enabled: false,
             recording_fps: 10,
+            evidence: crate::evidence::Evidence::new(dir.join("evidence"), false),
             border: None,
             emergency_file: None,
         }));

@@ -19,6 +19,44 @@ pub struct Config {
     pub idle: Idle,
     pub indicator: Indicator,
     pub recording: Recording,
+    pub evidence: Evidence,
+    pub ai: Ai,
+    /// What each caller may do: an autonomy level, 0 to 4, by default and per caller.
+    pub policy: crate::policy::Policy,
+}
+
+/// Motus's own model calls on the InovaCC Platform AI API. The key is not here: it is sealed in
+/// `ai_key.dpapi` by `motus ai key set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ai {
+    /// The address of the AI API: `https://` and the host.
+    pub base_url: String,
+    /// The route: `anthropic/` and a tier (`fast`, `medium`, `smart`, `max`). No other provider is
+    /// accepted (the operator's rule, 2026-12-02).
+    pub model: String,
+    /// The most tokens the objectives of one caller may use in 24 hours; 0 is no limit. Reached:
+    /// a new objective of that caller is refused with `budget_limit`.
+    pub daily_tokens_per_caller: u64,
+}
+
+impl Default for Ai {
+    fn default() -> Self {
+        Self {
+            base_url: "https://ai.inovacc.dev".into(),
+            model: "anthropic/fast".into(),
+            daily_tokens_per_caller: 0,
+        }
+    }
+}
+
+/// The picture before and after every action. It has no off switch: the pictures are always
+/// taken. `debug` adds to each action's record the intention, the window in control and the
+/// window's controls as AutoItX lists them (control texts included).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Evidence {
+    pub debug: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +194,17 @@ pub struct Paths {
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
     )]
+    /// The key of Motus's application on the InovaCC Platform, encrypted for this Windows user
+    /// (DPAPI): `ai_key.dpapi`. Written by `motus ai key set`.
+    pub ai_key: PathBuf,
+    /// The operations Motus carried out for an objective: `operations.sqlite`.
+    pub operations: PathBuf,
+    /// The trail of the policy's decisions, one JSON object per line.
+    pub audit: PathBuf,
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     /// Where earlier versions kept the token in plain text; migrated and removed on start.
     pub legacy_token: PathBuf,
     /// The operation journal (`operations.jsonl`).
@@ -164,6 +213,8 @@ pub struct Paths {
     pub steps: PathBuf,
     /// Local MP4 clips, one per accepted action.
     pub recordings: PathBuf,
+    /// The picture before and after each action, and its record: a ring of 50 pictures.
+    pub evidence: PathBuf,
     /// The marker file of the emergency stop (`emergency_stop`): present while it is on, so a
     /// restart does not clear it.
     pub emergency_stop: PathBuf,
@@ -183,10 +234,14 @@ impl Paths {
             dir: dir.to_path_buf(),
             config: dir.join("config.toml"),
             token: dir.join("token.dpapi"),
+            ai_key: dir.join("ai_key.dpapi"),
+            operations: dir.join("operations.sqlite"),
+            audit: dir.join("audit.jsonl"),
             legacy_token: dir.join("token"),
             journal: dir.join("operations.jsonl"),
             steps: dir.join("steps.jsonl"),
             recordings: dir.join("recordings"),
+            evidence: dir.join("evidence"),
             emergency_stop: dir.join("emergency_stop"),
         }
     }
@@ -255,6 +310,22 @@ impl Config {
             return Err(ConfigError::Invalid(format!(
                 "activity.resume_after_seconds must be at least {MIN_RESUME_AFTER_SECONDS}"
             )));
+        }
+        if let Some(why) = self.policy.invalid() {
+            return Err(ConfigError::Invalid(why));
+        }
+        if self.ai.base_url.len() <= "https://".len() || !self.ai.base_url.starts_with("https://") {
+            return Err(ConfigError::Invalid(
+                "ai.base_url must be an https:// address".into(),
+            ));
+        }
+        let tier = self.ai.model.strip_prefix("anthropic/").unwrap_or("");
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        if tier.is_empty() || !tier.bytes().all(plain) {
+            return Err(ConfigError::Invalid(
+                "ai.model must be anthropic/<tier>, for example anthropic/fast; no other provider is used"
+                    .into(),
+            ));
         }
         if !RECORDING_FPS.contains(&self.recording.frames_per_second) {
             return Err(ConfigError::Invalid(format!(

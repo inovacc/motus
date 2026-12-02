@@ -10,6 +10,8 @@ description = "Motus's Windows boundary: input injection, physical-input hooks, 
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
+libloading = "0.8"
+sha2 = "0.10"
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

@@ -455,6 +455,7 @@ fn parse_call(ok: &Value) -> Result<ToolOutcome, String> {
     Ok(ToolOutcome {
         report: ok.get("report").cloned().ok_or("the call has no report")?,
         png,
+        response_text: None,
         is_error: ok.get("is_error").and_then(Value::as_bool).unwrap_or(false),
     })
 }
@@ -624,6 +625,7 @@ mod tests {
                 ToolOutcome {
                     report: json!({ "tool": tool, "session": session, "client": client, "arguments": arguments }),
                     png: (tool == "shot").then(|| vec![0, 1, 2, 255]),
+                    response_text: None,
                     is_error: tool == "refused",
                 }
             })

@@ -75,7 +75,14 @@ impl Hand {
         let state = self.desktop.state();
         let mut v = serde_json::to_value(&state).unwrap_or_else(|_| json!({}));
         if let Value::Object(map) = &mut v {
-            map.insert("describe".into(), Value::String(desktop::describe(&state)));
+            let cause = self.desktop.pause_cause();
+            map.insert(
+                "describe".into(),
+                Value::String(desktop::describe_with(&state, cause)),
+            );
+            if let Some(cause) = cause {
+                map.insert("pause_cause".into(), Value::String(cause.into()));
+            }
             if let Some(event) = self.desktop.last_physical_event() {
                 map.insert("last_physical_event".into(), event);
             }
@@ -190,6 +197,18 @@ impl Hand {
         }
     }
 
+    /// Reads a native control's text through AutoItX without activating its window.
+    /// `window` is an id returned by `windows_list`; `selector` uses AutoItX control syntax.
+    /// Every ending is a value: the text (with whether it was cut short) or the one cause that
+    /// kept it from being read.
+    pub fn control_text(
+        &self,
+        window: i64,
+        selector: &str,
+    ) -> Result<win32::autoitx::ControlText, win32::autoitx::ControlTextError> {
+        win32::autoitx::control_text(win32::window::WindowId(window), selector)
+    }
+
     /// Restores the window (an id from `windows_list`) if minimized and puts it in front, then
     /// reads back which window is in front: `foreground_refused` when it is not this one.
     pub async fn activate(&self, window: i64, key: Option<String>) -> Value {
@@ -253,6 +272,28 @@ impl Hand {
         self.desktop
             .run(Action::Close { window }, key, caller())
             .await
+    }
+
+    /// Acts on one control of a window without the pointer (`act` is `press`, `check`,
+    /// `uncheck`, `set_text` or `select`; `value` goes with the last two), by the selector
+    /// the window's map gives. An action: it takes its turn and leaves its evidence. An
+    /// unknown `act` is refused as `invalid`.
+    pub async fn control_act(
+        &self,
+        window: i64,
+        selector: &str,
+        act: &str,
+        value: Option<&str>,
+        key: Option<String>,
+    ) -> Value {
+        let value = value.map(str::to_owned);
+        let action = match Action::control_act(window, selector.to_owned(), act, value) {
+            Ok(action) => action,
+            Err(why) => {
+                return crate::code::refusal("windows_control_act", crate::code::INVALID, why);
+            }
+        };
+        self.desktop.run(action, key, caller()).await
     }
 
     /// Puts the window in or out of the always-on-top group and reads the flag back.
@@ -330,5 +371,155 @@ mod tests {
         assert_eq!(WinButton::from(Button::Right), WinButton::Right);
         assert_eq!(WinButton::from(Button::Middle), WinButton::Middle);
         assert_eq!(Button::default(), Button::Left);
+    }
+
+    #[test]
+    #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone on an interactive desktop"]
+    fn hand_checks_writes_and_selects_without_the_pointer_and_reads_each_back() {
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"),
+        );
+        std::fs::create_dir_all(&home).expect("create the scratch folder");
+        std::fs::write(
+            home.join("config.toml"),
+            "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n",
+        )
+        .expect("write the test configuration");
+        // The home may be shared with other live tests: only the records made from here on are this test's.
+        let earlier: std::collections::HashSet<std::path::PathBuf> = std::fs::read_dir(home.join("evidence"))
+            .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+        let form = win32::autoitx::test_support::Window::form().expect("the form fixture");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let act = |selector: &str, act: &str, value: Option<&str>| {
+            let report =
+                runtime.block_on(hand.control_act(form.window_id(), selector, act, value, None));
+            let status = report["status"].as_str().map(str::to_ascii_lowercase).unwrap_or_default();
+            (status, report["code"].as_str().unwrap_or_default().to_owned())
+        };
+        let done = ("completed".to_owned(), "ok".to_owned());
+        let refused = |code: &str| ("refused".to_owned(), code.to_owned());
+
+        assert_eq!(act("[CLASS:Button; INSTANCE:1]", "check", None), done);
+        assert_eq!(act("[CLASS:Button; INSTANCE:1]", "check", None), refused("action_not_available"));
+        assert_eq!(act("[CLASS:Edit; INSTANCE:1]", "set_text", Some("written by Motus")), done);
+        assert_eq!(act("[CLASS:ComboBox; INSTANCE:1]", "select", Some("Green")), done);
+        assert_eq!(act("[CLASS:ComboBox; INSTANCE:1]", "select", Some("Purple")), refused("option_not_found"));
+        assert_eq!(act("[CLASS:Edit; INSTANCE:1]", "set_text", None), refused("invalid"));
+        assert_eq!(
+            hand.control_text(form.window_id(), "[CLASS:Edit; INSTANCE:1]").expect("read the edit").text,
+            "written by Motus"
+        );
+        // The value is not kept in the record, only its length.
+        let records: Vec<String> = std::fs::read_dir(home.join("evidence"))
+            .expect("the evidence folder")
+            .filter_map(Result::ok)
+            .filter(|entry| !earlier.contains(&entry.path()))
+            .filter(|entry| entry.path().extension().is_some_and(|e| e == "json"))
+            .map(|entry| std::fs::read_to_string(entry.path()).expect("read a record"))
+            .collect();
+        assert_eq!(records.len(), 5, "one record per act that reached the engine");
+        assert!(records.iter().all(|record| !record.contains("written by Motus")), "{records:?}");
+        println!("evidence records: {}", records.len());
+    }
+
+    #[test]
+    #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone in the test VM"]
+    fn hand_presses_a_button_without_the_pointer_and_leaves_its_evidence() {
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"),
+        );
+        std::fs::create_dir_all(&home).expect("create the scratch folder");
+        std::fs::write(
+            home.join("config.toml"),
+            "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n",
+        )
+        .expect("write the test configuration");
+        let fixture = win32::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        // The start counts as the person's input: actions are accepted 5 s after it.
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let status = |report: &Value| report["status"].as_str().map(str::to_ascii_lowercase);
+
+        let pressed = runtime.block_on(hand.control_act(
+            fixture.window_id(),
+            "[CLASS:Button; INSTANCE:2]",
+            "press",
+            None,
+            None,
+        ));
+        assert_eq!(pressed["action"], "windows_control_act", "{pressed}");
+        assert_eq!(status(&pressed).as_deref(), Some("completed"), "{pressed}");
+        assert_eq!(pressed["code"], "ok", "{pressed}");
+        assert_eq!(fixture.presses(), [1], "the window got the click of its OK button");
+        // The evidence: a record always, and each picture is a file or a stated reason.
+        let record = pressed["evidence"]["record"]["path"].as_str().expect("the record's path");
+        let kept: Value =
+            serde_json::from_slice(&std::fs::read(record).expect("read the record")).expect("JSON");
+        assert_eq!(kept["action"], "windows_control_act");
+        for side in ["before", "after"] {
+            let shot = &pressed["evidence"][side];
+            assert!(shot.get("path").is_some() || shot.get("error").is_some(), "{side}: {shot}");
+            println!("evidence {side}: {shot}");
+        }
+
+        let refused = runtime.block_on(hand.control_act(
+            fixture.window_id(),
+            "[CLASS:Button; INSTANCE:3]",
+            "press",
+            None,
+            None,
+        ));
+        assert_eq!(status(&refused).as_deref(), Some("refused"), "{refused}");
+        assert_eq!(refused["code"], "control_disabled", "{refused}");
+        assert_eq!(fixture.presses(), [1], "nothing was sent to the disabled button");
+    }
+
+    #[test]
+    #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
+    fn hand_reads_a_real_classic_control_with_autoitx() {
+        let fixture = win32::autoitx::test_support::EditControl::new(
+            "Motus Hand reaches AutoItX",
+        )
+        .expect("create hidden Edit fixture");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+
+        assert_eq!(
+            hand.control_text(fixture.window_id(), "Edit1").expect("read Edit control").text,
+            "Motus Hand reaches AutoItX"
+        );
+        assert_eq!(
+            hand.control_text(fixture.window_id(), "Button1"),
+            Err(win32::autoitx::ControlTextError::ControlNotFound)
+        );
+        assert_eq!(
+            hand.control_text(0, "Edit1"),
+            Err(win32::autoitx::ControlTextError::WindowGone)
+        );
     }
 }

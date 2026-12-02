@@ -15,7 +15,8 @@ mod code;
 mod config;
 #[cfg(windows)]
 mod coordination;
-#[cfg(feature = "capture")]
+#[cfg(windows)]
+mod evidence;
 mod image;
 mod journal;
 mod keyboard;
@@ -23,6 +24,7 @@ mod keys;
 #[cfg(feature = "server")]
 mod limit;
 mod motion;
+mod policy;
 #[cfg(windows)]
 mod recording;
 mod rng;
@@ -37,7 +39,13 @@ mod wait;
 mod window_act;
 
 #[cfg(all(windows, feature = "server"))]
+mod agent;
+#[cfg(all(windows, feature = "server"))]
+mod ai;
+#[cfg(all(windows, feature = "server"))]
 mod app;
+#[cfg(all(windows, feature = "server"))]
+mod command;
 #[cfg(windows)]
 mod callers;
 #[cfg(windows)]
@@ -51,6 +59,8 @@ mod extension;
 #[cfg(all(windows, feature = "server"))]
 mod mcp;
 #[cfg(all(windows, feature = "server"))]
+mod operations;
+#[cfg(all(windows, feature = "server"))]
 mod presence;
 #[cfg(all(windows, feature = "server"))]
 mod server;
@@ -58,6 +68,8 @@ mod server;
 mod testing;
 #[cfg(all(windows, feature = "server"))]
 mod tools;
+#[cfg(all(windows, feature = "server"))]
+mod users;
 
 /// The in-process API: the MCP tools' actions, called directly, with no port and no process.
 #[cfg(windows)]
@@ -237,6 +249,35 @@ pub fn status(lines: Lines) -> Outcome {
 }
 
 #[cfg(feature = "server")]
+/// Stores the key of Motus's application on the InovaCC Platform, read from `input`, sealed for
+/// this Windows user. `Ok(0)` stored, `Ok(2)` not a key.
+pub fn ai_key_set(lines: Lines, input: &mut dyn std::io::Read) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::ai_key_set(&lines, input)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, input);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// One small model call with the stored key: `Ok(0)` answered, `Ok(1)` with the code of why not.
+pub fn ai_check(lines: Lines) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::ai_check(&lines)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lines;
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
 /// Checks what Motus needs from this Windows session.
 pub fn doctor(lines: Lines) -> Outcome {
     #[cfg(windows)]
@@ -246,6 +287,61 @@ pub fn doctor(lines: Lines) -> Outcome {
     #[cfg(not(windows))]
     {
         let _ = lines;
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// The requests waiting for the person's approval, or the person's answer to one: `decide` is the
+/// request's id and whether it is approved. An approval admits that caller's next call of that
+/// tool, once, within ten minutes. Exit code 1 when the request is unknown or no longer waits.
+pub fn approvals(lines: Lines, decide: Option<(String, bool)>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let path = config::Paths::locate()?.operations;
+        if !path.exists() {
+            lines("no requests: Motus has not kept any operation here yet");
+            return Ok(0);
+        }
+        let store = operations::Store::open_beside(&path)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        if let Some((id, approve)) = decide {
+            return match store.approval_decide(&id, approve, now) {
+                Ok(request) => {
+                    lines(&format!(
+                        "{}: {} may call {} {}",
+                        id,
+                        request["caller"].as_str().unwrap_or_default(),
+                        request["tool"].as_str().unwrap_or_default(),
+                        if approve { "once, within 10 minutes" } else { "no more than before: denied" }
+                    ));
+                    Ok(0)
+                }
+                Err(error) => {
+                    lines(&format!("{id}: {error}"));
+                    Ok(1)
+                }
+            };
+        }
+        let requests = store.approvals(now)?;
+        if requests.is_empty() {
+            lines("no requests");
+        }
+        for request in requests {
+            let text = |key: &str| request[key].as_str().unwrap_or_default().to_owned();
+            let minutes = (now - request["created_ms"].as_i64().unwrap_or(now)) / 60_000;
+            lines(&format!(
+                "{}  {:<8}  {} asks for {} ({}, its level is {})  {} min ago",
+                text("approval_id"), text("state"), text("caller"), text("tool"), text("impact"), request["level"], minutes
+            ));
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, decide);
         Err(not_windows())
     }
 }

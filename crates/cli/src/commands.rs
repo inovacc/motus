@@ -27,6 +27,11 @@ pub enum Command {
     Doctor,
     /// Show the configuration in effect and where it lives.
     Config,
+    /// What callers asked to do above their autonomy level, and your answer. Without a word: the list.
+    Approvals {
+        #[command(subcommand)]
+        action: Option<ApprovalAction>,
+    },
     /// The MCP server for one client, and its registration.
     #[command(subcommand)]
     Mcp(Mcp),
@@ -38,8 +43,26 @@ pub enum Command {
     /// The machines this machine trusts, and what each may do here.
     #[command(subcommand)]
     Peer(PeerAction),
+    /// Motus's own model calls on the InovaCC Platform: its key and a check.
+    #[command(subcommand)]
+    Ai(AiAction),
     /// Print this program's commands as the Markdown of docs/COMMANDS.md.
     Commands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AiAction {
+    /// The key of Motus's application on the platform.
+    #[command(subcommand)]
+    Key(AiKeyAction),
+    /// Make one small model call with the stored key and say which route served it and the tokens it used. Each run costs a few tokens. Exit code 0 answered, 1 with the code of why not.
+    Check,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AiKeyAction {
+    /// Store the key (aik_ and 64 hexadecimal characters) read from standard input, sealed for this Windows user. Pipe it in; it is never taken from the command line and never printed.
+    Set,
 }
 
 #[derive(Debug, Subcommand)]
@@ -152,6 +175,22 @@ pub struct BuildArgs {
     /// The Cargo arguments. A first word that is not a flag is the Cargo command (test, check, clippy); a flag first, or nothing, means the command is build (--release runs cargo build --release). The words target and doctor first are the governor's own commands, so a Cargo command with either name cannot be given here.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub cargo_args: Vec<OsString>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ApprovalAction {
+    /// The last requests and their state.
+    List,
+    /// Let that caller make that call once, within 10 minutes.
+    Approve {
+        /// The request's id, as the refused call and the list give it
+        id: String,
+    },
+    /// Refuse the request.
+    Deny {
+        /// The request's id, as the refused call and the list give it
+        id: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

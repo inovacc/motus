@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use commands::{Cli, Command, Mcp};
+use commands::{AiAction, AiKeyAction, Cli, Command, Mcp};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -25,6 +25,14 @@ fn main() -> ExitCode {
         Command::Status => motus::status(out),
         Command::Doctor => motus::doctor(out),
         Command::Config => motus::show_config(out),
+        Command::Approvals { action } => motus::approvals(
+            out,
+            match action {
+                None | Some(commands::ApprovalAction::List) => None,
+                Some(commands::ApprovalAction::Approve { id }) => Some((id, true)),
+                Some(commands::ApprovalAction::Deny { id }) => Some((id, false)),
+            },
+        ),
         Command::Mcp(Mcp::Stdio) => mcp_stdio(err),
         Command::Mcp(Mcp::Setup) => motus::mcp_setup(out),
         // Cargo's exit code goes out as the system gave it (a crash code is wider than a u8),
@@ -35,6 +43,8 @@ fn main() -> ExitCode {
         },
         Command::Pair(action) => pair::run(action),
         Command::Peer(action) => peer::run(action),
+        Command::Ai(AiAction::Key(AiKeyAction::Set)) => ai_key_set(out),
+        Command::Ai(AiAction::Check) => motus::ai_check(out),
         Command::Commands => {
             print!("{}", commands::markdown());
             Ok(0)
@@ -47,6 +57,18 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `motus ai key set`: the key comes through a pipe. Typed at a terminal it would be shown on the
+/// screen, so that is refused.
+fn ai_key_set(out: motus::Lines) -> motus::Outcome {
+    use std::io::IsTerminal as _;
+    let mut input = std::io::stdin();
+    if input.is_terminal() {
+        out("ai_key_invalid: pipe the key to this command; it is not read from the keyboard");
+        return Ok(2);
+    }
+    motus::ai_key_set(out, &mut input)
 }
 
 /// `motus run`: the server, with the control pipe served beside it. When the pipe's name cannot

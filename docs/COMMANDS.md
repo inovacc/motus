@@ -24,6 +24,30 @@ Check what Motus needs from this Windows session
 
 Show the configuration in effect and where it lives
 
+## `motus approvals`
+
+What callers asked to do above their autonomy level, and your answer. Without a word: the list
+
+## `motus approvals list`
+
+The last requests and their state
+
+## `motus approvals approve`
+
+Let that caller make that call once, within 10 minutes
+
+| Option | What it does |
+|---|---|
+| `<id>` | The request's id, as the refused call and the list give it |
+
+## `motus approvals deny`
+
+Refuse the request
+
+| Option | What it does |
+|---|---|
+| `<id>` | The request's id, as the refused call and the list give it |
+
 ## `motus mcp stdio`
 
 Serve the MCP tools over stdin and stdout to the process that started this one; when `motus run` is up, every call is forwarded to it and this process has no engine of its own
@@ -140,6 +164,14 @@ Set the address to dial a peer at when its host name does not resolve
 |---|---|
 | `<name>` | The peer's name |
 | `<address>` | An IP address, with or without a port |
+
+## `motus ai key set`
+
+Store the key (aik_ and 64 hexadecimal characters) read from standard input, sealed for this Windows user. Pipe it in; it is never taken from the command line and never printed
+
+## `motus ai check`
+
+Make one small model call with the stored key and say which route served it and the tokens it used. Each run costs a few tokens. Exit code 0 answered, 1 with the code of why not
 
 ## `motus commands`
 

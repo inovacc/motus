@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:025 (RFC 3339) 2026-11-27T20:44:42Z -->
+<!-- rev:033 (RFC 3339) 2026-12-02T17:30:19Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -294,3 +294,125 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   `b`, and the second is not granted the first's lease. Then decide what identifies a holder: the `lease_id` (a
   secret only the acquirer saw) carried on each act, or a re-acquire from the same id that is refused `busy` with
   the holder's label instead of renewed. Split the release refusal into `lease_expired` and `lease_not_yours`.
+
+## BUG-018: no action and no capture can be proven in the test VM, because the test runs in session 0
+
+- **Found:** 2026-12-02, Windows 10 linked clone driven by Planchet (runs `r2`, `s5`; scripts
+  `.scripts/14-A_test_stage_run_slice.ps1`, `05-A_run_vm_usb_test.ps1` in the operator's home).
+- **Observed:** Planchet's guest agent is a service, so the test executables run in session 0. There
+  `Hand::state()` stays `session_locked` (`the input desktop is 'unavailable'`), so
+  `hand_presses_a_button_without_the_pointer_and_leaves_its_evidence` never starts its action, and a screen capture
+  fails with `BitBlt failed: Access is denied`. The same test on the host's interactive desktop
+  (`.scripts/20-A_test_host_hand_press.ps1`) exits 0 and leaves two pictures and a record per action.
+- **Effect:** everything that goes through `Desktop::run` (every action, the evidence pictures, `windows_control_act`)
+  is proven only on the operator's own desktop, never in a clean machine. Reads through AutoItX are not affected.
+- **Also (run `s8b`):** the two live UI Automation tests (`uia::tests::the_items_of_a_list_view_...`,
+  `tools::tests::an_inspect_names_the_reader_of_each_row_...`) find no element in session 0 even with the
+  fixture shown; on the host both pass (`.scripts/27-A_test_host_uia_live.ps1`, exit 0).
+- **Owed:** Planchet runs a step in the guest's interactive session (a logged-on user), then the `alone-` steps of
+  the slice runner move there. Not a Motus code defect: Motus refusing in session 0 is the intended behaviour.
+
+- **Read on 2026-12-02, run s10b (after s10 gave no events at all):** the dialog fixture cannot be made visible in
+  the VM. `ShowWindow` reported it was not visible before, `SetWindowPos(SWP_SHOWWINDOW)` returned `Ok`, and the
+  style read back was `0x94000000`: no `WS_VISIBLE`. The two UI Automation tests that need a visible window
+  (`uia::tests::the_items_of_a_list_view...`, `tools::tests::an_inspect_names_the_reader_of_each_row...`) fail there
+  for that reason and pass on the host. This fits session 0 and is not a second cause.
+- **2026-12-02, run `s13` (not committed, self-verified same-model):** Planchet now runs a step in the logged-on
+  user's session (`"session": "interactive"`, base snapshot `base-3`, `planchet run --logon win10`; scripts
+  `.scripts/67-A_run_vm_usb_interactive.ps1`, `68-A_test_stage_run_interactive.ps1`). In that run the VM steps ended
+  `win32-autoitx` 25 passed, `motus-slice` 37 passed, `motus-earlier` 9 passed, `motus-hand-read` 1 passed, 0 failed:
+  both UI Automation tests named above passed there, and the screen capture test was no longer skipped. The `alone-`
+  action tests are in run `s14`.
+- **Run `s15` (same day):** seven steps, 0 failed: the four above plus, each as its own step,
+  `hand_presses_a_button_without_the_pointer_and_leaves_its_evidence` (two pictures and a record in the guest's
+  `C:\work\motus-home\evidence`), `hand_checks_writes_and_selects_without_the_pointer_and_reads_each_back` and
+  `a_real_picture_of_the_screen_is_a_png_file_in_the_folder`. Actions through `Desktop::run` and a screen capture
+  have now run in a clean Windows 10 machine. Not run there: `motus_execute` with a model (no key in the guest),
+  Windows 7 and 11. The evidence pictures stayed in the clone, which is destroyed at the end of the run; none was
+  looked at.
+
+## BUG-019: `SetProcessDpiAwarenessContext` refused made the engine fail to start
+
+- **Found:** 2026-12-02, VM run `r2`: `Hand::start` failed with `Access is denied` in a process that was already
+  per-monitor aware.
+- **Fixed in the working tree (not committed):** `win32::make_process_dpi_aware` returns `Ok` when the call fails
+  and the thread is already per-monitor aware (`crates/desktop/win32/src/lib.rs`). VM run `r3`: the Hand read test
+  passed. No test fails without the fix on the host, where the call succeeds.
+
+## BUG-020: `windows_inspect` gives no `elements` for a hidden or minimized window, and says `ok`
+
+- **Found:** 2026-12-02, slice 8, host run of `uia::tests::the_items_of_a_list_view_are_elements_without_a_window_of_their_own`:
+  UI Automation returned an empty list for the hidden fixture and the list items once the same window was shown.
+- **Effect:** `elements_code` is `ok` with `element_count: 0` for a window UI Automation cannot see into, which reads
+  the same as a window that has no such elements. The classic controls (AutoItX) are read either way.
+- **Fixed in the working tree (2026-12-02, not committed, self-verified same model):** `elements_code:
+  "window_not_visible"` when the window is hidden or minimized (`win32::uia::Elements::window_visible`).
+- **Owed:** a code of its own when the window is not visible (for example `elements_code: "window_not_visible"`),
+  decided with the operator, and a test for it. Not checked: a minimized window of a real application.
+
+## BUG-021: a freshly started engine says `paused_by_human` for 60 s with nobody at the machine
+
+- **Found:** 2026-12-02, reported by the operator, who was away from the machine. A `motus-operator` subagent asked
+  to type one line gave up after about 70 s: every `status` said `paused_by_human`, "paused because the person is
+  using the computer". A second subagent sampled `status` 8 times over 55 s without acting: `resumes_in_ms` fell
+  steadily from 58360 to 2172 and never restarted, the pointer stayed at [735,1641], and all five
+  `recent_operations` carried `from_previous_run: true`.
+- **Cause, inferred (not reproduced in a test):** each subagent gets its own Motus server, so its engine has just
+  started; the engine counts its own start as the person's input (`crates/cli/tests/control.rs:9`, the comment in
+  `src/hand.rs` "The start counts as the person's input"). The first `status` came about 2 s after that start. No
+  physical event arrived during the 55 s. Not checked: a ninth sample showing `available`.
+- **Effect:** the state and its sentence name a person who is not there, so an agent concludes it must not act and
+  stops; with a subagent per task, every task loses its first minute or fails. The earlier run of the same day shows
+  the same shape (two `mouse_click` refused "resumes after 25 s" and "16 s", then one completed).
+- **Also:** the installed server's `status` (version 0.1.0) has no `last_physical_event`, no event kind and no
+  "since start" reason, so the cause cannot be read from the tool; it also has no `wait` tool although the tool list
+  of this worktree has one.
+- **Partly fixed in the working tree (2026-12-02, not committed, self-verified same model):** `status` and
+  `Hand::state` carry `pause_cause` (`engine_start` or `physical_input`) and the sentence of a pause caused by the
+  start says "Motus has just started and no physical input was seen since". The length of the pause is unchanged.
+- **Owed:** decided with the operator: a state or reason of its own for the start (for example `starting`, or
+  `paused_by_human` with `reason: "engine_start"`), a shorter grace after a start than after real input, and the
+  kind and age of the last physical event in `status`. A test that a fresh engine's status does not say a person is
+  using the computer.
+
+## BUG-022: a Windows Forms control has kind `other` and no actions, so nothing can act on it
+
+- **Found:** 2026-12-02, by the first real `motus_execute` run on this machine (`.scripts/46-A_prove_motus_execute.py`).
+  The window held an edit field and a check box made by Windows Forms. `windows_inspect` listed both with their
+  texts, with `kind: other`, `actions: []`, `no_action_reason: unknown_kind`. The objective ended `needs_operator`;
+  nothing reached the desktop.
+- **Cause:** `win32::autoitx::kind_of` compared the class name with the system names (`Edit`, `Button`, ...).
+  Windows Forms registers its own class over each system one: `WindowsForms10.EDIT.app.0.1a3bcd5_r3_ad1`.
+- **Fixed in the working tree:** `base_class` takes the system class out of a `WindowsForms10.<BASE>.app...` name and
+  `kind_of` uses it. Same run after the fix: `set_text` and `check` completed, and the read-back gave
+  `text: "Motus 2026"`, `check: "checked"` (self-verified, same-model).
+- **Still owed:** the same question for other toolkits that put their own class over a system one (Delphi/VCL
+  `TEdit`, `TButton`; MFC `Afx:`). Not looked at. A control whose real class is unknown could be asked for it
+  (`GetClassLongPtr`/`RealGetWindowClass`) instead of matched by name.
+
+## BUG-023: one model call of `motus_execute` takes about 26 s
+
+- **Found:** 2026-12-02, same runs. `usage.model_ms` against `usage.model_calls`: 76620 ms for 3 calls, 155186 ms
+  for 6, 127732 ms for 5, all on `anthropic/fast` with 2000 to 4000 input tokens per call. An objective of two
+  actions took 131 s, of which 4 s were Motus's own work.
+- **Not known:** where the time goes. Not measured: the same request with `curl`, a call without tools, the time to
+  first byte against the whole answer, a second call on the same connection (`ai::Https` opens a new connection per
+  call). The operator's own check from their machine did not record a time.
+- **Why it matters:** the platform gives a model 60 s to start answering; at 26 s a ten-step objective is over four
+  minutes, past the default `timeout_ms` of 180000.
+- **Cause, measured 2026-12-02:** not the model. `motus ai check` (22 tokens) took 24.8 s and 24.1 s;
+  `curl -4` to the host answered in 0.11 s and `curl -6` gave up after 21.27 s. The host has IPv6 addresses, this
+  machine has no IPv6 route, and the client library tries the addresses in the order the resolver gives them.
+- **Fixed in the working tree:** `ai::agent()` tries IPv4 addresses first, gives a connect 5 s, and keeps one agent
+  for the process. After it: `motus ai check` 5.0 s; the two-action objective 15 s in all, `model_ms` 10980 for 5
+  calls (self-verified, same-model).
+- **Still owed:** the 5 s of a single `ai check` were not broken down (process start, TLS, the answer).
+
+## BUG-024: a live hand test counts every evidence record in the home it is given (fixed in the tree)
+
+- **Found:** 2026-12-02, VM run `s14`, step `alone-hand_checks_writes_and_selects`: `left: 7, right: 5` at
+  `src/hand.rs:429`, "one record per act that reached the engine".
+- **Cause:** the test counted every `.json` in `MOTUS_HOME/evidence`; the step before it (`hand_presses_...`) had
+  left two there. On the host each test had a fresh folder, so it never showed.
+- **Fix:** the test notes what the folder holds before its first act and counts what came after. Run `s15`: the
+  step exits 0. The other live tests that read the evidence folder were not checked for the same assumption.

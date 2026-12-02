@@ -49,6 +49,12 @@ pub const DESKTOP_BUSY: &str = "desktop_busy";
     allow(dead_code, reason = "used by the tool dispatch of the MCP server")
 )]
 pub const TOOL_NOT_ALLOWED: &str = "tool_not_allowed";
+/// The caller's autonomy level does not admit the tool's impact class (`[policy]`).
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the tool dispatch of the MCP server")
+)]
+pub const POLICY_DENIED: &str = "policy_denied";
 
 /// The code of a refusal caused by the desktop's state. `Available` refuses nothing; it maps
 /// to `ok` so the function is total.
@@ -200,6 +206,7 @@ mod tests {
             INVALID,
             FAILED,
             TOOL_NOT_ALLOWED,
+            POLICY_DENIED,
             ELEVATED_WINDOW,
             FOREGROUND_REFUSED,
             DESKTOP_BUSY,

@@ -12,6 +12,7 @@
 #![cfg(windows)]
 
 pub mod activity;
+pub mod autoitx;
 pub mod border;
 pub mod capture;
 pub mod clipboard;
@@ -56,8 +57,27 @@ impl Rect {
 /// manifest), which the caller reports rather than ignores: mixed awareness misplaces clicks.
 pub fn make_process_dpi_aware() -> Result<(), Error> {
     // SAFETY: a process-wide setting with a constant, valid context value; no pointers involved.
-    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
-        .map_err(|e| Error::os("SetProcessDpiAwarenessContext", &e))
+    let set = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    match set {
+        Ok(()) => Ok(()),
+        // Windows refuses a second setting with "access denied". When the process already is
+        // per-monitor aware, that is the state asked for and not an error.
+        Err(_) if already_per_monitor_aware() => Ok(()),
+        Err(e) => Err(Error::os("SetProcessDpiAwarenessContext", &e)),
+    }
+}
+
+/// Whether this thread already works in physical pixels on every monitor.
+fn already_per_monitor_aware() -> bool {
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_PER_MONITOR_AWARE, GetAwarenessFromDpiAwarenessContext,
+        GetThreadDpiAwarenessContext,
+    };
+    // SAFETY: both calls read the calling thread's setting and take no pointers.
+    unsafe {
+        GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext())
+            == DPI_AWARENESS_PER_MONITOR_AWARE
+    }
 }
 
 /// The virtual desktop: the bounding box of every monitor.

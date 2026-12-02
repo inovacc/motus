@@ -1,0 +1,274 @@
+//! What a caller may do: an impact class per tool, an autonomy level per caller, and the trail of
+//! the decisions that matter.
+//!
+//! The level of a caller is read from the configuration and nothing in Motus raises it. A level
+//! admits every class up to its own; `Security` is admitted by no level.
+//!
+//! A call the policy refuses leaves a request the person answers with `motus approvals`; an
+//! approval admits that caller's next call of that tool, once, within ten minutes (the tool gate
+//! does this, see `Tools::decide_at`).
+//!
+//! Not here yet (BACKLOG M-24): a class decided from the arguments of a call (a click is
+//! `Privileged` whatever it lands on), so an approval is for a tool and not for one exact call.
+
+#![cfg_attr(not(all(windows, feature = "server")), allow(dead_code, reason = "applied by the tool gate of the server"))]
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+/// What a tool can do to the machine, from least to most. The order is the order of the levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Impact {
+    /// Looks, changes nothing.
+    Read,
+    /// Changes something the person undoes with one gesture: where the pointer is, which window is
+    /// in front, the size of a window.
+    Reversible,
+    /// Sends something off the machine or spends the person's budget: a model call.
+    External,
+    /// Input whose effect depends on what it lands on: a click, typed text, a key, a paste, an
+    /// action on a control; and reading the clipboard, which may hold anything.
+    Privileged,
+    /// May lose work that cannot be brought back: closing a window.
+    Irreversible,
+    /// Touches what guards the machine. No tool is in this class today; no level admits it.
+    Security,
+}
+
+impl Impact {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Reversible => "reversible",
+            Self::External => "external",
+            Self::Privileged => "privileged",
+            Self::Irreversible => "irreversible",
+            Self::Security => "security",
+        }
+    }
+}
+
+/// The class of each tool. A tool that is not named here is `Security`: a tool added without a
+/// class is refused until it has one (and a test names every tool of the table).
+pub(crate) fn impact(tool: &str) -> Impact {
+    match tool {
+        "status" | "windows_list" | "windows_inspect" | "screen_capture" | "wait"
+        | "wait_change" | "actions_status" | "actions_history" | "windows_control_text"
+        | "motus_operation" | "motus_callers" | "desktop_queue" => Impact::Read,
+        "mouse_move" | "mouse_scroll" | "windows_activate" | "windows_minimize"
+        | "windows_set_state" | "windows_move" | "windows_set_topmost" | "desktop_acquire"
+        | "desktop_release" | "motus_cancel" | "motus_jobs" | "clipboard_copy" => Impact::Reversible,
+        "motus_execute" | "motus_submit" | "motus_schedule" => Impact::External,
+        "mouse_click" | "mouse_double_click" | "mouse_drag" | "keyboard_type_text" | "keyboard_type_file"
+        | "keyboard_press_keys" | "keyboard_hold_keys" | "windows_control_act" | "command_run"
+        | "clipboard_read" | "clipboard_history" | "clipboard_paste" => Impact::Privileged,
+        "windows_close" => Impact::Irreversible,
+        _ => Impact::Security,
+    }
+}
+
+/// The highest class a level admits.
+fn ceiling(level: u8) -> Impact {
+    match level {
+        0 => Impact::Read,
+        1 => Impact::Reversible,
+        2 => Impact::External,
+        3 => Impact::Privileged,
+        _ => Impact::Irreversible,
+    }
+}
+
+/// The highest level there is.
+pub(crate) const MAX_LEVEL: u8 = 4;
+
+/// `[policy]` of the configuration. The default admits what Motus admitted before there was a
+/// policy: every tool, for every caller the other gates let in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Policy {
+    /// The autonomy level, 0 to 4, of a caller that is not named in `callers`.
+    pub level: u8,
+    /// A level per caller scope: `local`, `peer:<name>`. A task of a peer has its peer's level.
+    pub callers: BTreeMap<String, u8>,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self { level: MAX_LEVEL, callers: BTreeMap::new() }
+    }
+}
+
+/// A call the policy refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Denied {
+    pub(crate) impact: Impact,
+    pub(crate) level: u8,
+}
+
+impl Denied {
+    pub(crate) fn detail(&self, tool: &str) -> String {
+        if self.impact == Impact::Security {
+            return format!("{tool} is a security action; it needs the person's approval");
+        }
+        format!(
+            "{tool} is {} {} action; this caller's autonomy level is {}, which admits up to {}",
+            if self.impact.name().starts_with(['e', 'i']) { "an" } else { "a" },
+            self.impact.name(),
+            self.level,
+            ceiling(self.level).name()
+        )
+    }
+}
+
+impl Policy {
+    /// Why the configuration is not usable, if it is not.
+    pub(crate) fn invalid(&self) -> Option<String> {
+        let wrong = std::iter::once(("level".to_owned(), self.level))
+            .chain(self.callers.iter().map(|(scope, level)| (format!("callers.{scope}"), *level)))
+            .find(|(_, level)| *level > MAX_LEVEL)?;
+        Some(format!("policy.{} is {}; a level is 0 to {MAX_LEVEL}", wrong.0, wrong.1))
+    }
+
+    /// The level of the caller with this scope (`Caller::scope`).
+    pub(crate) fn level_of(&self, scope: &str) -> u8 {
+        if let Some(level) = self.callers.get(scope) {
+            return *level;
+        }
+        // `task:<peer>/<id>` acts for its peer.
+        scope
+            .strip_prefix("task:")
+            .and_then(|rest| rest.split_once('/'))
+            .and_then(|(peer, _)| self.callers.get(&format!("peer:{peer}")))
+            .copied()
+            .unwrap_or(self.level)
+    }
+
+    /// Whether the caller with this scope may call `tool`.
+    pub(crate) fn check(&self, scope: &str, tool: &str) -> Result<Impact, Denied> {
+        let (impact, level) = (impact(tool), self.level_of(scope));
+        if impact == Impact::Security || impact > ceiling(level) {
+            return Err(Denied { impact, level });
+        }
+        Ok(impact)
+    }
+}
+
+/// The policy an engine applies, and where it writes its trail.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Guard {
+    pub(crate) policy: Policy,
+    /// `audit.jsonl` in Motus's folder; none in tests that write nowhere.
+    pub(crate) trail: Option<PathBuf>,
+    /// The operations database, where a refused call leaves a request for the person's approval;
+    /// none where nothing is asked (a model's own calls, tests).
+    pub(crate) approvals: Option<PathBuf>,
+}
+
+impl Guard {
+    /// Decides the call and writes the decision down when it is a refusal or an admitted call
+    /// that sends something out, can do anything, or cannot be undone. Reads and reversible
+    /// gestures are not written: the evidence journal already has every action.
+    pub(crate) fn decide(&self, scope: &str, tool: &str, unix_ms: u64) -> Result<Impact, Denied> {
+        let decision = self.policy.check(scope, tool);
+        let (impact, level, admitted) = match &decision {
+            Ok(impact) => (*impact, self.policy.level_of(scope), true),
+            Err(denied) => (denied.impact, denied.level, false),
+        };
+        if !admitted || impact >= Impact::External {
+            self.write(&json!({
+                "at_ms": unix_ms, "caller": scope, "tool": tool, "impact": impact.name(),
+                "level": level, "decision": if admitted { "admitted" } else { "denied" },
+            }));
+        }
+        decision
+    }
+
+    /// One line; a trail that cannot be written does not stop the call (the refusal or the action
+    /// is still answered to the caller and, for an action, kept as evidence).
+    pub(crate) fn write(&self, line: &serde_json::Value) {
+        let Some(path) = &self.trail else { return };
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(level: u8, callers: &[(&str, u8)]) -> Policy {
+        Policy { level, callers: callers.iter().map(|(s, l)| ((*s).to_owned(), *l)).collect() }
+    }
+
+    #[test]
+    fn each_level_admits_its_class_and_those_below_and_refuses_the_next() {
+        let ladder = ["status", "mouse_move", "motus_execute", "mouse_click", "windows_close"];
+        for level in 0..=MAX_LEVEL {
+            let policy = with(level, &[]);
+            for (rung, tool) in ladder.iter().enumerate() {
+                assert_eq!(policy.check("local", tool).is_ok(), rung <= level as usize, "level {level}, {tool}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_admits_every_tool_that_has_a_class() {
+        let policy = Policy::default();
+        assert_eq!(policy.check("local", "windows_close"), Ok(Impact::Irreversible));
+        assert_eq!(policy.check("peer:laptop", "mouse_click"), Ok(Impact::Privileged));
+    }
+
+    #[test]
+    fn a_tool_without_a_class_is_a_security_action_and_no_level_admits_it() {
+        let denied = with(MAX_LEVEL, &[]).check("local", "a_tool_added_tomorrow").unwrap_err();
+        assert_eq!(denied, Denied { impact: Impact::Security, level: MAX_LEVEL });
+        assert!(denied.detail("a_tool_added_tomorrow").contains("approval"));
+    }
+
+    #[test]
+    fn a_caller_has_its_own_level_and_a_task_has_its_peers() {
+        let policy = with(4, &[("peer:laptop", 1), ("local", 3)]);
+        assert_eq!(policy.level_of("local"), 3);
+        assert_eq!(policy.level_of("peer:laptop"), 1);
+        assert_eq!(policy.level_of("task:laptop/42"), 1);
+        assert_eq!(policy.level_of("peer:other"), 4);
+        assert_eq!(policy.level_of("task:other/42"), 4);
+        let denied = policy.check("task:laptop/42", "mouse_click").unwrap_err();
+        assert_eq!(denied.detail("mouse_click"), "mouse_click is a privileged action; this caller's autonomy level is 1, which admits up to reversible");
+    }
+
+    #[test]
+    fn a_level_above_the_highest_is_not_a_configuration() {
+        assert_eq!(Policy::default().invalid(), None);
+        assert_eq!(with(5, &[]).invalid().as_deref(), Some("policy.level is 5; a level is 0 to 4"));
+        assert!(with(1, &[]).check("local", "motus_execute").unwrap_err().detail("motus_execute").starts_with("motus_execute is an external action;"));
+        assert!(with(4, &[("peer:x", 9)]).invalid().unwrap().contains("callers.peer:x"));
+    }
+
+    #[test]
+    fn the_trail_keeps_refusals_and_admitted_calls_from_external_up_and_no_reads() {
+        let path = std::env::temp_dir().join(format!("motus-audit-{}-{}.jsonl", std::process::id(), line!()));
+        let _ = std::fs::remove_file(&path);
+        let guard = Guard { policy: with(2, &[]), trail: Some(path.clone()), approvals: None };
+        assert!(guard.decide("local", "status", 1).is_ok());
+        assert!(guard.decide("local", "mouse_move", 2).is_ok());
+        assert!(guard.decide("local", "motus_execute", 3).is_ok());
+        assert!(guard.decide("local", "mouse_click", 4).is_err());
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], json!({"at_ms": 3, "caller": "local", "tool": "motus_execute", "impact": "external", "level": 2, "decision": "admitted"}));
+        assert_eq!(lines[1]["decision"], "denied");
+        assert_eq!(lines[1]["impact"], "privileged");
+    }
+}

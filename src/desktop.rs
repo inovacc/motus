@@ -158,6 +158,15 @@ pub enum Action {
         window: i64,
         topmost: bool,
     },
+    /// One act on a control of a window, by the selector the window's map gives, without the
+    /// pointer.
+    ControlAct {
+        window: i64,
+        selector: String,
+        act: win32::autoitx::Act,
+        /// The text for `set_text`, the beginning of the option for `select`.
+        value: Option<String>,
+    },
     /// Put `text` on the clipboard and press Ctrl+V in the focused window. Input like any
     /// other: the text is never recorded, only its size.
     Paste {
@@ -166,6 +175,35 @@ pub enum Action {
 }
 
 impl Action {
+    /// The act on a control that `windows_control_act` asks for, or why the request is not one:
+    /// an unknown act, a value missing where one is needed or given where none is taken.
+    pub fn control_act(
+        window: i64,
+        selector: String,
+        act: &str,
+        value: Option<String>,
+    ) -> Result<Self, String> {
+        use win32::autoitx::Act;
+        let Some(act) = Act::parse(act) else {
+            return Err(format!(
+                "action must be one of press, check, uncheck, set_text, select; got {act:?}"
+            ));
+        };
+        let takes_value = matches!(act, Act::SetText | Act::Select);
+        match &value {
+            None if takes_value => return Err(format!("{} needs a value", act.name())),
+            Some(_) if !takes_value => return Err(format!("{} takes no value", act.name())),
+            Some(v) if v.contains('\0') || v.encode_utf16().count() > 32_000 => {
+                return Err("the value holds a NUL or more than 32000 UTF-16 units".into());
+            }
+            Some(v) if act == Act::Select && v.is_empty() => {
+                return Err("select needs the beginning of an option, not an empty value".into());
+            }
+            _ => {}
+        }
+        Ok(Self::ControlAct { window, selector, act, value })
+    }
+
     /// The monitor this action lands on: where the pointer goes, for keys the monitor of the
     /// foreground window that receives them, and for a window act the monitor of that window.
     fn monitor(&self) -> Option<win32::Rect> {
@@ -182,6 +220,7 @@ impl Action {
             | Self::SetState { window, .. }
             | Self::MoveWindow { window, .. }
             | Self::Close { window }
+            | Self::ControlAct { window, .. }
             | Self::SetTopmost { window, .. } => {
                 let w = win32::window::window_info(win32::window::WindowId(*window))?;
                 win32::border::monitor_at(
@@ -189,6 +228,21 @@ impl Action {
                     w.bounds.y + w.bounds.height / 2,
                 )
             }
+        }
+    }
+
+    /// The window this action acts on: the one it names, or the one in front, which receives
+    /// the pointer's and the keyboard's input.
+    fn target_window(&self) -> Option<win32::window::WindowId> {
+        match self {
+            Self::Activate { window, .. }
+            | Self::Minimize { window }
+            | Self::SetState { window, .. }
+            | Self::MoveWindow { window, .. }
+            | Self::Close { window }
+            | Self::ControlAct { window, .. }
+            | Self::SetTopmost { window, .. } => Some(win32::window::WindowId(*window)),
+            _ => win32::window::foreground().map(|f| f.id),
         }
     }
 
@@ -202,6 +256,7 @@ impl Action {
                 | Self::SetState { .. }
                 | Self::MoveWindow { .. }
                 | Self::Close { .. }
+                | Self::ControlAct { .. }
                 | Self::SetTopmost { .. }
         )
     }
@@ -220,6 +275,7 @@ impl Action {
             Self::SetState { .. } => "windows_set_state",
             Self::MoveWindow { .. } => "windows_move",
             Self::Close { .. } => "windows_close",
+            Self::ControlAct { .. } => "windows_control_act",
             Self::SetTopmost { .. } => "windows_set_topmost",
             Self::Paste { .. } => "clipboard_paste",
         }
@@ -270,6 +326,13 @@ impl Action {
                 "height": request.height,
             }),
             Self::Close { window } => serde_json::json!({"window_id": window}),
+            // The value may be a password: only its length is kept.
+            Self::ControlAct { window, selector, act, value } => serde_json::json!({
+                "window_id": window,
+                "selector": selector,
+                "act": act.name(),
+                "value_chars": value.as_ref().map(|v| v.chars().count()),
+            }),
             Self::SetTopmost { window, topmost } => {
                 serde_json::json!({"window_id": window, "topmost": topmost})
             }
@@ -340,6 +403,10 @@ pub struct Report {
     /// The caller's idempotency key, when one was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    /// For an action that was carried out: the picture before, the picture after and the record
+    /// between them, each a `path` under the Motus data directory or an `error`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Value>,
     pub elapsed_ms: u64,
 }
 
@@ -379,6 +446,8 @@ pub struct Desktop {
     recordings_dir: PathBuf,
     recording_enabled: bool,
     recording_fps: u8,
+    /// The picture before and after every action; it has no off switch.
+    evidence: crate::evidence::Evidence,
     /// The red border around the monitor being acted on; `None` when turned off or when its
     /// windows could not be created.
     border: Option<win32::border::Border>,
@@ -397,6 +466,7 @@ pub struct EngineParts {
     pub recordings_dir: PathBuf,
     pub recording_enabled: bool,
     pub recording_fps: u8,
+    pub evidence: crate::evidence::Evidence,
     pub border: Option<win32::border::Border>,
     /// The marker file of the emergency stop; `None` keeps it in memory only. The stop starts
     /// on when the file exists.
@@ -413,6 +483,7 @@ impl Desktop {
             recordings_dir,
             recording_enabled,
             recording_fps,
+            evidence,
             border,
             emergency_file,
         } = parts;
@@ -440,6 +511,7 @@ impl Desktop {
             recordings_dir,
             recording_enabled,
             recording_fps,
+            evidence,
             border,
             turns: crate::coordination::Turns::new(),
             clipboard: Mutex::new(crate::clipboard::History::default()),
@@ -471,6 +543,13 @@ impl Desktop {
             .last_physical_ms()
             .unwrap_or(0)
             .max(self.started_ms)
+    }
+
+    /// Why the engine is paused now (`engine_start` or `physical_input`); `None` when it is not
+    /// paused by the person.
+    pub fn pause_cause(&self) -> Option<&'static str> {
+        matches!(self.state(), State::PausedByHuman { .. })
+            .then(|| pause_cause(self.activity.last_physical_ms(), self.started_ms))
     }
 
     /// The event that last counted as the person's (device, message, pointer delta, how long
@@ -719,6 +798,7 @@ impl Desktop {
         let mut clip_path: Option<PathBuf> = None;
         let mut recording_error: Option<String> = None;
         let mut recording_frames = 0u64;
+        let mut pictures: Option<(crate::evidence::Shots, Value, Option<Value>)> = None;
         // Only this task takes numbers, and only while it holds the scheduler turn.
         let next_generation = self.generation.load(Ordering::Acquire) + 1;
         let report = match self.state() {
@@ -784,8 +864,29 @@ impl Desktop {
                 };
                 let me = Arc::clone(self);
                 let id = operation_id.clone();
-                let joined =
-                    tokio::task::spawn_blocking(move || me.execute(id, action, generation)).await;
+                // The pictures show the monitor the action lands on; with none identified, the
+                // whole desktop.
+                let area = monitor.unwrap_or_else(win32::virtual_screen);
+                let target = action.target_window();
+                let stem = crate::evidence::Evidence::stem(requested_at_ms, &operation_id);
+                let joined = tokio::task::spawn_blocking(move || {
+                    // Read before the act: a window it closes is gone afterwards.
+                    let window = crate::evidence::window_brief(target);
+                    let debug = me
+                        .evidence
+                        .debug()
+                        .then(|| crate::evidence::window_debug(target));
+                    let before = me.evidence.before(&stem, area);
+                    let report = me.execute(id, action, generation);
+                    let after = me.evidence.after(&stem, area);
+                    let shots = crate::evidence::Shots {
+                        stem,
+                        before,
+                        after,
+                    };
+                    (report, shots, window, debug)
+                })
+                .await;
                 if let Some(active) = recorder.take() {
                     let (path, error, frames) = active.finish();
                     clip_path = path;
@@ -794,7 +895,10 @@ impl Desktop {
                 }
                 drop(running);
                 match joined {
-                    Ok(report) => report,
+                    Ok((report, shots, window, debug)) => {
+                        pictures = Some((shots, window, debug));
+                        report
+                    }
                     Err(e) => blank(
                         &operation_id,
                         kind,
@@ -809,7 +913,10 @@ impl Desktop {
                     &operation_id,
                     kind,
                     Status::Refused,
-                    Some(format!("not available: {}", describe(&other))),
+                    Some(format!(
+                        "not available: {}",
+                        describe_with(&other, self.pause_cause())
+                    )),
                 )
             },
         };
@@ -823,6 +930,27 @@ impl Desktop {
             "action"
         );
         report.idempotency_key = key;
+        if let Some((shots, window, debug)) = pictures {
+            let mut record = serde_json::json!({
+                "operation_id": report.operation_id,
+                "at_unix_ms": requested_at_ms,
+                "action": report.action,
+                "status": format!("{:?}", report.status).to_ascii_lowercase(),
+                "code": report.code,
+                "elapsed_ms": report.elapsed_ms,
+                "window": window,
+            });
+            if let Some(debug) = debug {
+                record["debug"] = serde_json::json!({
+                    "intention": { "action": report.action, "parameters": parameters, "caller": caller_json },
+                    "window": debug,
+                });
+            }
+            let me = Arc::clone(self);
+            report.evidence = tokio::task::spawn_blocking(move || me.evidence.record(&shots, record))
+                .await
+                .ok();
+        }
         let clip = clip_path.as_ref().map(|p| p.to_string_lossy().into_owned());
         self.steps.append(&serde_json::json!({
             "operation_id": report.operation_id,
@@ -835,7 +963,8 @@ impl Desktop {
             "elapsed_ms": report.elapsed_ms,
             "recording_path": clip,
             "recording_frames": recording_frames,
-            "recording_error": recording_error
+            "recording_error": recording_error,
+            "evidence": report.evidence
         }));
         self.remember(&scope, &report)
     }
@@ -899,6 +1028,10 @@ impl Desktop {
                 return self.do_window(&guard, &operation_id, kind, || {
                     window_act::set_topmost(&window_act::Real, window, topmost)
                 });
+            }
+            Action::ControlAct { window, selector, act, value } => {
+                let act = (act, value.as_deref());
+                return self.do_control(&guard, &operation_id, kind, (window, &selector), act);
             }
             Action::Paste { text } => self.do_paste(&guard, &text),
         };
@@ -1257,6 +1390,59 @@ impl Desktop {
         }
     }
 
+    /// Carries out one act on a control of a window (`windows_control_act`), without the pointer.
+    /// Like a window act it is one call with no step to stop in, so the person's input and the
+    /// emergency stop are checked before it. What the control does with the act is not read
+    /// back here: `verification` stays `required`.
+    fn do_control(
+        &self,
+        guard: &Guard<'_>,
+        operation_id: &str,
+        kind: &'static str,
+        target: (i64, &str),
+        act: (win32::autoitx::Act, Option<&str>),
+    ) -> Report {
+        if guard.check(None, false).is_err() {
+            return Report {
+                interrupted: true,
+                code: guard.code(),
+                ..blank(
+                    operation_id,
+                    kind,
+                    Status::Interrupted,
+                    Some(guard.why().into()),
+                )
+            };
+        }
+        let (window, selector) = target;
+        let (act, value) = act;
+        let window = win32::window::WindowId(window);
+        match win32::autoitx::control_act_with(window, selector, act, value) {
+            Ok(done) => Report {
+                code: crate::code::OK,
+                ..blank(
+                    operation_id,
+                    kind,
+                    Status::Completed,
+                    Some(format!(
+                        "{} done on {selector} without the pointer and read back; the window is {}",
+                        act.name(),
+                        if done.window_open { "still open" } else { "gone" }
+                    )),
+                )
+            },
+            Err(error) => Report {
+                code: error.code(),
+                ..blank(
+                    operation_id,
+                    kind,
+                    if error.before_the_act() { Status::Refused } else { Status::Failed },
+                    Some(error.to_string()),
+                )
+            },
+        }
+    }
+
     fn do_type(&self, guard: &Guard<'_>, operation_id: &str, text: &str) -> Report {
         let total = text.chars().count();
         // What has focus, and its text, before the first key: the base the read-back is
@@ -1540,6 +1726,7 @@ fn blank(
         window: None,
         detail,
         idempotency_key: None,
+        evidence: None,
         elapsed_ms: 0,
     }
 }
@@ -1556,6 +1743,27 @@ pub fn describe(state: &State) -> String {
             format!("the input desktop is '{desktop}' (locked or secure desktop)")
         }
         State::EmergencyStop => "emergency stop is on".into(),
+    }
+}
+
+/// Why the engine is paused: `engine_start` when nothing physical was seen since Motus started
+/// (the start itself is counted as the person's, because a person usually launched it), else
+/// `physical_input`.
+pub fn pause_cause(last_event_ms: Option<u64>, started_ms: u64) -> &'static str {
+    match last_event_ms {
+        Some(at) if at >= started_ms => "physical_input",
+        _ => "engine_start",
+    }
+}
+
+/// The sentence for a state, given why a pause began.
+pub fn describe_with(state: &State, cause: Option<&str>) -> String {
+    match (state, cause) {
+        (State::PausedByHuman { resumes_in_ms }, Some("engine_start")) => format!(
+            "paused because Motus has just started and no physical input was seen since; resumes after {} s without physical input",
+            resumes_in_ms.div_ceil(1000)
+        ),
+        _ => describe(state),
     }
 }
 
@@ -1737,5 +1945,15 @@ mod tests {
             .contains("2 s")
         );
         assert!(describe(&State::EmergencyStop).contains("emergency"));
+        // BUG-021: a pause nobody caused names the start, not a person.
+        assert_eq!(pause_cause(None, 500), "engine_start");
+        assert_eq!(pause_cause(Some(499), 500), "engine_start");
+        assert_eq!(pause_cause(Some(500), 500), "physical_input");
+        let paused = State::PausedByHuman { resumes_in_ms: 59_001 };
+        let at_start = describe_with(&paused, Some("engine_start"));
+        assert!(at_start.contains("has just started") && at_start.contains("60 s"), "{at_start}");
+        assert!(!at_start.contains("the person is using"), "{at_start}");
+        assert!(describe_with(&paused, Some("physical_input")).contains("the person is using"));
+        assert_eq!(describe_with(&State::Available, None), "available");
     }
 }

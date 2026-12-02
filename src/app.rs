@@ -57,7 +57,8 @@ pub(crate) fn run(
                 tray_notifier(tray.as_ref()),
                 config.indicator.announce_callers,
             ),
-        ));
+        )
+        .with_guard(crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: Some(paths.operations.clone()) }));
         let server = tokio::spawn(crate::server::serve(
             listener,
             Arc::clone(&tools),
@@ -70,6 +71,16 @@ pub(crate) fn run(
             Arc::clone(&lines),
             Some(state_tx),
         ));
+        let jobs = tokio::spawn({
+            let desktop = Arc::clone(&desktop);
+            async move {
+                let mut every = tokio::time::interval(std::time::Duration::from_secs(5));
+                loop {
+                    every.tick().await;
+                    crate::tools::tick_jobs(&desktop);
+                }
+            }
+        });
         let tray_updater = tray
             .as_ref()
             .map(|t| tokio::spawn(follow_tray(Arc::clone(&desktop), Arc::clone(t))));
@@ -95,6 +106,7 @@ pub(crate) fn run(
         drop(handle);
         let _ = stop_tx.send(true);
         watcher.abort();
+        jobs.abort();
         if let Some(updater) = tray_updater {
             updater.abort();
             let _ = updater.await;
@@ -206,9 +218,20 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
             lines(&format!("action border unavailable: {e}"));
         }
         let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines), None));
-        let tools = Arc::new(Tools::new(Arc::clone(&desktop)));
+        let jobs = tokio::spawn({
+            let desktop = Arc::clone(&desktop);
+            async move {
+                let mut every = tokio::time::interval(std::time::Duration::from_secs(5));
+                loop {
+                    every.tick().await;
+                    crate::tools::tick_jobs(&desktop);
+                }
+            }
+        });
+        let tools = Arc::new(Tools::new(Arc::clone(&desktop)).with_guard(crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: Some(paths.operations.clone()) }));
         let served = serve_stdio(crate::mcp::MotusMcp::new(tools, "stdio".into()), &stop).await;
         watcher.abort();
+        jobs.abort();
         served
     })?;
     Ok(0)
@@ -348,6 +371,71 @@ fn seal_token(plain: &[u8]) -> Result<Vec<u8>, String> {
 
 fn open_token(sealed: &[u8]) -> Result<Vec<u8>, String> {
     win32::dpapi::unprotect(sealed, TOKEN_ENTROPY).map_err(|e| e.to_string())
+}
+
+/// Bound into the DPAPI blob of the platform key, apart from the token's.
+const AI_KEY_ENTROPY: &[u8] = b"motus inovacc ai key v1";
+
+fn seal_ai_key(plain: &[u8]) -> Result<Vec<u8>, String> {
+    win32::dpapi::protect(plain, AI_KEY_ENTROPY).map_err(|e| e.to_string())
+}
+
+pub(crate) fn open_ai_key(sealed: &[u8]) -> Result<Vec<u8>, String> {
+    win32::dpapi::unprotect(sealed, AI_KEY_ENTROPY).map_err(|e| e.to_string())
+}
+
+/// `motus ai key set`: reads the key from `input` (a pipe, never the command line), checks its
+/// shape and stores it sealed. The key is never written to a line.
+pub(crate) fn ai_key_set(lines: &Lines, input: &mut dyn std::io::Read) -> Outcome {
+    use std::io::Read as _;
+    let (paths, _) = load()?;
+    let mut bytes = Vec::new();
+    input.take(1024).read_to_end(&mut bytes)?;
+    let Some(key) = crate::ai::Key::parse(&bytes) else {
+        lines("ai_key_invalid: expected aik_ and 64 hexadecimal characters; nothing was stored");
+        return Ok(2);
+    };
+    key.store(&paths, seal_ai_key)?;
+    lines(&format!(
+        "the key is stored, sealed for this Windows user: {}",
+        paths.ai_key.display()
+    ));
+    Ok(0)
+}
+
+/// `motus ai check`: one small chat call with the stored key. It costs a few tokens.
+pub(crate) fn ai_check(lines: &Lines) -> Outcome {
+    let (paths, config) = load()?;
+    let said = |error: &crate::ai::AiError| lines(&format!("{}: {error}", error.code()));
+    let key = match crate::ai::Key::load(&paths, open_ai_key) {
+        Ok(key) => key,
+        Err(error) => {
+            said(&error);
+            return Ok(1);
+        }
+    };
+    let client =
+        crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https);
+    let operation = format!("motus-check-{}", crate::desktop::new_id());
+    let question =
+        serde_json::json!({ "role": "user", "content": "Answer with the single word ok." });
+    match client.chat(&operation, &[question], &[], 16) {
+        Ok(answer) => {
+            lines(&format!(
+                "ok  asked {}  served by {} (route {})  {} input and {} output tokens",
+                config.ai.model,
+                answer.model.as_deref().unwrap_or("unknown"),
+                answer.route.as_deref().unwrap_or("unknown"),
+                answer.input_tokens,
+                answer.output_tokens
+            ));
+            Ok(0)
+        }
+        Err(error) => {
+            said(&error);
+            Ok(1)
+        }
+    }
 }
 
 fn machine_name() -> String {

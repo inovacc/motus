@@ -1,0 +1,700 @@
+//! The operations Motus carries out for an objective, kept in a local SQLite database
+//! (`operations.sqlite`) so they outlive the connection and the process.
+//!
+//! One row per operation and one per step. A step is written when it ends, before the next one
+//! starts: that is the checkpoint. An operation found `running` when the database is opened was
+//! cut by the end of the process that ran it; it becomes `interrupted` and is never continued
+//! blindly. States and their transitions are held here, in code.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use rusqlite::{Connection, OptionalExtension as _, params};
+use serde_json::{Value, json};
+
+/// The version of the schema this build writes (`PRAGMA user_version`).
+const SCHEMA: i64 = 3;
+
+/// How long a request waits for the person, and how long an approval waits to be used.
+pub const ASK_MS: i64 = 30 * 60 * 1000;
+pub const USE_MS: i64 = 10 * 60 * 1000;
+
+/// The states of an operation.
+pub const RUNNING: &str = "running";
+pub const COMPLETED: &str = "completed";
+pub const FAILED: &str = "failed";
+pub const INTERRUPTED: &str = "interrupted";
+pub const CANCELLED: &str = "cancelled";
+
+/// Whether an operation may go from `from` to `to`: only a running one changes, and only to an end.
+pub fn may(from: &str, to: &str) -> bool {
+    from == RUNNING && matches!(to, COMPLETED | FAILED | INTERRUPTED | CANCELLED)
+}
+
+#[derive(Debug)]
+pub enum StoreError {
+    /// The database cannot be opened, read or written.
+    Database(String),
+    /// The file was written by a newer Motus.
+    Newer { found: i64 },
+    /// No operation with that id for that owner.
+    Unknown,
+    /// The operation is not in a state that allows the change.
+    State { from: String, to: String },
+}
+
+impl StoreError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Database(_) => "operations_store_failed",
+            Self::Newer { .. } => "operations_store_newer",
+            Self::Unknown => "operation_unknown",
+            Self::State { .. } => "operation_state",
+        }
+    }
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Database(why) => write!(f, "the operations database: {why}"),
+            Self::Newer { found } => write!(
+                f,
+                "the operations database has schema {found}; this Motus writes {SCHEMA}"
+            ),
+            Self::Unknown => write!(f, "no operation with that id"),
+            Self::State { from, to } => write!(f, "an operation that is {from} cannot become {to}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Database(error.to_string())
+    }
+}
+
+pub struct Store {
+    db: Mutex<Connection>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+impl Store {
+    /// Opens (and creates or migrates) the database, and ends as `interrupted` every operation a
+    /// dead process left `running`. Returns how many those were.
+    pub fn open(path: &Path) -> Result<(Self, usize), StoreError> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| StoreError::Database(e.to_string()))?;
+        }
+        Self::prepare(Connection::open(path)?)
+    }
+
+    #[cfg(test)]
+    fn in_memory() -> Self {
+        Self::prepare(Connection::open_in_memory().expect("sqlite")).expect("schema").0
+    }
+
+    /// Opens the database of a Motus that may be running, to read it and to decide approvals:
+    /// nothing is migrated and nothing is ended. A database of another version is refused.
+    pub fn open_beside(path: &Path) -> Result<Self, StoreError> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        let found: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if found != SCHEMA {
+            return Err(StoreError::Newer { found });
+        }
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    fn prepare(db: Connection) -> Result<(Self, usize), StoreError> {
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        let found: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if found > SCHEMA {
+            return Err(StoreError::Newer { found });
+        }
+        if found < 1 {
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE operations (
+                     id TEXT PRIMARY KEY, owner TEXT NOT NULL, objective TEXT NOT NULL,
+                     state TEXT NOT NULL, code TEXT, created_ms INTEGER NOT NULL,
+                     updated_ms INTEGER NOT NULL, report TEXT);
+                 CREATE INDEX operations_by_owner ON operations (owner, created_ms);
+                 CREATE TABLE steps (
+                     operation_id TEXT NOT NULL REFERENCES operations (id), n INTEGER NOT NULL,
+                     at_ms INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (operation_id, n));
+                 PRAGMA user_version = 1;
+                 COMMIT;",
+            )?;
+        }
+        if found < 2 {
+            // Version 1 had no jobs. Nothing of it changes.
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE jobs (
+                     id TEXT PRIMARY KEY, owner TEXT NOT NULL, objective TEXT NOT NULL,
+                     arguments TEXT NOT NULL, next_ms INTEGER NOT NULL, every_ms INTEGER,
+                     runs_left INTEGER NOT NULL, state TEXT NOT NULL, running INTEGER NOT NULL DEFAULT 0,
+                     created_ms INTEGER NOT NULL, last_ms INTEGER, last_operation TEXT, last_code TEXT);
+                 CREATE INDEX jobs_due ON jobs (state, next_ms);
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
+        if found < 3 {
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE approvals (
+                     id TEXT PRIMARY KEY, owner TEXT NOT NULL, tool TEXT NOT NULL, impact TEXT NOT NULL,
+                     level INTEGER NOT NULL, state TEXT NOT NULL, created_ms INTEGER NOT NULL,
+                     decided_ms INTEGER);
+                 PRAGMA user_version = 3;
+                 COMMIT;",
+            )?;
+        }
+        // No run of a job outlives its process.
+        db.execute("UPDATE jobs SET running = 0 WHERE running = 1", [])?;
+        let cut = db.execute(
+            "UPDATE operations SET state = ?1, code = 'interrupted_by_restart', updated_ms = ?2
+             WHERE state = ?3",
+            params![INTERRUPTED, now_ms(), RUNNING],
+        )?;
+        Ok((Self { db: Mutex::new(db) }, cut))
+    }
+
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A new operation, `running`.
+    pub fn begin(&self, id: &str, owner: &str, objective: &str) -> Result<(), StoreError> {
+        let now = now_ms();
+        self.db().execute(
+            "INSERT INTO operations (id, owner, objective, state, created_ms, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![id, owner, objective, RUNNING, now],
+        )?;
+        Ok(())
+    }
+
+    /// The checkpoint: step `n` of a running operation, as it ended.
+    pub fn step(&self, id: &str, n: usize, body: &Value) -> Result<(), StoreError> {
+        let db = self.db();
+        let state: Option<String> = db
+            .query_row("SELECT state FROM operations WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        match state.as_deref() {
+            None => return Err(StoreError::Unknown),
+            Some(RUNNING) => {}
+            Some(other) => {
+                return Err(StoreError::State {
+                    from: other.to_owned(),
+                    to: RUNNING.to_owned(),
+                });
+            }
+        }
+        let now = now_ms();
+        db.execute(
+            "INSERT INTO steps (operation_id, n, at_ms, body) VALUES (?1, ?2, ?3, ?4)",
+            params![id, i64::try_from(n).unwrap_or(i64::MAX), now, body.to_string()],
+        )?;
+        db.execute("UPDATE operations SET updated_ms = ?2 WHERE id = ?1", params![id, now])?;
+        Ok(())
+    }
+
+    /// Ends a running operation with its state, code and whole report.
+    pub fn finish(&self, id: &str, to: &str, code: &str, report: &Value) -> Result<(), StoreError> {
+        let db = self.db();
+        let from: Option<String> = db
+            .query_row("SELECT state FROM operations WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        let from = from.ok_or(StoreError::Unknown)?;
+        if !may(&from, to) {
+            return Err(StoreError::State {
+                from,
+                to: to.to_owned(),
+            });
+        }
+        db.execute(
+            "UPDATE operations SET state = ?2, code = ?3, report = ?4, updated_ms = ?5 WHERE id = ?1",
+            params![id, to, code, report.to_string(), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// One operation of `owner` with its steps. Another owner's operation is unknown.
+    pub fn get(&self, owner: &str, id: &str) -> Result<Value, StoreError> {
+        let db = self.db();
+        let found = db
+            .query_row(
+                "SELECT objective, state, code, created_ms, updated_ms, report
+                 FROM operations WHERE id = ?1 AND owner = ?2",
+                params![id, owner],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (objective, state, code, created, updated, report) = found.ok_or(StoreError::Unknown)?;
+        let mut read = db.prepare("SELECT n, at_ms, body FROM steps WHERE operation_id = ?1 ORDER BY n")?;
+        let steps: Vec<Value> = read
+            .query_map([id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+            })?
+            .filter_map(Result::ok)
+            .map(|(n, at, body)| {
+                json!({ "n": n, "at_ms": at,
+                    "step": serde_json::from_str::<Value>(&body).unwrap_or(Value::Null) })
+            })
+            .collect();
+        Ok(json!({
+            "operation_id": id,
+            "objective": objective,
+            "state": state,
+            "code": code,
+            "created_ms": created,
+            "updated_ms": updated,
+            "steps": steps,
+            "report": report.and_then(|text| serde_json::from_str::<Value>(&text).ok()),
+        }))
+    }
+
+    /// The latest `n` operations of `owner`, newest first, without their steps.
+    pub fn recent(&self, owner: &str, n: usize) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let mut read = db.prepare(
+            "SELECT id, objective, state, code, created_ms, updated_ms FROM operations
+             WHERE owner = ?1 ORDER BY created_ms DESC, rowid DESC LIMIT ?2",
+        )?;
+        let rows = read
+            .query_map(params![owner, i64::try_from(n).unwrap_or(20)], |r| {
+                Ok(json!({
+                    "operation_id": r.get::<_, String>(0)?,
+                    "objective": r.get::<_, String>(1)?,
+                    "state": r.get::<_, String>(2)?,
+                    "code": r.get::<_, Option<String>>(3)?,
+                    "created_ms": r.get::<_, i64>(4)?,
+                    "updated_ms": r.get::<_, i64>(5)?,
+                }))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+}
+
+impl Store {
+    /// The request of `owner` to call `tool`, waiting for the person: the one already waiting, or
+    /// a new one named `id`. Returns its id.
+    pub fn approval_ask(&self, id: &str, owner: &str, tool: &str, impact: &str, level: u8, now: i64) -> Result<String, StoreError> {
+        let db = self.db();
+        let waiting: Option<String> = db
+            .query_row(
+                "SELECT id FROM approvals WHERE owner = ?1 AND tool = ?2 AND state = 'pending' AND created_ms >= ?3
+                 ORDER BY created_ms DESC LIMIT 1",
+                params![owner, tool, now - ASK_MS],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(waiting) = waiting {
+            return Ok(waiting);
+        }
+        db.execute(
+            "INSERT INTO approvals (id, owner, tool, impact, level, state, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+            params![id, owner, tool, impact, level, now],
+        )?;
+        Ok(id.to_owned())
+    }
+
+    /// Uses the approval the person gave `owner` for `tool`, if one is waiting to be used: one
+    /// approval admits one call. Returns its id.
+    pub fn approval_use(&self, owner: &str, tool: &str, now: i64) -> Result<Option<String>, StoreError> {
+        let db = self.db();
+        let id: Option<String> = db
+            .query_row(
+                "SELECT id FROM approvals WHERE owner = ?1 AND tool = ?2 AND state = 'approved' AND decided_ms >= ?3
+                 ORDER BY decided_ms LIMIT 1",
+                params![owner, tool, now - USE_MS],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else { return Ok(None) };
+        let used = db.execute("UPDATE approvals SET state = 'used' WHERE id = ?1 AND state = 'approved'", params![id])?;
+        Ok((used == 1).then_some(id))
+    }
+
+    /// The person's answer to a request that still waits. Returns the request.
+    pub fn approval_decide(&self, id: &str, approve: bool, now: i64) -> Result<Value, StoreError> {
+        let db = self.db();
+        let to = if approve { "approved" } else { "denied" };
+        let found: Option<(String, i64, String, String)> = db
+            .query_row("SELECT state, created_ms, owner, tool FROM approvals WHERE id = ?1", params![id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()?;
+        let Some((state, created, owner, tool)) = found else { return Err(StoreError::Unknown) };
+        if state != "pending" || created < now - ASK_MS {
+            let from = if state == "pending" { "expired".to_owned() } else { state };
+            return Err(StoreError::State { from, to: to.to_owned() });
+        }
+        db.execute("UPDATE approvals SET state = ?2, decided_ms = ?3 WHERE id = ?1", params![id, to, now])?;
+        Ok(json!({ "approval_id": id, "caller": owner, "tool": tool, "state": to }))
+    }
+
+    /// The last 50 requests, newest first; one that waited too long, asked or approved, says
+    /// `expired`.
+    pub fn approvals(&self, now: i64) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let mut read = db.prepare(
+            "SELECT id, owner, tool, impact, level, state, created_ms, decided_ms FROM approvals
+             ORDER BY created_ms DESC, rowid DESC LIMIT 50",
+        )?;
+        let rows = read
+            .query_map([], |r| {
+                let (state, created, decided): (String, i64, Option<i64>) = (r.get(5)?, r.get(6)?, r.get(7)?);
+                let late = (state == "pending" && created < now - ASK_MS)
+                    || (state == "approved" && decided.is_some_and(|at| at < now - USE_MS));
+                Ok(json!({
+                    "approval_id": r.get::<_, String>(0)?, "caller": r.get::<_, String>(1)?,
+                    "tool": r.get::<_, String>(2)?, "impact": r.get::<_, String>(3)?,
+                    "level": r.get::<_, i64>(4)?, "state": if late { "expired".to_owned() } else { state },
+                    "created_ms": created, "decided_ms": decided,
+                }))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+}
+
+/// A job that is due: what the ticker needs to start it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Due {
+    pub id: String,
+    pub owner: String,
+    pub objective: String,
+    /// The arguments of the objective besides its text, as `motus_schedule` was given them.
+    pub arguments: Value,
+}
+
+/// The states of a job.
+pub const ACTIVE: &str = "active";
+pub const DONE: &str = "done";
+
+impl Store {
+    /// A new job, `active`: first due at `first_ms`, then every `every_ms` when given, `runs` times
+    /// in all.
+    #[expect(clippy::too_many_arguments, reason = "one value per column of the row")]
+    pub fn job_add(&self, id: &str, owner: &str, objective: &str, arguments: &Value, first_ms: i64, every_ms: Option<i64>, runs: u32, now: i64) -> Result<(), StoreError> {
+        self.db().execute(
+            "INSERT INTO jobs (id, owner, objective, arguments, next_ms, every_ms, runs_left, state, created_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![id, owner, objective, arguments.to_string(), first_ms, every_ms, runs, ACTIVE, now],
+        )?;
+        Ok(())
+    }
+
+    /// The jobs of `owner`, newest first.
+    pub fn jobs(&self, owner: &str) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let mut read = db.prepare(
+            "SELECT id, objective, state, next_ms, every_ms, runs_left, running, created_ms, last_ms, last_operation, last_code
+             FROM jobs WHERE owner = ?1 ORDER BY created_ms DESC, rowid DESC LIMIT 100",
+        )?;
+        let rows = read
+            .query_map(params![owner], |r| {
+                Ok(json!({
+                    "job_id": r.get::<_, String>(0)?, "objective": r.get::<_, String>(1)?,
+                    "state": r.get::<_, String>(2)?, "next_ms": r.get::<_, i64>(3)?,
+                    "every_ms": r.get::<_, Option<i64>>(4)?, "runs_left": r.get::<_, i64>(5)?,
+                    "running": r.get::<_, i64>(6)? == 1, "created_ms": r.get::<_, i64>(7)?,
+                    "last_ms": r.get::<_, Option<i64>>(8)?, "last_operation": r.get::<_, Option<String>>(9)?,
+                    "last_code": r.get::<_, Option<String>>(10)?,
+                }))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
+    /// Ends an active job of `owner`. A run that already began goes on; no other begins.
+    pub fn job_cancel(&self, owner: &str, id: &str) -> Result<(), StoreError> {
+        let db = self.db();
+        let state: Option<String> = db
+            .query_row("SELECT state FROM jobs WHERE id = ?1 AND owner = ?2", params![id, owner], |r| r.get(0))
+            .optional()?;
+        match state.as_deref() {
+            None => Err(StoreError::Unknown),
+            Some(ACTIVE) => {
+                db.execute("UPDATE jobs SET state = ?1 WHERE id = ?2", params![CANCELLED, id])?;
+                Ok(())
+            }
+            Some(from) => Err(StoreError::State { from: from.to_owned(), to: CANCELLED.to_owned() }),
+        }
+    }
+
+    /// The oldest job that is due at `now` and not running, if no job is running at all: one run
+    /// at a time, the desktop is one.
+    pub fn job_due(&self, now: i64) -> Result<Option<Due>, StoreError> {
+        let db = self.db();
+        let busy: i64 = db.query_row("SELECT COUNT(*) FROM jobs WHERE running = 1", [], |r| r.get(0))?;
+        if busy > 0 {
+            return Ok(None);
+        }
+        Ok(db
+            .query_row(
+                "SELECT id, owner, objective, arguments FROM jobs WHERE state = ?1 AND next_ms <= ?2
+                 ORDER BY next_ms, rowid LIMIT 1",
+                params![ACTIVE, now],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
+            )
+            .optional()?
+            .map(|(id, owner, objective, arguments)| Due {
+                id, owner, objective,
+                arguments: serde_json::from_str(&arguments).unwrap_or(Value::Null),
+            }))
+    }
+
+    /// A run of the job begins at `now`. One run is used. The next is `every_ms` after `now`, not
+    /// after the time it was due: runs missed while Motus was not running are not made up. With no
+    /// run left the job is `done`.
+    pub fn job_began(&self, id: &str, now: i64) -> Result<(), StoreError> {
+        self.db().execute(
+            "UPDATE jobs SET running = 1, last_ms = ?2, last_operation = NULL, last_code = NULL,
+                 runs_left = runs_left - 1,
+                 next_ms = CASE WHEN every_ms IS NULL THEN next_ms ELSE ?2 + every_ms END,
+                 state = CASE WHEN runs_left - 1 <= 0 OR every_ms IS NULL THEN ?3 ELSE state END
+             WHERE id = ?1",
+            params![id, now, DONE],
+        )?;
+        Ok(())
+    }
+
+    /// The run ended (or was refused before it began): which operation it was, if one began, and
+    /// the code it ended with.
+    pub fn job_ended(&self, id: &str, operation: Option<&str>, code: &str) -> Result<(), StoreError> {
+        self.db().execute(
+            "UPDATE jobs SET running = 0, last_operation = ?2, last_code = ?3 WHERE id = ?1",
+            params![id, operation, code],
+        )?;
+        Ok(())
+    }
+}
+
+impl Store {
+    /// What the ended operations of `owner` created at or after `since_ms` used, from their
+    /// reports. An operation that is still running or was interrupted has no report and counts
+    /// as an operation with no tokens.
+    pub fn usage(&self, owner: &str, since_ms: i64) -> Result<Value, StoreError> {
+        let db = self.db();
+        let sum = |field: &str| format!("COALESCE(SUM(json_extract(report, '$.usage.{field}')), 0)");
+        let row = db.query_row(
+            &format!(
+                "SELECT COUNT(*), {}, {}, {} FROM operations WHERE owner = ?1 AND created_ms >= ?2",
+                sum("model_calls"),
+                sum("input_tokens"),
+                sum("output_tokens")
+            ),
+            params![owner, since_ms],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+        )?;
+        Ok(json!({ "operations": row.0, "model_calls": row.1, "input_tokens": row.2, "output_tokens": row.3 }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_runs_when_due_one_at_a_time_and_ends_after_its_last_run_without_making_up_missed_ones() {
+        let store = Store::in_memory();
+        store.job_add("j1", "local", "look", &json!({"max_steps": 3}), 1_000, Some(60_000), 2, 0).unwrap();
+        store.job_add("j2", "local", "once", &Value::Null, 2_000, None, 1, 0).unwrap();
+        assert_eq!(store.job_due(999).unwrap(), None, "nothing is due yet");
+        let due = store.job_due(5_000).unwrap().expect("the oldest due job");
+        assert_eq!((due.id.as_str(), due.owner.as_str(), &due.arguments), ("j1", "local", &json!({"max_steps": 3})));
+        store.job_began("j1", 5_000).unwrap();
+        assert_eq!(store.job_due(5_000).unwrap(), None, "j2 is due, but a job is running");
+        store.job_ended("j1", Some("op-1"), "done").unwrap();
+        assert_eq!(store.job_due(5_000).unwrap().unwrap().id, "j2");
+        store.job_began("j2", 5_000).unwrap();
+        store.job_ended("j2", None, "ai_key_missing").unwrap();
+        // j1 was due at 1000 and began at 5000: its next run is 60 s after 5000, and it is its last.
+        assert_eq!(store.job_due(64_999).unwrap(), None);
+        // Motus was away for a long time: one run, not the many that were missed.
+        assert_eq!(store.job_due(10_000_000).unwrap().unwrap().id, "j1");
+        store.job_began("j1", 10_000_000).unwrap();
+        store.job_ended("j1", Some("op-2"), "step_limit").unwrap();
+        assert_eq!(store.job_due(i64::MAX).unwrap(), None, "every job is done");
+        let jobs = store.jobs("local").unwrap();
+        assert_eq!(jobs.len(), 2);
+        let j1 = jobs.iter().find(|j| j["job_id"] == "j1").unwrap();
+        assert_eq!((&j1["state"], &j1["runs_left"], &j1["last_operation"], &j1["last_code"]), (&json!("done"), &json!(0), &json!("op-2"), &json!("step_limit")));
+        let j2 = jobs.iter().find(|j| j["job_id"] == "j2").unwrap();
+        assert_eq!((&j2["state"], &j2["last_operation"], &j2["last_code"]), (&json!("done"), &Value::Null, &json!("ai_key_missing")));
+        assert!(store.jobs("peer:x").unwrap().is_empty(), "another owner sees none");
+    }
+
+    #[test]
+    fn only_the_owner_cancels_a_job_and_only_while_it_is_active() {
+        let store = Store::in_memory();
+        store.job_add("j", "local", "look", &Value::Null, 0, Some(60_000), 5, 0).unwrap();
+        assert_eq!(store.job_cancel("peer:x", "j").unwrap_err().code(), "operation_unknown");
+        store.job_cancel("local", "j").unwrap();
+        assert_eq!(store.job_due(i64::MAX).unwrap(), None, "a cancelled job is never due");
+        assert_eq!(store.job_cancel("local", "j").unwrap_err().code(), "operation_state");
+        assert_eq!(store.job_cancel("local", "nope").unwrap_err().code(), "operation_unknown");
+    }
+
+    #[test]
+    fn a_database_of_version_1_gains_the_jobs_and_keeps_its_operations() {
+        let db = Connection::open_in_memory().expect("sqlite");
+        db.execute_batch(
+            "CREATE TABLE operations (id TEXT PRIMARY KEY, owner TEXT NOT NULL, objective TEXT NOT NULL,
+                 state TEXT NOT NULL, code TEXT, created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL, report TEXT);
+             CREATE INDEX operations_by_owner ON operations (owner, created_ms);
+             CREATE TABLE steps (operation_id TEXT NOT NULL REFERENCES operations (id), n INTEGER NOT NULL,
+                 at_ms INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (operation_id, n));
+             INSERT INTO operations VALUES ('old', 'local', 'kept', 'completed', 'done', 1, 2, NULL);
+             PRAGMA user_version = 1;",
+        )
+        .expect("a version 1 database");
+        let (store, cut) = Store::prepare(db).expect("migrated");
+        assert_eq!(cut, 0);
+        assert_eq!(store.get("local", "old").unwrap()["objective"], "kept");
+        store.job_add("j", "local", "look", &Value::Null, 0, None, 1, 0).unwrap();
+        let version: i64 = store.db().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA);
+    }
+
+    #[test]
+    fn an_approval_is_asked_once_decided_by_the_person_and_admits_one_call_within_its_time() {
+        let store = Store::in_memory();
+        assert_eq!(store.approval_use("local", "mouse_click", 0).unwrap(), None, "nothing was approved");
+        let id = store.approval_ask("a1", "local", "mouse_click", "privileged", 1, 1_000).unwrap();
+        assert_eq!(id, "a1");
+        assert_eq!(store.approval_ask("a2", "local", "mouse_click", "privileged", 1, 2_000).unwrap(), "a1", "the same request waits");
+        assert_eq!(store.approval_ask("a3", "peer:x", "mouse_click", "privileged", 1, 2_000).unwrap(), "a3", "another caller asks for itself");
+        assert_eq!(store.approval_use("local", "mouse_click", 3_000).unwrap(), None, "asked is not approved");
+        assert_eq!(store.approval_decide("a1", true, 4_000).unwrap()["state"], "approved");
+        assert_eq!(store.approval_decide("a1", false, 5_000).unwrap_err().code(), "operation_state");
+        assert_eq!(store.approval_use("peer:x", "mouse_click", 5_000).unwrap(), None, "it is the caller's own");
+        assert_eq!(store.approval_use("local", "windows_close", 5_000).unwrap(), None, "and for that tool only");
+        assert_eq!(store.approval_use("local", "mouse_click", 5_000).unwrap().as_deref(), Some("a1"));
+        assert_eq!(store.approval_use("local", "mouse_click", 5_001).unwrap(), None, "one approval, one call");
+        assert_eq!(store.approval_decide("a3", false, 6_000).unwrap()["state"], "denied");
+        assert_eq!(store.approval_use("peer:x", "mouse_click", 6_001).unwrap(), None);
+        assert_eq!(store.approval_decide("nope", true, 0).unwrap_err().code(), "operation_unknown");
+        // An approval not used in time, and a request not answered in time.
+        store.approval_ask("b1", "local", "windows_close", "irreversible", 3, 10_000).unwrap();
+        store.approval_decide("b1", true, 11_000).unwrap();
+        assert_eq!(store.approval_use("local", "windows_close", 11_000 + USE_MS + 1).unwrap(), None);
+        store.approval_ask("c1", "local", "clipboard_read", "privileged", 1, 20_000).unwrap();
+        assert_eq!(store.approval_decide("c1", true, 20_000 + ASK_MS + 1).unwrap_err().to_string(), "an operation that is expired cannot become approved");
+        let states: Vec<String> = store.approvals(20_000 + ASK_MS + 1).unwrap().iter().map(|a| format!("{}:{}", a["approval_id"].as_str().unwrap(), a["state"].as_str().unwrap())).collect();
+        assert_eq!(states, ["c1:expired", "b1:expired", "a3:denied", "a1:used"]);
+    }
+
+    #[test]
+    fn usage_adds_the_reports_of_one_owner_since_a_time_and_counts_an_unended_operation_as_zero() {
+        let store = Store::in_memory();
+        let report = |calls: u32, read: u32, written: u32| json!({"usage": {"model_calls": calls, "input_tokens": read, "output_tokens": written}});
+        for (id, owner, used) in [("a", "local", Some((2, 100, 10))), ("b", "local", Some((1, 50, 5))), ("c", "peer:x", Some((9, 900, 90))), ("d", "local", None)] {
+            store.begin(id, owner, "an objective").unwrap();
+            if let Some((calls, read, written)) = used {
+                store.finish(id, "completed", "done", &report(calls, read, written)).unwrap();
+            }
+        }
+        assert_eq!(store.usage("local", 0).unwrap(), json!({"operations": 3, "model_calls": 3, "input_tokens": 150, "output_tokens": 15}));
+        assert_eq!(store.usage("peer:x", 0).unwrap()["input_tokens"], 900);
+        assert_eq!(store.usage("local", i64::MAX).unwrap(), json!({"operations": 0, "model_calls": 0, "input_tokens": 0, "output_tokens": 0}));
+    }
+
+    #[test]
+    fn an_operation_keeps_its_steps_in_order_and_its_report() {
+        let store = Store::in_memory();
+        store.begin("op1", "local", "write Motus").expect("begin");
+        store.step("op1", 0, &json!({ "tool": "windows_inspect", "code": "ok" })).expect("step");
+        store.step("op1", 1, &json!({ "tool": "finish", "code": "done" })).expect("step");
+        store
+            .finish("op1", COMPLETED, "done", &json!({ "status": "completed" }))
+            .expect("finish");
+        let read = store.get("local", "op1").expect("get");
+        assert_eq!(read["state"], "completed");
+        assert_eq!(read["code"], "done");
+        assert_eq!(read["steps"].as_array().expect("steps").len(), 2);
+        assert_eq!(read["steps"][1]["step"]["tool"], "finish");
+        assert_eq!(read["report"]["status"], "completed");
+        assert_eq!(store.recent("local", 5).expect("recent").len(), 1);
+    }
+
+    #[test]
+    fn only_a_running_operation_changes_and_only_to_an_end() {
+        assert!(may(RUNNING, COMPLETED) && may(RUNNING, FAILED) && may(RUNNING, INTERRUPTED));
+        assert!(!may(COMPLETED, FAILED) && !may(RUNNING, RUNNING) && !may(FAILED, RUNNING));
+        let store = Store::in_memory();
+        store.begin("op1", "local", "x").expect("begin");
+        store.finish("op1", FAILED, "step_limit", &json!({})).expect("finish");
+        let again = store.finish("op1", COMPLETED, "done", &json!({})).unwrap_err();
+        assert_eq!(again.code(), "operation_state");
+        assert_eq!(store.step("op1", 0, &json!({})).unwrap_err().code(), "operation_state");
+        assert_eq!(store.step("nope", 0, &json!({})).unwrap_err().code(), "operation_unknown");
+        assert_eq!(store.finish("nope", FAILED, "x", &json!({})).unwrap_err().code(), "operation_unknown");
+        // The same id twice is refused by the database.
+        assert_eq!(store.begin("op1", "local", "x").unwrap_err().code(), "operations_store_failed");
+    }
+
+    #[test]
+    fn one_owner_does_not_see_the_operations_of_another() {
+        let store = Store::in_memory();
+        store.begin("op1", "local", "x").expect("begin");
+        assert_eq!(store.get("peer:abc", "op1").unwrap_err().code(), "operation_unknown");
+        assert!(store.recent("peer:abc", 5).expect("recent").is_empty());
+    }
+
+    #[test]
+    fn an_operation_left_running_by_a_dead_process_is_interrupted_with_its_steps_kept() {
+        let dir = std::env::temp_dir().join(format!("motus-ops-{}", crate::desktop::new_id()));
+        let path = dir.join("operations.sqlite");
+        {
+            let (store, cut) = Store::open(&path).expect("open");
+            assert_eq!(cut, 0);
+            store.begin("op1", "local", "x").expect("begin");
+            store.step("op1", 0, &json!({ "tool": "windows_inspect" })).expect("step");
+            // The process ends here: no finish.
+        }
+        let (store, cut) = Store::open(&path).expect("open again");
+        assert_eq!(cut, 1);
+        let read = store.get("local", "op1").expect("get");
+        assert_eq!(read["state"], "interrupted");
+        assert_eq!(read["code"], "interrupted_by_restart");
+        assert_eq!(read["steps"].as_array().expect("steps").len(), 1);
+        // Opening a third time changes nothing more.
+        drop(store);
+        assert_eq!(Store::open(&path).expect("third").1, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_database_of_a_newer_motus_is_refused_and_not_touched() {
+        let db = Connection::open_in_memory().expect("sqlite");
+        db.execute_batch("PRAGMA user_version = 99").expect("pragma");
+        let refused = Store::prepare(db).err().expect("refused");
+        assert_eq!(refused.code(), "operations_store_newer");
+    }
+}
