@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:033 (RFC 3339) 2026-12-02T17:30:19Z -->
+<!-- rev:034 (RFC 3339) 2026-12-02T19:49:00Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -416,3 +416,19 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   left two there. On the host each test had a fresh folder, so it never showed.
 - **Fix:** the test notes what the folder holds before its first act and counts what came after. Run `s15`: the
   step exits 0. The other live tests that read the evidence folder were not checked for the same assumption.
+
+## BUG-025: a VM run ended by timeout with the guest agent ready and no task started (cause not found)
+
+Seen once, 2026-12-02, run `s23` of the Windows 10 linked clone (`base-3`, interactive session). This is a
+defect of the test bed (Planchet and the guest agent), kept here because it costs Motus a run.
+
+- The guest agent wrote `service_ready` at 19:28:10Z and nothing after it. No `run_start` in 900 s; `planchet run`
+  ended with exit code 2. In every other run of the day `run_start` follows `service_ready` within 4 s.
+- A capture of the host at 19:30Z shows that guest logged on at its desktop with nothing running.
+- The same staged task, run again 17 minutes later with nothing changed, ran its 7 steps with 0 failed.
+- Evidence: `vm-input\reports\motus-autoit-usb-s23-first` (events, serial log, the four logon pictures).
+- Not known: whether the guest did not see the task disc or the USB stick. The runner
+  (`C:\Users\dyamm\.scripts\112-A`, `131-A`) drops every line of Planchet that is not a step or the end, so
+  what the host said in that run is lost. `136-A` keeps the whole output; a runner that keeps it always is the
+  first step to a cause.
+- Not fixed.
