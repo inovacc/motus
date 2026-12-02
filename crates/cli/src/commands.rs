@@ -37,6 +37,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<SkillAction>,
     },
+    /// What Motus remembers, from every caller: read it, export it, revoke or remove a record. Without a word: the valid records.
+    Memory {
+        #[command(subcommand)]
+        action: Option<MemoryAction>,
+    },
     /// The MCP server for one client, and its registration.
     #[command(subcommand)]
     Mcp(Mcp),
@@ -211,6 +216,28 @@ pub enum SkillAction {
     Disable {
         /// The skill's name
         name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MemoryAction {
+    /// The records: id, kind, version, owner, subject, text, origin, uses.
+    List {
+        /// Show the revoked records too.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Every record, revoked ones too, one JSON object per line.
+    Export,
+    /// Revoke a record: it is kept and no longer given to anything.
+    Forget {
+        /// The record's id
+        id: String,
+    },
+    /// Remove a record for good. It cannot be brought back.
+    Delete {
+        /// The record's id
+        id: String,
     },
 }
 

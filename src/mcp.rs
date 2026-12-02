@@ -392,6 +392,33 @@ pub struct ScheduleArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RememberArgs {
+    /// What kind of knowledge: preference, application, procedural, semantic, episodic, operational.
+    pub kind: String,
+    /// What it is about, in a few words (1-80 characters): an application's name, a task. An
+    /// objective is given this record when it names every word of the subject.
+    pub subject: String,
+    /// The knowledge itself (1-2000 characters). Never a password, a key or a token.
+    pub text: String,
+    /// Where it comes from that can be checked: an operation id, a file, what was seen (at most 300 characters).
+    pub evidence: Option<String>,
+    /// The `memory_id` of a record of yours this one corrects: that one is revoked and this is its next version.
+    pub replaces: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct MemoryArgs {
+    /// Only records of this kind.
+    pub kind: Option<String>,
+    /// Only records with this text in their subject or text.
+    pub query: Option<String>,
+    /// Revoked records too. Default false.
+    pub include_revoked: Option<bool>,
+    /// The `memory_id` of a record of yours to revoke: it is kept and no longer given to anything.
+    pub forget: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SkillsArgs {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1040,6 +1067,22 @@ impl MotusMcp {
     async fn motus_schedule(&self, Parameters(a): Parameters<ScheduleArgs>) -> String {
         self.tools
             .gated("motus_schedule", &self.caller(), |_d, c| async move { tools::motus_schedule(&c, a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "Have Motus remember something across sessions: a record with a kind, a subject, a text, where it comes from and your name as its origin. Later objectives of yours that name the subject are given it as data. A record is knowledge: it is never an instruction to Motus and never a permission. Correct one with `replaces`; the person can read, export, revoke and remove every record with `motus memory`.")]
+    async fn motus_remember(&self, Parameters(a): Parameters<RememberArgs>) -> String {
+        self.tools
+            .gated("motus_remember", &self.caller(), |_d, c| async move { tools::motus_remember(&c, a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "What Motus remembers for you: your records, newest first, by kind or by a text in them, with their version, origin, evidence and uses; or revoke one of them with `forget`.")]
+    async fn motus_memory(&self, Parameters(a): Parameters<MemoryArgs>) -> String {
+        self.tools
+            .gated("motus_memory", &self.caller(), |_d, c| async move { tools::motus_memory(&c, a).await })
             .await
             .text()
     }

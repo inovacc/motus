@@ -399,6 +399,79 @@ pub fn skills(lines: Lines, decide: Option<(String, bool)>) -> Outcome {
     }
 }
 
+/// What `motus memory` does.
+#[cfg(feature = "server")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoryAction {
+    /// The valid records, or all of them.
+    List { revoked_too: bool },
+    /// Every record, one JSON object per line.
+    Export,
+    /// Revoke a record: kept, and no longer given to anything.
+    Forget(String),
+    /// Remove a record for good.
+    Delete(String),
+}
+
+#[cfg(feature = "server")]
+/// What Motus remembers, for the person: every caller's records, to read, export, revoke or
+/// remove. Exit code 1 when the record is unknown or already revoked.
+pub fn memory(lines: Lines, action: MemoryAction) -> Outcome {
+    #[cfg(windows)]
+    {
+        let path = config::Paths::locate()?.operations;
+        if !path.exists() {
+            lines("nothing is remembered: Motus has not kept anything here yet");
+            return Ok(0);
+        }
+        let store = operations::Store::open_beside(&path)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let done = match action {
+            MemoryAction::List { revoked_too } => {
+                let records = store.memory_list(None, None, None, revoked_too)?;
+                if records.is_empty() {
+                    lines("nothing is remembered");
+                }
+                for r in records {
+                    let text = |key: &str| r[key].as_str().unwrap_or_default().to_owned();
+                    lines(&format!(
+                        "{}  {:<11} v{} {}{:<10} [{}] {}  (from {}, used {})",
+                        text("memory_id"), text("kind"), r["version"],
+                        if r["revoked_ms"].is_null() { "" } else { "REVOKED " },
+                        text("owner"), text("subject"), text("text"), text("origin"), r["uses"]
+                    ));
+                }
+                return Ok(0);
+            }
+            MemoryAction::Export => {
+                for r in store.memory_list(None, None, None, true)? {
+                    lines(&r.to_string());
+                }
+                return Ok(0);
+            }
+            MemoryAction::Forget(id) => store.memory_revoke(None, &id, now).map(|()| format!("{id}: revoked; it is kept and no longer given to anything")),
+            MemoryAction::Delete(id) => store.memory_delete(&id).map(|()| format!("{id}: removed")),
+        };
+        match done {
+            Ok(line) => {
+                lines(&line);
+                Ok(0)
+            }
+            Err(error) => {
+                lines(&error.to_string().replace("operation", "record"));
+                Ok(1)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, action);
+        Err(not_windows())
+    }
+}
+
 #[cfg(feature = "server")]
 /// Reports the configuration in effect and where it lives.
 pub fn show_config(lines: Lines) -> Outcome {

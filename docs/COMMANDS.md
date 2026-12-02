@@ -72,6 +72,38 @@ Keep objectives from using the skill
 |---|---|
 | `<name>` | The skill's name |
 
+## `motus memory`
+
+What Motus remembers, from every caller: read it, export it, revoke or remove a record. Without a word: the valid records
+
+## `motus memory list`
+
+The records: id, kind, version, owner, subject, text, origin, uses
+
+| Option | What it does |
+|---|---|
+| `--all` | Show the revoked records too |
+
+## `motus memory export`
+
+Every record, revoked ones too, one JSON object per line
+
+## `motus memory forget`
+
+Revoke a record: it is kept and no longer given to anything
+
+| Option | What it does |
+|---|---|
+| `<id>` | The record's id |
+
+## `motus memory delete`
+
+Remove a record for good. It cannot be brought back
+
+| Option | What it does |
+|---|---|
+| `<id>` | The record's id |
+
 ## `motus mcp stdio`
 
 Serve the MCP tools over stdin and stdout to the process that started this one; when `motus run` is up, every call is forwarded to it and this process has no engine of its own

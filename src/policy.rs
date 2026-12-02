@@ -60,10 +60,13 @@ pub(crate) fn impact(tool: &str) -> Impact {
         "status" | "windows_list" | "windows_inspect" | "screen_capture" | "wait"
         | "wait_change" | "actions_status" | "actions_history" | "windows_control_text"
         | "motus_operation" | "motus_callers" | "motus_capabilities" | "motus_agents" | "motus_skills"
+        | "motus_memory"
         | "desktop_queue" => Impact::Read,
         "mouse_move" | "mouse_scroll" | "windows_activate" | "windows_minimize"
         | "windows_set_state" | "windows_move" | "windows_set_topmost" | "desktop_acquire"
-        | "desktop_release" | "motus_cancel" | "motus_jobs" | "clipboard_copy" => Impact::Reversible,
+        | "desktop_release" | "motus_cancel" | "motus_jobs" | "motus_remember" | "clipboard_copy" => {
+            Impact::Reversible
+        }
         "motus_execute" | "motus_submit" | "motus_schedule" => Impact::External,
         "mouse_click" | "mouse_double_click" | "mouse_drag" | "keyboard_type_text" | "keyboard_type_file"
         | "keyboard_press_keys" | "keyboard_hold_keys" | "windows_control_act" | "command_run"

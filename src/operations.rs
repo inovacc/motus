@@ -13,7 +13,10 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 4;
+const SCHEMA: i64 = 5;
+
+/// The kinds of a memory record.
+pub const MEMORY_KINDS: [&str; 6] = ["preference", "application", "procedural", "semantic", "episodic", "operational"];
 
 /// How long a request waits for the person, and how long an approval waits to be used.
 pub const ASK_MS: i64 = 30 * 60 * 1000;
@@ -167,6 +170,18 @@ impl Store {
                      state TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0, first_ms INTEGER NOT NULL,
                      decided_ms INTEGER);
                  PRAGMA user_version = 4;
+                 COMMIT;",
+            )?;
+        }
+        if found < 5 {
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE memory (
+                     id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL,
+                     text TEXT NOT NULL, origin TEXT NOT NULL, evidence TEXT, version INTEGER NOT NULL,
+                     replaces TEXT, created_ms INTEGER NOT NULL, revoked_ms INTEGER, uses INTEGER NOT NULL DEFAULT 0);
+                 CREATE INDEX memory_by_owner ON memory (owner, revoked_ms, kind);
+                 PRAGMA user_version = 5;
                  COMMIT;",
             )?;
         }
@@ -454,6 +469,114 @@ impl Store {
     }
 }
 
+fn memory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "memory_id": r.get::<_, String>(0)?, "owner": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?,
+        "subject": r.get::<_, String>(3)?, "text": r.get::<_, String>(4)?, "origin": r.get::<_, String>(5)?,
+        "evidence": r.get::<_, Option<String>>(6)?, "version": r.get::<_, i64>(7)?,
+        "replaces": r.get::<_, Option<String>>(8)?, "created_ms": r.get::<_, i64>(9)?,
+        "revoked_ms": r.get::<_, Option<i64>>(10)?, "uses": r.get::<_, i64>(11)?,
+    }))
+}
+
+const MEMORY_COLUMNS: &str = "id, owner, kind, subject, text, origin, evidence, version, replaces, created_ms, revoked_ms, uses";
+
+impl Store {
+    /// A new record of `owner`. With `replaces`, the record of that id (the owner's, still valid)
+    /// is revoked in the same step and the new one is its next version: a correction keeps the
+    /// history.
+    #[expect(clippy::too_many_arguments, reason = "one value per column of the row")]
+    pub fn memory_add(&self, id: &str, owner: &str, kind: &str, subject: &str, text: &str, origin: &str, evidence: Option<&str>, replaces: Option<&str>, now: i64) -> Result<i64, StoreError> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let version = match replaces {
+            None => 1,
+            Some(old) => {
+                let found: Option<(i64, Option<i64>)> = tx
+                    .query_row("SELECT version, revoked_ms FROM memory WHERE id = ?1 AND owner = ?2", params![old, owner], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                match found {
+                    None => return Err(StoreError::Unknown),
+                    Some((_, Some(_))) => return Err(StoreError::State { from: "revoked".into(), to: "replaced".into() }),
+                    Some((version, None)) => {
+                        tx.execute("UPDATE memory SET revoked_ms = ?2 WHERE id = ?1", params![old, now])?;
+                        version + 1
+                    }
+                }
+            }
+        };
+        tx.execute(
+            "INSERT INTO memory (id, owner, kind, subject, text, origin, evidence, version, replaces, created_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![id, owner, kind, subject, text, origin, evidence, version, replaces, now],
+        )?;
+        tx.commit()?;
+        Ok(version)
+    }
+
+    /// The records of `owner` (every owner when none is given: the person's own view), newest
+    /// first, at most 200: of a kind, holding `query` in their subject or text, with the revoked
+    /// ones when asked.
+    pub fn memory_list(&self, owner: Option<&str>, kind: Option<&str>, query: Option<&str>, revoked_too: bool) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let like = query.map(|q| format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+        let mut read = db.prepare(&format!(
+            "SELECT {MEMORY_COLUMNS} FROM memory
+             WHERE (?1 IS NULL OR owner = ?1) AND (?2 IS NULL OR kind = ?2)
+               AND (?3 IS NULL OR subject LIKE ?3 ESCAPE '\\' OR text LIKE ?3 ESCAPE '\\')
+               AND (?4 OR revoked_ms IS NULL)
+             ORDER BY created_ms DESC, rowid DESC LIMIT 200"
+        ))?;
+        let rows = read.query_map(params![owner, kind, like, revoked_too], memory_row)?.filter_map(Result::ok).collect();
+        Ok(rows)
+    }
+
+    /// Revokes a valid record. With an owner only that owner's; without one, any (the person).
+    pub fn memory_revoke(&self, owner: Option<&str>, id: &str, now: i64) -> Result<(), StoreError> {
+        let db = self.db();
+        let found: Option<Option<i64>> = db
+            .query_row("SELECT revoked_ms FROM memory WHERE id = ?1 AND (?2 IS NULL OR owner = ?2)", params![id, owner], |r| r.get(0))
+            .optional()?;
+        match found {
+            None => Err(StoreError::Unknown),
+            Some(Some(_)) => Err(StoreError::State { from: "revoked".into(), to: "revoked".into() }),
+            Some(None) => {
+                db.execute("UPDATE memory SET revoked_ms = ?2 WHERE id = ?1", params![id, now])?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Removes a record for good: the person's act, not a caller's.
+    pub fn memory_delete(&self, id: &str) -> Result<(), StoreError> {
+        match self.db().execute("DELETE FROM memory WHERE id = ?1", params![id])? {
+            0 => Err(StoreError::Unknown),
+            _ => Ok(()),
+        }
+    }
+
+    /// The valid records of `owner` whose subject the objective names (every word of the subject
+    /// is in it), the most used and newest first, at most `most`; each is counted as used.
+    pub fn memory_for(&self, owner: &str, objective: &str, most: usize) -> Result<Vec<Value>, StoreError> {
+        let objective = objective.to_lowercase();
+        let mut found: Vec<Value> = self
+            .memory_list(Some(owner), None, None, false)?
+            .into_iter()
+            .filter(|record| {
+                let subject = record["subject"].as_str().unwrap_or_default().to_lowercase();
+                !subject.trim().is_empty() && subject.split_whitespace().all(|word| objective.contains(word))
+            })
+            .collect();
+        found.sort_by_key(|record| std::cmp::Reverse(record["uses"].as_i64().unwrap_or(0)));
+        found.truncate(most);
+        let db = self.db();
+        for record in &found {
+            db.execute("UPDATE memory SET uses = uses + 1 WHERE id = ?1", params![record["memory_id"].as_str()])?;
+        }
+        Ok(found)
+    }
+}
+
 /// A job that is due: what the ticker needs to start it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Due {
@@ -664,6 +787,39 @@ mod tests {
         store.job_add("j", "local", "look", &Value::Null, 0, None, 1, 0).unwrap();
         let version: i64 = store.db().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA);
+    }
+
+    #[test]
+    fn memory_keeps_its_owner_its_origin_and_its_history_and_gives_an_objective_what_it_names() {
+        let store = Store::in_memory();
+        let add = |id: &str, owner: &str, subject: &str, text: &str, replaces: Option<&str>, now: i64| {
+            store.memory_add(id, owner, "application", subject, text, "caller: editor", Some("operation op-1"), replaces, now)
+        };
+        assert_eq!(add("m1", "local", "Notepad", "The save dialog opens with Ctrl+S.", None, 10).unwrap(), 1);
+        add("m2", "local", "Calculator", "Standard mode is the first of the menu.", None, 20).unwrap();
+        add("m3", "peer:x", "Notepad", "Another owner's.", None, 30).unwrap();
+        // A correction: the old record is revoked and the new one is version 2.
+        assert_eq!(add("m4", "local", "Notepad", "The save dialog opens with Ctrl+S; Save As with Ctrl+Shift+S.", Some("m1"), 40).unwrap(), 2);
+        assert_eq!(add("m5", "local", "Notepad", "x", Some("m1"), 50).unwrap_err().code(), "operation_state", "a revoked record is not corrected again");
+        assert_eq!(add("m6", "local", "Notepad", "x", Some("m3"), 50).unwrap_err().code(), "operation_unknown", "nor another owner's");
+        let ids = |rows: Vec<Value>| rows.iter().map(|r| r["memory_id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids(store.memory_list(Some("local"), None, None, false).unwrap()), ["m4", "m2"]);
+        assert_eq!(ids(store.memory_list(Some("local"), None, None, true).unwrap()), ["m4", "m2", "m1"]);
+        assert_eq!(ids(store.memory_list(Some("local"), None, Some("ctrl+shift"), false).unwrap()), ["m4"]);
+        assert_eq!(ids(store.memory_list(Some("local"), Some("preference"), None, false).unwrap()), Vec::<String>::new());
+        assert_eq!(ids(store.memory_list(None, None, Some("100%"), true).unwrap()), Vec::<String>::new(), "a % is a character, not a wildcard");
+        assert_eq!(store.memory_list(None, None, None, true).unwrap().len(), 4, "the person sees every owner's");
+        let given = store.memory_for("local", "In Notepad, save the file as report.txt", 5).unwrap();
+        assert_eq!(ids(given.clone()), ["m4"]);
+        assert_eq!((&given[0]["version"], &given[0]["origin"], &given[0]["evidence"]), (&json!(2), &json!("caller: editor"), &json!("operation op-1")));
+        assert_eq!(store.memory_list(Some("local"), None, Some("Ctrl+Shift"), false).unwrap()[0]["uses"], 1);
+        assert!(store.memory_for("local", "Close the window", 5).unwrap().is_empty());
+        assert_eq!(store.memory_revoke(Some("peer:x"), "m2", 60).unwrap_err().code(), "operation_unknown");
+        store.memory_revoke(Some("local"), "m2", 60).unwrap();
+        assert_eq!(store.memory_revoke(None, "m2", 61).unwrap_err().code(), "operation_state");
+        assert!(store.memory_for("local", "Open Calculator", 5).unwrap().is_empty(), "a revoked record is not given");
+        store.memory_delete("m3").unwrap();
+        assert_eq!(store.memory_delete("m3").unwrap_err().code(), "operation_unknown");
     }
 
     #[test]

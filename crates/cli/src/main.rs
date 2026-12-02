@@ -41,6 +41,16 @@ fn main() -> ExitCode {
                 Some(commands::SkillAction::Disable { name }) => Some((name, false)),
             },
         ),
+        Command::Memory { action } => motus::memory(
+            out,
+            match action {
+                None => motus::MemoryAction::List { revoked_too: false },
+                Some(commands::MemoryAction::List { all }) => motus::MemoryAction::List { revoked_too: all },
+                Some(commands::MemoryAction::Export) => motus::MemoryAction::Export,
+                Some(commands::MemoryAction::Forget { id }) => motus::MemoryAction::Forget(id),
+                Some(commands::MemoryAction::Delete { id }) => motus::MemoryAction::Delete(id),
+            },
+        ),
         Command::Mcp(Mcp::Stdio) => mcp_stdio(err),
         Command::Mcp(Mcp::Setup) => motus::mcp_setup(out),
         // Cargo's exit code goes out as the system gave it (a crash code is wider than a u8),
