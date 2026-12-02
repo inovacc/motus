@@ -126,7 +126,11 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 46] = [
+static TABLE: [Entry; 50] = [
+    tool!("files_inventory", false, |_d, _c, a: crate::mcp::FilesFolderArgs| { files_inventory(a) }),
+    tool!("files_plan", false, |_d, _c, a: crate::mcp::FilesFolderArgs| { files_plan(a) }),
+    tool!("files_apply", false, |_d, _c, a: crate::mcp::FilesPlanIdArgs| { files_apply(a) }),
+    tool!("files_rollback", false, |_d, _c, a: crate::mcp::FilesPlanIdArgs| { files_rollback(a) }),
     tool!("motus_learning", false, |_d, c, a: crate::mcp::LearningArgs| { motus_learning(&c, a) }),
     tool!("motus_remember", false, |_d, c, a: crate::mcp::RememberArgs| { motus_remember(&c, a) }),
     tool!("motus_memory", false, |_d, c, a: crate::mcp::MemoryArgs| { motus_memory(&c, a) }),
@@ -1408,6 +1412,33 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
         })),
         Err(error) => ToolOutcome::of(code::refusal("motus_schedule", error.code(), error.to_string())),
     }
+}
+
+/// Runs one step of the file organiser off the async threads, with Motus's `files` folder.
+async fn files_step(action: &'static str, step: impl FnOnce(std::path::PathBuf) -> Value + Send + 'static) -> ToolOutcome {
+    let dir = match crate::engine::load() {
+        Ok((paths, _)) => paths.dir.join("files"),
+        Err(e) => return ToolOutcome::of(code::refusal(action, code::FAILED, e.to_string())),
+    };
+    let report = tokio::task::spawn_blocking(move || step(dir)).await;
+    ToolOutcome::of(report.unwrap_or_else(|e| code::refusal(action, code::FAILED, format!("it did not finish: {e}"))))
+}
+
+pub(crate) async fn files_inventory(a: crate::mcp::FilesFolderArgs) -> ToolOutcome {
+    files_step("files_inventory", move |_| crate::files::inventory(&a.folder)).await
+}
+
+pub(crate) async fn files_plan(a: crate::mcp::FilesFolderArgs) -> ToolOutcome {
+    let id: String = crate::desktop::new_id().chars().filter(char::is_ascii_alphanumeric).take(10).collect();
+    files_step("files_plan", move |dir| crate::files::plan(&a.folder, &dir, &id)).await
+}
+
+pub(crate) async fn files_apply(a: crate::mcp::FilesPlanIdArgs) -> ToolOutcome {
+    files_step("files_apply", move |dir| crate::files::apply(&dir, &a.plan_id)).await
+}
+
+pub(crate) async fn files_rollback(a: crate::mcp::FilesPlanIdArgs) -> ToolOutcome {
+    files_step("files_rollback", move |dir| crate::files::rollback(&dir, &a.plan_id)).await
 }
 
 /// The caller's learnings (BACKLOG M-29).
@@ -2803,6 +2834,10 @@ mod tests {
                 "motus_remember",
                 "motus_memory",
                 "motus_learning",
+                "files_inventory",
+                "files_plan",
+                "files_apply",
+                "files_rollback",
             ] {
                 let out = tools.dispatch(name, json!({}), caller.clone()).await;
                 assert!(out.is_error, "{name}");

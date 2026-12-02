@@ -73,6 +73,8 @@ mod users;
 #[cfg(all(windows, feature = "server"))]
 mod agents;
 #[cfg(all(windows, feature = "server"))]
+mod files;
+#[cfg(all(windows, feature = "server"))]
 mod learning;
 #[cfg(all(windows, feature = "server"))]
 mod skills;
@@ -439,6 +441,57 @@ pub fn learning(lines: Lines, act: Option<(i64, &'static str)>) -> Outcome {
                 l["learning_id"], l["state"].as_str().unwrap_or_default(), l["owner"].as_str().unwrap_or_default(),
                 l["operations"], l["text"].as_str().unwrap_or_default()
             ));
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, act);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// The plans to organise a folder that Motus keeps, one of them move by move, or the person's
+/// approval of one: `act` is the plan's id and whether it is approved (true) or shown (false).
+/// The approval is for the plan file as it is now. Exit code 1 when there is no such plan.
+pub fn files(lines: Lines, act: Option<(String, bool)>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let dir = config::Paths::locate()?.dir.join("files");
+        let plans = files::plans(&dir);
+        let Some((id, approve)) = act else {
+            if plans.is_empty() {
+                lines("no plans; a caller makes one with the tool files_plan");
+            }
+            for p in plans {
+                lines(&format!(
+                    "{:<12} {:<17} {} of {} moves made  {}",
+                    p["plan_id"].as_str().unwrap_or_default(), p["approval"].as_str().unwrap_or_default(),
+                    p["made"], p["moves"], p["folder"].as_str().unwrap_or_default()
+                ));
+            }
+            return Ok(0);
+        };
+        if approve {
+            return match files::approve(&dir, &id) {
+                Ok(moves) => {
+                    lines(&format!("{id}: approved, {moves} moves; a caller applies it with the tool files_apply"));
+                    Ok(0)
+                }
+                Err((_, why)) => {
+                    lines(&format!("{id}: {why}"));
+                    Ok(1)
+                }
+            };
+        }
+        let Some(plan) = plans.iter().find(|p| p["plan_id"] == id.as_str()) else {
+            lines(&format!("{id}: there is no plan with that id"));
+            return Ok(1);
+        };
+        lines(&format!("{} moves in {}; nothing is deleted", plan["moves"], plan["folder"].as_str().unwrap_or_default()));
+        for step in plan["list"].as_array().into_iter().flatten() {
+            lines(&format!("{}  ->  {}", step["from"].as_str().unwrap_or_default(), step["to"].as_str().unwrap_or_default()));
         }
         Ok(0)
     }

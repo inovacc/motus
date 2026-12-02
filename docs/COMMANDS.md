@@ -72,6 +72,30 @@ Keep objectives from using the skill
 |---|---|
 | `<name>` | The skill's name |
 
+## `motus files`
+
+The plans to organise a folder, and your approval of one. Without a word: the list
+
+## `motus files list`
+
+Every plan: id, approved or not, moves made, folder
+
+## `motus files show`
+
+Every move of a plan, from and to
+
+| Option | What it does |
+|---|---|
+| `<id>` | The plan's id |
+
+## `motus files approve`
+
+Approve the plan exactly as it is now. A plan that changes afterwards is not approved
+
+| Option | What it does |
+|---|---|
+| `<id>` | The plan's id |
+
 ## `motus learning`
 
 What Motus's rules noted from ended objectives, and your answer to what they propose. Without a word: the list

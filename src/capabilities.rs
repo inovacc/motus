@@ -24,7 +24,7 @@ pub(crate) struct Capability {
 pub(crate) const STATES: [&str; 6] =
     ["legacy_only", "rust_experimental", "parity_testing", "rust_preferred", "rust_only", "legacy_removed"];
 
-pub(crate) const TABLE: [Capability; 12] = [
+pub(crate) const TABLE: [Capability; 13] = [
     Capability {
         name: "control.text",
         tools: &["windows_control_text"],
@@ -96,6 +96,13 @@ pub(crate) const TABLE: [Capability; 12] = [
         notes: "An objective that acts on a control uses control.map and control.act, and so AutoItX.",
     },
     Capability {
+        name: "files",
+        tools: &["files_inventory", "files_plan", "files_apply", "files_rollback"],
+        providers: &["rust"],
+        state: "rust_only",
+        notes: "Never crossed AutoItX.",
+    },
+    Capability {
         name: "memory",
         tools: &["motus_remember", "motus_memory", "motus_learning"],
         providers: &["rust"],
@@ -139,6 +146,6 @@ mod tests {
         let report = report();
         assert_eq!(report["states"]["legacy_only"], 2);
         assert_eq!(report["states"]["rust_experimental"], 1);
-        assert_eq!(report["states"]["rust_only"], 9);
+        assert_eq!(report["states"]["rust_only"], 10);
     }
 }

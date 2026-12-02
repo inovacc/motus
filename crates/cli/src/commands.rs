@@ -37,6 +37,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<SkillAction>,
     },
+    /// The plans to organise a folder, and your approval of one. Without a word: the list.
+    Files {
+        #[command(subcommand)]
+        action: Option<FilesAction>,
+    },
     /// What Motus's rules noted from ended objectives, and your answer to what they propose. Without a word: the list.
     Learning {
         #[command(subcommand)]
@@ -221,6 +226,22 @@ pub enum SkillAction {
     Disable {
         /// The skill's name
         name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FilesAction {
+    /// Every plan: id, approved or not, moves made, folder.
+    List,
+    /// Every move of a plan, from and to.
+    Show {
+        /// The plan's id
+        id: String,
+    },
+    /// Approve the plan exactly as it is now. A plan that changes afterwards is not approved.
+    Approve {
+        /// The plan's id
+        id: String,
     },
 }
 

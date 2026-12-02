@@ -419,6 +419,18 @@ pub struct MemoryArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct FilesFolderArgs {
+    /// The full path of the folder. Not the root of a drive, not a folder of the system.
+    pub folder: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct FilesPlanIdArgs {
+    /// The `plan_id` files_plan answered.
+    pub plan_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct LearningArgs {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1086,6 +1098,38 @@ impl MotusMcp {
     async fn motus_memory(&self, Parameters(a): Parameters<MemoryArgs>) -> String {
         self.tools
             .gated("motus_memory", &self.caller(), |_d, c| async move { tools::motus_memory(&c, a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "What is in a folder and below it, counted by code: files, bytes, a category per file decided by its content and then its extension, the extensions, the files whose content says another kind than their extension, and the files that are the same (SHA-256). Reads only. At most 20000 files (too_many_files).")]
+    async fn files_inventory(&self, Parameters(a): Parameters<FilesFolderArgs>) -> String {
+        self.tools
+            .gated("files_inventory", &self.caller(), |_d, _c| async move { tools::files_inventory(a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "A dry run of organising a folder: the exact moves that would put each file in the folder of its category (Documents, Images, Audio, Video, Archives, Code, Programs, Other) inside it, kept as a plan file. Nothing moves and nothing is ever deleted; a name that is taken gets a number. The person approves the exact plan with `motus files approve <plan_id>` before files_apply does anything.")]
+    async fn files_plan(&self, Parameters(a): Parameters<FilesFolderArgs>) -> String {
+        self.tools
+            .gated("files_plan", &self.caller(), |_d, _c| async move { tools::files_plan(a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "Make the moves of a plan the person approved (plan_not_approved otherwise; plan_changed when the plan file is not the one approved). Each move is journaled before and after, the file's SHA-256 is checked before and after, a file that changed since the plan or a target that exists is skipped and named (partly_applied). A run that was interrupted goes on where it stopped. Deletes nothing.")]
+    async fn files_apply(&self, Parameters(a): Parameters<FilesPlanIdArgs>) -> String {
+        self.tools
+            .gated("files_apply", &self.caller(), |_d, _c| async move { tools::files_apply(a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "Take back the moves files_apply made for a plan, the last first, from its journal. A file that is no longer the one that was moved, or whose first place is taken, stays and is named.")]
+    async fn files_rollback(&self, Parameters(a): Parameters<FilesPlanIdArgs>) -> String {
+        self.tools
+            .gated("files_rollback", &self.caller(), |_d, _c| async move { tools::files_rollback(a).await })
             .await
             .text()
     }

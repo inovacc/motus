@@ -41,6 +41,14 @@ fn main() -> ExitCode {
                 Some(commands::SkillAction::Disable { name }) => Some((name, false)),
             },
         ),
+        Command::Files { action } => motus::files(
+            out,
+            match action {
+                None | Some(commands::FilesAction::List) => None,
+                Some(commands::FilesAction::Show { id }) => Some((id, false)),
+                Some(commands::FilesAction::Approve { id }) => Some((id, true)),
+            },
+        ),
         Command::Learning { action } => motus::learning(
             out,
             match action {
