@@ -383,6 +383,9 @@ pub struct ScheduleArgs {
     pub every_seconds: Option<u64>,
     /// How many runs in all (1-1000). Default 1. A job always has an end.
     pub runs: Option<u32>,
+    /// Seconds from now after which no run begins (60-2678400, and after `in_seconds`): a job
+    /// with runs left then ends `expired`. A run already begun goes on. Not given: no deadline.
+    pub until_seconds: Option<u64>,
     pub allow_mutations: Option<bool>,
     pub max_steps: Option<u32>,
     pub timeout_ms: Option<u64>,

@@ -1434,6 +1434,9 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     if !(1..=1000).contains(&runs) || (a.every_seconds.is_none() && runs != 1) {
         return invalid("runs is 1 to 1000, and 1 without every_seconds");
     }
+    if a.until_seconds.is_some_and(|until| !(60..=2_678_400).contains(&until) || until <= wait) {
+        return invalid("until_seconds is 60 to 2678400 and after in_seconds");
+    }
     let store = match store_for("motus_schedule") {
         Ok(store) => store,
         Err(refused) => return refused,
@@ -1446,10 +1449,14 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
         "timeout_ms": a.timeout_ms, "max_tokens": a.max_tokens, "agent": a.agent,
     });
     let first = now.saturating_add(ms(wait));
-    match store.job_add(&id, &caller.scope().to_string(), &objective, &arguments, first, a.every_seconds.map(ms), runs, now) {
+    let deadline = a.until_seconds.map(|until| now.saturating_add(ms(until)));
+    let added = store
+        .job_add(&id, &caller.scope().to_string(), &objective, &arguments, first, a.every_seconds.map(ms), runs, now)
+        .and_then(|()| deadline.map_or(Ok(()), |at| store.job_deadline(&id, at)));
+    match added {
         Ok(()) => ToolOutcome::of(json!({
             "action": "motus_schedule", "status": "completed", "code": code::OK,
-            "job_id": id, "first_run_ms": first, "runs": runs,
+            "job_id": id, "first_run_ms": first, "runs": runs, "deadline_ms": deadline,
         })),
         Err(error) => ToolOutcome::of(code::refusal("motus_schedule", error.code(), error.to_string())),
     }

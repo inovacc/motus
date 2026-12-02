@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 8;
+const SCHEMA: i64 = 9;
 
 /// The kinds of a note about an application.
 pub const APP_KINDS: [&str; 5] = ["window", "control", "success", "error", "note"];
@@ -31,6 +31,8 @@ pub const COMPLETED: &str = "completed";
 pub const FAILED: &str = "failed";
 pub const INTERRUPTED: &str = "interrupted";
 pub const CANCELLED: &str = "cancelled";
+/// A job whose deadline passed with runs left.
+pub const EXPIRED: &str = "expired";
 
 /// Whether an operation may go from `from` to `to`: only a running one changes, and only to an end.
 pub fn may(from: &str, to: &str) -> bool {
@@ -218,6 +220,15 @@ impl Store {
                 "BEGIN;
                  ALTER TABLE memory ADD COLUMN expires_ms INTEGER;
                  PRAGMA user_version = 8;
+                 COMMIT;",
+            )?;
+        }
+        if found < 9 {
+            // A job may have a time after which no run of it begins (BACKLOG M-20).
+            db.execute_batch(
+                "BEGIN;
+                 ALTER TABLE jobs ADD COLUMN deadline_ms INTEGER;
+                 PRAGMA user_version = 9;
                  COMMIT;",
             )?;
         }
@@ -794,11 +805,19 @@ impl Store {
         Ok(())
     }
 
+    /// Gives a job a deadline: past it, no run of it begins and it ends `expired`.
+    pub fn job_deadline(&self, id: &str, at_ms: i64) -> Result<(), StoreError> {
+        match self.db().execute("UPDATE jobs SET deadline_ms = ?2 WHERE id = ?1", params![id, at_ms])? {
+            0 => Err(StoreError::Unknown),
+            _ => Ok(()),
+        }
+    }
+
     /// The jobs of `owner`, newest first.
     pub fn jobs(&self, owner: &str) -> Result<Vec<Value>, StoreError> {
         let db = self.db();
         let mut read = db.prepare(
-            "SELECT id, objective, state, next_ms, every_ms, runs_left, running, created_ms, last_ms, last_operation, last_code
+            "SELECT id, objective, state, next_ms, every_ms, runs_left, running, created_ms, last_ms, last_operation, last_code, deadline_ms
              FROM jobs WHERE owner = ?1 ORDER BY created_ms DESC, rowid DESC LIMIT 100",
         )?;
         let rows = read
@@ -810,6 +829,7 @@ impl Store {
                     "running": r.get::<_, i64>(6)? == 1, "created_ms": r.get::<_, i64>(7)?,
                     "last_ms": r.get::<_, Option<i64>>(8)?, "last_operation": r.get::<_, Option<String>>(9)?,
                     "last_code": r.get::<_, Option<String>>(10)?,
+                    "deadline_ms": r.get::<_, Option<i64>>(11)?,
                 }))
             })?
             .filter_map(Result::ok)
@@ -841,6 +861,12 @@ impl Store {
         if busy > 0 {
             return Ok(None);
         }
+        // A job past its deadline ends here, before any run of it could begin.
+        db.execute(
+            "UPDATE jobs SET state = ?1, last_code = 'deadline_passed'
+             WHERE state = ?2 AND running = 0 AND deadline_ms IS NOT NULL AND deadline_ms <= ?3",
+            params![EXPIRED, ACTIVE, now],
+        )?;
         Ok(db
             .query_row(
                 "SELECT id, owner, objective, arguments FROM jobs WHERE state = ?1 AND next_ms <= ?2
@@ -942,6 +968,26 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_past_its_deadline_ends_expired_and_no_run_of_it_begins() {
+        let store = Store::in_memory();
+        store.job_add("j1", "local", "look", &Value::Null, 1_000, Some(60_000), 5, 0).unwrap();
+        store.job_deadline("j1", 100_000).unwrap();
+        store.job_add("j2", "local", "other", &Value::Null, 150_000, None, 1, 0).unwrap();
+        assert_eq!(store.job_deadline("nope", 1).unwrap_err().code(), "operation_unknown");
+        let due = store.job_due(5_000).unwrap().expect("due before the deadline");
+        assert_eq!(due.id, "j1");
+        store.job_began("j1", 5_000).unwrap();
+        store.job_ended("j1", Some("op-1"), "done").unwrap();
+        assert_eq!(store.job_due(120_000).unwrap().map(|due| due.id), None, "j1 is past its deadline, j2 not yet due");
+        let jobs = store.jobs("local").unwrap();
+        let j1 = jobs.iter().find(|job| job["job_id"] == "j1").unwrap();
+        assert_eq!((j1["state"].as_str(), j1["last_code"].as_str(), j1["deadline_ms"].as_i64()), (Some("expired"), Some("deadline_passed"), Some(100_000)));
+        assert_eq!(j1["runs_left"], 4, "the runs it did not make are not made");
+        assert_eq!(store.job_due(150_000).unwrap().map(|due| due.id).as_deref(), Some("j2"), "a job without a deadline is as before");
+        assert_eq!(store.job_cancel("local", "j1").unwrap_err().code(), "operation_state", "an expired job is ended");
+    }
 
     #[test]
     fn a_job_runs_when_due_one_at_a_time_and_ends_after_its_last_run_without_making_up_missed_ones() {
