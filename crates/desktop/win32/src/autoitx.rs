@@ -456,6 +456,91 @@ impl std::error::Error for ActError {}
 pub struct Acted {
     /// Whether the window still exists a moment after the act (an accept button may close it).
     pub window_open: bool,
+    /// Whether anything Motus compares was different after the act: for a press, the window
+    /// closed or its [`Look`] changed; for the other acts, the state asked for was read back.
+    pub change_seen: bool,
+    /// Whether a press was made the second way too (button messages posted to the control),
+    /// because the first way left a dialog as it was.
+    pub second_way: bool,
+}
+
+/// What Motus compares before and after a press: whether the window is enabled, its title, its
+/// child windows with whether each is visible and enabled, and how many visible windows its thread has.
+#[derive(Debug, PartialEq, Eq)]
+struct Look {
+    enabled: bool,
+    title: String,
+    children: Vec<(isize, bool, bool)>,
+    thread_windows: usize,
+}
+
+fn look(hwnd: HWND) -> Look {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, EnumThreadWindows, GWL_STYLE, GetWindowLongW, GetWindowTextW,
+        GetWindowThreadProcessId,
+    };
+    use windows::core::BOOL;
+    const WS_VISIBLE: u32 = 0x1000_0000;
+    const WS_DISABLED: u32 = 0x0800_0000;
+    let _ = WPARAM(0);
+    unsafe extern "system" fn child(hwnd: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: `found` is the vector `look` passes and outlives the enumeration.
+        let found = unsafe { &mut *(found.0 as *mut Vec<(isize, bool, bool)>) };
+        // SAFETY: reads the style of a live window handle the enumeration just gave.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) }.cast_unsigned();
+        found.push((hwnd.0 as isize, style & WS_VISIBLE != 0, style & WS_DISABLED == 0));
+        BOOL(1)
+    }
+    unsafe extern "system" fn count(hwnd: HWND, total: LPARAM) -> BOOL {
+        // Only windows a person can see: a program's hidden helper windows come and go.
+        // SAFETY: reads the style of a live handle; `total` is the counter `look` passes.
+        unsafe {
+            if GetWindowLongW(hwnd, GWL_STYLE).cast_unsigned() & WS_VISIBLE != 0 {
+                *(total.0 as *mut usize) += 1;
+            }
+        }
+        BOOL(1)
+    }
+    let mut children: Vec<(isize, bool, bool)> = Vec::new();
+    let mut thread_windows = 0usize;
+    let mut title = [0u16; 256];
+    // SAFETY: the callbacks get pointers to locals that live through the calls; the title is
+    // read from the window's own record, no message is sent.
+    unsafe {
+        let _ = EnumChildWindows(Some(hwnd), Some(child), LPARAM(&raw mut children as isize));
+        let thread = GetWindowThreadProcessId(hwnd, None);
+        let _ = EnumThreadWindows(thread, Some(count), LPARAM(&raw mut thread_windows as isize));
+        let length = usize::try_from(GetWindowTextW(hwnd, &mut title)).unwrap_or(0);
+        let style = GetWindowLongW(hwnd, GWL_STYLE).cast_unsigned();
+        Look {
+            enabled: style & WS_DISABLED == 0,
+            title: String::from_utf16_lossy(&title[..length.min(title.len())]),
+            children,
+            thread_windows,
+        }
+    }
+}
+
+/// The second way to press: the pointer over the control, the button down, the button up, each
+/// posted to the control at its centre. Some dialogs act only on these (BUG-029).
+fn press_with_button_messages(control: HWND) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PostMessageW};
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_LBUTTONDOWN: u32 = 0x0201;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    const MK_LBUTTON: usize = 0x0001;
+    let mut rect = RECT::default();
+    // SAFETY: the rectangle is a local; posting only queues a message, a stale handle fails.
+    unsafe {
+        let _ = GetClientRect(control, &mut rect);
+        let centre = LPARAM((((rect.bottom / 2) as isize) << 16) | ((rect.right / 2) as isize & 0xFFFF));
+        let _ = PostMessageW(Some(control), WM_MOUSEMOVE, WPARAM(0), centre);
+        let _ = PostMessageW(Some(control), WM_LBUTTONDOWN, WPARAM(MK_LBUTTON), centre);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let _ = PostMessageW(Some(control), WM_LBUTTONUP, WPARAM(0), centre);
+    }
 }
 
 /// AutoItX's "use the default" for a coordinate: the centre of the control.
@@ -558,6 +643,7 @@ fn act_on(
             control_command(hwnd, control, name, extra, PWSTR(answer.as_mut_ptr()), size);
             get_error()
         };
+        let before = (act == Act::Press).then(|| look(hwnd));
         let sent = match act {
             Act::Press => click(hwnd, control, w!("left"), 1, AU3_INTDEFAULT, AU3_INTDEFAULT) == 1,
             Act::Check => command(w!("Check"), w!(""), &mut answer) == 0,
@@ -576,7 +662,23 @@ fn act_on(
         // The act is delivered through the window's message queue: give it a moment.
         std::thread::sleep(std::time::Duration::from_millis(200));
         if !IsWindow(Some(hwnd)).as_bool() {
-            return Ok(Acted { window_open: false });
+            return Ok(Acted { window_open: false, change_seen: true, second_way: false });
+        }
+        if let Some(before) = before {
+            if look(hwnd) != before {
+                return Ok(Acted { window_open: true, change_seen: true, second_way: false });
+            }
+            // A dialog that is as it was: its button did not take the click. The second way.
+            let mut name = [0u16; 64];
+            let length = usize::try_from(GetClassNameW(hwnd, &mut name)).unwrap_or(0);
+            if String::from_utf16_lossy(&name[..length.min(name.len())]) != "#32770" {
+                return Ok(Acted { window_open: true, change_seen: false, second_way: false });
+            }
+            press_with_button_messages(control);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let window_open = IsWindow(Some(hwnd)).as_bool();
+            let change_seen = !window_open || look(hwnd) != before;
+            return Ok(Acted { window_open, change_seen, second_way: true });
         }
         // Read the control back: what was asked for is what it now holds.
         let reached = match act {
@@ -601,7 +703,7 @@ fn act_on(
         if !reached {
             return Err(ActError::NotReached);
         }
-        Ok(Acted { window_open: true })
+        Ok(Acted { window_open: true, change_seen: true, second_way: false })
     }
 }
 
@@ -1439,6 +1541,10 @@ pub mod test_support {
             let id = (wparam.0 & 0xFFFF) as i32;
             let mut presses = PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             presses.push((hwnd.0 as isize, id));
+            // As a real button does, the click shows: the title counts the clicks.
+            let title: Vec<u16> = format!("pressed {}\0", presses.len()).encode_utf16().collect();
+            // SAFETY: the text is NUL-terminated and outlives the call; the window is this thread's.
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, PCWSTR(title.as_ptr())) };
         }
     }
 
@@ -1949,7 +2055,7 @@ mod tests {
         // The OK button (id 1): the window receives the press as a click of that control.
         assert_eq!(
             control_act(window, "[CLASS:Button; INSTANCE:2]", Act::Press),
-            Ok(Acted { window_open: true })
+            Ok(Acted { window_open: true, change_seen: true, second_way: false })
         );
         assert_eq!(fixture.presses(), [1], "the window got one click of the control with id 1");
         assert_eq!(pointer(), before, "the pointer did not move");
@@ -1960,7 +2066,7 @@ mod tests {
     fn a_check_box_an_edit_and_a_list_are_changed_without_the_pointer_and_read_back() {
         let form = test_support::Window::form().expect("create the form fixture");
         let window = WindowId(form.window_id());
-        let done = Ok(Acted { window_open: true });
+        let done = Ok(Acted { window_open: true, change_seen: true, second_way: false });
         let check_box = "[CLASS:Button; INSTANCE:1]";
         let check_of = || {
             let listed = window_controls(window).expect("list the controls");

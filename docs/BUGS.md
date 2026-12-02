@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:039 (RFC 3339) 2026-12-02T20:28:47Z -->
+<!-- rev:041 (RFC 3339) 2026-12-02T20:39:39Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -477,21 +477,29 @@ hand, and the library was in no place Motus knew.
 - Not done: a 32-bit Motus carries none. Whether Motus may hand the AutoItX file to others is the operator's
   decision (its licence is the AutoIt Team's).
 
-## BUG-029: `press` on the OK of a VMware error dialog answers `ok` and the dialog stays open
+## BUG-029: a press said `ok` with no look at whether anything happened (fixed in the tree)
 
-Seen 2026-12-02 on the host, real binary, no setting (the library Motus carries). The window of `vmware.exe`
-titled `motus-autoit-usb-s25 - VMware Workstation` had three controls: a label, a `VMwareStaticLink` with the text
-of an unrecoverable error, and `[CLASS:Button; INSTANCE:1]` `OK` with the action `press`.
+Seen 2026-12-02 on the host, real binary, the library Motus carries. A window of `vmware.exe` titled
+`motus-autoit-usb-s25 - VMware Workstation` had three controls: a label, a `VMwareStaticLink` with the text of an
+unrecoverable error, and `[CLASS:Button; INSTANCE:1]` `OK` with the action `press`.
 
-- `windows_control_act` `press` on it answered `status completed`, `code ok`, detail "press done ... without the
-  pointer and read back; the window is still open", with evidence. Read again a minute later, the dialog was
-  there, unchanged. The press did nothing and the code says it worked: failure reported as success.
-- The first try, on an engine 2 s old, was refused `human_paused` (BUG-021); the press above was made after 63 s.
-- Known from earlier work on this machine: on VMware host dialogs a posted `WM_LBUTTONDOWN` / `WM_LBUTTONUP` at
-  the control's centre closes the dialog, where a click message does not.
-- Not fixed. What a fix needs: a press that is followed by no change of the window (a button whose press should
-  close or change something, and nothing did) must not answer plain `ok`; and a second way to press (button down
-  and up posted to the control) for controls that ignore the first.
+- `windows_control_act` `press` answered `completed`, `ok`, "press done ... the window is still open". A minute
+  later the dialog was still there. Motus had not looked at the window after pressing: `ok` meant only that the
+  click was sent.
+- What was learnt on the third try, after the fix: that first press HAD reached the dialog. Its OK button was
+  disabled afterwards (`control_disabled`, nothing sent). The dialog stayed because VMware itself was hung after
+  its own error (BUG-030), not because the press was lost. The first reading of this defect ("the press did
+  nothing") was wrong.
+- The first try of all, on an engine 2 s old, was refused `human_paused` (BUG-021).
+- Fix in the tree: before and after a press Motus compares the window (enabled or not, title, each child window
+  with whether it is visible and enabled, how many visible windows its thread has). In a dialog (`#32770`) that
+  is as it was, the press is made a second way: pointer move, button down, button up, posted to the control at
+  its centre. A press after which nothing compared changed answers `failed`, `no_change_seen`.
+- Deviations to know: a button whose press changes none of the compared things (it only changes a list's
+  contents, say) answers `no_change_seen` although it worked, and in a dialog it is pressed twice. Outside
+  dialogs the second way is not tried.
+- Not seen: `no_change_seen` and the second way on a real window. The test fixture's buttons now show their
+  click in the window title; the tests that press them run only in the VM.
 
 ## BUG-030: VMware Workstation ended VM run `s25` with its own unrecoverable error (mks, access violation)
 
@@ -501,6 +509,7 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
   after 120 s while waiting for the VM to stop". No logon, no step ran.
 - VMware Workstation was showing "unrecoverable error: (mks) Exception 0xc0000005 (access violation)" for that
   clone (read through Motus, see BUG-029).
-- Left behind: the clone `D:\Virtual Machines\fleet\work\motus-autoit-usb-s25` listed as running by `vmrun`, and
-  the dialog on the screen. Neither was removed.
+- Left behind: the clone's `vmware-vmx` process, hung, holding VNC port 5931, and the dialog on the screen.
+  The process was ended by hand (`164-A`); after it `vmrun list` gave 0 and the port was free. The clone's
+  folder `D:\Virtual Machines\fleet\work\motus-autoit-usb-s25` was not removed.
 - Evidence: `%TEMP%\motus-vm-s25.log` (the whole output of Planchet, kept since runner `146-A`).

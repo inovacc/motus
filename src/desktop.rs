@@ -1418,6 +1418,20 @@ impl Desktop {
         let (act, value) = act;
         let window = win32::window::WindowId(window);
         match win32::autoitx::control_act_with(window, selector, act, value) {
+            // A press after which nothing Motus compares changed is not `ok` (BUG-029).
+            Ok(done) if !done.change_seen => Report {
+                code: "no_change_seen",
+                ..blank(
+                    operation_id,
+                    kind,
+                    Status::Failed,
+                    Some(format!(
+                        "{} sent to {selector}{} and the window is as it was: still open, same title, same controls, no new window",
+                        act.name(),
+                        if done.second_way { " two ways (a click, then button messages)" } else { "" }
+                    )),
+                )
+            },
             Ok(done) => Report {
                 code: crate::code::OK,
                 ..blank(
@@ -1425,8 +1439,9 @@ impl Desktop {
                     kind,
                     Status::Completed,
                     Some(format!(
-                        "{} done on {selector} without the pointer and read back; the window is {}",
+                        "{} done on {selector} without the pointer{} and read back; the window is {}",
                         act.name(),
+                        if done.second_way { ", the second way (button messages)" } else { "" },
                         if done.window_open { "still open" } else { "gone" }
                     )),
                 )
