@@ -78,6 +78,31 @@ pub(crate) fn impact(tool: &str) -> Impact {
     }
 }
 
+/// The class of one call: the tool's class, raised by what the call asks for. A key press that
+/// closes what is in front or deletes without the bin cannot be undone, whatever the tool's class.
+pub(crate) fn impact_of(tool: &str, arguments: &serde_json::Value) -> Impact {
+    let base = impact(tool);
+    let closes = |keys: &str| {
+        let mut parts: Vec<String> = keys.split('+').map(|part| part.trim().to_ascii_lowercase()).filter(|part| !part.is_empty()).collect();
+        parts.sort();
+        matches!(
+            parts.join("+").as_str(),
+            "alt+f4" | "ctrl+f4" | "ctrl+w" | "ctrl+shift+w" | "ctrl+q" | "delete+shift" | "del+shift"
+        )
+    };
+    let raised = match tool {
+        "keyboard_press_keys" => arguments["keys"].as_str().is_some_and(closes),
+        "keyboard_hold_keys" => {
+            let held = arguments["hold"].as_str().unwrap_or_default();
+            arguments["keys"].as_array().is_some_and(|taps| {
+                taps.iter().filter_map(|tap| tap.as_str()).any(|tap| closes(&format!("{held}+{tap}")))
+            })
+        }
+        _ => false,
+    };
+    if raised { base.max(Impact::Irreversible) } else { base }
+}
+
 /// The highest class a level admits.
 fn ceiling(level: u8) -> Impact {
     match level {
@@ -175,8 +200,14 @@ impl Policy {
     }
 
     /// Whether the caller with this scope may call `tool`.
+    #[cfg(test)]
     pub(crate) fn check(&self, scope: &str, tool: &str) -> Result<Impact, Denied> {
-        let (impact, level) = (impact(tool), self.level_of(scope));
+        self.check_call(scope, tool, &serde_json::Value::Null)
+    }
+
+    /// Whether the caller with this scope may make this call of `tool` (see [`impact_of`]).
+    pub(crate) fn check_call(&self, scope: &str, tool: &str, arguments: &serde_json::Value) -> Result<Impact, Denied> {
+        let (impact, level) = (impact_of(tool, arguments), self.level_of(scope));
         if impact == Impact::Security || impact > ceiling(level) {
             return Err(Denied { impact, level });
         }
@@ -216,7 +247,12 @@ impl Guard {
     /// that sends something out, can do anything, or cannot be undone. Reads and reversible
     /// gestures are not written: the evidence journal already has every action.
     pub(crate) fn decide(&self, scope: &str, tool: &str, unix_ms: u64) -> Result<Impact, Denied> {
-        let decision = self.policy.check(scope, tool);
+        self.decide_call(scope, tool, &serde_json::Value::Null, unix_ms)
+    }
+
+    /// As [`Self::decide`], for one call with its arguments.
+    pub(crate) fn decide_call(&self, scope: &str, tool: &str, arguments: &serde_json::Value, unix_ms: u64) -> Result<Impact, Denied> {
+        let decision = self.policy.check_call(scope, tool, arguments);
         let (impact, level, admitted) = match &decision {
             Ok(impact) => (*impact, self.policy.level_of(scope), true),
             Err(denied) => (denied.impact, denied.level, false),
@@ -237,6 +273,35 @@ impl Guard {
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(file, "{line}");
         }
+    }
+}
+
+#[cfg(test)]
+mod call_tests {
+    use super::{Impact, impact_of};
+    use serde_json::json;
+
+    #[test]
+    fn a_key_press_that_closes_or_deletes_for_good_is_irreversible_and_a_level_three_caller_is_refused_it() {
+        for keys in ["alt+f4", "Alt + F4", "f4+alt", "ctrl+w", "ctrl+shift+w", "shift+ctrl+w", "ctrl+f4", "ctrl+q", "shift+delete"] {
+            assert_eq!(impact_of("keyboard_press_keys", &json!({"keys": keys})), Impact::Irreversible, "{keys}");
+        }
+        for keys in ["enter", "ctrl+s", "alt+f", "f4", "delete", "ctrl+shift+t", "w"] {
+            assert_eq!(impact_of("keyboard_press_keys", &json!({"keys": keys})), Impact::Privileged, "{keys}");
+        }
+        assert_eq!(impact_of("keyboard_hold_keys", &json!({"hold": "alt", "keys": ["tab", "f4"]})), Impact::Irreversible);
+        assert_eq!(impact_of("keyboard_hold_keys", &json!({"hold": "alt", "keys": ["tab", "tab"]})), Impact::Privileged);
+        // Arguments do not lower a class, and another tool's arguments do not raise it.
+        assert_eq!(impact_of("windows_close", &json!({"keys": "enter"})), Impact::Irreversible);
+        assert_eq!(impact_of("status", &json!({"keys": "alt+f4"})), Impact::Read);
+        assert_eq!(impact_of("keyboard_press_keys", &serde_json::Value::Null), Impact::Privileged);
+
+        let mut policy = super::Policy::default();
+        policy.callers.insert("peer:three".into(), 3);
+        assert!(policy.check_call("peer:three", "keyboard_press_keys", &json!({"keys": "ctrl+s"})).is_ok());
+        let denied = policy.check_call("peer:three", "keyboard_press_keys", &json!({"keys": "alt+f4"})).unwrap_err();
+        assert_eq!((denied.impact, denied.level), (Impact::Irreversible, 3));
+        assert!(policy.check_call("local", "keyboard_press_keys", &json!({"keys": "alt+f4"})).is_ok(), "the default level admits it");
     }
 }
 

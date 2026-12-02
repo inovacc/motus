@@ -1009,7 +1009,7 @@ impl MotusMcp {
     )]
     async fn keyboard_press_keys(&self, Parameters(k): Parameters<KeysArgs>) -> String {
         self.tools
-            .gated("keyboard_press_keys", &self.caller(), |d, c| async move {
+            .gated_call("keyboard_press_keys", &serde_json::json!({"keys": k.keys}), &self.caller(), |d, c| async move {
                 tools::keyboard_press_keys(&d, &c, k).await
             })
             .await
@@ -1028,7 +1028,7 @@ impl MotusMcp {
     )]
     async fn keyboard_hold_keys(&self, Parameters(k): Parameters<HoldKeysArgs>) -> String {
         self.tools
-            .gated("keyboard_hold_keys", &self.caller(), |d, c| async move {
+            .gated_call("keyboard_hold_keys", &serde_json::json!({"hold": k.hold, "keys": k.keys}), &self.caller(), |d, c| async move {
                 tools::keyboard_hold_keys(&d, &c, k).await
             })
             .await

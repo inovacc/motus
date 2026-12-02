@@ -390,7 +390,18 @@ impl Tools {
         caller: &Caller,
         now_ms: u64,
     ) -> Result<&'static Entry, ToolOutcome> {
-        let decided = self.decide_at(name, caller, now_ms);
+        self.admit_call(name, &Value::Null, caller, now_ms)
+    }
+
+    /// As [`Self::admit_at`], for one call with its arguments: the policy classes the call by them.
+    fn admit_call(
+        &self,
+        name: &str,
+        arguments: &Value,
+        caller: &Caller,
+        now_ms: u64,
+    ) -> Result<&'static Entry, ToolOutcome> {
+        let decided = self.decide_at(name, arguments, caller, now_ms);
         crate::users::register().saw(
             caller,
             name,
@@ -403,6 +414,7 @@ impl Tools {
     fn decide_at(
         &self,
         name: &str,
+        arguments: &Value,
         caller: &Caller,
         now_ms: u64,
     ) -> Result<&'static Entry, ToolOutcome> {
@@ -421,7 +433,7 @@ impl Tools {
             ));
         }
         if let Err(denied) =
-            self.guard.decide(&caller.scope(), name, crate::coordination::Now::real().unix_ms)
+            self.guard.decide_call(&caller.scope(), name, arguments, crate::coordination::Now::real().unix_ms)
         {
             let scope = caller.scope();
             let unix = day_ago_ms() + 86_400_000;
@@ -495,6 +507,19 @@ impl Tools {
         }
     }
 
+    /// As [`Self::gated`], for a tool whose class depends on what the call asks for: `arguments`
+    /// holds the arguments the policy reads.
+    pub(crate) async fn gated_call<F, Fut>(&self, name: &str, arguments: &Value, caller: &Caller, body: F) -> ToolOutcome
+    where
+        F: FnOnce(Arc<Desktop>, Caller) -> Fut,
+        Fut: Future<Output = ToolOutcome>,
+    {
+        match self.admit_call(name, arguments, caller, win32::tick_ms()) {
+            Ok(_) => body(Arc::clone(&self.desktop), caller.clone()).await,
+            Err(refused) => refused,
+        }
+    }
+
     /// Runs tool `name` with `arguments` for `caller`: the gate, then the arguments, then the
     /// body.
     pub(crate) async fn dispatch(
@@ -503,7 +528,7 @@ impl Tools {
         arguments: Value,
         caller: Caller,
     ) -> ToolOutcome {
-        let entry = match self.admit_at(name, &caller, win32::tick_ms()) {
+        let entry = match self.admit_call(name, &arguments, &caller, win32::tick_ms()) {
             Ok(entry) => entry,
             Err(refused) => return refused,
         };
@@ -1009,7 +1034,7 @@ impl crate::agent::World for LiveTools {
     async fn call(&self, tool: &'static str, arguments: Value) -> Value {
         let now = crate::coordination::Now::real().unix_ms;
         let window = arguments["window"].as_i64();
-        if let Err(denied) = self.guard.decide(&self.caller.scope(), tool, now) {
+        if let Err(denied) = self.guard.decide_call(&self.caller.scope(), tool, &arguments, now) {
             return code::refusal(tool, code::POLICY_DENIED, denied.detail(tool));
         }
         let outcome = match tool {
