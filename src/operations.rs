@@ -697,20 +697,27 @@ impl Store {
     }
 
     /// The records of `owner` (every owner when none is given: the person's own view), newest
-    /// first, at most 200: of a kind, holding `query` in their subject or text, with the revoked
-    /// and the expired ones when asked.
+    /// first, at most 200: of a kind, holding every word of `query` in their subject or text (any
+    /// order, any case), with the revoked and the expired ones when asked.
     pub fn memory_list(&self, owner: Option<&str>, kind: Option<&str>, query: Option<&str>, revoked_too: bool) -> Result<Vec<Value>, StoreError> {
         let db = self.db();
-        let like = query.map(|q| format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+        let words: Vec<String> = query.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect();
         let mut read = db.prepare(&format!(
             "SELECT {MEMORY_COLUMNS} FROM memory
              WHERE (?1 IS NULL OR owner = ?1) AND (?2 IS NULL OR kind = ?2)
-               AND (?3 IS NULL OR subject LIKE ?3 ESCAPE '\\' OR text LIKE ?3 ESCAPE '\\')
-               AND (?4 OR (revoked_ms IS NULL
+               AND (?3 OR (revoked_ms IS NULL
                     AND (expires_ms IS NULL OR expires_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000)))
-             ORDER BY created_ms DESC, rowid DESC LIMIT 200"
+             ORDER BY created_ms DESC, rowid DESC"
         ))?;
-        let rows = read.query_map(params![owner, kind, like, revoked_too], memory_row)?.filter_map(Result::ok).collect();
+        let rows = read
+            .query_map(params![owner, kind, revoked_too], memory_row)?
+            .filter_map(Result::ok)
+            .filter(|row| {
+                let held = format!("{} {}", row["subject"].as_str().unwrap_or_default(), row["text"].as_str().unwrap_or_default()).to_lowercase();
+                words.iter().all(|word| held.contains(word.as_str()))
+            })
+            .take(200)
+            .collect();
         Ok(rows)
     }
 
@@ -1065,6 +1072,25 @@ mod tests {
         let m2 = all.iter().find(|r| r["memory_id"] == "m2").unwrap();
         assert_eq!(m2["expires_ms"], now - 60_000);
         assert!(all.iter().find(|r| r["memory_id"] == "m1").unwrap()["expires_ms"].is_null());
+    }
+
+    #[test]
+    fn memory_is_searched_by_words_in_any_order_and_case_in_the_subject_or_the_text() {
+        let store = Store::in_memory();
+        let add = |id: &str, subject: &str, text: &str| store.memory_add(id, "local", "operational", subject, text, "caller: t", None, None, 1).unwrap();
+        add("m1", "Printer", "The printer on floor 2 is out of order.");
+        add("m2", "Scanner", "On floor 3; 100% of the trays work.");
+        let found = |query: &str| {
+            let mut ids: Vec<String> = store.memory_list(Some("local"), None, Some(query), false).unwrap().iter().map(|r| r["memory_id"].as_str().unwrap().to_owned()).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(found("floor PRINTER"), ["m1"], "words in another order and case");
+        assert_eq!(found("floor"), ["m1", "m2"]);
+        assert_eq!(found("scanner trays"), ["m2"], "one word in the subject, one in the text");
+        assert_eq!(found("printer trays"), Vec::<String>::new(), "every word must be there");
+        assert_eq!(found("100%"), ["m2"], "a percent sign is a character, not a wildcard");
+        assert_eq!(found("  "), ["m1", "m2"], "no word: everything");
     }
 
     #[test]
