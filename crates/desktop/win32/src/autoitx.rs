@@ -999,7 +999,7 @@ fn number_classes(listed: &str, limit: usize) -> (Vec<(String, u32)>, bool) {
 
 /// The checks every read makes before the DLL is touched: the window exists, answers, and is
 /// not above this process.
-fn readable_window(window: WindowId) -> Result<HWND, ControlTextError> {
+pub(crate) fn readable_window(window: WindowId) -> Result<HWND, ControlTextError> {
     let hwnd = HWND(window.0 as isize as *mut core::ffi::c_void);
     // SAFETY: IsWindow only checks whether this opaque handle currently names a window.
     if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {

@@ -387,6 +387,9 @@ pub struct ScheduleArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CapabilitiesArgs {}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CallersArgs {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1026,6 +1029,14 @@ impl MotusMcp {
     async fn motus_schedule(&self, Parameters(a): Parameters<ScheduleArgs>) -> String {
         self.tools
             .gated("motus_schedule", &self.caller(), |_d, c| async move { tools::motus_schedule(&c, a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "What Motus can do, capability by capability: its tools, who does the work (Rust, or the AutoItX DLL it is moving away from), the state of that move (legacy_only to legacy_removed) and what is known to differ; and whether the AutoItX DLL is set up on this machine.")]
+    async fn motus_capabilities(&self, Parameters(a): Parameters<CapabilitiesArgs>) -> String {
+        self.tools
+            .gated("motus_capabilities", &self.caller(), |_d, _c| async move { tools::motus_capabilities(a).await })
             .await
             .text()
     }

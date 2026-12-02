@@ -126,7 +126,10 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 40] = [
+static TABLE: [Entry; 41] = [
+    tool!("motus_capabilities", false, |_d, _c, a: crate::mcp::CapabilitiesArgs| {
+        motus_capabilities(a)
+    }),
     tool!("motus_callers", false, |_d, _c, a: crate::mcp::CallersArgs| { motus_callers(a) }),
     tool!("motus_schedule", false, |_d, c, a: crate::mcp::ScheduleArgs| {
         motus_schedule(&c, a)
@@ -657,11 +660,30 @@ pub(crate) async fn windows_list(args: WindowsListArgs) -> ToolOutcome {
 pub(crate) async fn windows_control_text(args: ControlTextArgs) -> ToolOutcome {
     let (window, selector) = (args.window, args.selector.clone());
     let result = tokio::task::spawn_blocking(move || {
-        win32::autoitx::control_text(win32::window::WindowId(args.window), &args.selector)
+        let id = win32::window::WindowId(args.window);
+        let legacy = win32::autoitx::control_text(id, &args.selector);
+        // The AutoItX DLL is not usable on this machine: Rust reads the control when the selector
+        // is of a form it knows (BACKLOG M-25, capability control.text).
+        let no_dll = legacy.as_ref().err().is_some_and(|error| error.code().starts_with("autoitx_"));
+        match no_dll.then(|| win32::control::control_text(id, &args.selector)).flatten() {
+            Some(native) => (native, "rust"),
+            None => (legacy, "autoitx"),
+        }
     })
     .await;
     match result {
-        Ok(read) => control_text_outcome(window, &selector, read),
+        Ok((read, reader)) => {
+            let mut outcome = control_text_outcome(window, &selector, read);
+            if reader == "rust" {
+                outcome.report["reader"] = json!("rust");
+                if let Some(text) = outcome.response_text.take() {
+                    let mut answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                    answer["reader"] = json!("rust");
+                    outcome.response_text = serde_json::to_string_pretty(&answer).ok();
+                }
+            }
+            outcome
+        }
         // The read panicked: the one ending that has no cause of its own.
         Err(error) => ToolOutcome::of(control_text_report(
             window,
@@ -1297,6 +1319,21 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
         })),
         Err(error) => ToolOutcome::of(code::refusal("motus_schedule", error.code(), error.to_string())),
     }
+}
+
+/// The register of capabilities (BACKLOG M-25), and whether the legacy provider is set up here.
+pub(crate) async fn motus_capabilities(_a: crate::mcp::CapabilitiesArgs) -> ToolOutcome {
+    let mut report = crate::capabilities::report();
+    // Whether the DLL is named and is a file; loading and checking it is the first control call's work.
+    let dll = std::env::var_os("MOTUS_AUTOITX_DLL").map(std::path::PathBuf::from);
+    report["autoitx"] = json!({
+        "configured": dll.is_some(),
+        "file_found": dll.as_deref().is_some_and(std::path::Path::is_file),
+    });
+    report["action"] = json!("motus_capabilities");
+    report["status"] = json!("completed");
+    report["code"] = json!(code::OK);
+    ToolOutcome::of(report)
 }
 
 /// Who has used Motus since it started, with each caller's level and what its scope used in the
@@ -2380,6 +2417,19 @@ mod tests {
     }
 
     #[test]
+    fn every_tool_of_the_table_belongs_to_exactly_one_capability() {
+        for entry in &TABLE {
+            let owners = crate::capabilities::TABLE.iter().filter(|c| c.tools.contains(&entry.name)).count();
+            assert_eq!(owners, 1, "{} belongs to {owners} capabilities", entry.name);
+        }
+        for capability in &crate::capabilities::TABLE {
+            for tool in capability.tools {
+                assert!(TABLE.iter().any(|entry| entry.name == *tool), "{} names {tool}, which is not a tool", capability.name);
+            }
+        }
+    }
+
+    #[test]
     fn every_tool_of_the_table_has_an_impact_class() {
         for entry in &TABLE {
             assert_ne!(
@@ -2549,6 +2599,7 @@ mod tests {
                 "motus_schedule",
                 "motus_jobs",
                 "motus_callers",
+                "motus_capabilities",
             ] {
                 let out = tools.dispatch(name, json!({}), caller.clone()).await;
                 assert!(out.is_error, "{name}");

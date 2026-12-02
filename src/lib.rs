@@ -70,6 +70,8 @@ mod testing;
 mod tools;
 #[cfg(all(windows, feature = "server"))]
 mod users;
+#[cfg(all(windows, feature = "server"))]
+mod capabilities;
 
 /// The in-process API: the MCP tools' actions, called directly, with no port and no process.
 #[cfg(windows)]

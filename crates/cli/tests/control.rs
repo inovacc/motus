@@ -229,6 +229,7 @@ fn the_tool_list() -> Vec<String> {
         "keyboard_type_text",
         "motus_callers",
         "motus_cancel",
+        "motus_capabilities",
         "motus_jobs",
         "motus_schedule",
         "motus_execute",
