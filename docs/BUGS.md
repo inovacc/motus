@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:045 (RFC 3339) 2026-12-02T21:53:46Z -->
+<!-- rev:046 (RFC 3339) 2026-12-02T22:04:00Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -540,4 +540,9 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
 - **Left open:** a Windows Forms check box or radio button is owner-drawn as well and its style does not say so;
   it reads as a push button, a press toggles it, and because the window's look does not change the answer is
   `no_change_seen`. Telling them apart needs UI Automation's control type.
-- **State:** fixed in the tree for push buttons; the check box and radio case is open.
+- **Second part, 2026-12-02:** probe `194-A_probe_winforms_buttons.py` showed the three Windows Forms kinds
+  answer the same to the style (type 11), WM_GETDLGCODE (0x2000) and BM_GETCHECK (0, also after a click). For a
+  button of type 11 Motus now asks UI Automation for the control type and the mark (`win32::uia::marked`), and
+  `check` / `uncheck` on one go through UI Automation's Toggle or Select (`win32::uia::mark`).
+- **State:** fixed in the tree; no test of its own in the suite (the fixture windows are not owner-drawn), seen
+  only with the proof script on a real Windows Forms window.

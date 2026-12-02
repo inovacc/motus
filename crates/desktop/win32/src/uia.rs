@@ -211,6 +211,79 @@ fn says_nothing(kind: &str, name: &str) -> bool {
     name.is_empty() && matches!(kind, "pane" | "group" | "custom" | "separator" | "thumb" | "other")
 }
 
+/// What UI Automation says an owner-drawn button is, when it is a check box or a radio button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marked {
+    /// A radio button; else a check box.
+    pub radio: bool,
+    /// 0 without the mark, 1 with it, 2 neither (a check box of three states).
+    pub state: i32,
+}
+
+/// The element of a control's own window.
+fn element_of(control: isize) -> Option<IUIAutomationElement> {
+    let uia = automation().ok()?;
+    let hwnd = windows::Win32::Foundation::HWND(control as *mut core::ffi::c_void);
+    // SAFETY: a read of the UIA element of a window handle through COM; a stale handle is an error.
+    unsafe { uia.ElementFromHandle(hwnd) }.ok()
+}
+
+/// Whether the control is a check box or a radio button, and its mark. `None`: neither, or UI
+/// Automation did not answer. Read-only.
+pub fn marked(control: isize) -> Option<Marked> {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, UIA_CheckBoxControlTypeId,
+        UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    };
+    let element = element_of(control)?;
+    // SAFETY: reads of a live UIA element through COM; failures are `None`.
+    unsafe {
+        let kind = element.CurrentControlType().ok()?;
+        if kind == UIA_CheckBoxControlTypeId {
+            let toggle: IUIAutomationTogglePattern = element.GetCurrentPatternAs(UIA_TogglePatternId).ok()?;
+            Some(Marked { radio: false, state: toggle.CurrentToggleState().ok()?.0 })
+        } else if kind == UIA_RadioButtonControlTypeId {
+            let item: IUIAutomationSelectionItemPattern = element.GetCurrentPatternAs(UIA_SelectionItemPatternId).ok()?;
+            Some(Marked { radio: true, state: i32::from(item.CurrentIsSelected().ok()?.as_bool()) })
+        } else {
+            None
+        }
+    }
+}
+
+/// Puts or takes the mark of a check box, or picks a radio button, through UI Automation, without
+/// the pointer. `false`: the control is neither, a radio button was asked to lose its mark, or UI
+/// Automation refused.
+pub fn mark(control: isize, on: bool) -> bool {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, UIA_SelectionItemPatternId,
+        UIA_TogglePatternId,
+    };
+    let Some(now) = marked(control) else { return false };
+    if (now.state == 1) == on && now.state != 2 {
+        return true;
+    }
+    let Some(element) = element_of(control) else { return false };
+    // SAFETY: one UIA pattern call on a live element through COM; failures are `false`.
+    unsafe {
+        if now.radio {
+            on && element
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                .and_then(|item| item.Select())
+                .is_ok()
+        } else {
+            // A check box of three states may need two steps to reach the one asked.
+            (0..2).any(|_| {
+                let toggled = element
+                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                    .and_then(|toggle| toggle.Toggle())
+                    .is_ok();
+                toggled && marked(control).is_some_and(|after| (after.state == 1) == on && after.state != 2)
+            })
+        }
+    }
+}
+
 /// The elements inside a window that have no window of their own, read through UI Automation's
 /// control view. Read-only. The caller has already checked that the window exists, answers and
 /// is not elevated.

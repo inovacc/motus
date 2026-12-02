@@ -289,8 +289,7 @@ pub fn kind_of(class: &str, style: u32) -> (Kind, bool, bool) {
             // Drawn by its owner (11, BS_OWNERDRAW), a split button (12, 13) and a command link
             // (14, 15) are pressed like a push button (BUG-031). Every Windows Forms button with
             // the default FlatStyle is owner-drawn, and so are its check boxes and radio buttons:
-            // the style does not say which, so those read as push buttons here and a press
-            // toggles them.
+            // the style does not say which; `control_state` asks UI Automation for those.
             11 | 12 | 14 => (Kind::PushButton, false, false),
             13 | 15 => (Kind::PushButton, true, false),
             _ => (Kind::Other, false, false),
@@ -307,6 +306,20 @@ pub fn kind_of(class: &str, style: u32) -> (Kind, bool, bool) {
     }
 }
 
+/// Whether the control behind a handle is a button drawn by its owner.
+fn owner_drawn_control(control: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClassNameW, GetWindowLongW};
+    let mut name = [0u16; 128];
+    // SAFETY: two reads of a window handle; the buffer is valid for the call.
+    let (length, style) = unsafe { (GetClassNameW(control, &mut name), GetWindowLongW(control, GWL_STYLE) as u32) };
+    owner_drawn(&String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or(0)]), style)
+}
+
+/// Whether a control is a button drawn by its owner (BS_OWNERDRAW).
+fn owner_drawn(class: &str, style: u32) -> bool {
+    base_class(class).eq_ignore_ascii_case("button") && style & 0x000F == 11
+}
+
 /// Reads a control's state from its handle.
 fn control_state(control: HWND, class: &str) -> ControlState {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -319,6 +332,26 @@ fn control_state(control: HWND, class: &str) -> ControlState {
     // SAFETY: the calls read properties of a window handle; a stale handle makes them return 0.
     let (style, id) = unsafe { (GetWindowLongW(control, GWL_STYLE) as u32, GetDlgCtrlID(control)) };
     let (kind, default, read_only) = kind_of(class, style);
+    // An owner-drawn button does not say whether it is a check box or a radio button, nor its
+    // mark, in its style or to BM_GETCHECK; UI Automation does (BUG-031).
+    if kind == Kind::PushButton
+        && owner_drawn(class, style)
+        && let Some(marked) = crate::uia::marked(control.0 as isize)
+    {
+        return ControlState {
+            id,
+            visible: style & WS_VISIBLE != 0,
+            enabled: style & WS_DISABLED == 0,
+            kind: if marked.radio { Kind::RadioButton } else { Kind::CheckBox },
+            default: false,
+            read_only,
+            check: Some(match marked.state {
+                1 => Check::Checked,
+                2 => Check::Indeterminate,
+                _ => Check::Unchecked,
+            }),
+        };
+    }
     let check = matches!(kind, Kind::CheckBox | Kind::RadioButton)
         .then(|| {
             let mut answer = 0usize;
@@ -653,6 +686,9 @@ fn act_on(
         let before = (act == Act::Press).then(|| look(hwnd));
         let sent = match act {
             Act::Press => click(hwnd, control, w!("left"), 1, AU3_INTDEFAULT, AU3_INTDEFAULT) == 1,
+            // An owner-drawn check box or radio button takes its mark through UI Automation:
+            // it does not answer the button messages AutoItX's command uses (BUG-031).
+            Act::Check | Act::Uncheck if owner_drawn_control(control) => crate::uia::mark(control.0 as isize, act == Act::Check),
             Act::Check => command(w!("Check"), w!(""), &mut answer) == 0,
             Act::Uncheck => command(w!("UnCheck"), w!(""), &mut answer) == 0,
             Act::SetText => set_text(hwnd, control, PCWSTR(wanted_wide.as_ptr())) == 1,
