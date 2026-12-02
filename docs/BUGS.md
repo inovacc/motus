@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:034 (RFC 3339) 2026-12-02T19:49:00Z -->
+<!-- rev:036 (RFC 3339) 2026-12-02T19:58:34Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -432,3 +432,28 @@ defect of the test bed (Planchet and the guest agent), kept here because it cost
   what the host said in that run is lost. `136-A` keeps the whole output; a runner that keeps it always is the
   first step to a cause.
 - Not fixed.
+
+## BUG-026: "Apply the plan <id>" went to the desktop agent, which gave up (fixed in the tree)
+
+Seen 2026-12-02 with the real binary and the real key, on a copy of a made-up folder.
+
+- `motus do "Apply the plan a990941c17"` and `motus do "The person approved the plan a990941c17. Apply it."`
+  both ran as agent `desktop`: neither sentence held one of the words that pick the agent `files`. The desktop
+  agent listed the windows, tried to inspect seven of them, and ended `needs_operator`. No file moved; the plan
+  stayed `approved, 0 of 6 moves made`. Each cost 8 tool calls and about 13 to 16 s of model time.
+- Cause: the agent is picked by words of the objective, and the `files` agent's words covered organising a
+  folder and not applying a plan.
+- Fix: the words now include `the plan`, `files plan`, `el plan`; a test in `agents::tests` picks `files` for
+  both sentences.
+- Also seen in the same run, not a defect of Motus: every `windows_inspect` answered `autoitx_not_configured`,
+  because `MOTUS_AUTOITX_DLL` is not set on this host.
+
+## BUG-027: an objective that moved files ended `answered` (fixed in the tree)
+
+Seen 2026-12-02: `motus do "The person approved the plan a990941c17. Apply it."` ran as agent `files`, called
+`files_apply` once, moved 6 files, and ended `completed (answered)`. `answered` is the code of an objective that
+changed nothing; a caller that reads the code would take a move of files for a reading.
+
+- Cause: the ending was `done` only when the finish carried checks of controls, and moving files has none.
+- Fix: a `files_apply` that completed makes the ending `done`. No test of the loop covers it: the test world has
+  no `files_apply`. Seen once with the model after the fix, on a fresh copy: `files_apply` ok, then `finish done`, the 6 files moved.

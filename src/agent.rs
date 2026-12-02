@@ -470,6 +470,8 @@ pub async fn run_as<M: Model, W: World>(
             Vec::new(),
         )
     };
+    // Whether a plan's moves were made: an objective that moved files did not only answer.
+    let mut files_moved = false;
     let ending: (&str, String, String, Vec<Value>) = 'run: loop {
         if cancel.load(Ordering::Relaxed) {
             break cancelled();
@@ -542,12 +544,16 @@ pub async fn run_as<M: Model, W: World>(
                 "files_plan" => world.call("files_plan", json!({ "folder": call.arguments["folder"] })).await,
                 // Moving files is a change: only where the caller allowed changes.
                 "files_apply" if !limits.allow_mutations => refused("mutation_not_allowed", "this objective may not change anything"),
-                "files_apply" => world.call("files_apply", json!({ "plan_id": call.arguments["plan_id"] })).await,
+                "files_apply" => {
+                    let report = world.call("files_apply", json!({ "plan_id": call.arguments["plan_id"] })).await;
+                    files_moved |= report["status"] == "completed";
+                    report
+                }
                 "finish" => match state.verify(&call.arguments).await {
                     Ok(held) => {
                         let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
                         // Nothing was changed and nothing was asked to be checked: an answer.
-                        let code = if held.is_empty() { "answered" } else { "done" };
+                        let code = if held.is_empty() && !files_moved { "answered" } else { "done" };
                         state.note(json!({ "tool": "finish", "status": "completed",
                             "code": code }));
                         break 'run ("completed", code.into(), summary, held);

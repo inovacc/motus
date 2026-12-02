@@ -74,7 +74,7 @@ impl Definition {
                       approved it. Nothing is ever deleted; do not propose deleting anything. If the \
                       objective names no folder, give up and say so."
                 .into(),
-            keywords: ["organise", "organize", "organizar", "organiza", "ordena", "tidy", "sort the files"].iter().map(|k| (*k).to_owned()).collect(),
+            keywords: ["organise", "organize", "organizar", "organiza", "ordena", "tidy", "sort the files", "the plan", "files plan", "el plan"].iter().map(|k| (*k).to_owned()).collect(),
             tools: Some(vec!["files_inventory".into(), "files_plan".into(), "files_apply".into()]),
             max_steps: Some(6),
             ..Self::built_in()
@@ -214,6 +214,9 @@ mod tests {
         assert_eq!(Definition::files().invalid(), None);
         assert_eq!(pick(&load(&dir).0, None, "Organise the folder C:\\Users\\me\\Downloads").unwrap().name, FILES);
         assert_eq!(pick(&load(&dir).0, None, "Close the window").unwrap().name, BUILT_IN);
+        // BUG-026: applying a plan is the file agent's work too.
+        assert_eq!(pick(&load(&dir).0, None, "The person approved the plan a990941c17. Apply it.").unwrap().name, FILES);
+        assert_eq!(pick(&load(&dir).0, None, "Aplica el plan a990941c17").unwrap().name, FILES);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("reader.toml"), "name = \"reader\"\nversion = 3\nmission = \"Only read.\"\nkeywords = [\"which\"]\nallow_mutations = false\ntools = [\"windows_list\", \"windows_inspect\"]\n").unwrap();
         std::fs::write(dir.join("other.toml"), "name = \"reader2\"\nversion = 1\n").unwrap();
