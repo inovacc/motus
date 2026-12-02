@@ -98,6 +98,35 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     }})
 }
 
+/// The tools only an agent whose definition lists them is offered: the file organiser's.
+fn offered_by_definition() -> Vec<Value> {
+    let folder = json!({ "type": "string", "description": "The full path of a folder." });
+    let plan = json!({ "type": "string", "description": "The plan_id files_plan answered." });
+    vec![
+        tool(
+            "files_inventory",
+            "What is in a folder: counts, a category per file by content then extension, the files \
+             that are the same. Reads only.",
+            json!({ "folder": folder }),
+            &["folder"],
+        ),
+        tool(
+            "files_plan",
+            "The exact moves that would organise a folder, kept as a plan. A dry run: nothing moves. \
+             The person approves the plan outside this conversation.",
+            json!({ "folder": folder }),
+            &["folder"],
+        ),
+        tool(
+            "files_apply",
+            "Make the moves of a plan the person already approved. Refused with plan_not_approved \
+             otherwise. Deletes nothing.",
+            json!({ "plan_id": plan }),
+            &["plan_id"],
+        ),
+    ]
+}
+
 /// The tools the model may ask for. Fixed, so the same objective meets the same list.
 pub fn offered() -> Vec<Value> {
     let window = json!({ "type": "integer", "description": "A window id." });
@@ -382,11 +411,22 @@ impl Brief {
     }
 
     fn offers(&self, tool: &str) -> bool {
-        ["finish", "give_up"].contains(&tool) || self.tools.as_ref().is_none_or(|tools| tools.iter().any(|t| t == tool))
+        if ["finish", "give_up"].contains(&tool) {
+            return true;
+        }
+        match &self.tools {
+            // No list: what every agent was offered before there were definitions.
+            None => crate::agents::DEFAULT_TOOLS.contains(&tool),
+            Some(tools) => tools.iter().any(|t| t == tool),
+        }
     }
 
     fn offered(&self) -> Vec<Value> {
-        offered().into_iter().filter(|tool| self.offers(tool["function"]["name"].as_str().unwrap_or_default())).collect()
+        offered()
+            .into_iter()
+            .chain(offered_by_definition())
+            .filter(|tool| self.offers(tool["function"]["name"].as_str().unwrap_or_default()))
+            .collect()
     }
 }
 
@@ -498,6 +538,11 @@ pub async fn run_as<M: Model, W: World>(
                     None => refused("invalid", "window is required"),
                 },
                 "windows_control_act" => state.act(&call.arguments).await,
+                "files_inventory" => world.call("files_inventory", json!({ "folder": call.arguments["folder"] })).await,
+                "files_plan" => world.call("files_plan", json!({ "folder": call.arguments["folder"] })).await,
+                // Moving files is a change: only where the caller allowed changes.
+                "files_apply" if !limits.allow_mutations => refused("mutation_not_allowed", "this objective may not change anything"),
+                "files_apply" => world.call("files_apply", json!({ "plan_id": call.arguments["plan_id"] })).await,
                 "finish" => match state.verify(&call.arguments).await {
                     Ok(held) => {
                         let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
@@ -621,6 +666,10 @@ mod tests {
         let names: Vec<String> = reader.offered().iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect();
         assert_eq!(names, ["windows_list", "finish", "give_up"]);
         assert!(!reader.offers("windows_control_act") && reader.offers("finish"));
+        assert!(!all.offers("files_apply"), "the file tools are offered only by a definition that lists them");
+        let files = Brief { mission: String::new(), tools: Some(vec!["files_inventory".into(), "files_plan".into()]) };
+        let names: Vec<String> = files.offered().iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(names, ["finish", "give_up", "files_inventory", "files_plan"]);
     }
 
     #[test]

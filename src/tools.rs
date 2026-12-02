@@ -1023,6 +1023,15 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => windows_control_act(&self.desktop, &self.caller, a).await,
                 Err(refused) => refused,
             },
+            "files_inventory" | "files_plan" => match parse::<crate::mcp::FilesFolderArgs>(tool, arguments) {
+                Ok(a) if tool == "files_plan" => files_plan(a).await,
+                Ok(a) => files_inventory(a).await,
+                Err(refused) => refused,
+            },
+            "files_apply" => match parse::<crate::mcp::FilesPlanIdArgs>(tool, arguments) {
+                Ok(a) => files_apply(a).await,
+                Err(refused) => refused,
+            },
             _ => ToolOutcome::of(code::refusal(
                 tool,
                 code::INVALID,

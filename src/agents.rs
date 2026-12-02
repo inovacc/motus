@@ -17,7 +17,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 3] = ["windows_list", "windows_inspect", "windows_control_act"];
+pub(crate) const TOOLS: [&str; 6] = ["windows_list", "windows_inspect", "windows_control_act", "files_inventory", "files_plan", "files_apply"];
+/// The tools of an agent whose definition lists none.
+pub(crate) const DEFAULT_TOOLS: [&str; 3] = ["windows_list", "windows_inspect", "windows_control_act"];
+/// The agent built in for organising a folder (BACKLOG M-30).
+pub(crate) const FILES: &str = "files";
 const TIERS: [&str; 4] = ["fast", "medium", "smart", "max"];
 pub(crate) const BUILT_IN: &str = "desktop";
 
@@ -57,6 +61,26 @@ impl Definition {
         }
     }
 
+    /// The agent that organises a folder: it looks, plans, and leaves the approval to the person.
+    fn files() -> Self {
+        Self {
+            name: FILES.into(),
+            mission: "You organise the files of one folder, the one the objective names by its full path. \
+                      Call files_inventory, then files_plan. The plan moves nothing. Then finish, with a \
+                      summary that gives the plan id, how many files would move into each folder, how many \
+                      groups of files are the same, which files have a content that is not what their \
+                      extension says, and that the person approves the plan with: motus files approve <plan id>. \
+                      Call files_apply only when the objective itself gives a plan id and says the person \
+                      approved it. Nothing is ever deleted; do not propose deleting anything. If the \
+                      objective names no folder, give up and say so."
+                .into(),
+            keywords: ["organise", "organize", "organizar", "organiza", "ordena", "tidy", "sort the files"].iter().map(|k| (*k).to_owned()).collect(),
+            tools: Some(vec!["files_inventory".into(), "files_plan".into(), "files_apply".into()]),
+            max_steps: Some(6),
+            ..Self::built_in()
+        }
+    }
+
     /// Why the definition is not usable, if it is not.
     pub(crate) fn invalid(&self) -> Option<String> {
         let word = |text: &str| !text.is_empty() && text.len() <= 40 && text.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
@@ -90,9 +114,9 @@ impl Definition {
         json!({
             "agent": self.name, "version": self.version, "mission": self.mission, "keywords": self.keywords,
             "route": self.route, "allow_mutations": self.allow_mutations.unwrap_or(true),
-            "tools": self.tools.clone().unwrap_or_else(|| TOOLS.iter().map(|t| (*t).to_owned()).collect()),
+            "tools": self.tools.clone().unwrap_or_else(|| DEFAULT_TOOLS.iter().map(|t| (*t).to_owned()).collect()),
             "max_steps": self.max_steps, "max_tokens": self.max_tokens,
-            "built_in": self.name == BUILT_IN,
+            "built_in": (self.name == BUILT_IN || self.name == FILES),
         })
     }
 }
@@ -100,7 +124,7 @@ impl Definition {
 /// The definitions in effect, the built-in one first and the rest by name, and the files that
 /// are not definitions with why. A folder that does not exist holds none.
 pub(crate) fn load(folder: &Path) -> (Vec<Definition>, Vec<(String, String)>) {
-    let (mut found, mut bad) = (vec![Definition::built_in()], Vec::new());
+    let (mut found, mut bad) = (vec![Definition::built_in(), Definition::files()], Vec::new());
     let mut files: Vec<_> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -116,7 +140,7 @@ pub(crate) fn load(folder: &Path) -> (Vec<Definition>, Vec<(String, String)>) {
             .and_then(|text| toml::from_str::<Definition>(&text).map_err(|e| e.message().to_owned()))
             .and_then(|definition| match definition.invalid() {
                 Some(why) => Err(why),
-                None if definition.name == BUILT_IN => Err(format!("{BUILT_IN} is built in and is not replaced by a file")),
+                None if [BUILT_IN, FILES].contains(&definition.name.as_str()) => Err(format!("{} is built in and is not replaced by a file", definition.name)),
                 None if format!("{}.toml", definition.name) != file => Err(format!("the file of the agent {} is {}.toml", definition.name, definition.name)),
                 None => Ok(definition),
             });
@@ -186,7 +210,10 @@ mod tests {
     fn definitions_are_read_from_files_and_a_bad_file_is_named_with_why() {
         let dir = std::env::temp_dir().join(format!("motus-agents-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(load(&dir).0.len(), 1, "no folder: the built-in one");
+        assert_eq!(load(&dir).0.len(), 2, "no folder: the built-in ones");
+        assert_eq!(Definition::files().invalid(), None);
+        assert_eq!(pick(&load(&dir).0, None, "Organise the folder C:\\Users\\me\\Downloads").unwrap().name, FILES);
+        assert_eq!(pick(&load(&dir).0, None, "Close the window").unwrap().name, BUILT_IN);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("reader.toml"), "name = \"reader\"\nversion = 3\nmission = \"Only read.\"\nkeywords = [\"which\"]\nallow_mutations = false\ntools = [\"windows_list\", \"windows_inspect\"]\n").unwrap();
         std::fs::write(dir.join("other.toml"), "name = \"reader2\"\nversion = 1\n").unwrap();
@@ -195,8 +222,8 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), "not read").unwrap();
         let (found, bad) = load(&dir);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(found.iter().map(|a| (a.name.as_str(), a.version)).collect::<Vec<_>>(), [("desktop", 1), ("reader", 3)]);
-        assert_eq!(found[1].allow_mutations, Some(false));
+        assert_eq!(found.iter().map(|a| (a.name.as_str(), a.version)).collect::<Vec<_>>(), [("desktop", 1), ("files", 1), ("reader", 3)]);
+        assert_eq!(found[2].allow_mutations, Some(false));
         let files: Vec<&str> = bad.iter().map(|(file, _)| file.as_str()).collect();
         assert_eq!(files, ["broken.toml", "desktop.toml", "other.toml"]);
         assert!(bad[0].1.contains("sudo"), "{}", bad[0].1);
