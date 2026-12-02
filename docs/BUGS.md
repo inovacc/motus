@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:041 (RFC 3339) 2026-12-02T20:39:39Z -->
+<!-- rev:042 (RFC 3339) 2026-12-02T20:54:34Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -474,6 +474,10 @@ hand, and the library was in no place Motus knew.
   carried copy.
 - Seen with the real binary and no variable, reading a real window with `windows_inspect`: from the build folder
   (copy beside it), from another folder with the library beside it, and from a folder with `motus.exe` alone.
+- VM run `s27` (Windows 10 clone, 2026-12-02) gave the guest no `MOTUS_AUTOITX_DLL`: 7 steps, 0 failed, the
+  30 `win32` and 78 `motus` tests that read and act on controls among them. The library was on the stick in the
+  same folder as the test programs, so that run used the copy beside the program; the copy inside the program
+  has been seen on the host only.
 - Not done: a 32-bit Motus carries none. Whether Motus may hand the AutoItX file to others is the operator's
   decision (its licence is the AutoIt Team's).
 
@@ -499,7 +503,7 @@ unrecoverable error, and `[CLASS:Button; INSTANCE:1]` `OK` with the action `pres
   contents, say) answers `no_change_seen` although it worked, and in a dialog it is pressed twice. Outside
   dialogs the second way is not tried.
 - Not seen: `no_change_seen` and the second way on a real window. The test fixture's buttons now show their
-  click in the window title; the tests that press them run only in the VM.
+  click in the window title; the tests that press them ran in the VM in `s26` and `s27`, 0 failed.
 
 ## BUG-030: VMware Workstation ended VM run `s25` with its own unrecoverable error (mks, access violation)
 
