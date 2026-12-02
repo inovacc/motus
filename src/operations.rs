@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 5;
+const SCHEMA: i64 = 6;
 
 /// The kinds of a memory record.
 pub const MEMORY_KINDS: [&str; 6] = ["preference", "application", "procedural", "semantic", "episodic", "operational"];
@@ -182,6 +182,18 @@ impl Store {
                      replaces TEXT, created_ms INTEGER NOT NULL, revoked_ms INTEGER, uses INTEGER NOT NULL DEFAULT 0);
                  CREATE INDEX memory_by_owner ON memory (owner, revoked_ms, kind);
                  PRAGMA user_version = 5;
+                 COMMIT;",
+            )?;
+        }
+        if found < 6 {
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE learnings (
+                     id INTEGER PRIMARY KEY, owner TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL,
+                     state TEXT NOT NULL, count INTEGER NOT NULL, evidence TEXT NOT NULL,
+                     first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, decided_ms INTEGER,
+                     UNIQUE (owner, key));
+                 PRAGMA user_version = 6;
                  COMMIT;",
             )?;
         }
@@ -463,6 +475,87 @@ impl Store {
                     "first_seen_ms": r.get::<_, i64>(5)?, "decided_ms": r.get::<_, Option<i64>>(6)?,
                 }))
             })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+}
+
+impl Store {
+    /// Something an operation of `owner` showed. The same key is one learning: a new operation
+    /// adds to its count and its evidence (the last ten operations), and at `propose_at`
+    /// operations an observed one becomes proposed. Returns its state.
+    pub fn learning_observe(&self, owner: &str, key: &str, text: &str, operation: &str, propose_at: i64, now: i64) -> Result<String, StoreError> {
+        let db = self.db();
+        let known: Option<(i64, String, i64, String)> = db
+            .query_row("SELECT id, state, count, evidence FROM learnings WHERE owner = ?1 AND key = ?2", params![owner, key], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()?;
+        let Some((id, state, count, evidence)) = known else {
+            let state = if propose_at <= 1 { "proposed" } else { "observed" };
+            db.execute(
+                "INSERT INTO learnings (owner, key, text, state, count, evidence, first_ms, last_ms) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?6)",
+                params![owner, key, text, state, json!([operation]).to_string(), now],
+            )?;
+            return Ok(state.into());
+        };
+        let mut operations: Vec<String> = serde_json::from_str(&evidence).unwrap_or_default();
+        if operations.iter().any(|seen| seen == operation) {
+            return Ok(state);
+        }
+        operations.push(operation.to_owned());
+        let from = operations.len().saturating_sub(10);
+        let count = count + 1;
+        let state = if state == "observed" && count >= propose_at { "proposed".to_owned() } else { state };
+        db.execute(
+            "UPDATE learnings SET count = ?2, evidence = ?3, state = ?4, last_ms = ?5 WHERE id = ?1",
+            params![id, count, json!(operations[from..]).to_string(), state, now],
+        )?;
+        Ok(state)
+    }
+
+    /// The learnings of `owner` (every owner when none is given), the latest first.
+    pub fn learnings(&self, owner: Option<&str>) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let mut read = db.prepare(
+            "SELECT id, owner, key, text, state, count, evidence, first_ms, last_ms, decided_ms FROM learnings
+             WHERE (?1 IS NULL OR owner = ?1) ORDER BY last_ms DESC, id DESC LIMIT 200",
+        )?;
+        let rows = read
+            .query_map(params![owner], |r| {
+                Ok(json!({
+                    "learning_id": r.get::<_, i64>(0)?, "owner": r.get::<_, String>(1)?, "key": r.get::<_, String>(2)?,
+                    "text": r.get::<_, String>(3)?, "state": r.get::<_, String>(4)?, "operations": r.get::<_, i64>(5)?,
+                    "evidence": serde_json::from_str::<Value>(&r.get::<_, String>(6)?).unwrap_or(Value::Null),
+                    "first_ms": r.get::<_, i64>(7)?, "last_ms": r.get::<_, i64>(8)?, "decided_ms": r.get::<_, Option<i64>>(9)?,
+                }))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
+    /// The person's act on a learning: `active` or `rejected` from proposed, `revoked` from
+    /// active. Any other change is refused with the state it is in.
+    pub fn learning_set(&self, id: i64, to: &str, now: i64) -> Result<Value, StoreError> {
+        let db = self.db();
+        let from: Option<String> = db.query_row("SELECT state FROM learnings WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
+        let from = from.ok_or(StoreError::Unknown)?;
+        let allowed = matches!((from.as_str(), to), ("proposed", "active" | "rejected") | ("active", "revoked"));
+        if !allowed {
+            return Err(StoreError::State { from, to: to.into() });
+        }
+        db.execute("UPDATE learnings SET state = ?2, decided_ms = ?3 WHERE id = ?1", params![id, to, now])?;
+        Ok(json!({ "learning_id": id, "state": to }))
+    }
+
+    /// What the person validated for `owner`, the most seen first, at most `most`.
+    pub fn learning_active(&self, owner: &str, most: usize) -> Result<Vec<(i64, String)>, StoreError> {
+        let db = self.db();
+        let mut read = db.prepare("SELECT id, text FROM learnings WHERE owner = ?1 AND state = 'active' ORDER BY count DESC, id LIMIT ?2")?;
+        let rows = read
+            .query_map(params![owner, i64::try_from(most).unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?)))?
             .filter_map(Result::ok)
             .collect();
         Ok(rows)
@@ -787,6 +880,30 @@ mod tests {
         store.job_add("j", "local", "look", &Value::Null, 0, None, 1, 0).unwrap();
         let version: i64 = store.db().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA);
+    }
+
+    #[test]
+    fn a_learning_is_one_per_owner_and_key_is_proposed_at_two_operations_and_only_the_person_moves_it_on() {
+        let store = Store::in_memory();
+        let see = |owner: &str, operation: &str, now: i64| store.learning_observe(owner, "recovered:act:inspect_first", "Inspect first.", operation, 2, now).unwrap();
+        assert_eq!(see("local", "op-1", 1), "observed");
+        assert_eq!(see("local", "op-1", 2), "observed", "the same operation is not seen twice");
+        assert_eq!(see("peer:x", "op-9", 3), "observed", "another owner has its own");
+        assert!(store.learning_active("local", 5).unwrap().is_empty());
+        assert_eq!(store.learning_set(1, "active", 4).unwrap_err().code(), "operation_state", "an observed one is not validated");
+        assert_eq!(see("local", "op-2", 5), "proposed");
+        let mine = store.learnings(Some("local")).unwrap();
+        assert_eq!((mine.len(), &mine[0]["operations"], &mine[0]["evidence"]), (1, &json!(2), &json!(["op-1", "op-2"])));
+        assert_eq!(store.learnings(None).unwrap().len(), 2);
+        assert_eq!(store.learning_set(1, "active", 6).unwrap()["state"], "active");
+        assert_eq!(store.learning_active("local", 5).unwrap(), [(1, "Inspect first.".to_owned())]);
+        assert!(store.learning_active("peer:x", 5).unwrap().is_empty());
+        assert_eq!(see("local", "op-3", 7), "active", "seen again: it stays what the person made it");
+        assert_eq!(store.learning_set(1, "rejected", 8).unwrap_err().code(), "operation_state");
+        assert_eq!(store.learning_set(1, "revoked", 9).unwrap()["state"], "revoked");
+        assert!(store.learning_active("local", 5).unwrap().is_empty());
+        assert_eq!(see("local", "op-4", 10), "revoked", "a revoked one is not proposed again");
+        assert_eq!(store.learning_set(77, "active", 11).unwrap_err().code(), "operation_unknown");
     }
 
     #[test]

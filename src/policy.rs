@@ -60,7 +60,7 @@ pub(crate) fn impact(tool: &str) -> Impact {
         "status" | "windows_list" | "windows_inspect" | "screen_capture" | "wait"
         | "wait_change" | "actions_status" | "actions_history" | "windows_control_text"
         | "motus_operation" | "motus_callers" | "motus_capabilities" | "motus_agents" | "motus_skills"
-        | "motus_memory"
+        | "motus_memory" | "motus_learning"
         | "desktop_queue" => Impact::Read,
         "mouse_move" | "mouse_scroll" | "windows_activate" | "windows_minimize"
         | "windows_set_state" | "windows_move" | "windows_set_topmost" | "desktop_acquire"

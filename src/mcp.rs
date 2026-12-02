@@ -419,6 +419,9 @@ pub struct MemoryArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct LearningArgs {}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SkillsArgs {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1083,6 +1086,14 @@ impl MotusMcp {
     async fn motus_memory(&self, Parameters(a): Parameters<MemoryArgs>) -> String {
         self.tools
             .gated("motus_memory", &self.caller(), |_d, c| async move { tools::motus_memory(&c, a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "What Motus's rules noted from your ended objectives, without a model call: each learning with its state (observed, proposed once two operations showed it, active or rejected by the person with `motus learning`, revoked), in how many operations it was seen and which. Only an active learning is given to your later objectives, as data.")]
+    async fn motus_learning(&self, Parameters(a): Parameters<LearningArgs>) -> String {
+        self.tools
+            .gated("motus_learning", &self.caller(), |_d, c| async move { tools::motus_learning(&c, a).await })
             .await
             .text()
     }

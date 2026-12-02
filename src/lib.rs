@@ -73,6 +73,8 @@ mod users;
 #[cfg(all(windows, feature = "server"))]
 mod agents;
 #[cfg(all(windows, feature = "server"))]
+mod learning;
+#[cfg(all(windows, feature = "server"))]
 mod skills;
 #[cfg(all(windows, feature = "server"))]
 mod capabilities;
@@ -395,6 +397,54 @@ pub fn skills(lines: Lines, decide: Option<(String, bool)>) -> Outcome {
     #[cfg(not(windows))]
     {
         let _ = (lines, decide);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// What Motus's rules noted from ended objectives, for the person, or the person's act on one:
+/// `act` is the learning's id and `active`, `rejected` or `revoked`. Exit code 1 when the id is
+/// unknown or the learning is not in a state that allows the act.
+pub fn learning(lines: Lines, act: Option<(i64, &'static str)>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let path = config::Paths::locate()?.operations;
+        if !path.exists() {
+            lines("nothing was learned: Motus has not kept anything here yet");
+            return Ok(0);
+        }
+        let store = operations::Store::open_beside(&path)?;
+        if let Some((id, to)) = act {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+            return match store.learning_set(id, to, now) {
+                Ok(_) => {
+                    lines(&format!("{id}: {to}"));
+                    Ok(0)
+                }
+                Err(error) => {
+                    lines(&format!("{id}: {}", error.to_string().replace("operation", "learning")));
+                    Ok(1)
+                }
+            };
+        }
+        let all = store.learnings(None)?;
+        if all.is_empty() {
+            lines("nothing was learned yet");
+        }
+        for l in all {
+            lines(&format!(
+                "{:<4} {:<9} {:<10} seen in {} operations  {}",
+                l["learning_id"], l["state"].as_str().unwrap_or_default(), l["owner"].as_str().unwrap_or_default(),
+                l["operations"], l["text"].as_str().unwrap_or_default()
+            ));
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, act);
         Err(not_windows())
     }
 }

@@ -37,6 +37,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<SkillAction>,
     },
+    /// What Motus's rules noted from ended objectives, and your answer to what they propose. Without a word: the list.
+    Learning {
+        #[command(subcommand)]
+        action: Option<LearningAction>,
+    },
     /// What Motus remembers, from every caller: read it, export it, revoke or remove a record. Without a word: the valid records.
     Memory {
         #[command(subcommand)]
@@ -216,6 +221,27 @@ pub enum SkillAction {
     Disable {
         /// The skill's name
         name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LearningAction {
+    /// Every learning: id, state, caller, in how many operations it was seen, what it says.
+    List,
+    /// Validate a proposed learning: that caller's later objectives are given it, as data.
+    Approve {
+        /// The learning's id
+        id: i64,
+    },
+    /// Reject a proposed learning: it is kept and never proposed again.
+    Reject {
+        /// The learning's id
+        id: i64,
+    },
+    /// Take back a learning you validated.
+    Revoke {
+        /// The learning's id
+        id: i64,
     },
 }
 

@@ -72,6 +72,38 @@ Keep objectives from using the skill
 |---|---|
 | `<name>` | The skill's name |
 
+## `motus learning`
+
+What Motus's rules noted from ended objectives, and your answer to what they propose. Without a word: the list
+
+## `motus learning list`
+
+Every learning: id, state, caller, in how many operations it was seen, what it says
+
+## `motus learning approve`
+
+Validate a proposed learning: that caller's later objectives are given it, as data
+
+| Option | What it does |
+|---|---|
+| `<id>` | The learning's id |
+
+## `motus learning reject`
+
+Reject a proposed learning: it is kept and never proposed again
+
+| Option | What it does |
+|---|---|
+| `<id>` | The learning's id |
+
+## `motus learning revoke`
+
+Take back a learning you validated
+
+| Option | What it does |
+|---|---|
+| `<id>` | The learning's id |
+
 ## `motus memory`
 
 What Motus remembers, from every caller: read it, export it, revoke or remove a record. Without a word: the valid records

@@ -97,7 +97,7 @@ pub(crate) const TABLE: [Capability; 12] = [
     },
     Capability {
         name: "memory",
-        tools: &["motus_remember", "motus_memory"],
+        tools: &["motus_remember", "motus_memory", "motus_learning"],
         providers: &["rust"],
         state: "rust_only",
         notes: "Never crossed AutoItX.",

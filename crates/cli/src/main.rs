@@ -41,6 +41,15 @@ fn main() -> ExitCode {
                 Some(commands::SkillAction::Disable { name }) => Some((name, false)),
             },
         ),
+        Command::Learning { action } => motus::learning(
+            out,
+            match action {
+                None | Some(commands::LearningAction::List) => None,
+                Some(commands::LearningAction::Approve { id }) => Some((id, "active")),
+                Some(commands::LearningAction::Reject { id }) => Some((id, "rejected")),
+                Some(commands::LearningAction::Revoke { id }) => Some((id, "revoked")),
+            },
+        ),
         Command::Memory { action } => motus::memory(
             out,
             match action {
