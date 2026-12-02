@@ -1886,6 +1886,8 @@ pub(crate) async fn command_run(a: crate::mcp::CommandRunArgs) -> ToolOutcome {
         cwd: a.cwd,
         timeout: std::time::Duration::from_millis(a.timeout_ms.unwrap_or(60_000).clamp(1_000, 600_000)),
         full: a.full.unwrap_or(false),
+        stdin: a.stdin,
+        env: a.env.unwrap_or_default(),
     };
     let id = crate::desktop::new_id();
     let report = tokio::task::spawn_blocking(move || crate::command::run(&request, &paths.evidence, &id)).await;

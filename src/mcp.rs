@@ -517,6 +517,12 @@ pub struct CommandRunArgs {
     pub timeout_ms: Option<u64>,
     /// True: up to 65536 characters of each output stream instead of its last 40 lines.
     pub full: Option<bool>,
+    /// A text the program reads on its standard input, which is then closed (at most 65536
+    /// characters). It is not kept in the record, only its size.
+    pub stdin: Option<String>,
+    /// Variables added to the program's environment (at most 32). The record keeps their names,
+    /// never their values.
+    pub env: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

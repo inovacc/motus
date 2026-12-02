@@ -7,7 +7,8 @@
 //! only keeps what was run.
 //!
 //! The record keeps the program and its arguments as given. A secret does not belong in an
-//! argument.
+//! argument. What is given on standard input and the values of the variables are not kept: the
+//! record has the number of bytes of the input and the names of the variables.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -34,6 +35,10 @@ pub(crate) struct Request {
     pub(crate) timeout: Duration,
     /// The whole output (up to 65536 characters of each stream) instead of its end.
     pub(crate) full: bool,
+    /// What the program reads on its standard input; then the input is closed.
+    pub(crate) stdin: Option<String>,
+    /// Variables added to the program's environment.
+    pub(crate) env: std::collections::BTreeMap<String, String>,
 }
 
 /// Why the request is not one to run, if it is not.
@@ -44,6 +49,16 @@ pub(crate) fn invalid(request: &Request) -> Option<(&'static str, String)> {
     }
     if request.args.len() > 128 || request.args.iter().any(|a| a.chars().count() > 8192 || a.contains('\0')) {
         return Some((crate::code::INVALID, "at most 128 arguments of at most 8192 characters".into()));
+    }
+    if request.stdin.as_ref().is_some_and(|text| text.chars().count() > FULL_CHARS) {
+        return Some((crate::code::INVALID, "stdin is at most 65536 characters".into()));
+    }
+    let bad_variable = |(name, value): (&String, &String)| bad(name, 128) || name.contains('=') || value.chars().count() > 8192 || value.contains('\0');
+    if request.env.len() > 32 || request.env.iter().any(bad_variable) {
+        return Some((
+            crate::code::INVALID,
+            "env is at most 32 variables: a name of 1 to 128 characters without =, a value of at most 8192".into(),
+        ));
     }
     let name = Path::new(&request.program)
         .file_stem()
@@ -95,7 +110,8 @@ pub(crate) fn run(request: &Request, folder: &Path, id: &str) -> Value {
         Err(e) => return failed(NOT_STARTED, format!("the output files in {}: {e}", folder.display())),
     };
     let mut command = Command::new(&request.program);
-    command.args(&request.args).stdin(Stdio::null()).stdout(out).stderr(err);
+    let input = if request.stdin.is_some() { Stdio::piped() } else { Stdio::null() };
+    command.args(&request.args).envs(&request.env).stdin(input).stdout(out).stderr(err);
     if let Some(cwd) = &request.cwd {
         command.current_dir(cwd);
     }
@@ -117,6 +133,14 @@ pub(crate) fn run(request: &Request, folder: &Path, id: &str) -> Value {
             };
         }
     };
+    // The input is written from its own thread and then closed: a program that does not read
+    // cannot hold the wait for its end.
+    if let (Some(text), Some(mut pipe)) = (request.stdin.clone(), child.stdin.take()) {
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let _ = pipe.write_all(text.as_bytes());
+        });
+    }
     let exit = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status.code()),
@@ -142,6 +166,8 @@ pub(crate) fn run(request: &Request, folder: &Path, id: &str) -> Value {
         "timeout_ms": u64::try_from(request.timeout.as_millis()).unwrap_or(u64::MAX),
         "status": report["status"], "code": report["code"], "exit_code": report.get("exit_code"),
         "elapsed_ms": elapsed_ms,
+        "stdin_bytes": request.stdin.as_ref().map(String::len),
+        "env_names": request.env.keys().collect::<Vec<_>>(),
         "stdout_bytes": report["stdout"]["bytes"], "stderr_bytes": report["stderr"]["bytes"],
     });
     report["record"] = match std::fs::write(&record_path, record.to_string()) {
@@ -189,7 +215,37 @@ mod tests {
             cwd: None,
             timeout: Duration::from_secs(20),
             full: false,
+            stdin: None,
+            env: std::collections::BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_program_reads_what_it_is_given_on_stdin_and_the_variables_added_and_the_record_keeps_neither() {
+        let dir = folder("input");
+        let mut sorted = request("sort.exe", &[]);
+        sorted.stdin = Some("pear\r\napple\r\n".into());
+        let report = run(&sorted, &dir, "d1");
+        assert_eq!(report["exit_code"], 0, "{report}");
+        let lines: Vec<&str> = report["stdout"]["text"].as_str().unwrap().lines().collect();
+        assert_eq!(lines, ["apple", "pear"], "{report}");
+        // `where $NAME:file` looks in the folders the variable NAME holds.
+        let mut found = request("where.exe", &["$MOTUS_TEST_DIR:win.ini"]);
+        assert_ne!(run(&found, &dir, "d2")["exit_code"], 0, "without the variable there is nothing to find");
+        found.env.insert("MOTUS_TEST_DIR".into(), "C:\\Windows".into());
+        let report = run(&found, &dir, "d3");
+        assert_eq!(report["exit_code"], 0, "{report}");
+        assert!(report["stdout"]["text"].as_str().unwrap().to_lowercase().contains("c:\\windows\\win.ini"), "{report}");
+        let kept = |id: &str| std::fs::read_to_string(dir.join(format!("{id}-command-record.json"))).unwrap();
+        assert!(kept("d1").contains("\"stdin_bytes\":13") && !kept("d1").contains("pear"), "{}", kept("d1"));
+        assert!(kept("d3").contains("MOTUS_TEST_DIR") && !kept("d3").to_lowercase().contains("windows"), "{}", kept("d3"));
+        let mut bad = request("whoami.exe", &[]);
+        bad.env.insert("A=B".into(), "x".into());
+        assert_eq!(run(&bad, &dir, "d4")["code"], "invalid");
+        let mut long = request("whoami.exe", &[]);
+        long.stdin = Some("x".repeat(65_537));
+        assert_eq!(run(&long, &dir, "d5")["code"], "invalid");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
