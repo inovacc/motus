@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:038 (RFC 3339) 2026-12-02T20:22:54Z -->
+<!-- rev:039 (RFC 3339) 2026-12-02T20:28:47Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -476,3 +476,31 @@ hand, and the library was in no place Motus knew.
   (copy beside it), from another folder with the library beside it, and from a folder with `motus.exe` alone.
 - Not done: a 32-bit Motus carries none. Whether Motus may hand the AutoItX file to others is the operator's
   decision (its licence is the AutoIt Team's).
+
+## BUG-029: `press` on the OK of a VMware error dialog answers `ok` and the dialog stays open
+
+Seen 2026-12-02 on the host, real binary, no setting (the library Motus carries). The window of `vmware.exe`
+titled `motus-autoit-usb-s25 - VMware Workstation` had three controls: a label, a `VMwareStaticLink` with the text
+of an unrecoverable error, and `[CLASS:Button; INSTANCE:1]` `OK` with the action `press`.
+
+- `windows_control_act` `press` on it answered `status completed`, `code ok`, detail "press done ... without the
+  pointer and read back; the window is still open", with evidence. Read again a minute later, the dialog was
+  there, unchanged. The press did nothing and the code says it worked: failure reported as success.
+- The first try, on an engine 2 s old, was refused `human_paused` (BUG-021); the press above was made after 63 s.
+- Known from earlier work on this machine: on VMware host dialogs a posted `WM_LBUTTONDOWN` / `WM_LBUTTONUP` at
+  the control's centre closes the dialog, where a click message does not.
+- Not fixed. What a fix needs: a press that is followed by no change of the window (a button whose press should
+  close or change something, and nothing did) must not answer plain `ok`; and a second way to press (button down
+  and up posted to the control) for controls that ignore the first.
+
+## BUG-030: VMware Workstation ended VM run `s25` with its own unrecoverable error (mks, access violation)
+
+Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it cost a run and left things behind.
+
+- `planchet run` printed `start`, then `stop (hard)`, and ended with exit code 2: "stop failed: DEADMAN: cancelled
+  after 120 s while waiting for the VM to stop". No logon, no step ran.
+- VMware Workstation was showing "unrecoverable error: (mks) Exception 0xc0000005 (access violation)" for that
+  clone (read through Motus, see BUG-029).
+- Left behind: the clone `D:\Virtual Machines\fleet\work\motus-autoit-usb-s25` listed as running by `vmrun`, and
+  the dialog on the screen. Neither was removed.
+- Evidence: `%TEMP%\motus-vm-s25.log` (the whole output of Planchet, kept since runner `146-A`).
