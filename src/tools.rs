@@ -148,8 +148,8 @@ static TABLE: [Entry; 55] = [
         motus_schedule(&c, a)
     }),
     tool!("motus_jobs", false, |_d, c, a: crate::mcp::JobsArgs| { motus_jobs(&c, a) }),
-    tool!("command_run", false, |_d, _c, a: crate::mcp::CommandRunArgs| {
-        command_run(a)
+    tool!("command_run", false, |_d, c, a: crate::mcp::CommandRunArgs| {
+        command_run(&c, a)
     }),
     tool!("motus_submit", false, |d, c, a: crate::mcp::ExecuteArgs| {
         motus_submit(&d, &c, a)
@@ -1882,11 +1882,19 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
 }
 
 /// Runs a program for the caller (see [`crate::command`]); its output files go to the evidence folder.
-pub(crate) async fn command_run(a: crate::mcp::CommandRunArgs) -> ToolOutcome {
-    let paths = match crate::engine::load() {
-        Ok((paths, _)) => paths,
+pub(crate) async fn command_run(caller: &Caller, a: crate::mcp::CommandRunArgs) -> ToolOutcome {
+    let (paths, config) = match crate::engine::load() {
+        Ok(loaded) => loaded,
         Err(e) => return ToolOutcome::of(code::refusal("command_run", code::FAILED, e.to_string())),
     };
+    // The person's list of programs for this caller, when there is one (BACKLOG M-23).
+    if let Err(list) = config.policy.may_run(&caller.scope(), &a.program) {
+        return ToolOutcome::of(code::refusal(
+            "command_run",
+            crate::command::NOT_ALLOWED,
+            format!("the configuration lets this caller run only: {}; nothing was started", if list.is_empty() { "nothing".to_owned() } else { list.join(", ") }),
+        ));
+    }
     let request = crate::command::Request {
         program: a.program,
         args: a.args.unwrap_or_default(),
@@ -2962,7 +2970,7 @@ mod tests {
     #[tokio::test]
     async fn a_caller_below_the_level_of_a_tool_is_refused_with_policy_denied_before_anything_runs() {
         let guard = |level| crate::policy::Guard {
-            policy: crate::policy::Policy { level, callers: Default::default() },
+            policy: crate::policy::Policy { level, callers: Default::default(), programs: Default::default() },
             trail: None,
             approvals: None,
         };

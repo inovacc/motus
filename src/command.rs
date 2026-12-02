@@ -20,6 +20,7 @@ pub(crate) const NOT_FOUND: &str = "command_not_found";
 pub(crate) const NOT_STARTED: &str = "command_not_started";
 pub(crate) const TIMEOUT: &str = "command_timeout";
 pub(crate) const SHELL: &str = "shell_not_allowed";
+pub(crate) const NOT_ALLOWED: &str = "program_not_allowed";
 
 const INTERPRETERS: [&str; 9] =
     ["cmd", "powershell", "pwsh", "bash", "sh", "wsl", "wscript", "cscript", "mshta"];

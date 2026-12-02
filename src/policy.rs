@@ -101,11 +101,15 @@ pub struct Policy {
     pub level: u8,
     /// A level per caller scope: `local`, `peer:<name>`. A task of a peer has its peer's level.
     pub callers: BTreeMap<String, u8>,
+    /// The programs `command_run` starts, per caller scope, by name without folder or extension
+    /// (`git`, `cargo`). A caller named here runs only these; one not named is not narrowed. A
+    /// task of a peer has its peer's list.
+    pub programs: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { level: MAX_LEVEL, callers: BTreeMap::new() }
+        Self { level: MAX_LEVEL, callers: BTreeMap::new(), programs: BTreeMap::new() }
     }
 }
 
@@ -138,6 +142,22 @@ impl Policy {
             .chain(self.callers.iter().map(|(scope, level)| (format!("callers.{scope}"), *level)))
             .find(|(_, level)| *level > MAX_LEVEL)?;
         Some(format!("policy.{} is {}; a level is 0 to {MAX_LEVEL}", wrong.0, wrong.1))
+    }
+
+    /// Whether the caller with this scope may have `program` started: yes when no list names the
+    /// caller, else only when the program's name (no folder, no extension, any case) is in its
+    /// list. `Err` carries the list.
+    pub(crate) fn may_run(&self, scope: &str, program: &str) -> Result<(), &[String]> {
+        let of_peer = scope.strip_prefix("task:").and_then(|rest| rest.split_once('/')).map(|(peer, _)| format!("peer:{peer}"));
+        let Some(list) = self.programs.get(scope).or_else(|| of_peer.and_then(|peer| self.programs.get(&peer))) else {
+            return Ok(());
+        };
+        let name = std::path::Path::new(program).file_stem().map(|stem| stem.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if !name.is_empty() && list.iter().any(|allowed| allowed.to_lowercase() == name) {
+            Ok(())
+        } else {
+            Err(list)
+        }
     }
 
     /// The level of the caller with this scope (`Caller::scope`).
@@ -221,6 +241,24 @@ impl Guard {
 }
 
 #[cfg(test)]
+mod program_tests {
+    #[test]
+    fn a_caller_with_a_list_runs_only_its_programs_and_one_without_a_list_is_not_narrowed() {
+        let mut policy = super::Policy::default();
+        policy.programs.insert("peer:build".into(), vec!["git".into(), "Cargo".into()]);
+        policy.programs.insert("peer:none".into(), Vec::new());
+        assert!(policy.may_run("local", "anything.exe").is_ok(), "no list for local");
+        assert!(policy.may_run("peer:build", "git").is_ok());
+        assert!(policy.may_run("peer:build", "C:\\Program Files\\Git\\cmd\\GIT.EXE").is_ok(), "by name, any case");
+        assert!(policy.may_run("task:build/7", "cargo.exe").is_ok(), "a task has its peer's list");
+        assert_eq!(policy.may_run("peer:build", "whoami.exe").unwrap_err().len(), 2);
+        assert!(policy.may_run("task:build/7", "git-evil.exe").is_err(), "the whole name, not its beginning");
+        assert!(policy.may_run("peer:none", "git").is_err(), "an empty list runs nothing");
+        assert!(policy.may_run("peer:build", "").is_err());
+    }
+}
+
+#[cfg(test)]
 mod trail_tests {
     #[test]
     fn the_trail_is_read_newest_first_and_narrowed_by_caller_tool_and_refusal() {
@@ -250,7 +288,7 @@ mod tests {
     use super::*;
 
     fn with(level: u8, callers: &[(&str, u8)]) -> Policy {
-        Policy { level, callers: callers.iter().map(|(s, l)| ((*s).to_owned(), *l)).collect() }
+        Policy { level, callers: callers.iter().map(|(s, l)| ((*s).to_owned(), *l)).collect(), programs: BTreeMap::new() }
     }
 
     #[test]

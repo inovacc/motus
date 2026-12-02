@@ -1288,7 +1288,7 @@ impl MotusMcp {
     )]
     async fn command_run(&self, Parameters(a): Parameters<CommandRunArgs>) -> String {
         self.tools
-            .gated("command_run", &self.caller(), |_d, _c| async move { tools::command_run(a).await })
+            .gated("command_run", &self.caller(), |_d, c| async move { tools::command_run(&c, a).await })
             .await
             .text()
     }
