@@ -1434,6 +1434,9 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     if !(1..=1000).contains(&runs) || (a.every_seconds.is_none() && runs != 1) {
         return invalid("runs is 1 to 1000, and 1 without every_seconds");
     }
+    if a.retries.is_some_and(|retries| retries > 5) {
+        return invalid("retries is 0 to 5");
+    }
     if a.until_seconds.is_some_and(|until| !(60..=2_678_400).contains(&until) || until <= wait) {
         return invalid("until_seconds is 60 to 2678400 and after in_seconds");
     }
@@ -1452,11 +1455,12 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     let deadline = a.until_seconds.map(|until| now.saturating_add(ms(until)));
     let added = store
         .job_add(&id, &caller.scope().to_string(), &objective, &arguments, first, a.every_seconds.map(ms), runs, now)
-        .and_then(|()| deadline.map_or(Ok(()), |at| store.job_deadline(&id, at)));
+        .and_then(|()| deadline.map_or(Ok(()), |at| store.job_deadline(&id, at)))
+        .and_then(|()| a.retries.filter(|retries| *retries > 0).map_or(Ok(()), |retries| store.job_retries(&id, retries)));
     match added {
         Ok(()) => ToolOutcome::of(json!({
             "action": "motus_schedule", "status": "completed", "code": code::OK,
-            "job_id": id, "first_run_ms": first, "runs": runs, "deadline_ms": deadline,
+            "job_id": id, "first_run_ms": first, "runs": runs, "deadline_ms": deadline, "retries": a.retries.unwrap_or(0),
         })),
         Err(error) => ToolOutcome::of(code::refusal("motus_schedule", error.code(), error.to_string())),
     }
@@ -1877,7 +1881,12 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     tokio::spawn(async move {
         let report = carry_out(prepared, cancel).await;
         running().remove(&operation);
-        let _ = store.job_ended(&due.id, Some(&operation), report["code"].as_str().unwrap_or("failed"));
+        let ended = report["code"].as_str().unwrap_or("failed");
+        let _ = store.job_ended(&due.id, Some(&operation), ended);
+        // A run that began and failed is made again when the job has a retry left (BACKLOG M-20).
+        if report["status"] == "failed" && ended != "cancelled" {
+            let _ = store.job_retry(&due.id, day_ago_ms() + 86_400_000);
+        }
     });
 }
 

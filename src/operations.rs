@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 9;
+const SCHEMA: i64 = 10;
 
 /// The kinds of a note about an application.
 pub const APP_KINDS: [&str; 5] = ["window", "control", "success", "error", "note"];
@@ -229,6 +229,16 @@ impl Store {
                 "BEGIN;
                  ALTER TABLE jobs ADD COLUMN deadline_ms INTEGER;
                  PRAGMA user_version = 9;
+                 COMMIT;",
+            )?;
+        }
+        if found < 10 {
+            // A failed run of a job may be made again after a wait that doubles (BACKLOG M-20).
+            db.execute_batch(
+                "BEGIN;
+                 ALTER TABLE jobs ADD COLUMN retries_left INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE jobs ADD COLUMN retried INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 10;
                  COMMIT;",
             )?;
         }
@@ -805,6 +815,36 @@ impl Store {
         Ok(())
     }
 
+    /// How many times a failed run of the job may be made again.
+    pub fn job_retries(&self, id: &str, retries: u32) -> Result<(), StoreError> {
+        match self.db().execute("UPDATE jobs SET retries_left = ?2 WHERE id = ?1", params![id, retries])? {
+            0 => Err(StoreError::Unknown),
+            _ => Ok(()),
+        }
+    }
+
+    /// A run of the job failed at `now`. With a retry left, and the job neither cancelled nor
+    /// expired, the run is given back and is due again after a wait that doubles with each retry
+    /// of the job: 60 s, 120 s, 240 s, ... Gives the time of the retry, or `None` when there is
+    /// none.
+    pub fn job_retry(&self, id: &str, now: i64) -> Result<Option<i64>, StoreError> {
+        let db = self.db();
+        let found: Option<(i64, i64, String)> = db
+            .query_row("SELECT retries_left, retried, state FROM jobs WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        let Some((left, retried, state)) = found else { return Err(StoreError::Unknown) };
+        if left <= 0 || !matches!(state.as_str(), ACTIVE | DONE) {
+            return Ok(None);
+        }
+        let at = now.saturating_add(60_000i64.saturating_mul(1i64 << retried.clamp(0, 10)));
+        db.execute(
+            "UPDATE jobs SET retries_left = retries_left - 1, retried = retried + 1, runs_left = runs_left + 1,
+                 state = ?2, next_ms = ?3 WHERE id = ?1",
+            params![id, ACTIVE, at],
+        )?;
+        Ok(Some(at))
+    }
+
     /// Gives a job a deadline: past it, no run of it begins and it ends `expired`.
     pub fn job_deadline(&self, id: &str, at_ms: i64) -> Result<(), StoreError> {
         match self.db().execute("UPDATE jobs SET deadline_ms = ?2 WHERE id = ?1", params![id, at_ms])? {
@@ -817,7 +857,7 @@ impl Store {
     pub fn jobs(&self, owner: &str) -> Result<Vec<Value>, StoreError> {
         let db = self.db();
         let mut read = db.prepare(
-            "SELECT id, objective, state, next_ms, every_ms, runs_left, running, created_ms, last_ms, last_operation, last_code, deadline_ms
+            "SELECT id, objective, state, next_ms, every_ms, runs_left, running, created_ms, last_ms, last_operation, last_code, deadline_ms, retries_left, retried
              FROM jobs WHERE owner = ?1 ORDER BY created_ms DESC, rowid DESC LIMIT 100",
         )?;
         let rows = read
@@ -830,6 +870,7 @@ impl Store {
                     "last_ms": r.get::<_, Option<i64>>(8)?, "last_operation": r.get::<_, Option<String>>(9)?,
                     "last_code": r.get::<_, Option<String>>(10)?,
                     "deadline_ms": r.get::<_, Option<i64>>(11)?,
+                    "retries_left": r.get::<_, i64>(12)?, "retried": r.get::<_, i64>(13)?,
                 }))
             })?
             .filter_map(Result::ok)
@@ -968,6 +1009,40 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_run_is_made_again_after_a_wait_that_doubles_until_the_retries_are_used() {
+        let store = Store::in_memory();
+        store.job_add("j1", "local", "once", &Value::Null, 1_000, None, 1, 0).unwrap();
+        store.job_retries("j1", 2).unwrap();
+        let state = || {
+            let jobs = store.jobs("local").unwrap();
+            let job = jobs.iter().find(|job| job["job_id"] == "j1").unwrap().clone();
+            (job["state"].as_str().unwrap().to_owned(), job["runs_left"].as_i64().unwrap(), job["retries_left"].as_i64().unwrap(), job["next_ms"].as_i64().unwrap())
+        };
+        store.job_began("j1", 1_000).unwrap();
+        store.job_ended("j1", Some("op-1"), "model_unavailable").unwrap();
+        assert_eq!(state().0, "done", "a job of one run is done once the run began");
+        assert_eq!(store.job_retry("j1", 10_000).unwrap(), Some(70_000), "the first retry is 60 s after the failure");
+        assert_eq!(state(), ("active".to_owned(), 1, 1, 70_000));
+        assert_eq!(store.job_due(69_999).unwrap().map(|due| due.id), None);
+        assert_eq!(store.job_due(70_000).unwrap().map(|due| due.id).as_deref(), Some("j1"));
+        store.job_began("j1", 70_000).unwrap();
+        store.job_ended("j1", Some("op-2"), "model_unavailable").unwrap();
+        assert_eq!(store.job_retry("j1", 80_000).unwrap(), Some(200_000), "the second is 120 s after");
+        store.job_began("j1", 200_000).unwrap();
+        store.job_ended("j1", Some("op-3"), "model_unavailable").unwrap();
+        assert_eq!(store.job_retry("j1", 210_000).unwrap(), None, "no retry is left");
+        assert_eq!(state().0, "done");
+        // A cancelled job is not brought back by a retry.
+        store.job_add("j2", "local", "often", &Value::Null, 1_000, Some(60_000), 3, 0).unwrap();
+        store.job_retries("j2", 1).unwrap();
+        store.job_began("j2", 1_000).unwrap();
+        store.job_cancel("local", "j2").unwrap();
+        store.job_ended("j2", Some("op-4"), "model_unavailable").unwrap();
+        assert_eq!(store.job_retry("j2", 2_000).unwrap(), None);
+        assert_eq!(store.job_retry("nope", 1).unwrap_err().code(), "operation_unknown");
+    }
 
     #[test]
     fn a_job_past_its_deadline_ends_expired_and_no_run_of_it_begins() {

@@ -383,6 +383,10 @@ pub struct ScheduleArgs {
     pub every_seconds: Option<u64>,
     /// How many runs in all (1-1000). Default 1. A job always has an end.
     pub runs: Option<u32>,
+    /// How many times a run that began and ended `failed` is made again (0-5, default 0): the
+    /// first 60 seconds after the failure, then 120, 240, ... A refusal before the run began and a
+    /// cancelled run are not retried.
+    pub retries: Option<u32>,
     /// Seconds from now after which no run begins (60-2678400, and after `in_seconds`): a job
     /// with runs left then ends `expired`. A run already begun goes on. Not given: no deadline.
     pub until_seconds: Option<u64>,
