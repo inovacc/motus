@@ -61,10 +61,11 @@ pub(crate) fn impact(tool: &str) -> Impact {
         | "wait_change" | "actions_status" | "actions_history" | "windows_control_text"
         | "motus_operation" | "motus_callers" | "motus_capabilities" | "motus_agents" | "motus_skills"
         | "motus_memory" | "motus_learning" | "files_inventory"
+        | "app_identify" | "app_knowledge"
         | "desktop_queue" => Impact::Read,
         "mouse_move" | "mouse_scroll" | "windows_activate" | "windows_minimize"
         | "windows_set_state" | "windows_move" | "windows_set_topmost" | "desktop_acquire"
-        | "desktop_release" | "motus_cancel" | "motus_jobs" | "motus_remember" | "files_plan"
+        | "desktop_release" | "motus_cancel" | "motus_jobs" | "motus_remember" | "files_plan" | "app_remember"
         | "clipboard_copy" => {
             Impact::Reversible
         }

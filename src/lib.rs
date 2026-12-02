@@ -502,6 +502,54 @@ pub fn files(lines: Lines, act: Option<(String, bool)>) -> Outcome {
     }
 }
 
+#[cfg(feature = "server")]
+/// What Motus knows about applications, for the person: the notes of every caller, of one
+/// application when `app` is given, or the end of one (`forget` is a note's id). Exit code 1 when
+/// the note is unknown or already revoked.
+pub fn apps(lines: Lines, app: Option<String>, forget: Option<String>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let path = config::Paths::locate()?.operations;
+        if !path.exists() {
+            lines("nothing is known: Motus has not kept anything here yet");
+            return Ok(0);
+        }
+        let store = operations::Store::open_beside(&path)?;
+        if let Some(id) = forget {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+            return match store.app_note_revoke(None, &id, now) {
+                Ok(()) => {
+                    lines(&format!("{id}: revoked; it is kept and no longer given to anything"));
+                    Ok(0)
+                }
+                Err(_) => {
+                    lines(&format!("{id}: no valid note with that id"));
+                    Ok(1)
+                }
+            };
+        }
+        let notes = store.app_notes(app.as_deref().map(str::to_lowercase).as_deref(), None, false)?;
+        if notes.is_empty() {
+            lines("nothing is known about applications yet");
+        }
+        for n in notes {
+            let text = |key: &str| n[key].as_str().unwrap_or("-").to_owned();
+            lines(&format!(
+                "{}  {:<20} v{:<16} {:<8} {:<10} {}",
+                text("note_id"), text("application"), text("version"), text("kind"), text("owner"), text("text")
+            ));
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, app, forget);
+        Err(not_windows())
+    }
+}
+
 /// What `motus memory` does.
 #[cfg(feature = "server")]
 #[derive(Debug, Clone, PartialEq, Eq)]

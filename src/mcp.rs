@@ -419,6 +419,37 @@ pub struct MemoryArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AppIdentifyArgs {
+    /// The window's id (windows_list).
+    pub window: i64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AppRememberArgs {
+    /// A window of the application (windows_list). Needed to write a note and to confirm one.
+    pub window: Option<i64>,
+    /// What the note is about: window (how to find it), control (how to reach one), success or
+    /// error (the signs of each), note.
+    pub kind: Option<String>,
+    /// The note (1-1000 characters). Never a password, a key or a token, and never "the person
+    /// approved this before": an approval is not knowledge.
+    pub text: Option<String>,
+    /// The `note_id` of a note of yours that you saw still holds in the version of the
+    /// application this window runs: it becomes a note for that version.
+    pub confirms: Option<String>,
+    /// The `note_id` of a note of yours to revoke.
+    pub forget: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AppKnowledgeArgs {
+    /// The executable's file name (notepad.exe). Not given: your notes about every application.
+    pub application: Option<String>,
+    /// Revoked notes too. Default false.
+    pub include_revoked: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct FilesFolderArgs {
     /// The full path of the folder. Not the root of a drive, not a folder of the system.
     pub folder: String,
@@ -1098,6 +1129,30 @@ impl MotusMcp {
     async fn motus_memory(&self, Parameters(a): Parameters<MemoryArgs>) -> String {
         self.tools
             .gated("motus_memory", &self.caller(), |_d, c| async move { tools::motus_memory(&c, a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "The application a window belongs to: its executable, file version, the company its version information names (what the file says, not a checked signature), the window's class and the toolkit that class points to (win32, win32_dialog, winforms, wpf, chromium, qt, java, uwp); and your notes about it, each marked stale when it was written for another version.")]
+    async fn app_identify(&self, Parameters(a): Parameters<AppIdentifyArgs>) -> String {
+        self.tools
+            .gated("app_identify", &self.caller(), |_d, c| async move { tools::app_identify(&c, a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "Keep a note about the application of a window (how to find its window, how to reach a control, its signs of success or of error), for the version it runs now; or confirm that a note of yours holds in the version it runs now (`confirms`); or revoke a note of yours (`forget`). A note written for another version is stale: it is shown as such and not given to an objective until it is confirmed. A text that names a password, a key or a token is refused (looks_like_a_secret).")]
+    async fn app_remember(&self, Parameters(a): Parameters<AppRememberArgs>) -> String {
+        self.tools
+            .gated("app_remember", &self.caller(), |_d, c| async move { tools::app_remember(&c, a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "Your notes about one application or about all of them, newest first, with the version each was written for.")]
+    async fn app_knowledge(&self, Parameters(a): Parameters<AppKnowledgeArgs>) -> String {
+        self.tools
+            .gated("app_knowledge", &self.caller(), |_d, c| async move { tools::app_knowledge(&c, a).await })
             .await
             .text()
     }

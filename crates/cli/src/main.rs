@@ -41,6 +41,11 @@ fn main() -> ExitCode {
                 Some(commands::SkillAction::Disable { name }) => Some((name, false)),
             },
         ),
+        Command::Apps { action } => match action {
+            None | Some(commands::AppsAction::List) => motus::apps(out, None, None),
+            Some(commands::AppsAction::Show { application }) => motus::apps(out, Some(application), None),
+            Some(commands::AppsAction::Forget { id }) => motus::apps(out, None, Some(id)),
+        },
         Command::Files { action } => motus::files(
             out,
             match action {

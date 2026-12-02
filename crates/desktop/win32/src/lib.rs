@@ -16,6 +16,7 @@ pub mod autoitx;
 pub mod border;
 pub mod capture;
 pub mod clipboard;
+pub mod application;
 pub mod control;
 pub mod dpapi;
 mod error;

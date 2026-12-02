@@ -72,6 +72,30 @@ Keep objectives from using the skill
 |---|---|
 | `<name>` | The skill's name |
 
+## `motus apps`
+
+What Motus knows about applications, from every caller. Without a word: every note
+
+## `motus apps list`
+
+Every note: id, application, the version it was written for, kind, caller, text
+
+## `motus apps show`
+
+The notes about one application
+
+| Option | What it does |
+|---|---|
+| `<application>` | The executable's file name, as notepad.exe |
+
+## `motus apps forget`
+
+Revoke a note: it is kept and no longer given to anything
+
+| Option | What it does |
+|---|---|
+| `<id>` | The note's id |
+
 ## `motus files`
 
 The plans to organise a folder, and your approval of one. Without a word: the list

@@ -126,7 +126,10 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 50] = [
+static TABLE: [Entry; 53] = [
+    tool!("app_identify", false, |_d, c, a: crate::mcp::AppIdentifyArgs| { app_identify(&c, a) }),
+    tool!("app_remember", false, |_d, c, a: crate::mcp::AppRememberArgs| { app_remember(&c, a) }),
+    tool!("app_knowledge", false, |_d, c, a: crate::mcp::AppKnowledgeArgs| { app_knowledge(&c, a) }),
     tool!("files_inventory", false, |_d, _c, a: crate::mcp::FilesFolderArgs| { files_inventory(a) }),
     tool!("files_plan", false, |_d, _c, a: crate::mcp::FilesFolderArgs| { files_plan(a) }),
     tool!("files_apply", false, |_d, _c, a: crate::mcp::FilesPlanIdArgs| { files_apply(a) }),
@@ -1003,6 +1006,7 @@ struct LiveTools {
 impl crate::agent::World for LiveTools {
     async fn call(&self, tool: &'static str, arguments: Value) -> Value {
         let now = crate::coordination::Now::real().unix_ms;
+        let window = arguments["window"].as_i64();
         if let Err(denied) = self.guard.decide(&self.caller.scope(), tool, now) {
             return code::refusal(tool, code::POLICY_DENIED, denied.detail(tool));
         }
@@ -1027,7 +1031,31 @@ impl crate::agent::World for LiveTools {
         };
         // What the caller of the tool is answered (the map with its controls), not the journal's
         // report, which keeps counts only.
-        serde_json::from_str(&outcome.text()).unwrap_or(outcome.report)
+        let mut answer: Value = serde_json::from_str(&outcome.text()).unwrap_or(outcome.report);
+        // What this caller noted about the application of the window it just read, for the
+        // version that runs now (BACKLOG M-31). Data: it changes no rule of the loop.
+        if let (true, Some(window)) = (tool == "windows_inspect" && answer["code"] == code::OK, window) {
+            let owner = self.caller.scope();
+            let known = tokio::task::spawn_blocking(move || {
+                let app = win32::application::of_window(win32::window::WindowId(window))?;
+                let store = store_for("windows_inspect").ok()?;
+                let notes = store.app_notes(Some(&app.name), Some(&owner), false).ok()?;
+                let valid: Vec<Value> = notes
+                    .iter()
+                    .filter(|note| note["version"].as_str() == app.version.as_deref())
+                    .take(5)
+                    .map(|note| json!({ "kind": note["kind"], "text": note["text"] }))
+                    .collect();
+                (!valid.is_empty()).then_some(valid)
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(known) = known {
+                answer["noted_before_about_this_application"] = json!(known);
+            }
+        }
+        answer
     }
 }
 
@@ -1411,6 +1439,115 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
             "job_id": id, "first_run_ms": first, "runs": runs,
         })),
         Err(error) => ToolOutcome::of(code::refusal("motus_schedule", error.code(), error.to_string())),
+    }
+}
+
+fn application_row(app: &win32::application::Application) -> Value {
+    json!({
+        "application": app.name, "path": app.path, "version": app.version, "publisher": app.publisher,
+        "window_class": app.class, "technology": app.technology,
+    })
+}
+
+/// A text that names a credential: knowledge about an application never holds one.
+fn looks_like_a_secret(text: &str) -> bool {
+    let text = text.to_lowercase();
+    ["password", "passwd", "contraseña", "senha", "token", "secret", "api key", "apikey", "api_key"].iter().any(|word| text.contains(word))
+}
+
+async fn application_of(action: &'static str, window: i64) -> Result<win32::application::Application, ToolOutcome> {
+    tokio::task::spawn_blocking(move || win32::application::of_window(win32::window::WindowId(window)))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| ToolOutcome::of(code::refusal(action, "window_not_found", format!("no window {window}, or its process cannot be read"))))
+}
+
+/// The application of a window and what the caller noted about it (BACKLOG M-31).
+pub(crate) async fn app_identify(caller: &Caller, a: crate::mcp::AppIdentifyArgs) -> ToolOutcome {
+    let app = match application_of("app_identify", a.window).await {
+        Ok(app) => app,
+        Err(refused) => return refused,
+    };
+    let store = match store_for("app_identify") {
+        Ok(store) => store,
+        Err(refused) => return refused,
+    };
+    let mut notes = store.app_notes(Some(&app.name), Some(&caller.scope()), false).unwrap_or_default();
+    for note in &mut notes {
+        note["stale"] = json!(note["version"].as_str() != app.version.as_deref());
+    }
+    let mut report = application_row(&app);
+    report["action"] = json!("app_identify");
+    report["status"] = json!("completed");
+    report["code"] = json!(code::OK);
+    report["stale_notes"] = json!(notes.iter().filter(|note| note["stale"] == true).count());
+    report["notes"] = json!(notes);
+    ToolOutcome::of(report)
+}
+
+/// Keeps, confirms or revokes a note of the caller about an application.
+pub(crate) async fn app_remember(caller: &Caller, a: crate::mcp::AppRememberArgs) -> ToolOutcome {
+    let refuse = |code: &'static str, why: String| ToolOutcome::of(code::refusal("app_remember", code, why));
+    let store = match store_for("app_remember") {
+        Ok(store) => store,
+        Err(refused) => return refused,
+    };
+    let (owner, now) = (caller.scope(), day_ago_ms() + 86_400_000);
+    let done = |what: Value| {
+        let mut report = json!({ "action": "app_remember", "status": "completed", "code": code::OK });
+        for (key, value) in what.as_object().into_iter().flatten() {
+            report[key] = value.clone();
+        }
+        ToolOutcome::of(report)
+    };
+    if let Some(id) = &a.forget {
+        return match store.app_note_revoke(Some(&owner), id, now) {
+            Ok(()) => done(json!({ "forgotten": id })),
+            Err(_) => refuse("note_unknown", format!("no valid note {id} of yours")),
+        };
+    }
+    let Some(window) = a.window else {
+        return refuse(code::INVALID, "window is needed to write a note or to confirm one".into());
+    };
+    let app = match application_of("app_remember", window).await {
+        Ok(app) => app,
+        Err(refused) => return refused,
+    };
+    if let Some(id) = &a.confirms {
+        return match store.app_note_confirm(&owner, id, app.version.as_deref(), now) {
+            Ok(()) => done(json!({ "confirmed": id, "application": app.name, "version": app.version })),
+            Err(_) => refuse("note_unknown", format!("no valid note {id} of yours")),
+        };
+    }
+    let (kind, text) = (a.kind.as_deref().unwrap_or("note").trim().to_owned(), a.text.as_deref().unwrap_or_default().trim().to_owned());
+    if !crate::operations::APP_KINDS.contains(&kind.as_str()) {
+        return refuse(code::INVALID, "kind is one of window, control, success, error, note".into());
+    }
+    if text.is_empty() || text.chars().count() > 1000 {
+        return refuse(code::INVALID, "text is 1 to 1000 characters".into());
+    }
+    if looks_like_a_secret(&text) {
+        return refuse("looks_like_a_secret", "the text names a password, a key or a token; a note about an application never holds one".into());
+    }
+    let id: String = crate::desktop::new_id().chars().filter(char::is_ascii_alphanumeric).take(10).collect();
+    let origin = format!("caller: {}", caller.label());
+    match store.app_note_add(&id, &app.name, app.version.as_deref(), app.publisher.as_deref(), &kind, &text, &owner, &origin, now) {
+        Ok(()) => done(json!({ "note_id": id, "application": app.name, "version": app.version })),
+        Err(error) => refuse(error.code(), error.to_string()),
+    }
+}
+
+/// The caller's notes about one application or all of them.
+pub(crate) async fn app_knowledge(caller: &Caller, a: crate::mcp::AppKnowledgeArgs) -> ToolOutcome {
+    let store = match store_for("app_knowledge") {
+        Ok(store) => store,
+        Err(refused) => return refused,
+    };
+    let app = a.application.as_deref().map(|name| name.trim().to_lowercase());
+    match store.app_notes(app.as_deref(), Some(&caller.scope()), a.include_revoked.unwrap_or(false)) {
+        Ok(notes) => ToolOutcome::of(json!({ "action": "app_knowledge", "status": "completed", "code": code::OK, "notes": notes })),
+        Err(error) => ToolOutcome::of(code::refusal("app_knowledge", error.code(), error.to_string())),
     }
 }
 
@@ -2838,6 +2975,9 @@ mod tests {
                 "files_plan",
                 "files_apply",
                 "files_rollback",
+                "app_identify",
+                "app_remember",
+                "app_knowledge",
             ] {
                 let out = tools.dispatch(name, json!({}), caller.clone()).await;
                 assert!(out.is_error, "{name}");

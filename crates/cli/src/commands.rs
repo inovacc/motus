@@ -37,6 +37,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<SkillAction>,
     },
+    /// What Motus knows about applications, from every caller. Without a word: every note.
+    Apps {
+        #[command(subcommand)]
+        action: Option<AppsAction>,
+    },
     /// The plans to organise a folder, and your approval of one. Without a word: the list.
     Files {
         #[command(subcommand)]
@@ -226,6 +231,22 @@ pub enum SkillAction {
     Disable {
         /// The skill's name
         name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AppsAction {
+    /// Every note: id, application, the version it was written for, kind, caller, text.
+    List,
+    /// The notes about one application.
+    Show {
+        /// The executable's file name, as notepad.exe
+        application: String,
+    },
+    /// Revoke a note: it is kept and no longer given to anything.
+    Forget {
+        /// The note's id
+        id: String,
     },
 }
 

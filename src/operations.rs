@@ -13,7 +13,10 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 6;
+const SCHEMA: i64 = 7;
+
+/// The kinds of a note about an application.
+pub const APP_KINDS: [&str; 5] = ["window", "control", "success", "error", "note"];
 
 /// The kinds of a memory record.
 pub const MEMORY_KINDS: [&str; 6] = ["preference", "application", "procedural", "semantic", "episodic", "operational"];
@@ -194,6 +197,18 @@ impl Store {
                      first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, decided_ms INTEGER,
                      UNIQUE (owner, key));
                  PRAGMA user_version = 6;
+                 COMMIT;",
+            )?;
+        }
+        if found < 7 {
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE app_notes (
+                     id TEXT PRIMARY KEY, app TEXT NOT NULL, version TEXT, publisher TEXT, kind TEXT NOT NULL,
+                     text TEXT NOT NULL, owner TEXT NOT NULL, origin TEXT NOT NULL, created_ms INTEGER NOT NULL,
+                     checked_ms INTEGER NOT NULL, revoked_ms INTEGER);
+                 CREATE INDEX app_notes_by_app ON app_notes (app, owner, revoked_ms);
+                 PRAGMA user_version = 7;
                  COMMIT;",
             )?;
         }
@@ -562,6 +577,62 @@ impl Store {
     }
 }
 
+impl Store {
+    /// A note of `owner` about the application `app`, written for `version` of it.
+    #[expect(clippy::too_many_arguments, reason = "one value per column of the row")]
+    pub fn app_note_add(&self, id: &str, app: &str, version: Option<&str>, publisher: Option<&str>, kind: &str, text: &str, owner: &str, origin: &str, now: i64) -> Result<(), StoreError> {
+        self.db().execute(
+            "INSERT INTO app_notes (id, app, version, publisher, kind, text, owner, origin, created_ms, checked_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            params![id, app, version, publisher, kind, text, owner, origin, now],
+        )?;
+        Ok(())
+    }
+
+    /// The notes about `app` (every application when none is given) of `owner` (every owner when
+    /// none is given), newest first, at most 200.
+    pub fn app_notes(&self, app: Option<&str>, owner: Option<&str>, revoked_too: bool) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let mut read = db.prepare(
+            "SELECT id, app, version, publisher, kind, text, owner, origin, created_ms, checked_ms, revoked_ms FROM app_notes
+             WHERE (?1 IS NULL OR app = ?1) AND (?2 IS NULL OR owner = ?2) AND (?3 OR revoked_ms IS NULL)
+             ORDER BY created_ms DESC, rowid DESC LIMIT 200",
+        )?;
+        let rows = read
+            .query_map(params![app, owner, revoked_too], |r| {
+                Ok(json!({
+                    "note_id": r.get::<_, String>(0)?, "application": r.get::<_, String>(1)?,
+                    "version": r.get::<_, Option<String>>(2)?, "publisher": r.get::<_, Option<String>>(3)?,
+                    "kind": r.get::<_, String>(4)?, "text": r.get::<_, String>(5)?, "owner": r.get::<_, String>(6)?,
+                    "origin": r.get::<_, String>(7)?, "created_ms": r.get::<_, i64>(8)?,
+                    "checked_ms": r.get::<_, i64>(9)?, "revoked_ms": r.get::<_, Option<i64>>(10)?,
+                }))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
+    /// The owner saw that a valid note of theirs holds for `version`: it is a note for that
+    /// version from now on.
+    pub fn app_note_confirm(&self, owner: &str, id: &str, version: Option<&str>, now: i64) -> Result<(), StoreError> {
+        let changed = self.db().execute(
+            "UPDATE app_notes SET version = ?3, checked_ms = ?4 WHERE id = ?1 AND owner = ?2 AND revoked_ms IS NULL",
+            params![id, owner, version, now],
+        )?;
+        if changed == 0 { Err(StoreError::Unknown) } else { Ok(()) }
+    }
+
+    /// Revokes a valid note. With an owner only that owner's; without one, any (the person).
+    pub fn app_note_revoke(&self, owner: Option<&str>, id: &str, now: i64) -> Result<(), StoreError> {
+        let changed = self.db().execute(
+            "UPDATE app_notes SET revoked_ms = ?3 WHERE id = ?1 AND (?2 IS NULL OR owner = ?2) AND revoked_ms IS NULL",
+            params![id, owner, now],
+        )?;
+        if changed == 0 { Err(StoreError::Unknown) } else { Ok(()) }
+    }
+}
+
 fn memory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({
         "memory_id": r.get::<_, String>(0)?, "owner": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?,
@@ -904,6 +975,27 @@ mod tests {
         assert!(store.learning_active("local", 5).unwrap().is_empty());
         assert_eq!(see("local", "op-4", 10), "revoked", "a revoked one is not proposed again");
         assert_eq!(store.learning_set(77, "active", 11).unwrap_err().code(), "operation_unknown");
+    }
+
+    #[test]
+    fn a_note_about_an_application_keeps_the_version_it_was_written_for_until_its_owner_confirms_another() {
+        let store = Store::in_memory();
+        let add = |id: &str, owner: &str, now: i64| store.app_note_add(id, "notepad.exe", Some("10.0.1"), Some("Microsoft"), "window", "The window's class is Notepad.", owner, "caller: x", now);
+        add("n1", "local", 1).unwrap();
+        add("n2", "peer:x", 2).unwrap();
+        let mine = store.app_notes(Some("notepad.exe"), Some("local"), false).unwrap();
+        assert_eq!((mine.len(), &mine[0]["version"], &mine[0]["checked_ms"]), (1, &json!("10.0.1"), &json!(1)));
+        assert_eq!(store.app_notes(None, None, false).unwrap().len(), 2);
+        assert!(store.app_notes(Some("calc.exe"), None, true).unwrap().is_empty());
+        assert_eq!(store.app_note_confirm("peer:x", "n1", Some("10.0.2"), 3).unwrap_err().code(), "operation_unknown");
+        store.app_note_confirm("local", "n1", Some("10.0.2"), 3).unwrap();
+        let mine = store.app_notes(Some("notepad.exe"), Some("local"), false).unwrap();
+        assert_eq!((&mine[0]["version"], &mine[0]["checked_ms"]), (&json!("10.0.2"), &json!(3)));
+        assert_eq!(store.app_note_revoke(Some("local"), "n2", 4).unwrap_err().code(), "operation_unknown");
+        store.app_note_revoke(None, "n2", 4).unwrap();
+        assert_eq!(store.app_note_revoke(None, "n2", 5).unwrap_err().code(), "operation_unknown", "revoked once");
+        assert_eq!(store.app_notes(None, None, false).unwrap().len(), 1);
+        assert_eq!(store.app_notes(None, None, true).unwrap().len(), 2);
     }
 
     #[test]
