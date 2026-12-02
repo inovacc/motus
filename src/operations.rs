@@ -859,6 +859,32 @@ impl Store {
     /// What the ended operations of `owner` created at or after `since_ms` used, from their
     /// reports. An operation that is still running or was interrupted has no report and counts
     /// as an operation with no tokens.
+    /// What each route was asked for since a time, every owner together: operations, model calls
+    /// and tokens, and which models served them. An operation whose report names no route (made
+    /// before reports said it, or never ended) is under `not recorded`.
+    pub fn usage_by_route(&self, since_ms: i64) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let mut read = db.prepare(
+            "SELECT COALESCE(json_extract(report, '$.agent.route'), 'not recorded'), COUNT(*),
+                    COALESCE(SUM(json_extract(report, '$.usage.model_calls')), 0),
+                    COALESCE(SUM(json_extract(report, '$.usage.input_tokens')), 0),
+                    COALESCE(SUM(json_extract(report, '$.usage.output_tokens')), 0),
+                    COALESCE(GROUP_CONCAT(DISTINCT json_extract(report, '$.usage.served_by')), '')
+             FROM operations WHERE created_ms >= ?1 GROUP BY 1 ORDER BY 1",
+        )?;
+        let rows = read
+            .query_map([since_ms], |r| {
+                Ok(json!({
+                    "route": r.get::<_, String>(0)?, "operations": r.get::<_, i64>(1)?,
+                    "model_calls": r.get::<_, i64>(2)?, "input_tokens": r.get::<_, i64>(3)?,
+                    "output_tokens": r.get::<_, i64>(4)?, "served_by": r.get::<_, String>(5)?,
+                }))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
     pub fn usage(&self, owner: &str, since_ms: i64) -> Result<Value, StoreError> {
         let db = self.db();
         let sum = |field: &str| format!("COALESCE(SUM(json_extract(report, '$.usage.{field}')), 0)");

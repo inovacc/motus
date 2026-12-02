@@ -353,6 +353,10 @@ Store the key (aik_ and 64 hexadecimal characters) read from standard input, sea
 
 Make one small model call with the stored key and say which route served it and the tokens it used. Each run costs a few tokens. Exit code 0 answered, 1 with the code of why not
 
+## `motus ai models`
+
+The routes Motus may ask for, which one the configuration and each agent name, and what each was used for here (operations, model calls, tokens). Nothing is sent to the platform
+
 ## `motus commands`
 
 Print this program's commands as the Markdown of docs/COMMANDS.md

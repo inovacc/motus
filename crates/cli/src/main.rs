@@ -95,6 +95,7 @@ fn main() -> ExitCode {
         Command::Peer(action) => peer::run(action),
         Command::Ai(AiAction::Key(AiKeyAction::Set)) => ai_key_set(out),
         Command::Ai(AiAction::Check) => motus::ai_check(out),
+        Command::Ai(AiAction::Models) => motus::ai_models(out),
         Command::Commands => {
             print!("{}", commands::markdown());
             Ok(0)

@@ -276,6 +276,21 @@ pub fn ai_key_set(lines: Lines, input: &mut dyn std::io::Read) -> Outcome {
 }
 
 #[cfg(feature = "server")]
+/// `motus ai models`: the routes Motus may ask for and what each was used for here; no call
+/// to the platform.
+pub fn ai_models(lines: Lines) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::ai_models(&lines)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lines;
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
 /// One small model call with the stored key: `Ok(0)` answered, `Ok(1)` with the code of why not.
 pub fn ai_check(lines: Lines) -> Outcome {
     #[cfg(windows)]

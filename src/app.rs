@@ -403,6 +403,50 @@ pub(crate) fn ai_key_set(lines: &Lines, input: &mut dyn std::io::Read) -> Outcom
     Ok(0)
 }
 
+/// `motus ai models`: the routes Motus may ask for and what each was used for here. Nothing is
+/// sent to the platform: the key is for chat only.
+pub(crate) fn ai_models(lines: &Lines) -> Outcome {
+    let (paths, config) = load()?;
+    let (agents, _) = crate::agents::load(&paths.dir.join("agents"));
+    lines(&format!("platform {}   daily tokens per caller: {}", config.ai.base_url, match config.ai.daily_tokens_per_caller {
+        0 => "no limit".to_owned(),
+        most => most.to_string(),
+    }));
+    let used = |since: i64| -> Vec<serde_json::Value> {
+        if !paths.operations.exists() {
+            return Vec::new();
+        }
+        crate::operations::Store::open_beside(&paths.operations).and_then(|store| store.usage_by_route(since)).unwrap_or_default()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let (day, all) = (used(now - 86_400_000), used(0));
+    let line = |route: &str, rows: &[serde_json::Value]| {
+        rows.iter().find(|row| row["route"] == route).map_or_else(
+            || "0 operations".to_owned(),
+            |row| format!("{} operations, {} model calls, {} + {} tokens", row["operations"], row["model_calls"], row["input_tokens"], row["output_tokens"]),
+        )
+    };
+    let mut routes: Vec<String> = crate::agents::TIERS.iter().map(|tier| format!("anthropic/{tier}")).collect();
+    routes.push("not recorded".into());
+    for route in &routes {
+        if route == "not recorded" && !all.iter().any(|row| row["route"] == "not recorded") {
+            continue;
+        }
+        let by: Vec<&str> = agents.iter().filter(|agent| agent.route.as_deref() == Some(route.as_str())).map(|agent| agent.name.as_str()).collect();
+        let served = all.iter().find(|row| row["route"] == route.as_str()).and_then(|row| row["served_by"].as_str()).unwrap_or("").to_owned();
+        lines(&format!(
+            "{route:<17}{}{}",
+            if *route == config.ai.model { " the configuration's route" } else { "" },
+            if by.is_empty() { String::new() } else { format!("  agents: {}", by.join(", ")) },
+        ));
+        lines(&format!("    last 24 hours: {}", line(route, &day)));
+        lines(&format!("    all:           {}{}", line(route, &all), if served.is_empty() { String::new() } else { format!("  served by {served}") }));
+    }
+    Ok(0)
+}
+
 /// `motus ai check`: one small chat call with the stored key. It costs a few tokens.
 pub(crate) fn ai_check(lines: &Lines) -> Outcome {
     let (paths, config) = load()?;

@@ -1163,9 +1163,11 @@ fn prepare(
         .unwrap_or_default();
     let key = crate::ai::Key::load(&paths, crate::app::open_ai_key)
         .map_err(|error| refuse(error.code(), error.to_string()))?;
+    // The route asked: the agent's, else the configuration's. The report says it.
+    let route = agent.route.clone().unwrap_or_else(|| config.ai.model.clone());
     let model = LiveModel(Arc::new(crate::ai::Client::new(
         &config.ai.base_url,
-        agent.route.as_deref().unwrap_or(&config.ai.model),
+        &route,
         key,
         crate::ai::Https,
     )));
@@ -1195,7 +1197,7 @@ fn prepare(
             guard: crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: None },
         },
         limits,
-        agent,
+        agent: crate::agents::Definition { route: Some(route), ..agent },
         memory,
         learned,
         skills,
@@ -1245,7 +1247,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     )
     .await;
     report["operation_id"] = json!(id);
-    report["agent"] = json!({ "name": agent.name, "version": agent.version });
+    report["agent"] = json!({ "name": agent.name, "version": agent.version, "route": agent.route });
     report["memory_used"] = json!(memory.0);
     report["learning_used"] = json!(learned.0);
     // What this objective has to teach, by rule: no model is asked.

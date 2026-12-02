@@ -22,7 +22,7 @@ pub(crate) const TOOLS: [&str; 6] = ["windows_list", "windows_inspect", "windows
 pub(crate) const DEFAULT_TOOLS: [&str; 3] = ["windows_list", "windows_inspect", "windows_control_act"];
 /// The agent built in for organising a folder (BACKLOG M-30).
 pub(crate) const FILES: &str = "files";
-const TIERS: [&str; 4] = ["fast", "medium", "smart", "max"];
+pub(crate) const TIERS: [&str; 4] = ["fast", "medium", "smart", "max"];
 pub(crate) const BUILT_IN: &str = "desktop";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
