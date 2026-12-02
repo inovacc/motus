@@ -126,7 +126,7 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 53] = [
+static TABLE: [Entry; 54] = [
     tool!("app_identify", false, |_d, c, a: crate::mcp::AppIdentifyArgs| { app_identify(&c, a) }),
     tool!("app_remember", false, |_d, c, a: crate::mcp::AppRememberArgs| { app_remember(&c, a) }),
     tool!("app_knowledge", false, |_d, c, a: crate::mcp::AppKnowledgeArgs| { app_knowledge(&c, a) }),
@@ -143,6 +143,7 @@ static TABLE: [Entry; 53] = [
         motus_capabilities(a)
     }),
     tool!("motus_callers", false, |_d, _c, a: crate::mcp::CallersArgs| { motus_callers(a) }),
+    tool!("motus_trail", false, |_d, c, a: crate::mcp::TrailArgs| { motus_trail(&c, a) }),
     tool!("motus_schedule", false, |_d, c, a: crate::mcp::ScheduleArgs| {
         motus_schedule(&c, a)
     }),
@@ -1732,6 +1733,22 @@ pub(crate) async fn motus_agents(_a: crate::mcp::AgentsArgs) -> ToolOutcome {
     }))
 }
 
+/// The caller's own decisions in the policy's trail (BACKLOG M-24), newest first.
+pub(crate) async fn motus_trail(caller: &Caller, a: crate::mcp::TrailArgs) -> ToolOutcome {
+    let file = match crate::config::Paths::locate() {
+        Ok(paths) => paths.audit,
+        Err(error) => return ToolOutcome::of(code::refusal("motus_trail", code::FAILED, error.to_string())),
+    };
+    let most = a.most.unwrap_or(50).clamp(1, 200) as usize;
+    let scope = caller.scope();
+    let entries = crate::policy::trail(&file, Some(&scope), a.tool.as_deref(), a.denied_only.unwrap_or(false), most);
+    ToolOutcome::of(json!({
+        "action": "motus_trail", "status": "completed", "code": code::OK,
+        "caller": scope, "entries": entries,
+        "kept": "refusals, the person's approvals, and admitted calls that send something out or cannot be undone; reads and reversible gestures are not in the trail",
+    }))
+}
+
 /// The register of capabilities (BACKLOG M-25), and whether the legacy provider is set up here.
 pub(crate) async fn motus_capabilities(_a: crate::mcp::CapabilitiesArgs) -> ToolOutcome {
     let mut report = crate::capabilities::report();
@@ -3046,6 +3063,7 @@ mod tests {
                 "motus_schedule",
                 "motus_jobs",
                 "motus_callers",
+                "motus_trail",
                 "motus_capabilities",
                 "motus_agents",
                 "motus_skills",

@@ -477,6 +477,16 @@ pub struct CapabilitiesArgs {}
 pub struct CallersArgs {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TrailArgs {
+    /// Only the decisions about this tool
+    pub tool: Option<String>,
+    /// Only the refusals
+    pub denied_only: Option<bool>,
+    /// How many, newest first: 1 to 200, 50 when not given
+    pub most: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct JobsArgs {
     /// The `job_id` of a job of yours to cancel. Not given: your jobs are listed.
     pub cancel: Option<String>,
@@ -1185,6 +1195,14 @@ impl MotusMcp {
     async fn files_rollback(&self, Parameters(a): Parameters<FilesPlanIdArgs>) -> String {
         self.tools
             .gated("files_rollback", &self.caller(), |_d, _c| async move { tools::files_rollback(a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "What Motus's policy decided about your own calls, newest first: each refusal, each approval the person gave, and each admitted call that sends something out or cannot be undone, with the tool, its impact class, your level and the time. Reads and reversible gestures are not kept. Read-only. tool: only that tool. denied_only: only refusals. most: 1 to 200.")]
+    async fn motus_trail(&self, Parameters(a): Parameters<TrailArgs>) -> String {
+        self.tools
+            .gated("motus_trail", &self.caller(), |_d, c| async move { tools::motus_trail(&c, a).await })
             .await
             .text()
     }

@@ -723,6 +723,24 @@ pub fn operations(lines: Lines, id: Option<String>) -> Outcome {
     }
 }
 
+#[cfg(feature = "server")]
+/// The policy's trail for the person: everybody's decisions, newest first.
+pub fn trail(lines: Lines, tool: Option<String>, denied_only: bool, most: usize) -> Outcome {
+    let file = config::Paths::locate()?.audit;
+    let entries = policy::trail(&file, None, tool.as_deref(), denied_only, most.clamp(1, 1000));
+    if entries.is_empty() {
+        lines("nothing in the trail: no call was refused, approved, or sent anything out");
+    }
+    for entry in entries {
+        let text = |key: &str| entry[key].as_str().unwrap_or("-").to_owned();
+        lines(&format!(
+            "{:>13}  {:<22} {:<10} level {}  {:<24} {}",
+            entry["at_ms"], text("decision"), text("impact"), entry["level"], text("tool"), text("caller")
+        ));
+    }
+    Ok(0)
+}
+
 /// What `motus memory` does.
 #[cfg(feature = "server")]
 #[derive(Debug, Clone, PartialEq, Eq)]

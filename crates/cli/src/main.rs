@@ -43,6 +43,7 @@ fn main() -> ExitCode {
         ),
         Command::Do { objective, read_only, agent } => motus::objective(out, objective, read_only, agent),
         Command::Panel { open } => motus::panel(out, open),
+        Command::Trail { tool, denied, most } => motus::trail(out, tool, denied, most),
         Command::Operations { action } => motus::operations(
             out,
             match action {

@@ -59,7 +59,7 @@ pub(crate) fn impact(tool: &str) -> Impact {
     match tool {
         "status" | "windows_list" | "windows_inspect" | "screen_capture" | "wait"
         | "wait_change" | "actions_status" | "actions_history" | "windows_control_text"
-        | "motus_operation" | "motus_callers" | "motus_capabilities" | "motus_agents" | "motus_skills"
+        | "motus_operation" | "motus_trail" | "motus_callers" | "motus_capabilities" | "motus_agents" | "motus_skills"
         | "motus_memory" | "motus_learning" | "files_inventory"
         | "app_identify" | "app_knowledge"
         | "desktop_queue" => Impact::Read,
@@ -164,6 +164,22 @@ impl Policy {
     }
 }
 
+/// The decisions kept in the trail file, newest first: at most `most`, of `caller` only when one
+/// is named, of `tool` only when one is named, refusals only when `denied_only`. A line that is
+/// not a decision is skipped; a file that is not there is an empty trail.
+pub(crate) fn trail(path: &std::path::Path, caller: Option<&str>, tool: Option<&str>, denied_only: bool, most: usize) -> Vec<serde_json::Value> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|entry| entry["decision"].is_string())
+        .filter(|entry| caller.is_none_or(|who| entry["caller"] == who))
+        .filter(|entry| tool.is_none_or(|name| entry["tool"] == name))
+        .filter(|entry| !denied_only || entry["decision"] == "denied")
+        .take(most)
+        .collect()
+}
+
 /// The policy an engine applies, and where it writes its trail.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Guard {
@@ -201,6 +217,31 @@ impl Guard {
         if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(file, "{line}");
         }
+    }
+}
+
+#[cfg(test)]
+mod trail_tests {
+    #[test]
+    fn the_trail_is_read_newest_first_and_narrowed_by_caller_tool_and_refusal() {
+        let dir = std::env::temp_dir().join(format!("motus-trail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the scratch folder");
+        let file = dir.join("audit.jsonl");
+        assert!(super::trail(&file, None, None, false, 10).is_empty(), "no file: an empty trail");
+        let lines = [
+            r#"{"at_ms":1,"caller":"local","decision":"admitted","impact":"external","level":4,"tool":"motus_execute"}"#,
+            r#"{"at_ms":2,"caller":"peer:a","decision":"denied","impact":"privileged","level":1,"tool":"files_apply"}"#,
+            "not a line of the trail",
+            r#"{"at_ms":3,"caller":"local","decision":"denied","impact":"external","level":0,"tool":"motus_execute"}"#,
+            r#"{"at_ms":4,"caller":"local","decision":"approved_by_the_person","impact":"external","level":0,"tool":"motus_execute"}"#,
+        ];
+        std::fs::write(&file, lines.join("\n")).expect("write the trail");
+        let at = |found: Vec<serde_json::Value>| found.iter().map(|e| e["at_ms"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(at(super::trail(&file, None, None, false, 10)), [4, 3, 2, 1]);
+        assert_eq!(at(super::trail(&file, Some("local"), None, false, 2)), [4, 3]);
+        assert_eq!(at(super::trail(&file, Some("peer:a"), None, false, 10)), [2]);
+        assert_eq!(at(super::trail(&file, None, Some("motus_execute"), true, 10)), [3]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

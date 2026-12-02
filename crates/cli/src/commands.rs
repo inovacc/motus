@@ -27,6 +27,18 @@ pub enum Command {
     Doctor,
     /// Show the configuration in effect and where it lives.
     Config,
+    /// What the policy decided: refusals, your approvals, and calls that sent something out. Newest first.
+    Trail {
+        /// Only the decisions about this tool
+        #[arg(long)]
+        tool: Option<String>,
+        /// Only the refusals
+        #[arg(long)]
+        denied: bool,
+        /// How many lines
+        #[arg(long, default_value_t = 30)]
+        most: usize,
+    },
     /// What callers asked to do above their autonomy level, and your answer. Without a word: the list.
     Approvals {
         #[command(subcommand)]

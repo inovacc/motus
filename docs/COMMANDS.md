@@ -24,6 +24,16 @@ Check what Motus needs from this Windows session
 
 Show the configuration in effect and where it lives
 
+## `motus trail`
+
+What the policy decided: refusals, your approvals, and calls that sent something out. Newest first
+
+| Option | What it does |
+|---|---|
+| `--tool` | Only the decisions about this tool |
+| `--denied` | Only the refusals |
+| `--most` | How many lines |
+
 ## `motus approvals`
 
 What callers asked to do above their autonomy level, and your answer. Without a word: the list
