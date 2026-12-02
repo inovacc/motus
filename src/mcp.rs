@@ -404,6 +404,9 @@ pub struct RememberArgs {
     pub evidence: Option<String>,
     /// The `memory_id` of a record of yours this one corrects: that one is revoked and this is its next version.
     pub replaces: Option<String>,
+    /// For how many days it is valid (1-3650). After them it is no longer given to an objective
+    /// nor listed as valid, and stays in the history. Not given: it does not expire.
+    pub valid_days: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

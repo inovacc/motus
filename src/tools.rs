@@ -1658,16 +1658,25 @@ pub(crate) async fn motus_remember(caller: &Caller, a: crate::mcp::RememberArgs)
             "the record carries the shape of a password, a key or a token; memory never holds one".into(),
         ));
     }
+    if a.valid_days.is_some_and(|days| !(1..=3650).contains(&days)) {
+        return invalid("valid_days is from 1 to 3650");
+    }
     let store = match store_for("motus_remember") {
         Ok(store) => store,
         Err(refused) => return refused,
     };
     let id = crate::desktop::new_id().chars().take(10).collect::<String>();
     let origin = format!("caller: {}", caller.label());
-    match store.memory_add(&id, &caller.scope(), kind, subject, text, &origin, a.evidence.as_deref(), a.replaces.as_deref(), day_ago_ms() + 86_400_000) {
+    let now = day_ago_ms() + 86_400_000;
+    let expires_ms = a.valid_days.map(|days| now + i64::from(days) * 86_400_000);
+    let added = store.memory_add(&id, &caller.scope(), kind, subject, text, &origin, a.evidence.as_deref(), a.replaces.as_deref(), now).and_then(|version| {
+        expires_ms.map_or(Ok(()), |at| store.memory_expires(&id, at))?;
+        Ok(version)
+    });
+    match added {
         Ok(version) => ToolOutcome::of(json!({
             "action": "motus_remember", "status": "completed", "code": code::OK,
-            "memory_id": id, "version": version, "replaced": a.replaces,
+            "memory_id": id, "version": version, "replaced": a.replaces, "expires_ms": expires_ms,
         })),
         Err(error) => ToolOutcome::of(code::refusal("motus_remember", error.code(), error.to_string().replace("operation", "record"))),
     }

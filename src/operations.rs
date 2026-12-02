@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 7;
+const SCHEMA: i64 = 8;
 
 /// The kinds of a note about an application.
 pub const APP_KINDS: [&str; 5] = ["window", "control", "success", "error", "note"];
@@ -209,6 +209,15 @@ impl Store {
                      checked_ms INTEGER NOT NULL, revoked_ms INTEGER);
                  CREATE INDEX app_notes_by_app ON app_notes (app, owner, revoked_ms);
                  PRAGMA user_version = 7;
+                 COMMIT;",
+            )?;
+        }
+        if found < 8 {
+            // A record of memory may stop being valid at a time (BACKLOG M-28).
+            db.execute_batch(
+                "BEGIN;
+                 ALTER TABLE memory ADD COLUMN expires_ms INTEGER;
+                 PRAGMA user_version = 8;
                  COMMIT;",
             )?;
         }
@@ -640,10 +649,11 @@ fn memory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "evidence": r.get::<_, Option<String>>(6)?, "version": r.get::<_, i64>(7)?,
         "replaces": r.get::<_, Option<String>>(8)?, "created_ms": r.get::<_, i64>(9)?,
         "revoked_ms": r.get::<_, Option<i64>>(10)?, "uses": r.get::<_, i64>(11)?,
+        "expires_ms": r.get::<_, Option<i64>>(12)?,
     }))
 }
 
-const MEMORY_COLUMNS: &str = "id, owner, kind, subject, text, origin, evidence, version, replaces, created_ms, revoked_ms, uses";
+const MEMORY_COLUMNS: &str = "id, owner, kind, subject, text, origin, evidence, version, replaces, created_ms, revoked_ms, uses, expires_ms";
 
 impl Store {
     /// A new record of `owner`. With `replaces`, the record of that id (the owner's, still valid)
@@ -678,9 +688,17 @@ impl Store {
         Ok(version)
     }
 
+    /// Makes a record stop being valid at a time (the clock of this machine, in milliseconds).
+    pub fn memory_expires(&self, id: &str, at_ms: i64) -> Result<(), StoreError> {
+        match self.db().execute("UPDATE memory SET expires_ms = ?2 WHERE id = ?1", params![id, at_ms])? {
+            0 => Err(StoreError::Unknown),
+            _ => Ok(()),
+        }
+    }
+
     /// The records of `owner` (every owner when none is given: the person's own view), newest
     /// first, at most 200: of a kind, holding `query` in their subject or text, with the revoked
-    /// ones when asked.
+    /// and the expired ones when asked.
     pub fn memory_list(&self, owner: Option<&str>, kind: Option<&str>, query: Option<&str>, revoked_too: bool) -> Result<Vec<Value>, StoreError> {
         let db = self.db();
         let like = query.map(|q| format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
@@ -688,7 +706,8 @@ impl Store {
             "SELECT {MEMORY_COLUMNS} FROM memory
              WHERE (?1 IS NULL OR owner = ?1) AND (?2 IS NULL OR kind = ?2)
                AND (?3 IS NULL OR subject LIKE ?3 ESCAPE '\\' OR text LIKE ?3 ESCAPE '\\')
-               AND (?4 OR revoked_ms IS NULL)
+               AND (?4 OR (revoked_ms IS NULL
+                    AND (expires_ms IS NULL OR expires_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000)))
              ORDER BY created_ms DESC, rowid DESC LIMIT 200"
         ))?;
         let rows = read.query_map(params![owner, kind, like, revoked_too], memory_row)?.filter_map(Result::ok).collect();
@@ -1022,6 +1041,30 @@ mod tests {
         assert_eq!(store.app_note_revoke(None, "n2", 5).unwrap_err().code(), "operation_unknown", "revoked once");
         assert_eq!(store.app_notes(None, None, false).unwrap().len(), 1);
         assert_eq!(store.app_notes(None, None, true).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_expired_record_is_not_valid_nor_given_to_an_objective_and_stays_in_the_history() {
+        let store = Store::in_memory();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        for id in ["m1", "m2", "m3"] {
+            store.memory_add(id, "local", "operational", "Notepad", id, "caller: t", None, None, now).unwrap();
+        }
+        store.memory_expires("m2", now - 60_000).unwrap();
+        store.memory_expires("m3", now + 3_600_000).unwrap();
+        assert_eq!(store.memory_expires("nope", now).unwrap_err().code(), "operation_unknown");
+        let ids = |rows: Vec<Value>| {
+            let mut ids: Vec<String> = rows.iter().map(|r| r["memory_id"].as_str().unwrap().to_owned()).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(store.memory_list(Some("local"), None, None, false).unwrap()), ["m1", "m3"]);
+        assert_eq!(ids(store.memory_for("local", "open notepad", 5).unwrap()), ["m1", "m3"]);
+        let all = store.memory_list(Some("local"), None, None, true).unwrap();
+        assert_eq!(ids(all.clone()), ["m1", "m2", "m3"]);
+        let m2 = all.iter().find(|r| r["memory_id"] == "m2").unwrap();
+        assert_eq!(m2["expires_ms"], now - 60_000);
+        assert!(all.iter().find(|r| r["memory_id"] == "m1").unwrap()["expires_ms"].is_null());
     }
 
     #[test]
