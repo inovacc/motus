@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:025 (RFC 3339) 2026-11-27T20:44:42Z -->
+<!-- rev:026 (RFC 3339) 2026-12-02T04:56:36Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -294,3 +294,15 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   `b`, and the second is not granted the first's lease. Then decide what identifies a holder: the `lease_id` (a
   secret only the acquirer saw) carried on each act, or a re-acquire from the same id that is refused `busy` with
   the holder's label instead of renewed. Split the release refusal into `lease_expired` and `lease_not_yours`.
+
+## BUG-018: an embedded `Hand` cannot start after its host selected the same DPI context
+
+- **Found:** 2026-12-02, live in Casement while enabling `/debug on`: `Motus could not start:
+  SetProcessDpiAwarenessContext failed: Access is denied (HRESULT 0x80070005)`.
+- **Cause:** the Windows boundary treated every failed process DPI-awareness call as fatal, including a host
+  that had already selected `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` before Motus was started.
+- **Fix in source:** after a failed set, compare the current thread's DPI context with per-monitor-v2 and accept
+  only an exact match; continue returning the original OS error for a different context. This matches the prior
+  implementation at `23a0709` and prevents silently mixing coordinate systems.
+- **Still owed:** compile the pinned revision and start Motus from a GUI host that selected the same context;
+  also confirm a different context still returns the error. Casement live retry has not yet run against this edit.
