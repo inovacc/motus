@@ -126,7 +126,8 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 42] = [
+static TABLE: [Entry; 43] = [
+    tool!("motus_skills", false, |_d, _c, a: crate::mcp::SkillsArgs| { motus_skills(a) }),
     tool!("motus_agents", false, |_d, _c, a: crate::mcp::AgentsArgs| { motus_agents(a) }),
     tool!("motus_capabilities", false, |_d, _c, a: crate::mcp::CapabilitiesArgs| {
         motus_capabilities(a)
@@ -1031,6 +1032,8 @@ struct Prepared {
     limits: crate::agent::Limits,
     /// The agent that carries it out.
     agent: crate::agents::Definition,
+    /// The skills it is given: name, version, and what the agent is told of them.
+    skills: (Vec<(String, u32)>, String),
     id: String,
     /// Where it is recorded, or why it could not be.
     store: Result<&'static crate::operations::Store, String>,
@@ -1069,6 +1072,17 @@ fn prepare(
     let agent = crate::agents::pick(&agents, a.agent.as_deref(), &objective)
         .map_err(|why| refuse("agent_unknown", why))?
         .clone();
+    // The skills the person approved whose keywords the objective holds. A register that cannot
+    // be read gives none: a skill is never used on trust.
+    let now = day_ago_ms() + 86_400_000;
+    let skills = operations(&paths.operations)
+        .ok()
+        .and_then(|store| crate::skills::sync(store, &crate::skills::load(&paths.dir.join("skills")).0, now).ok())
+        .map(|states| {
+            let picked = crate::skills::pick(&states, &objective);
+            (picked.iter().map(|s| (s.name.clone(), s.version)).collect::<Vec<_>>(), crate::skills::guidance(&picked))
+        })
+        .unwrap_or_default();
     let key = crate::ai::Key::load(&paths, crate::app::open_ai_key)
         .map_err(|error| refuse(error.code(), error.to_string()))?;
     let model = LiveModel(Arc::new(crate::ai::Client::new(
@@ -1104,6 +1118,7 @@ fn prepare(
         },
         limits,
         agent,
+        skills,
         id,
         store,
     })
@@ -1117,6 +1132,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         world,
         limits,
         agent,
+        skills,
         id,
         store,
     } = p;
@@ -1129,7 +1145,12 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         }
     };
     let operation = format!("motus-exec-{id}");
-    let brief = crate::agent::Brief { mission: agent.mission.clone(), tools: agent.tools.clone() };
+    let brief = crate::agent::Brief { mission: format!("{}{}", agent.mission, skills.1), tools: agent.tools.clone() };
+    if let Ok(store) = &store {
+        for (name, _) in &skills.0 {
+            let _ = store.skill_used(name);
+        }
+    }
     let mut report = crate::agent::run_as(
         &brief,
         &objective,
@@ -1143,6 +1164,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     .await;
     report["operation_id"] = json!(id);
     report["agent"] = json!({ "name": agent.name, "version": agent.version });
+    report["skills"] = json!(skills.0.iter().map(|(name, version)| json!({ "name": name, "version": version })).collect::<Vec<_>>());
     let lost = lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     let ended = match &store {
         Ok(store) => {
@@ -1331,6 +1353,31 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
             "job_id": id, "first_run_ms": first, "runs": runs,
         })),
         Err(error) => ToolOutcome::of(code::refusal("motus_schedule", error.code(), error.to_string())),
+    }
+}
+
+/// The skills on disk with their state in the register (BACKLOG M-27).
+pub(crate) async fn motus_skills(_a: crate::mcp::SkillsArgs) -> ToolOutcome {
+    let refuse = |code: &'static str, why: String| ToolOutcome::of(code::refusal("motus_skills", code, why));
+    let paths = match crate::engine::load() {
+        Ok((paths, _)) => paths,
+        Err(e) => return refuse(code::FAILED, e.to_string()),
+    };
+    let folder = paths.dir.join("skills");
+    let (found, bad) = crate::skills::load(&folder);
+    let store = match operations(&paths.operations) {
+        Ok(store) => store,
+        Err(why) => return refuse("operations_store_failed", why),
+    };
+    let listed = crate::skills::sync(store, &found, day_ago_ms() + 86_400_000)
+        .and_then(|states| Ok((states, store.skills()?)));
+    match listed {
+        Ok((states, register)) => ToolOutcome::of(json!({
+            "action": "motus_skills", "status": "completed", "code": code::OK, "folder": folder,
+            "skills": states.iter().map(|(skill, state)| crate::skills::row(skill, state, register.iter().find(|r| r["skill"] == skill.name.as_str()))).collect::<Vec<_>>(),
+            "not_skills": bad.iter().map(|(folder, why)| json!({ "folder": folder, "why": why })).collect::<Vec<_>>(),
+        })),
+        Err(error) => refuse(error.code(), error.to_string()),
     }
 }
 
@@ -2628,6 +2675,7 @@ mod tests {
                 "motus_callers",
                 "motus_capabilities",
                 "motus_agents",
+                "motus_skills",
             ] {
                 let out = tools.dispatch(name, json!({}), caller.clone()).await;
                 assert!(out.is_error, "{name}");

@@ -392,6 +392,9 @@ pub struct ScheduleArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SkillsArgs {}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AgentsArgs {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1037,6 +1040,14 @@ impl MotusMcp {
     async fn motus_schedule(&self, Parameters(a): Parameters<ScheduleArgs>) -> String {
         self.tools
             .gated("motus_schedule", &self.caller(), |_d, c| async move { tools::motus_schedule(&c, a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "The skills Motus has: packages of two files (skill.toml, SKILL.md) in the skills folder of Motus's folder that say how to do a kind of task. Each with its version, keywords, SHA-256, uses and state: proposed until the person approves that exact content with `motus skills approve <name>`, then active; only an active skill is given to an objective, as guidance that allows nothing. Folders that are not skills are listed with why.")]
+    async fn motus_skills(&self, Parameters(a): Parameters<SkillsArgs>) -> String {
+        self.tools
+            .gated("motus_skills", &self.caller(), |_d, _c| async move { tools::motus_skills(a).await })
             .await
             .text()
     }

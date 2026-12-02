@@ -32,6 +32,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<ApprovalAction>,
     },
+    /// The skills in Motus's skills folder and whether you approved them. Without a word: the list.
+    Skills {
+        #[command(subcommand)]
+        action: Option<SkillAction>,
+    },
     /// The MCP server for one client, and its registration.
     #[command(subcommand)]
     Mcp(Mcp),
@@ -190,6 +195,22 @@ pub enum ApprovalAction {
     Deny {
         /// The request's id, as the refused call and the list give it
         id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SkillAction {
+    /// Every skill with its version, state, uses and the start of its SHA-256.
+    List,
+    /// Let objectives use the skill with the content it has now. A skill that changes is proposed again.
+    Approve {
+        /// The skill's name
+        name: String,
+    },
+    /// Keep objectives from using the skill.
+    Disable {
+        /// The skill's name
+        name: String,
     },
 }
 

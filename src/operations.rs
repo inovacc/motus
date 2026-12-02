@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
 
 /// How long a request waits for the person, and how long an approval waits to be used.
 pub const ASK_MS: i64 = 30 * 60 * 1000;
@@ -97,7 +97,7 @@ impl Store {
     }
 
     #[cfg(test)]
-    fn in_memory() -> Self {
+    pub(crate) fn in_memory() -> Self {
         Self::prepare(Connection::open_in_memory().expect("sqlite")).expect("schema").0
     }
 
@@ -156,6 +156,17 @@ impl Store {
                      level INTEGER NOT NULL, state TEXT NOT NULL, created_ms INTEGER NOT NULL,
                      decided_ms INTEGER);
                  PRAGMA user_version = 3;
+                 COMMIT;",
+            )?;
+        }
+        if found < 4 {
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE skills (
+                     name TEXT PRIMARY KEY, version INTEGER NOT NULL, hash TEXT NOT NULL,
+                     state TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0, first_ms INTEGER NOT NULL,
+                     decided_ms INTEGER);
+                 PRAGMA user_version = 4;
                  COMMIT;",
             )?;
         }
@@ -373,6 +384,68 @@ impl Store {
                     "tool": r.get::<_, String>(2)?, "impact": r.get::<_, String>(3)?,
                     "level": r.get::<_, i64>(4)?, "state": if late { "expired".to_owned() } else { state },
                     "created_ms": created, "decided_ms": decided,
+                }))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+}
+
+impl Store {
+    /// A skill as it is on disk now. Returns its state: `proposed` when it is new or its content
+    /// is not the one registered (the person's answer was for the other content), else the state
+    /// the person gave it.
+    pub fn skill_seen(&self, name: &str, version: u32, hash: &str, now: i64) -> Result<String, StoreError> {
+        let db = self.db();
+        let known: Option<(String, String)> = db
+            .query_row("SELECT hash, state FROM skills WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        match known {
+            Some((registered, state)) if registered == hash => Ok(state),
+            Some(_) => {
+                db.execute(
+                    "UPDATE skills SET version = ?2, hash = ?3, state = 'proposed', decided_ms = NULL WHERE name = ?1",
+                    params![name, version, hash],
+                )?;
+                Ok("proposed".into())
+            }
+            None => {
+                db.execute(
+                    "INSERT INTO skills (name, version, hash, state, first_ms) VALUES (?1, ?2, ?3, 'proposed', ?4)",
+                    params![name, version, hash, now],
+                )?;
+                Ok("proposed".into())
+            }
+        }
+    }
+
+    /// The person's answer for the content registered: `active` or `disabled`.
+    pub fn skill_decide(&self, name: &str, approve: bool, now: i64) -> Result<Value, StoreError> {
+        let state = if approve { "active" } else { "disabled" };
+        let changed = self.db().execute("UPDATE skills SET state = ?2, decided_ms = ?3 WHERE name = ?1", params![name, state, now])?;
+        if changed == 0 {
+            return Err(StoreError::Unknown);
+        }
+        Ok(json!({ "skill": name, "state": state }))
+    }
+
+    /// An objective was given this skill.
+    pub fn skill_used(&self, name: &str) -> Result<(), StoreError> {
+        self.db().execute("UPDATE skills SET uses = uses + 1 WHERE name = ?1", params![name])?;
+        Ok(())
+    }
+
+    /// The register, by name.
+    pub fn skills(&self) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let mut read = db.prepare("SELECT name, version, hash, state, uses, first_ms, decided_ms FROM skills ORDER BY name")?;
+        let rows = read
+            .query_map([], |r| {
+                Ok(json!({
+                    "skill": r.get::<_, String>(0)?, "version": r.get::<_, i64>(1)?, "sha256": r.get::<_, String>(2)?,
+                    "state": r.get::<_, String>(3)?, "uses": r.get::<_, i64>(4)?,
+                    "first_seen_ms": r.get::<_, i64>(5)?, "decided_ms": r.get::<_, Option<i64>>(6)?,
                 }))
             })?
             .filter_map(Result::ok)

@@ -48,6 +48,30 @@ Refuse the request
 |---|---|
 | `<id>` | The request's id, as the refused call and the list give it |
 
+## `motus skills`
+
+The skills in Motus's skills folder and whether you approved them. Without a word: the list
+
+## `motus skills list`
+
+Every skill with its version, state, uses and the start of its SHA-256
+
+## `motus skills approve`
+
+Let objectives use the skill with the content it has now. A skill that changes is proposed again
+
+| Option | What it does |
+|---|---|
+| `<name>` | The skill's name |
+
+## `motus skills disable`
+
+Keep objectives from using the skill
+
+| Option | What it does |
+|---|---|
+| `<name>` | The skill's name |
+
 ## `motus mcp stdio`
 
 Serve the MCP tools over stdin and stdout to the process that started this one; when `motus run` is up, every call is forwarded to it and this process has no engine of its own

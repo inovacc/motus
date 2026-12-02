@@ -73,6 +73,8 @@ mod users;
 #[cfg(all(windows, feature = "server"))]
 mod agents;
 #[cfg(all(windows, feature = "server"))]
+mod skills;
+#[cfg(all(windows, feature = "server"))]
 mod capabilities;
 
 /// The in-process API: the MCP tools' actions, called directly, with no port and no process.
@@ -340,6 +342,53 @@ pub fn approvals(lines: Lines, decide: Option<(String, bool)>) -> Outcome {
                 "{}  {:<8}  {} asks for {} ({}, its level is {})  {} min ago",
                 text("approval_id"), text("state"), text("caller"), text("tool"), text("impact"), request["level"], minutes
             ));
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, decide);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// The skills in Motus's `skills` folder with their state, or the person's answer for one:
+/// `decide` is the skill's name and whether it is approved. The answer is for the content the
+/// skill has now; a skill that changes is proposed again. Exit code 1 when there is no such skill.
+pub fn skills(lines: Lines, decide: Option<(String, bool)>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let paths = config::Paths::locate()?;
+        if !paths.operations.exists() {
+            lines("no register yet: start Motus once (motus run, or an MCP client) and ask again");
+            return Ok(1);
+        }
+        let store = operations::Store::open_beside(&paths.operations)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let (found, bad) = skills::load(&paths.dir.join("skills"));
+        let states = skills::sync(&store, &found, now)?;
+        if let Some((name, approve)) = decide {
+            if !found.iter().any(|skill| skill.name == name) {
+                lines(&format!("{name}: there is no skill with that name in {}", paths.dir.join("skills").display()));
+                return Ok(1);
+            }
+            store.skill_decide(&name, approve, now)?;
+            lines(&format!("{name}: {}", if approve { "active for the content it has now" } else { "disabled" }));
+            return Ok(0);
+        }
+        if states.is_empty() && bad.is_empty() {
+            lines(&format!("no skills in {}", paths.dir.join("skills").display()));
+        }
+        let register = store.skills()?;
+        for (skill, state) in &states {
+            let uses = register.iter().find(|r| r["skill"] == skill.name.as_str()).map_or(0, |r| r["uses"].as_i64().unwrap_or(0));
+            lines(&format!("{:<24} v{:<3} {:<9} used {uses}  sha256 {}  {}", skill.name, skill.version, state, &skill.hash[..12], skill.description));
+        }
+        for (folder, why) in bad {
+            lines(&format!("{folder:<24} not a skill: {why}"));
         }
         Ok(0)
     }

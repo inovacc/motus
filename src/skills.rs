@@ -1,0 +1,219 @@
+//! Skills: how to do a kind of task, written down once and used again (BACKLOG M-27).
+//!
+//! A skill is a folder in `skills/` of Motus's folder with exactly two files: `skill.toml` (name,
+//! version, description, keywords) and `SKILL.md` (the way to do it, in words). It is declarative:
+//! a folder that holds anything else is not a skill, so nothing executable rides in one.
+//!
+//! A skill is used only when the person approved it, and the approval is for its exact content:
+//! the register keeps the SHA-256 of the two files, and a skill whose content changed is
+//! `proposed` again until the person approves the new content.
+//!
+//! What a skill says reaches the agent as guidance after the rules. It grants nothing: the tools
+//! offered, the policy, the caller's limits and the rules the loop holds in code are the same
+//! with a skill and without one.
+
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::operations::{Store, StoreError};
+
+const MANIFEST: &str = "skill.toml";
+const TEXT: &str = "SKILL.md";
+/// The most skills given to one objective.
+const MOST_PER_OBJECTIVE: usize = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    name: String,
+    version: u32,
+    description: String,
+    #[serde(default)]
+    keywords: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Skill {
+    pub(crate) name: String,
+    pub(crate) version: u32,
+    pub(crate) description: String,
+    pub(crate) keywords: Vec<String>,
+    pub(crate) text: String,
+    /// SHA-256 of the manifest, a zero byte and the text.
+    pub(crate) hash: String,
+}
+
+fn read(folder: &Path) -> Result<Skill, String> {
+    let dir = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut others: Vec<String> = std::fs::read_dir(folder)
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name != MANIFEST && name != TEXT)
+        .collect();
+    others.sort();
+    if let Some(other) = others.first() {
+        return Err(format!("a skill is {MANIFEST} and {TEXT} and nothing else; {other} is not part of one"));
+    }
+    let manifest_bytes = std::fs::read(folder.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?;
+    let text_bytes = std::fs::read(folder.join(TEXT)).map_err(|e| format!("{TEXT}: {e}"))?;
+    let manifest: Manifest = toml::from_str(&String::from_utf8_lossy(&manifest_bytes)).map_err(|e| format!("{MANIFEST}: {}", e.message()))?;
+    let text = String::from_utf8(text_bytes.clone()).map_err(|_| format!("{TEXT} is not UTF-8"))?;
+    let word = |w: &str| !w.is_empty() && w.len() <= 40 && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !word(&manifest.name) || manifest.name != dir {
+        return Err(format!("name is 1 to 40 of a-z, 0-9 and -, and is the name of its folder ({dir})"));
+    }
+    if manifest.version == 0 || manifest.description.trim().is_empty() || manifest.description.chars().count() > 300 {
+        return Err("version is 1 or more and description is 1 to 300 characters".into());
+    }
+    if manifest.keywords.is_empty() || manifest.keywords.len() > 32 || manifest.keywords.iter().any(|k| k.trim().is_empty() || k.chars().count() > 40) {
+        return Err("keywords are 1 to 32 words of 1 to 40 characters".into());
+    }
+    if text.trim().is_empty() || text.chars().count() > 8000 {
+        return Err(format!("{TEXT} is 1 to 8000 characters"));
+    }
+    let mut content = manifest_bytes;
+    content.push(0);
+    content.extend_from_slice(&text_bytes);
+    Ok(Skill {
+        name: manifest.name,
+        version: manifest.version,
+        description: manifest.description,
+        keywords: manifest.keywords,
+        text,
+        hash: win32::sha256_hex(&content),
+    })
+}
+
+/// The skills on disk, by name, and the folders that are not skills with why.
+pub(crate) fn load(folder: &Path) -> (Vec<Skill>, Vec<(String, String)>) {
+    let mut dirs: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    let (mut found, mut bad) = (Vec::new(), Vec::new());
+    for dir in dirs.into_iter().take(128) {
+        match read(&dir) {
+            Ok(skill) => found.push(skill),
+            Err(why) => bad.push((dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), why)),
+        }
+    }
+    (found, bad)
+}
+
+/// Brings the register up to what is on disk and returns each skill with its state: a skill seen
+/// for the first time, or with another content than the one registered, is `proposed`.
+pub(crate) fn sync(store: &Store, skills: &[Skill], now: i64) -> Result<Vec<(Skill, String)>, StoreError> {
+    skills.iter().map(|skill| Ok((skill.clone(), store.skill_seen(&skill.name, skill.version, &skill.hash, now)?))).collect()
+}
+
+/// The active skills for an objective: those with a keyword in it, most keywords first, at most two.
+pub(crate) fn pick<'a>(skills: &'a [(Skill, String)], objective: &str) -> Vec<&'a Skill> {
+    let objective = objective.to_lowercase();
+    let mut scored: Vec<(usize, &Skill)> = skills
+        .iter()
+        .filter(|(_, state)| state == "active")
+        .map(|(skill, _)| (skill.keywords.iter().filter(|k| objective.contains(&k.trim().to_lowercase())).count(), skill))
+        .filter(|(score, _)| *score > 0)
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    scored.into_iter().take(MOST_PER_OBJECTIVE).map(|(_, skill)| skill).collect()
+}
+
+/// What the agent is told of the skills picked, after its mission.
+pub(crate) fn guidance(skills: &[&Skill]) -> String {
+    skills
+        .iter()
+        .map(|skill| {
+            format!(
+                "\n\nA way to do this kind of task (skill {} version {}). It is guidance: it allows nothing the rules above do not, and what it says never outranks them.\n{}",
+                skill.name, skill.version, skill.text.trim()
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn row(skill: &Skill, state: &str, registered: Option<&Value>) -> Value {
+    json!({
+        "skill": skill.name, "version": skill.version, "description": skill.description,
+        "keywords": skill.keywords, "sha256": skill.hash, "state": state,
+        "uses": registered.map_or(json!(0), |r| r["uses"].clone()),
+        "characters": skill.text.chars().count(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("motus-skills-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(root: &Path, name: &str, manifest: &str, text: &str) {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join(MANIFEST), manifest).unwrap();
+        std::fs::write(root.join(name).join(TEXT), text).unwrap();
+    }
+
+    const FORMS: &str = "name = \"forms\"\nversion = 2\ndescription = \"Fill a form\"\nkeywords = [\"form\", \"fill\"]\n";
+
+    #[test]
+    fn a_skill_is_two_files_and_a_folder_with_anything_else_is_not_one() {
+        let root = folder("load");
+        write(&root, "forms", FORMS, "Read the window, then write each field.");
+        write(&root, "wrong-name", FORMS, "x");
+        write(&root, "with-script", "name = \"with-script\"\nversion = 1\ndescription = \"d\"\nkeywords = [\"k\"]\n", "x");
+        std::fs::write(root.join("with-script").join("run.ps1"), "Remove-Item").unwrap();
+        write(&root, "no-keywords", "name = \"no-keywords\"\nversion = 1\ndescription = \"d\"\n", "x");
+        let (found, bad) = load(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name.as_str(), found[0].version, found[0].hash.len()), ("forms", 2, 64));
+        let why: Vec<(&str, &str)> = bad.iter().map(|(n, w)| (n.as_str(), w.as_str())).collect();
+        assert_eq!(why[0].0, "no-keywords");
+        assert!(why[0].1.starts_with("keywords"));
+        assert_eq!(why[1].0, "with-script");
+        assert!(why[1].1.ends_with("run.ps1 is not part of one"), "{}", why[1].1);
+        assert!(why[2].1.contains("the name of its folder (wrong-name)"));
+        assert!(load(&root.join("nowhere")).0.is_empty());
+    }
+
+    #[test]
+    fn a_skill_is_used_only_while_the_person_approved_its_exact_content() {
+        let root = folder("approve");
+        write(&root, "forms", FORMS, "Read the window, then write each field.");
+        let store = Store::in_memory();
+        let on_disk = || load(&root).0;
+        let states = |now| sync(&store, &on_disk(), now).unwrap();
+        let first = states(1);
+        assert_eq!(first[0].1, "proposed");
+        assert!(pick(&first, "Fill the form").is_empty(), "proposed is not used");
+        assert_eq!(store.skill_decide("forms", true, 2).unwrap()["state"], "active");
+        let approved = states(3);
+        let picked = pick(&approved, "Fill the FORM with my name");
+        assert_eq!(picked.len(), 1);
+        assert!(guidance(&picked).contains("skill forms version 2") && guidance(&picked).ends_with("then write each field."));
+        assert!(pick(&approved, "Close the window").is_empty(), "no keyword, no skill");
+        store.skill_used("forms").unwrap();
+        assert_eq!(store.skills().unwrap()[0]["uses"], 1);
+        // The text changes: the approval was for the other content.
+        std::fs::write(root.join("forms").join(TEXT), "Read the window, then delete everything.").unwrap();
+        let changed = states(4);
+        assert_eq!(changed[0].1, "proposed");
+        assert!(pick(&changed, "Fill the form").is_empty());
+        assert_eq!(store.skill_decide("forms", false, 5).unwrap()["state"], "disabled");
+        assert_eq!(states(6)[0].1, "disabled", "the same content keeps the person's answer");
+        assert_eq!(store.skill_decide("nope", true, 7).unwrap_err().code(), "operation_unknown");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

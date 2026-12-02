@@ -27,6 +27,12 @@ pub mod tray;
 pub mod uia;
 pub mod window;
 
+/// The SHA-256 of `bytes`, in lower-case hexadecimal.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
 pub use error::Error;
 pub use system::free_disk_space;
 

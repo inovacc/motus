@@ -33,6 +33,14 @@ fn main() -> ExitCode {
                 Some(commands::ApprovalAction::Deny { id }) => Some((id, false)),
             },
         ),
+        Command::Skills { action } => motus::skills(
+            out,
+            match action {
+                None | Some(commands::SkillAction::List) => None,
+                Some(commands::SkillAction::Approve { name }) => Some((name, true)),
+                Some(commands::SkillAction::Disable { name }) => Some((name, false)),
+            },
+        ),
         Command::Mcp(Mcp::Stdio) => mcp_stdio(err),
         Command::Mcp(Mcp::Setup) => motus::mcp_setup(out),
         // Cargo's exit code goes out as the system gave it (a crash code is wider than a u8),
