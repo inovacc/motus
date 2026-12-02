@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:044 (RFC 3339) 2026-12-02T21:01:27Z -->
+<!-- rev:045 (RFC 3339) 2026-12-02T21:53:46Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -526,3 +526,18 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
   The process was ended by hand (`164-A`); after it `vmrun list` gave 0 and the port was free. The clone's
   folder `D:\Virtual Machines\fleet\work\motus-autoit-usb-s25` was not removed.
 - Evidence: `%TEMP%\motus-vm-s25.log` (the whole output of Planchet, kept since runner `146-A`).
+
+## BUG-031: a Windows Forms button could not be pressed: kind `other`, `action_not_available`
+
+- **Found:** 2026-12-02, on the host, by `windows_control_act` `press` on a real Windows Forms window with two
+  buttons (script `191-A_prove_press_after_the_pause.py`). Both answers: `refused`, `action_not_available`,
+  "a control of kind other in this state does not take press; nothing was sent".
+- **Cause:** `kind_of` read the low four bits of a button's style and knew types 0 to 9. A Windows Forms button
+  with the default FlatStyle has type 11 (BS_OWNERDRAW); split buttons (12, 13) and command links (14, 15) were
+  unknown too. All fell to `other`, which takes no action.
+- **Fix:** types 11, 12 and 14 are push buttons, 13 and 15 default push buttons
+  (`crates/desktop/win32/src/autoitx.rs`, `kind_of`).
+- **Left open:** a Windows Forms check box or radio button is owner-drawn as well and its style does not say so;
+  it reads as a push button, a press toggles it, and because the window's look does not change the answer is
+  `no_change_seen`. Telling them apart needs UI Automation's control type.
+- **State:** fixed in the tree for push buttons; the check box and radio case is open.

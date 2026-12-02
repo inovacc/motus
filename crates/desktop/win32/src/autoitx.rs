@@ -286,6 +286,13 @@ pub fn kind_of(class: &str, style: u32) -> (Kind, bool, bool) {
             2 | 3 | 5 | 6 => (Kind::CheckBox, false, false),
             4 | 9 => (Kind::RadioButton, false, false),
             7 => (Kind::GroupBox, false, false),
+            // Drawn by its owner (11, BS_OWNERDRAW), a split button (12, 13) and a command link
+            // (14, 15) are pressed like a push button (BUG-031). Every Windows Forms button with
+            // the default FlatStyle is owner-drawn, and so are its check boxes and radio buttons:
+            // the style does not say which, so those read as push buttons here and a press
+            // toggles them.
+            11 | 12 | 14 => (Kind::PushButton, false, false),
+            13 | 15 => (Kind::PushButton, true, false),
             _ => (Kind::Other, false, false),
         },
         "edit" if style & ES_PASSWORD != 0 => (Kind::Password, false, style & ES_READONLY != 0),
@@ -2210,6 +2217,11 @@ mod tests {
         assert_eq!(kind_of("WindowsForms10.BUTTON.app.0.1a3bcd5_r3_ad1", 3).0, Kind::CheckBox);
         assert_eq!(kind_of("WindowsForms10.Window.8.app.0.1a3bcd5_r3_ad1", 0).0, Kind::Other);
         assert_eq!(kind_of("BUTTON", 0x5001_0001), (Kind::PushButton, true, false));
+        // BUG-031: what a Windows Forms button is, a split button and a default command link.
+        assert_eq!(kind_of("WindowsForms10.Button.app.0.32bd428_r3_ad1", 0x5601_000B), (Kind::PushButton, false, false));
+        assert_eq!(kind_of("BUTTON", 0x5001_000C), (Kind::PushButton, false, false));
+        assert_eq!(kind_of("BUTTON", 0x5001_000F), (Kind::PushButton, true, false));
+        assert_eq!(kind_of("BUTTON", 0x5001_0008), (Kind::Other, false, false));
         for check in [2, 3, 5, 6] {
             assert_eq!(kind_of("Button", check).0, Kind::CheckBox);
         }
