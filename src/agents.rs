@@ -1,0 +1,206 @@
+//! Agents as definitions, not as one prompt: a name, a version, a mission, the tools it is
+//! offered, the route of its model and its budget (BACKLOG M-26).
+//!
+//! One agent is built in (`desktop`). Others are TOML files in `agents/` of Motus's folder, read
+//! again at every objective: a definition changes without a rebuild. Which agent carries an
+//! objective out is decided here in code: the one the caller names, else the one whose keywords
+//! the objective holds most of, else `desktop`.
+//!
+//! A definition only narrows. It cannot offer a tool the loop does not have, allow a change the
+//! caller did not allow, raise a limit the caller set, or name a route outside `anthropic/`. The
+//! rules the loop holds in code (a control is acted on only from a map Motus read; the end is
+//! decided by what is read) are not part of a definition and no mission replaces them.
+
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// The tools an agent may be offered; `finish` and `give_up` are always there.
+pub(crate) const TOOLS: [&str; 3] = ["windows_list", "windows_inspect", "windows_control_act"];
+const TIERS: [&str; 4] = ["fast", "medium", "smart", "max"];
+pub(crate) const BUILT_IN: &str = "desktop";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Definition {
+    pub(crate) name: String,
+    pub(crate) version: u32,
+    /// What this agent is for, in words, added to the rules every agent is given.
+    #[serde(default)]
+    pub(crate) mission: String,
+    /// Words of an objective this agent is the one for.
+    #[serde(default)]
+    pub(crate) keywords: Vec<String>,
+    /// `anthropic/<tier>`; none: the route of the configuration.
+    pub(crate) route: Option<String>,
+    /// False: this agent never changes the desktop, whatever the caller allows.
+    pub(crate) allow_mutations: Option<bool>,
+    /// The tools it is offered, of [`TOOLS`]; none: all of them.
+    pub(crate) tools: Option<Vec<String>>,
+    pub(crate) max_steps: Option<u32>,
+    pub(crate) max_tokens: Option<u64>,
+}
+
+impl Definition {
+    fn built_in() -> Self {
+        Self {
+            name: BUILT_IN.into(),
+            version: 1,
+            mission: String::new(),
+            keywords: Vec::new(),
+            route: None,
+            allow_mutations: None,
+            tools: None,
+            max_steps: None,
+            max_tokens: None,
+        }
+    }
+
+    /// Why the definition is not usable, if it is not.
+    pub(crate) fn invalid(&self) -> Option<String> {
+        let word = |text: &str| !text.is_empty() && text.len() <= 40 && text.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !word(&self.name) {
+            return Some("name is 1 to 40 of a-z, 0-9 and -".into());
+        }
+        if self.version == 0 {
+            return Some("version is 1 or more".into());
+        }
+        if self.mission.chars().count() > 4000 {
+            return Some("mission is at most 4000 characters".into());
+        }
+        if self.keywords.len() > 32 || self.keywords.iter().any(|k| k.trim().is_empty() || k.chars().count() > 40) {
+            return Some("keywords are at most 32 words of 1 to 40 characters".into());
+        }
+        if let Some(route) = &self.route
+            && !route.strip_prefix("anthropic/").is_some_and(|tier| TIERS.contains(&tier))
+        {
+            return Some(format!("route {route} is not anthropic/ and one of fast, medium, smart, max"));
+        }
+        if let Some(unknown) = self.tools.iter().flatten().find(|tool| !TOOLS.contains(&tool.as_str())) {
+            return Some(format!("{unknown} is not a tool an agent can be offered ({})", TOOLS.join(", ")));
+        }
+        if self.max_steps.is_some_and(|n| !(1..=40).contains(&n)) || self.max_tokens.is_some_and(|n| !(1000..=2_000_000).contains(&n)) {
+            return Some("max_steps is 1 to 40 and max_tokens is 1000 to 2000000".into());
+        }
+        None
+    }
+
+    pub(crate) fn row(&self) -> Value {
+        json!({
+            "agent": self.name, "version": self.version, "mission": self.mission, "keywords": self.keywords,
+            "route": self.route, "allow_mutations": self.allow_mutations.unwrap_or(true),
+            "tools": self.tools.clone().unwrap_or_else(|| TOOLS.iter().map(|t| (*t).to_owned()).collect()),
+            "max_steps": self.max_steps, "max_tokens": self.max_tokens,
+            "built_in": self.name == BUILT_IN,
+        })
+    }
+}
+
+/// The definitions in effect, the built-in one first and the rest by name, and the files that
+/// are not definitions with why. A folder that does not exist holds none.
+pub(crate) fn load(folder: &Path) -> (Vec<Definition>, Vec<(String, String)>) {
+    let (mut found, mut bad) = (vec![Definition::built_in()], Vec::new());
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .collect();
+    files.sort();
+    for path in files.into_iter().take(64) {
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let read = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| toml::from_str::<Definition>(&text).map_err(|e| e.message().to_owned()))
+            .and_then(|definition| match definition.invalid() {
+                Some(why) => Err(why),
+                None if definition.name == BUILT_IN => Err(format!("{BUILT_IN} is built in and is not replaced by a file")),
+                None if format!("{}.toml", definition.name) != file => Err(format!("the file of the agent {} is {}.toml", definition.name, definition.name)),
+                None => Ok(definition),
+            });
+        match read {
+            Ok(definition) => found.push(definition),
+            Err(why) => bad.push((file, why)),
+        }
+    }
+    (found, bad)
+}
+
+/// The agent for an objective: the one asked for by name, else the one with the most keywords in
+/// the objective (the first by name when two have as many), else the built-in one.
+pub(crate) fn pick<'a>(agents: &'a [Definition], asked: Option<&str>, objective: &str) -> Result<&'a Definition, String> {
+    if let Some(name) = asked {
+        return agents.iter().find(|agent| agent.name == name).ok_or_else(|| {
+            format!("there is no agent {name}; there are: {}", agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))
+        });
+    }
+    let objective = objective.to_lowercase();
+    let score = |agent: &Definition| agent.keywords.iter().filter(|k| objective.contains(&k.trim().to_lowercase())).count();
+    let best = agents.iter().map(|agent| (score(agent), agent)).filter(|(score, _)| *score > 0).max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.name.cmp(&a.1.name)));
+    Ok(best.map_or(&agents[0], |(_, agent)| agent))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(name: &str, keywords: &[&str]) -> Definition {
+        Definition { name: name.into(), keywords: keywords.iter().map(|k| (*k).to_owned()).collect(), ..Definition::built_in() }
+    }
+
+    #[test]
+    fn a_definition_only_narrows_and_says_why_it_is_not_one() {
+        assert_eq!(Definition::built_in().invalid(), None);
+        let bad = |change: fn(&mut Definition)| {
+            let mut d = agent("reader", &[]);
+            change(&mut d);
+            d.invalid().expect("not a definition")
+        };
+        assert!(bad(|d| d.name = "Reader One".into()).starts_with("name"));
+        assert!(bad(|d| d.version = 0).starts_with("version"));
+        assert!(bad(|d| d.route = Some("openai/fast".into())).contains("anthropic/"));
+        assert!(bad(|d| d.route = Some("anthropic/huge".into())).contains("fast, medium"));
+        assert!(bad(|d| d.tools = Some(vec!["command_run".into()])).starts_with("command_run is not a tool"));
+        assert!(bad(|d| d.max_steps = Some(41)).starts_with("max_steps"));
+        let mut ok = agent("reader", &["read"]);
+        (ok.route, ok.tools, ok.allow_mutations) = (Some("anthropic/smart".into()), Some(vec!["windows_list".into()]), Some(false));
+        assert_eq!(ok.invalid(), None);
+        assert_eq!(ok.row()["tools"], json!(["windows_list"]));
+    }
+
+    #[test]
+    fn the_agent_is_the_one_named_else_the_one_with_most_keywords_else_the_built_in() {
+        let agents = [Definition::built_in(), agent("forms", &["form", "fill", "field"]), agent("reader", &["read", "which", "field"])];
+        let name = |asked: Option<&str>, objective: &str| pick(&agents, asked, objective).map(|a| a.name.clone());
+        assert_eq!(name(None, "Close the window").unwrap(), "desktop");
+        assert_eq!(name(None, "Fill the FORM with my name").unwrap(), "forms");
+        assert_eq!(name(None, "Say which windows are open").unwrap(), "reader");
+        assert_eq!(name(None, "the field").unwrap(), "forms", "as many keywords: the first by name");
+        assert_eq!(name(Some("reader"), "Fill the form").unwrap(), "reader", "a name decides");
+        assert!(name(Some("nope"), "x").unwrap_err().contains("desktop, forms, reader"));
+    }
+
+    #[test]
+    fn definitions_are_read_from_files_and_a_bad_file_is_named_with_why() {
+        let dir = std::env::temp_dir().join(format!("motus-agents-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(load(&dir).0.len(), 1, "no folder: the built-in one");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("reader.toml"), "name = \"reader\"\nversion = 3\nmission = \"Only read.\"\nkeywords = [\"which\"]\nallow_mutations = false\ntools = [\"windows_list\", \"windows_inspect\"]\n").unwrap();
+        std::fs::write(dir.join("other.toml"), "name = \"reader2\"\nversion = 1\n").unwrap();
+        std::fs::write(dir.join("desktop.toml"), "name = \"desktop\"\nversion = 9\n").unwrap();
+        std::fs::write(dir.join("broken.toml"), "name = \"broken\"\nversion = 1\nsudo = true\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "not read").unwrap();
+        let (found, bad) = load(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found.iter().map(|a| (a.name.as_str(), a.version)).collect::<Vec<_>>(), [("desktop", 1), ("reader", 3)]);
+        assert_eq!(found[1].allow_mutations, Some(false));
+        let files: Vec<&str> = bad.iter().map(|(file, _)| file.as_str()).collect();
+        assert_eq!(files, ["broken.toml", "desktop.toml", "other.toml"]);
+        assert!(bad[0].1.contains("sudo"), "{}", bad[0].1);
+        assert!(bad[1].1.contains("built in"));
+        assert!(bad[2].1.contains("reader2.toml"));
+    }
+}

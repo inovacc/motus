@@ -227,6 +227,7 @@ fn the_tool_list() -> Vec<String> {
         "mouse_click",
         "mouse_double_click",
         "keyboard_type_text",
+        "motus_agents",
         "motus_callers",
         "motus_cancel",
         "motus_capabilities",

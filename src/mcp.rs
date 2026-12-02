@@ -368,6 +368,9 @@ pub struct ExecuteArgs {
     /// The most tokens Motus's model may read and write for this objective (1000-2000000).
     /// Default 200000. Reached: the objective ends with code token_limit.
     pub max_tokens: Option<u64>,
+    /// The agent to carry it out, by name (see motus_agents). Not given: Motus picks one from the
+    /// words of the objective, else its built-in agent. An agent can only narrow what you allow.
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -384,7 +387,12 @@ pub struct ScheduleArgs {
     pub max_steps: Option<u32>,
     pub timeout_ms: Option<u64>,
     pub max_tokens: Option<u64>,
+    /// As for motus_execute.
+    pub agent: Option<String>,
 }
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AgentsArgs {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CapabilitiesArgs {}
@@ -1029,6 +1037,14 @@ impl MotusMcp {
     async fn motus_schedule(&self, Parameters(a): Parameters<ScheduleArgs>) -> String {
         self.tools
             .gated("motus_schedule", &self.caller(), |_d, c| async move { tools::motus_schedule(&c, a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "The agents Motus has for objectives: name, version, mission, keywords, route, tools and limits; the built-in one and those defined as TOML files in the agents folder of Motus's folder, read again at every objective. Files that are not definitions are listed with why.")]
+    async fn motus_agents(&self, Parameters(a): Parameters<AgentsArgs>) -> String {
+        self.tools
+            .gated("motus_agents", &self.caller(), |_d, _c| async move { tools::motus_agents(a).await })
             .await
             .text()
     }

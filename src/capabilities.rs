@@ -90,7 +90,7 @@ pub(crate) const TABLE: [Capability; 11] = [
     },
     Capability {
         name: "objective",
-        tools: &["motus_execute", "motus_submit", "motus_cancel", "motus_operation", "motus_schedule", "motus_jobs"],
+        tools: &["motus_execute", "motus_submit", "motus_cancel", "motus_operation", "motus_schedule", "motus_jobs", "motus_agents"],
         providers: &["rust"],
         state: "rust_only",
         notes: "An objective that acts on a control uses control.map and control.act, and so AutoItX.",

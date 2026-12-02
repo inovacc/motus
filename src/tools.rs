@@ -126,7 +126,8 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 41] = [
+static TABLE: [Entry; 42] = [
+    tool!("motus_agents", false, |_d, _c, a: crate::mcp::AgentsArgs| { motus_agents(a) }),
     tool!("motus_capabilities", false, |_d, _c, a: crate::mcp::CapabilitiesArgs| {
         motus_capabilities(a)
     }),
@@ -1028,6 +1029,8 @@ struct Prepared {
     model: LiveModel,
     world: LiveTools,
     limits: crate::agent::Limits,
+    /// The agent that carries it out.
+    agent: crate::agents::Definition,
     id: String,
     /// Where it is recorded, or why it could not be.
     store: Result<&'static crate::operations::Store, String>,
@@ -1062,21 +1065,26 @@ fn prepare(
             ));
         }
     }
+    let (agents, _) = crate::agents::load(&paths.dir.join("agents"));
+    let agent = crate::agents::pick(&agents, a.agent.as_deref(), &objective)
+        .map_err(|why| refuse("agent_unknown", why))?
+        .clone();
     let key = crate::ai::Key::load(&paths, crate::app::open_ai_key)
         .map_err(|error| refuse(error.code(), error.to_string()))?;
     let model = LiveModel(Arc::new(crate::ai::Client::new(
         &config.ai.base_url,
-        &config.ai.model,
+        agent.route.as_deref().unwrap_or(&config.ai.model),
         key,
         crate::ai::Https,
     )));
     let limits = crate::agent::Limits {
-        allow_mutations: a.allow_mutations.unwrap_or(true),
-        max_model_calls: a.max_steps.unwrap_or(12).clamp(1, 40),
+        // An agent narrows what the caller allows and never widens it.
+        allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
+        max_model_calls: a.max_steps.unwrap_or(12).clamp(1, 40).min(agent.max_steps.unwrap_or(40)),
         max_time: std::time::Duration::from_millis(
             a.timeout_ms.unwrap_or(180_000).clamp(1_000, 600_000),
         ),
-        max_tokens: a.max_tokens.unwrap_or(200_000).clamp(1_000, 2_000_000),
+        max_tokens: a.max_tokens.unwrap_or(200_000).clamp(1_000, 2_000_000).min(agent.max_tokens.unwrap_or(2_000_000)),
     };
     let id = crate::desktop::new_id();
     // The record: begun before the first step, a checkpoint per step, the end with the report.
@@ -1095,6 +1103,7 @@ fn prepare(
             guard: crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: None },
         },
         limits,
+        agent,
         id,
         store,
     })
@@ -1107,6 +1116,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         model,
         world,
         limits,
+        agent,
         id,
         store,
     } = p;
@@ -1119,7 +1129,9 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         }
     };
     let operation = format!("motus-exec-{id}");
-    let mut report = crate::agent::run(
+    let brief = crate::agent::Brief { mission: agent.mission.clone(), tools: agent.tools.clone() };
+    let mut report = crate::agent::run_as(
+        &brief,
         &objective,
         limits,
         &operation,
@@ -1130,6 +1142,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     )
     .await;
     report["operation_id"] = json!(id);
+    report["agent"] = json!({ "name": agent.name, "version": agent.version });
     let lost = lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     let ended = match &store {
         Ok(store) => {
@@ -1309,7 +1322,7 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     let id = crate::desktop::new_id();
     let arguments = json!({
         "allow_mutations": a.allow_mutations, "max_steps": a.max_steps,
-        "timeout_ms": a.timeout_ms, "max_tokens": a.max_tokens,
+        "timeout_ms": a.timeout_ms, "max_tokens": a.max_tokens, "agent": a.agent,
     });
     let first = now.saturating_add(ms(wait));
     match store.job_add(&id, &caller.scope().to_string(), &objective, &arguments, first, a.every_seconds.map(ms), runs, now) {
@@ -1319,6 +1332,20 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
         })),
         Err(error) => ToolOutcome::of(code::refusal("motus_schedule", error.code(), error.to_string())),
     }
+}
+
+/// The agents in effect and the files that are not definitions (BACKLOG M-26).
+pub(crate) async fn motus_agents(_a: crate::mcp::AgentsArgs) -> ToolOutcome {
+    let folder = match crate::engine::load() {
+        Ok((paths, _)) => paths.dir.join("agents"),
+        Err(e) => return ToolOutcome::of(code::refusal("motus_agents", code::FAILED, e.to_string())),
+    };
+    let (agents, bad) = crate::agents::load(&folder);
+    ToolOutcome::of(json!({
+        "action": "motus_agents", "status": "completed", "code": code::OK,
+        "folder": folder, "agents": agents.iter().map(crate::agents::Definition::row).collect::<Vec<_>>(),
+        "not_definitions": bad.iter().map(|(file, why)| json!({ "file": file, "why": why })).collect::<Vec<_>>(),
+    }))
 }
 
 /// The register of capabilities (BACKLOG M-25), and whether the legacy provider is set up here.
@@ -2600,6 +2627,7 @@ mod tests {
                 "motus_jobs",
                 "motus_callers",
                 "motus_capabilities",
+                "motus_agents",
             ] {
                 let out = tools.dispatch(name, json!({}), caller.clone()).await;
                 assert!(out.is_error, "{name}");

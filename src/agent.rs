@@ -350,7 +350,50 @@ fn recorded(arguments: &Value) -> Value {
 ///
 /// Model calls: `operation` is the id the model calls are
 /// made under (`<operation>-<n>`).
+#[cfg(test)]
 pub async fn run<M: Model, W: World>(
+    objective: &str,
+    limits: Limits,
+    operation: &str,
+    model: &M,
+    world: &W,
+    checkpoint: &(dyn Fn(usize, &Value) + Sync),
+    cancel: &AtomicBool,
+) -> Value {
+    run_as(&Brief::default(), objective, limits, operation, model, world, checkpoint, cancel).await
+}
+
+/// What an agent's definition changes in the loop: words added to the rules, and fewer tools.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Brief {
+    pub mission: String,
+    /// The tools offered besides `finish` and `give_up`; none: all of them.
+    pub tools: Option<Vec<String>>,
+}
+
+impl Brief {
+    /// The rules every agent is given, then this agent's mission. The mission comes after and
+    /// replaces nothing: the rules the loop holds are in code.
+    fn system(&self) -> String {
+        if self.mission.trim().is_empty() {
+            return SYSTEM.to_owned();
+        }
+        format!("{SYSTEM}\n\nYour mission within those rules: {}", self.mission.trim())
+    }
+
+    fn offers(&self, tool: &str) -> bool {
+        ["finish", "give_up"].contains(&tool) || self.tools.as_ref().is_none_or(|tools| tools.iter().any(|t| t == tool))
+    }
+
+    fn offered(&self) -> Vec<Value> {
+        offered().into_iter().filter(|tool| self.offers(tool["function"]["name"].as_str().unwrap_or_default())).collect()
+    }
+}
+
+/// [`run`] as the agent `brief` describes.
+#[expect(clippy::too_many_arguments, reason = "the loop's parts, each of its own kind")]
+pub async fn run_as<M: Model, W: World>(
+    brief: &Brief,
     objective: &str,
     limits: Limits,
     operation: &str,
@@ -370,7 +413,7 @@ pub async fn run<M: Model, W: World>(
         checkpoint,
     };
     let mut messages = vec![
-        json!({ "role": "system", "content": SYSTEM }),
+        json!({ "role": "system", "content": brief.system() }),
         json!({ "role": "user", "content": objective }),
     ];
     let (mut calls, mut input_tokens, mut output_tokens) = (0u32, 0u64, 0u64);
@@ -422,7 +465,7 @@ pub async fn run<M: Model, W: World>(
         calls += 1;
         let asked_at = Instant::now();
         let asked = model
-            .ask(format!("{operation}-{calls}"), messages.clone(), offered())
+            .ask(format!("{operation}-{calls}"), messages.clone(), brief.offered())
             .await;
         model_ms += asked_at.elapsed().as_millis();
         let answer = match asked {
@@ -447,7 +490,8 @@ pub async fn run<M: Model, W: World>(
             if cancel.load(Ordering::Relaxed) {
                 break 'run cancelled();
             }
-            let report = match call.name.as_str() {
+            // A tool this agent is not offered is one that is not there.
+            let report = match if brief.offers(&call.name) { call.name.as_str() } else { "" } {
                 "windows_list" => world.call("windows_list", json!({})).await,
                 "windows_inspect" => match call.arguments["window"].as_i64() {
                     Some(window) => state.inspect(window).await,
@@ -566,6 +610,18 @@ mod tests {
 
     use super::*;
     use crate::ai::ToolCall;
+
+    #[test]
+    fn a_brief_adds_its_mission_after_the_rules_and_offers_fewer_tools_never_without_the_two_endings() {
+        let all = Brief::default();
+        assert_eq!(all.system(), SYSTEM);
+        assert_eq!(all.offered().len(), offered().len());
+        let reader = Brief { mission: " Only read. ".into(), tools: Some(vec!["windows_list".into()]) };
+        assert!(reader.system().starts_with(SYSTEM) && reader.system().ends_with("Your mission within those rules: Only read."));
+        let names: Vec<String> = reader.offered().iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(names, ["windows_list", "finish", "give_up"]);
+        assert!(!reader.offers("windows_control_act") && reader.offers("finish"));
+    }
 
     #[test]
     fn the_numbers_of_an_objective_count_its_tool_calls_its_recoveries_and_where_the_time_went() {
