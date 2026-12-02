@@ -504,15 +504,26 @@ impl Store {
         let sum = |field: &str| format!("COALESCE(SUM(json_extract(report, '$.usage.{field}')), 0)");
         let row = db.query_row(
             &format!(
-                "SELECT COUNT(*), {}, {}, {} FROM operations WHERE owner = ?1 AND created_ms >= ?2",
+                "SELECT COUNT(*), {}, {}, {},
+                     COALESCE(SUM(json_extract(report, '$.numbers.tool_calls')), 0),
+                     COALESCE(SUM(json_extract(report, '$.numbers.recovered')), 0),
+                     COALESCE(SUM(json_extract(report, '$.usage.model_ms')), 0),
+                     COALESCE(SUM(json_extract(report, '$.elapsed_ms')), 0),
+                     COALESCE(SUM(state = 'completed'), 0)
+                 FROM operations WHERE owner = ?1 AND created_ms >= ?2",
                 sum("model_calls"),
                 sum("input_tokens"),
                 sum("output_tokens")
             ),
             params![owner, since_ms],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+            |r| (0..9).map(|at| r.get::<_, i64>(at)).collect::<Result<Vec<i64>, _>>(),
         )?;
-        Ok(json!({ "operations": row.0, "model_calls": row.1, "input_tokens": row.2, "output_tokens": row.3 }))
+        // An operation recorded before the numbers existed counts 0 tool calls.
+        Ok(json!({
+            "operations": row[0], "model_calls": row[1], "input_tokens": row[2], "output_tokens": row[3],
+            "tool_calls": row[4], "recovered": row[5], "model_ms": row[6], "elapsed_ms": row[7],
+            "completed": row[8],
+        }))
     }
 }
 
@@ -613,16 +624,17 @@ mod tests {
     #[test]
     fn usage_adds_the_reports_of_one_owner_since_a_time_and_counts_an_unended_operation_as_zero() {
         let store = Store::in_memory();
-        let report = |calls: u32, read: u32, written: u32| json!({"usage": {"model_calls": calls, "input_tokens": read, "output_tokens": written}});
+        let report = |calls: u32, read: u32, written: u32| json!({"usage": {"model_calls": calls, "input_tokens": read, "output_tokens": written, "model_ms": 30}, "numbers": {"tool_calls": 4, "recovered": 1}, "elapsed_ms": 40});
         for (id, owner, used) in [("a", "local", Some((2, 100, 10))), ("b", "local", Some((1, 50, 5))), ("c", "peer:x", Some((9, 900, 90))), ("d", "local", None)] {
             store.begin(id, owner, "an objective").unwrap();
             if let Some((calls, read, written)) = used {
                 store.finish(id, "completed", "done", &report(calls, read, written)).unwrap();
             }
         }
-        assert_eq!(store.usage("local", 0).unwrap(), json!({"operations": 3, "model_calls": 3, "input_tokens": 150, "output_tokens": 15}));
+        assert_eq!(store.usage("local", 0).unwrap(), json!({"operations": 3, "model_calls": 3, "input_tokens": 150, "output_tokens": 15, "tool_calls": 8, "recovered": 2, "model_ms": 60, "elapsed_ms": 80, "completed": 2}));
         assert_eq!(store.usage("peer:x", 0).unwrap()["input_tokens"], 900);
-        assert_eq!(store.usage("local", i64::MAX).unwrap(), json!({"operations": 0, "model_calls": 0, "input_tokens": 0, "output_tokens": 0}));
+        assert_eq!(store.usage("local", i64::MAX).unwrap()["operations"], 0);
+        assert_eq!(store.usage("local", i64::MAX).unwrap()["tool_calls"], 0);
     }
 
     #[test]

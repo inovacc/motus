@@ -509,6 +509,8 @@ pub async fn run<M: Model, W: World>(
         }
     };
     let (status, code, summary, checks) = ending;
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let model_ms = u64::try_from(model_ms).unwrap_or(u64::MAX);
     json!({
         "action": "motus_execute",
         "status": status,
@@ -522,9 +524,39 @@ pub async fn run<M: Model, W: World>(
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "served_by": served_by,
-            "model_ms": u64::try_from(model_ms).unwrap_or(u64::MAX),
+            "model_ms": model_ms,
         },
-        "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "numbers": numbers(&state.steps, model_ms, elapsed_ms),
+        "elapsed_ms": elapsed_ms,
+    })
+}
+
+/// What an objective cost besides tokens, counted from its steps: the calls of tools (the two
+/// that end an objective are not tools of the desktop and are not counted), how many were not
+/// `ok`, how many of those were followed by an `ok` call of the same tool (a recovery), the calls
+/// per tool, and where the time went. `model_percent` is the share of the time spent waiting for
+/// the model; the rest is Motus's own work.
+fn numbers(steps: &[Value], model_ms: u64, elapsed_ms: u64) -> Value {
+    let tool = |step: &Value| step["tool"].as_str().unwrap_or_default().to_owned();
+    let calls: Vec<&Value> = steps.iter().filter(|step| !["finish", "give_up"].contains(&tool(step).as_str())).collect();
+    let not_ok = |step: &Value| step["code"].as_str().is_some_and(|code| code != "ok");
+    let recovered = calls
+        .iter()
+        .enumerate()
+        .filter(|(at, step)| not_ok(step) && calls[at + 1..].iter().any(|later| tool(later) == tool(step) && !not_ok(later)))
+        .count();
+    let mut by_tool = std::collections::BTreeMap::<String, u64>::new();
+    for step in &calls {
+        *by_tool.entry(tool(step)).or_default() += 1;
+    }
+    json!({
+        "tool_calls": calls.len(),
+        "tool_calls_not_ok": calls.iter().filter(|step| not_ok(step)).count(),
+        "recovered": recovered,
+        "by_tool": by_tool,
+        "model_ms": model_ms,
+        "motus_ms": elapsed_ms.saturating_sub(model_ms),
+        "model_percent": model_ms.saturating_mul(100).checked_div(elapsed_ms).unwrap_or(0),
     })
 }
 
@@ -534,6 +566,23 @@ mod tests {
 
     use super::*;
     use crate::ai::ToolCall;
+
+    #[test]
+    fn the_numbers_of_an_objective_count_its_tool_calls_its_recoveries_and_where_the_time_went() {
+        let steps = [
+            json!({ "tool": "windows_list", "code": "ok" }),
+            json!({ "tool": "windows_control_act", "code": "control_not_found" }),
+            json!({ "tool": "windows_inspect", "code": "ok" }),
+            json!({ "tool": "windows_control_act", "code": "ok" }),
+            json!({ "tool": "windows_control_act", "code": "disabled" }),
+            json!({ "tool": "finish", "status": "completed" }),
+        ];
+        let n = numbers(&steps, 3_000, 4_000);
+        assert_eq!((&n["tool_calls"], &n["tool_calls_not_ok"], &n["recovered"]), (&json!(5), &json!(2), &json!(1)));
+        assert_eq!(n["by_tool"], json!({ "windows_control_act": 3, "windows_inspect": 1, "windows_list": 1 }));
+        assert_eq!((&n["model_ms"], &n["motus_ms"], &n["model_percent"]), (&json!(3_000), &json!(1_000), &json!(75)));
+        assert_eq!(numbers(&[], 0, 0)["model_percent"], 0);
+    }
 
     /// What the scripted model answers to one call: tool calls, or a failure.
     type Turn = Result<Vec<(&'static str, Value)>, AiError>;
