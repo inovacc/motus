@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:042 (RFC 3339) 2026-12-02T20:54:34Z -->
+<!-- rev:043 (RFC 3339) 2026-12-02T20:55:45Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -370,10 +370,17 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
 - **Partly fixed in the working tree (2026-12-02, not committed, self-verified same model):** `status` and
   `Hand::state` carry `pause_cause` (`engine_start` or `physical_input`) and the sentence of a pause caused by the
   start says "Motus has just started and no physical input was seen since". The length of the pause is unchanged.
-- **Owed:** decided with the operator: a state or reason of its own for the start (for example `starting`, or
-  `paused_by_human` with `reason: "engine_start"`), a shorter grace after a start than after real input, and the
-  kind and age of the last physical event in `status`. A test that a fresh engine's status does not say a person is
-  using the computer.
+- **Fixed in the tree (2026-12-02, second part):** the start is no longer counted as the person's input. At its
+  start the engine asks Windows how long ago the last input was (`GetLastInputInfo`) and the pause runs from that
+  moment. A machine nobody touched for the resume time gives an engine that is available at once; a machine in
+  use a moment before the start is paused for the rest of the time, with `pause_cause: engine_start` and a
+  sentence that says so.
+- **Deviation to know:** Windows keeps one time for real and injected input, so input another Motus injected a
+  moment before counts as use of the computer until the resume time has passed.
+- **Seen on the host, real binary:** with the machine idle for 57 minutes by Windows' count, the `status` of an
+  engine about one second old said `available`, `pause_cause` null. The other case (input a moment before the
+  start) was not seen.
+- **Not done:** a state of its own for the start; a test of both cases (it needs a machine nobody touches).
 
 ## BUG-022: a Windows Forms control has kind `other` and no actions, so nothing can act on it
 

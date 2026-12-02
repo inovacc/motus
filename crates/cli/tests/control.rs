@@ -5,8 +5,7 @@
 //!
 //! Every program here runs with `MOTUS_HOME` in a temp folder, so it has its own data and its own
 //! control pipe. Nothing sends input, moves the pointer, reads the screen or records: the
-//! emergency stop is on from the marker file before the programs start (and the engine counts its
-//! own start as the person's input besides), recording and the border are off,
+//! emergency stop is on from the marker file before the programs start, recording and the border are off,
 //! and the only tool called is `mouse_move`, which both refuse.
 
 use std::io::{BufRead, BufReader, Write};

@@ -491,7 +491,9 @@ impl Desktop {
         Self {
             activity,
             resume_after_ms: u64::try_from(resume_after.as_millis()).unwrap_or(u64::MAX),
-            started_ms: win32::tick_ms(),
+            // The start is not the person's input (BUG-021): the pause runs from the last input
+            // Windows saw before it. When Windows does not say, from the start, as before.
+            started_ms: win32::tick_ms().saturating_sub(win32::input_idle_ms().unwrap_or(0)),
             emergency: AtomicBool::new(stop_file.is_on()),
             stop_file,
             #[cfg(feature = "server")]
@@ -1762,8 +1764,7 @@ pub fn describe(state: &State) -> String {
 }
 
 /// Why the engine is paused: `engine_start` when nothing physical was seen since Motus started
-/// (the start itself is counted as the person's, because a person usually launched it), else
-/// `physical_input`.
+/// (the pause then runs from the last input Windows saw before the start), else `physical_input`.
 pub fn pause_cause(last_event_ms: Option<u64>, started_ms: u64) -> &'static str {
     match last_event_ms {
         Some(at) if at >= started_ms => "physical_input",
@@ -1775,7 +1776,7 @@ pub fn pause_cause(last_event_ms: Option<u64>, started_ms: u64) -> &'static str 
 pub fn describe_with(state: &State, cause: Option<&str>) -> String {
     match (state, cause) {
         (State::PausedByHuman { resumes_in_ms }, Some("engine_start")) => format!(
-            "paused because Motus has just started and no physical input was seen since; resumes after {} s without physical input",
+            "paused because the computer was in use shortly before Motus started (no physical input was seen since the start); resumes after {} s without physical input",
             resumes_in_ms.div_ceil(1000)
         ),
         _ => describe(state),
@@ -1966,7 +1967,7 @@ mod tests {
         assert_eq!(pause_cause(Some(500), 500), "physical_input");
         let paused = State::PausedByHuman { resumes_in_ms: 59_001 };
         let at_start = describe_with(&paused, Some("engine_start"));
-        assert!(at_start.contains("has just started") && at_start.contains("60 s"), "{at_start}");
+        assert!(at_start.contains("before Motus started") && at_start.contains("60 s"), "{at_start}");
         assert!(!at_start.contains("the person is using"), "{at_start}");
         assert!(describe_with(&paused, Some("physical_input")).contains("the person is using"));
         assert_eq!(describe_with(&State::Available, None), "available");

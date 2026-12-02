@@ -450,7 +450,7 @@ mod tests {
         .expect("write the test configuration");
         let fixture = win32::autoitx::test_support::Window::dialog().expect("the dialog fixture");
         let hand = Hand::start().expect("start the in-process Motus engine");
-        // The start counts as the person's input: actions are accepted 5 s after it.
+        // Input seen shortly before the start pauses the engine: wait for it to be available.
         let mut state = hand.state();
         for _ in 0..40 {
             if state["state"] == "available" {

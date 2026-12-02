@@ -111,6 +111,17 @@ pub fn virtual_screen() -> Rect {
 
 /// Milliseconds since boot from the monotonic system tick, the clock the input hooks stamp
 /// events with.
+/// How long ago Windows last saw input in this session, in milliseconds. It counts input a
+/// program injected too: Windows keeps one time for both. `None` when Windows does not say.
+#[must_use]
+pub fn input_idle_ms() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: the structure is a local with its size set, as the call requires.
+    unsafe { GetLastInputInfo(&raw mut last).as_bool().then(|| u64::from(GetTickCount().wrapping_sub(last.dwTime))) }
+}
+
 pub fn tick_ms() -> u64 {
     // SAFETY: no preconditions.
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
