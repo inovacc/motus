@@ -29,7 +29,8 @@ pub use error::Error;
 pub use system::free_disk_space;
 
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetThreadDpiAwarenessContext, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -52,12 +53,27 @@ impl Rect {
 }
 
 /// Makes this process per-monitor DPI aware (v2), so every coordinate the OS gives or takes is
-/// a physical pixel. Fails when awareness was already set differently (for example by a
-/// manifest), which the caller reports rather than ignores: mixed awareness misplaces clicks.
+/// a physical pixel. If a host manifest already selected the same context, accept it; a
+/// different context still fails because mixed awareness misplaces clicks.
 pub fn make_process_dpi_aware() -> Result<(), Error> {
     // SAFETY: a process-wide setting with a constant, valid context value; no pointers involved.
-    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
-        .map_err(|e| Error::os("SetProcessDpiAwarenessContext", &e))
+    match unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } {
+        Ok(()) => Ok(()),
+        Err(set_error) => {
+            // GUI hosts commonly set DPI awareness before an embedded Motus Hand starts.
+            // SAFETY: both APIs only read the current thread's DPI context.
+            let current = unsafe { GetThreadDpiAwarenessContext() };
+            if unsafe {
+                AreDpiAwarenessContextsEqual(current, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            }
+            .as_bool()
+            {
+                Ok(())
+            } else {
+                Err(Error::os("SetProcessDpiAwarenessContext", &set_error))
+            }
+        }
+    }
 }
 
 /// The virtual desktop: the bounding box of every monitor.
