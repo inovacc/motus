@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:046 (RFC 3339) 2026-12-02T22:04:00Z -->
+<!-- rev:047 (RFC 3339) 2026-12-02T23:26:17Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -526,6 +526,11 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
   The process was ended by hand (`164-A`); after it `vmrun list` gave 0 and the port was free. The clone's
   folder `D:\Virtual Machines\fleet\work\motus-autoit-usb-s25` was not removed.
 - Evidence: `%TEMP%\motus-vm-s25.log` (the whole output of Planchet, kept since runner `146-A`).
+- **Second time and cause, 2026-12-02:** run `s41` ended the same way. Both `vmware.log` files show, within one
+  second and five to six seconds after power-on: the guest destroys the firmware's first screen, a VNC client
+  disconnects, the next VNC connection is added, and the access violation follows. Planchet's `--logon` looked
+  over VNC right after the start. Planchet now waits 20 seconds before its first look (its BUG-023). Neither run
+  says anything about Motus's code.
 
 ## BUG-031: a Windows Forms button could not be pressed: kind `other`, `action_not_available`
 
