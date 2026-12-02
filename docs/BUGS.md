@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:036 (RFC 3339) 2026-12-02T19:58:34Z -->
+<!-- rev:038 (RFC 3339) 2026-12-02T20:22:54Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -445,8 +445,7 @@ Seen 2026-12-02 with the real binary and the real key, on a copy of a made-up fo
   folder and not applying a plan.
 - Fix: the words now include `the plan`, `files plan`, `el plan`; a test in `agents::tests` picks `files` for
   both sentences.
-- Also seen in the same run, not a defect of Motus: every `windows_inspect` answered `autoitx_not_configured`,
-  because `MOTUS_AUTOITX_DLL` is not set on this host.
+- Also seen in the same run: every `windows_inspect` answered `autoitx_not_configured`. That is BUG-028.
 
 ## BUG-027: an objective that moved files ended `answered` (fixed in the tree)
 
@@ -457,3 +456,23 @@ changed nothing; a caller that reads the code would take a move of files for a r
 - Cause: the ending was `done` only when the finish carried checks of controls, and moving files has none.
 - Fix: a `files_apply` that completed makes the ending `done`. No test of the loop covers it: the test world has
   no `files_apply`. Seen once with the model after the fix, on a fresh copy: `files_apply` ok, then `finish done`, the 6 files moved.
+
+## BUG-028: Motus did not carry AutoItX: a Motus with no setting could read no window (fixed in the tree)
+
+Operator, 2026-12-02: AutoItX goes wherever Motus goes; until its code is part of Motus the library ships with
+Motus, always. Seen the same day on the host: `motus do` as agent `desktop` got `autoitx_not_configured` from
+seven `windows_inspect` calls, because the only way to the library was the variable `MOTUS_AUTOITX_DLL`, set by
+hand, and the library was in no place Motus knew.
+
+- Fix: the library is in the repository (`vendor/autoitx/AutoItX3_x64.dll`, the pinned 3.3.18.0 build); the
+  build of `cli` copies it beside `motus.exe`; with nothing named, Motus loads the copy beside its own program.
+  `MOTUS_AUTOITX_DLL` still names another copy. The SHA-256 check is the same for both.
+- `motus_capabilities` says where the library is (`from`, `file`) or the code of why it is not there.
+- The library is also inside the program (64-bit): with none named and none beside it, Motus writes its copy
+  under `%LOCALAPPDATA%\motus\autoitx\<first 16 of the SHA-256>\` and loads that one. So a `motus.exe` copied
+  alone, and the test programs, carry it too. The order is: the named copy, the copy beside the program, the
+  carried copy.
+- Seen with the real binary and no variable, reading a real window with `windows_inspect`: from the build folder
+  (copy beside it), from another folder with the library beside it, and from a folder with `motus.exe` alone.
+- Not done: a 32-bit Motus carries none. Whether Motus may hand the AutoItX file to others is the operator's
+  decision (its licence is the AutoIt Team's).

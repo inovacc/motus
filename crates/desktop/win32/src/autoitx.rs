@@ -51,7 +51,7 @@ pub enum ControlTextError {
     /// The window belongs to a process at a higher integrity level, or one that cannot be
     /// inspected: Windows does not let this process read its controls.
     ElevatedWindow,
-    /// `MOTUS_AUTOITX_DLL` is not set.
+    /// The library is not beside the Motus program and `MOTUS_AUTOITX_DLL` names no other copy.
     NotConfigured,
     /// `MOTUS_AUTOITX_DLL` is not an absolute path to `AutoItX3.dll` or `AutoItX3_x64.dll`.
     Misconfigured(String),
@@ -124,7 +124,7 @@ impl std::fmt::Display for ControlTextError {
                 "the window belongs to an elevated process; Windows does not let Motus read its controls"
             ),
             Self::NotConfigured => {
-                write!(f, "set MOTUS_AUTOITX_DLL to the absolute AutoItX DLL path")
+                write!(f, "this Motus carries no AutoItX library and none is beside it; name a copy with MOTUS_AUTOITX_DLL")
             }
             Self::Misconfigured(why) => write!(f, "MOTUS_AUTOITX_DLL {why}"),
             Self::DllMissing(why) => write!(f, "the AutoItX DLL cannot be read: {why}"),
@@ -1024,7 +1024,7 @@ fn with_library<T>(
     // the value is usable either way.
     let mut library = mutex.lock().unwrap_or_else(PoisonError::into_inner);
     if library.is_none() {
-        let path = dll_path(std::env::var_os("MOTUS_AUTOITX_DLL"))?;
+        let path = library_file()?;
         verify_dll(&path)?;
         // SAFETY: the path is canonicalized and absolute. The library remains held in the
         // process-wide mutex for every call, so resolved function pointers cannot outlive it.
@@ -1117,11 +1117,58 @@ fn window_is_elevated(window: WindowId) -> bool {
     }
 }
 
-/// The DLL the configuration names. `configured` is the value of `MOTUS_AUTOITX_DLL`.
-fn dll_path(configured: Option<OsString>) -> Result<PathBuf, ControlTextError> {
-    let configured = configured
-        .filter(|value| !value.is_empty())
-        .ok_or(ControlTextError::NotConfigured)?;
+/// The name of the library for this build of Motus.
+const SHIPPED_NAME: &str = if cfg!(target_pointer_width = "64") { "AutoItX3_x64.dll" } else { "AutoItX3.dll" };
+
+/// The AutoItX library Motus would load here: the copy `MOTUS_AUTOITX_DLL` names, otherwise the
+/// one beside the running program, where it ships. Not loaded and not checked yet.
+///
+/// # Errors
+/// Each way of not finding it has its own error.
+pub fn library_file() -> Result<PathBuf, ControlTextError> {
+    let beside = std::env::current_exe().ok().and_then(|program| program.parent().map(Path::to_path_buf));
+    match dll_path(std::env::var_os("MOTUS_AUTOITX_DLL"), beside.as_deref()) {
+        // Nothing named and nothing beside the program: the copy this program carries.
+        Err(ControlTextError::NotConfigured) => match std::env::var_os("LOCALAPPDATA") {
+            Some(local) => carried(&PathBuf::from(local).join("motus").join("autoitx")),
+            None => Err(ControlTextError::NotConfigured),
+        },
+        other => other,
+    }
+}
+
+/// The library as this program carries it (vendor/autoitx): the pinned 64-bit build.
+#[cfg(target_pointer_width = "64")]
+const CARRIED: Option<&[u8]> = Some(include_bytes!("../../../../vendor/autoitx/AutoItX3_x64.dll"));
+/// A 32-bit Motus carries none.
+#[cfg(not(target_pointer_width = "64"))]
+const CARRIED: Option<&[u8]> = None;
+
+/// Writes the carried library under `folder`, in a folder named after its hash, unless the same
+/// bytes are already there, and says where it is.
+fn carried(folder: &Path) -> Result<PathBuf, ControlTextError> {
+    let bytes = CARRIED.ok_or(ControlTextError::NotConfigured)?;
+    let folder = folder.join(&X64_DLL_SHA256[..16]);
+    let file = folder.join(SHIPPED_NAME);
+    let missing = |error: std::io::Error| ControlTextError::DllMissing(format!("{}: {error}", file.display()));
+    if std::fs::read(&file).map_or(true, |there| there != bytes) {
+        std::fs::create_dir_all(&folder).map_err(missing)?;
+        std::fs::write(&file, bytes).map_err(missing)?;
+    }
+    file.canonicalize().map_err(missing)
+}
+
+/// The DLL to load. `configured` is the value of `MOTUS_AUTOITX_DLL`; `beside` is the folder of
+/// the running program, where the library ships.
+fn dll_path(configured: Option<OsString>, beside: Option<&Path>) -> Result<PathBuf, ControlTextError> {
+    let Some(configured) = configured.filter(|value| !value.is_empty()) else {
+        // Nothing was named: the copy that travels with Motus.
+        let shipped = beside.map(|folder| folder.join(SHIPPED_NAME)).filter(|file| file.is_file());
+        return shipped
+            .ok_or(ControlTextError::NotConfigured)?
+            .canonicalize()
+            .map_err(|error| ControlTextError::DllMissing(error.to_string()));
+    };
     let path = PathBuf::from(configured);
     if !path.is_absolute() {
         return Err(ControlTextError::Misconfigured("must be an absolute path".into()));
@@ -1648,25 +1695,45 @@ mod tests {
 
     #[test]
     fn each_way_the_dll_setting_is_wrong_has_its_own_error() {
-        assert_eq!(dll_path(None), Err(ControlTextError::NotConfigured));
-        assert_eq!(dll_path(Some(OsString::new())), Err(ControlTextError::NotConfigured));
+        assert_eq!(dll_path(None, None), Err(ControlTextError::NotConfigured));
+        assert_eq!(dll_path(Some(OsString::new()), None), Err(ControlTextError::NotConfigured));
         assert!(matches!(
-            dll_path(Some("AutoItX3_x64.dll".into())),
+            dll_path(Some("AutoItX3_x64.dll".into()), None),
             Err(ControlTextError::Misconfigured(_))
         ));
         assert!(matches!(
-            dll_path(Some(r"C:\Windows\System32\user32.dll".into())),
+            dll_path(Some(r"C:\Windows\System32\user32.dll".into()), None),
             Err(ControlTextError::Misconfigured(_))
         ));
         let dir = std::env::temp_dir().join(format!("motus-autoitx-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create the scratch folder");
         let dll = dir.join("AutoItX3_x64.dll");
         assert!(matches!(
-            dll_path(Some(dll.clone().into_os_string())),
+            dll_path(Some(dll.clone().into_os_string()), None),
             Err(ControlTextError::DllMissing(_))
         ));
+        // BUG-028: nothing named and nothing beside the program is one error; the copy beside
+        // the program is the one loaded, and a named copy still comes first.
+        assert_eq!(dll_path(None, Some(&dir)), Err(ControlTextError::NotConfigured));
         std::fs::write(&dll, b"not the pinned build").expect("write the stand-in file");
-        let found = dll_path(Some(dll.clone().into_os_string())).expect("the file exists now");
+        let found = dll_path(Some(dll.clone().into_os_string()), None).expect("the file exists now");
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(dll_path(None, Some(&dir)), Ok(found.clone()), "the copy beside the program");
+            assert_eq!(dll_path(Some(OsString::new()), Some(&dir)), Ok(found.clone()));
+        }
+        assert!(matches!(
+            dll_path(Some(dir.join("elsewhere").join("AutoItX3_x64.dll").into_os_string()), Some(&dir)),
+            Err(ControlTextError::DllMissing(_))
+        ));
+        // The copy the program carries is the pinned build, is written once, and is put back
+        // when something else took its place.
+        if cfg!(target_pointer_width = "64") {
+            let written = carried(&dir.join("carried")).expect("the carried copy is written");
+            assert_eq!(verify_dll(&written), Ok(()));
+            std::fs::write(&written, b"something else").expect("spoil the copy");
+            assert_eq!(carried(&dir.join("carried")), Ok(written.clone()));
+            assert_eq!(verify_dll(&written), Ok(()));
+        }
         assert!(matches!(
             verify_dll(&found),
             Err(ControlTextError::DllUntrusted { expected: X64_DLL_SHA256, .. })

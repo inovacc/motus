@@ -1699,11 +1699,16 @@ pub(crate) async fn motus_agents(_a: crate::mcp::AgentsArgs) -> ToolOutcome {
 /// The register of capabilities (BACKLOG M-25), and whether the legacy provider is set up here.
 pub(crate) async fn motus_capabilities(_a: crate::mcp::CapabilitiesArgs) -> ToolOutcome {
     let mut report = crate::capabilities::report();
-    // Whether the DLL is named and is a file; loading and checking it is the first control call's work.
-    let dll = std::env::var_os("MOTUS_AUTOITX_DLL").map(std::path::PathBuf::from);
+    // Where the library is: beside the program, or the copy the setting names. Loading and
+    // checking it is the first control call's work.
+    let named = std::env::var_os("MOTUS_AUTOITX_DLL").is_some_and(|value| !value.is_empty());
+    let library = win32::autoitx::library_file();
     report["autoitx"] = json!({
-        "configured": dll.is_some(),
-        "file_found": dll.as_deref().is_some_and(std::path::Path::is_file),
+        "configured": library.is_ok(),
+        "file_found": library.is_ok(),
+        "from": if named { "MOTUS_AUTOITX_DLL" } else { "motus" },
+        "file": library.as_ref().ok().map(|file| file.display().to_string()),
+        "code": library.as_ref().err().map(win32::autoitx::ControlTextError::code),
     });
     report["action"] = json!("motus_capabilities");
     report["status"] = json!("completed");
