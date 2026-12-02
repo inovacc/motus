@@ -222,6 +222,7 @@ fn the_tool_list() -> Vec<String> {
         "windows_inspect",
         "windows_list",
         "screen_capture",
+        "screen_compare",
         "mouse_move",
         "mouse_click",
         "mouse_double_click",

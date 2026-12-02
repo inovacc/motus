@@ -477,6 +477,14 @@ pub struct CapabilitiesArgs {}
 pub struct CallersArgs {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CompareArgs {
+    /// The earlier picture: an absolute path ending in .png
+    pub before: String,
+    /// The later picture: an absolute path ending in .png
+    pub after: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TrailArgs {
     /// Only the decisions about this tool
     pub tool: Option<String>,
@@ -1195,6 +1203,14 @@ impl MotusMcp {
     async fn files_rollback(&self, Parameters(a): Parameters<FilesPlanIdArgs>) -> String {
         self.tools
             .gated("files_rollback", &self.caller(), |_d, _c| async move { tools::files_rollback(a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "What differs between two pictures of the same size on this machine (captures saved with save_to, or the before and after pictures of an action's evidence): whether anything changed, how many pixels, the box around all of it, and up to 8 separate regions, largest first, in the pictures' own pixels. No picture is returned and no model is asked: use it before looking at a picture. For a caller on this machine. Read-only.")]
+    async fn screen_compare(&self, Parameters(a): Parameters<CompareArgs>) -> String {
+        self.tools
+            .gated("screen_compare", &self.caller(), |_d, c| async move { tools::screen_compare(&c, a).await })
             .await
             .text()
     }

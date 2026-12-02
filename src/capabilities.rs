@@ -69,7 +69,7 @@ pub(crate) const TABLE: [Capability; 14] = [
     },
     Capability {
         name: "screen",
-        tools: &["screen_capture", "wait", "wait_change"],
+        tools: &["screen_capture", "screen_compare", "wait", "wait_change"],
         providers: &["rust"],
         state: "rust_only",
         notes: "Never crossed AutoItX.",

@@ -126,7 +126,7 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 54] = [
+static TABLE: [Entry; 55] = [
     tool!("app_identify", false, |_d, c, a: crate::mcp::AppIdentifyArgs| { app_identify(&c, a) }),
     tool!("app_remember", false, |_d, c, a: crate::mcp::AppRememberArgs| { app_remember(&c, a) }),
     tool!("app_knowledge", false, |_d, c, a: crate::mcp::AppKnowledgeArgs| { app_knowledge(&c, a) }),
@@ -178,6 +178,7 @@ static TABLE: [Entry; 54] = [
     tool!("screen_capture", true, |d, c, a: CaptureArgs| {
         screen_capture(&d, &c, a)
     }),
+    tool!("screen_compare", false, |_d, c, a: crate::mcp::CompareArgs| { screen_compare(&c, a) }),
     tool!("mouse_move", true, |d, c, a: PointArgs| mouse_move(
         &d, &c, a
     )),
@@ -2092,6 +2093,39 @@ pub(crate) async fn clipboard_paste(
     ToolOutcome::of(d.clipboard_paste(&a.entry_id, caller.clone()).await)
 }
 
+/// What differs between two pictures on this machine (BACKLOG M-22): how much, and where.
+pub(crate) async fn screen_compare(caller: &Caller, a: crate::mcp::CompareArgs) -> ToolOutcome {
+    let refuse = |code: &'static str, why: String| ToolOutcome::of(code::refusal("screen_compare", code, why));
+    let read = |name: &str, path: &str| -> Result<crate::image::Rgb, ToolOutcome> {
+        let path = save_path(path, caller).map_err(|why| refuse(code::INVALID, why.replace("save_to", name)))?;
+        let bytes = std::fs::read(&path).map_err(|error| refuse("picture_not_read", format!("{name}: {error}")))?;
+        crate::image::decode(&bytes).map_err(|why| refuse("picture_not_read", format!("{name}: {why}")))
+    };
+    let (before, after) = match (read("before", &a.before), read("after", &a.after)) {
+        (Ok(before), Ok(after)) => (before, after),
+        (Err(refused), _) | (_, Err(refused)) => return refused,
+    };
+    let Some(change) = crate::image::compare(&before, &after) else {
+        return refuse(
+            "pictures_differ_in_size",
+            format!("before is {} x {} and after is {} x {}; only pictures of the same size are compared", before.width, before.height, after.width, after.height),
+        );
+    };
+    let area = |area: &crate::image::Area| json!({ "x": area.x, "y": area.y, "width": area.width, "height": area.height });
+    let total = u64::from(before.width) * u64::from(before.height);
+    ToolOutcome::of(json!({
+        "action": "screen_compare", "status": "completed", "code": code::OK,
+        "size": { "width": before.width, "height": before.height },
+        "changed": change.pixels > 0,
+        "changed_pixels": change.pixels,
+        "changed_per_thousand": if total == 0 { 0 } else { (change.pixels * 1000).div_ceil(total) },
+        "around": change.around.as_ref().map(area),
+        "regions": change.regions.iter().map(area).collect::<Vec<_>>(),
+        "regions_found": change.regions_found,
+        "coordinates": "pixels of the pictures, x to the right and y down from the top left corner",
+    }))
+}
+
 /// The file a capture is saved to: asked by a local caller, absolute, `.png`.
 fn save_path(path: &str, caller: &Caller) -> Result<std::path::PathBuf, String> {
     if !caller.is_local() {
@@ -3066,6 +3100,7 @@ mod tests {
                 "motus_jobs",
                 "motus_callers",
                 "motus_trail",
+                "screen_compare",
                 "motus_capabilities",
                 "motus_agents",
                 "motus_skills",

@@ -57,7 +57,7 @@ impl Impact {
 /// class is refused until it has one (and a test names every tool of the table).
 pub(crate) fn impact(tool: &str) -> Impact {
     match tool {
-        "status" | "windows_list" | "windows_inspect" | "screen_capture" | "wait"
+        "status" | "windows_list" | "windows_inspect" | "screen_capture" | "screen_compare" | "wait"
         | "wait_change" | "actions_status" | "actions_history" | "windows_control_text"
         | "motus_operation" | "motus_trail" | "motus_callers" | "motus_capabilities" | "motus_agents" | "motus_skills"
         | "motus_memory" | "motus_learning" | "files_inventory"
