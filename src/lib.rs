@@ -650,6 +650,79 @@ pub fn objective(lines: Lines, text: String, read_only: bool, agent: Option<Stri
     Ok(u8::from(report["status"] != "completed"))
 }
 
+/// One operation as lines for the person: what was asked, how it ended, what it cost, each step.
+#[cfg(all(windows, feature = "server"))]
+fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
+    let text = |value: &serde_json::Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+    let report = &operation["report"];
+    let mut out = vec![
+        format!("{}  {} ({})", text(&operation["operation_id"]), text(&operation["state"]), text(&operation["code"])),
+        format!("objective: {}", text(&operation["objective"])),
+    ];
+    if let Some(summary) = report["summary"].as_str().filter(|s| !s.is_empty()) {
+        out.push(format!("summary: {summary}"));
+    }
+    if report.is_object() {
+        let (usage, numbers) = (&report["usage"], &report["numbers"]);
+        out.push(format!(
+            "agent {}, {} model calls, {} + {} tokens, {} tool calls ({} not ok, {} recovered), {} ms of {} waiting for the model",
+            report["agent"]["name"].as_str().unwrap_or("-"), usage["model_calls"], usage["input_tokens"], usage["output_tokens"],
+            numbers["tool_calls"], numbers["tool_calls_not_ok"], numbers["recovered"], numbers["model_ms"], report["elapsed_ms"]
+        ));
+    }
+    for step in operation["steps"].as_array().into_iter().flatten() {
+        let body = &step["step"];
+        let arguments = if body["arguments"].is_null() { String::new() } else { format!("  {}", body["arguments"]) };
+        let arguments: String = arguments.chars().take(160).collect();
+        out.push(format!("  {:>2}  {:<22} {}{arguments}", step["n"].as_i64().unwrap_or(0), text(&body["tool"]), text(&body["code"])));
+    }
+    out
+}
+
+#[cfg(feature = "server")]
+/// The person's own operations: the last 20, or one with its steps when `id` is given. Exit code
+/// 1 when there is no operation with that id.
+pub fn operations(lines: Lines, id: Option<String>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let path = config::Paths::locate()?.operations;
+        if !path.exists() {
+            lines("no operations: Motus has not kept any here yet");
+            return Ok(0);
+        }
+        let store = operations::Store::open_beside(&path)?;
+        let Some(id) = id else {
+            let recent = store.recent("local", 20)?;
+            if recent.is_empty() {
+                lines("no operations yet; give Motus one with: motus do \"what you want\"");
+            }
+            for o in recent {
+                let text = |key: &str| o[key].as_str().unwrap_or("-").to_owned();
+                let objective: String = text("objective").chars().take(90).collect();
+                lines(&format!("{}  {:<11} {:<18} {objective}", text("operation_id"), text("state"), text("code")));
+            }
+            return Ok(0);
+        };
+        match store.get("local", &id) {
+            Ok(operation) => {
+                for line in operation_lines(&operation) {
+                    lines(&line);
+                }
+                Ok(0)
+            }
+            Err(_) => {
+                lines(&format!("{id}: you have no operation with that id"));
+                Ok(1)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, id);
+        Err(not_windows())
+    }
+}
+
 /// What `motus memory` does.
 #[cfg(feature = "server")]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -755,6 +828,31 @@ pub fn mcp_setup(lines: Lines) -> Outcome {
 #[cfg(all(not(windows), feature = "server"))]
 fn not_windows() -> Error {
     "motus runs on Windows only".into()
+}
+
+#[cfg(all(test, windows, feature = "server"))]
+mod operation_tests {
+    #[test]
+    fn an_operation_reads_as_what_was_asked_how_it_ended_what_it_cost_and_each_step() {
+        let operation = serde_json::json!({
+            "operation_id": "op1", "objective": "Say which windows are open.", "state": "completed", "code": "answered",
+            "steps": [
+                { "n": 0, "step": { "tool": "windows_list", "arguments": { "title": "x" }, "code": "ok" } },
+                { "n": 1, "step": { "tool": "finish", "code": "answered" } },
+            ],
+            "report": { "summary": "Two windows.", "agent": { "name": "reader" }, "elapsed_ms": 900,
+                "usage": { "model_calls": 2, "input_tokens": 10, "output_tokens": 3 },
+                "numbers": { "tool_calls": 1, "tool_calls_not_ok": 0, "recovered": 0, "model_ms": 800 } },
+        });
+        let lines = super::operation_lines(&operation);
+        assert_eq!(lines[0], "op1  completed (answered)");
+        assert_eq!(lines[2], "summary: Two windows.");
+        assert_eq!(lines[3], "agent reader, 2 model calls, 10 + 3 tokens, 1 tool calls (0 not ok, 0 recovered), 800 ms of 900 waiting for the model");
+        assert_eq!(lines[4], "   0  windows_list           ok  {\"title\":\"x\"}");
+        assert_eq!(lines[5], "   1  finish                 answered");
+        let unfinished = serde_json::json!({ "operation_id": "op2", "objective": "x", "state": "running", "code": null, "steps": [], "report": null });
+        assert_eq!(super::operation_lines(&unfinished), ["op2  running (null)", "objective: x"]);
+    }
 }
 
 #[cfg(test)]

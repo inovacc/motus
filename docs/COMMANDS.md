@@ -82,6 +82,22 @@ Give Motus an objective, here, without any other program. It answers when the ob
 | `--read-only` | Motus may look and answer but changes nothing |
 | `--agent` | The agent to carry it out, by name. Not given: Motus picks one |
 
+## `motus operations`
+
+Your operations: the last 20. With show: one of them, step by step
+
+## `motus operations list`
+
+The last 20: id, state, code, objective
+
+## `motus operations show`
+
+One operation: what was asked, how it ended, what it cost, each step with its tool and code
+
+| Option | What it does |
+|---|---|
+| `<id>` | The operation's id |
+
 ## `motus panel`
 
 Write what Motus keeps as one page: what waits for you, operations, usage, schedule, learning, agents, skills, memory, applications, plans

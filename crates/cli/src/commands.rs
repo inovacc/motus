@@ -48,6 +48,11 @@ pub enum Command {
         #[arg(long)]
         agent: Option<String>,
     },
+    /// Your operations: the last 20. With show: one of them, step by step.
+    Operations {
+        #[command(subcommand)]
+        action: Option<OperationsAction>,
+    },
     /// Write what Motus keeps as one page: what waits for you, operations, usage, schedule, learning, agents, skills, memory, applications, plans.
     Panel {
         /// Show the page once it is written.
@@ -248,6 +253,17 @@ pub enum SkillAction {
     Disable {
         /// The skill's name
         name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OperationsAction {
+    /// The last 20: id, state, code, objective.
+    List,
+    /// One operation: what was asked, how it ended, what it cost, each step with its tool and code.
+    Show {
+        /// The operation's id
+        id: String,
     },
 }
 
