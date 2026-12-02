@@ -1458,8 +1458,36 @@ fn application_row(app: &win32::application::Application) -> Value {
     })
 }
 
+/// The words that name a credential, in the languages Motus's people write.
+const SECRET_WORDS: [&str; 10] = ["password", "passwd", "pwd", "contraseña", "senha", "token", "secret", "api key", "apikey", "api_key"];
+
+/// Whether a text carries the shape of a credential's VALUE: a credential's name followed by
+/// `:` or `=` and something, a prefix that keys of well-known services begin with, or a run of
+/// 24 or more letters, digits, `-`, `_`, `+`, `/` that mixes letters and digits. A sentence that
+/// only speaks of tokens or passwords is not one, and neither is a run of hexadecimal digits
+/// alone (the ids and hashes Motus itself gives). Shapes, not proof.
+pub(crate) fn holds_a_secret(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let named = SECRET_WORDS.iter().any(|word| {
+        lower.match_indices(word).any(|(at, _)| {
+            let rest = lower[at + word.len()..].trim_start();
+            rest.strip_prefix([':', '=']).is_some_and(|value| !value.trim().is_empty())
+        })
+    });
+    // Built from pieces so that no credential-shaped literal stands in the source.
+    let prefixes = [["sk", "-"].concat(), ["ghp", "_"].concat(), ["gho", "_"].concat(), ["xox", "b-"].concat(), ["AK", "IA"].concat(), ["ey", "J"].concat(), ["-----", "BEGIN"].concat()];
+    let prefixed = text.split_whitespace().any(|word| prefixes.iter().any(|prefix| word.starts_with(prefix.as_str()) && word.len() >= prefix.len() + 8));
+    let long_run = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "-_+/".contains(c)))
+        .any(|run| run.len() >= 24 && run.chars().any(|c| c.is_ascii_digit()) && run.chars().any(|c| c.is_ascii_alphabetic()) && !run.contains('/') && !run.chars().all(|c| c.is_ascii_hexdigit()));
+    named || prefixed || long_run
+}
+
 /// A text that names a credential: knowledge about an application never holds one.
 fn looks_like_a_secret(text: &str) -> bool {
+    if holds_a_secret(text) {
+        return true;
+    }
     let text = text.to_lowercase();
     ["password", "passwd", "contraseña", "senha", "token", "secret", "api key", "apikey", "api_key"].iter().any(|word| text.contains(word))
 }
@@ -1617,6 +1645,14 @@ pub(crate) async fn motus_remember(caller: &Caller, a: crate::mcp::RememberArgs)
     }
     if a.evidence.as_deref().is_some_and(|e| e.chars().count() > 300) {
         return invalid("evidence is at most 300 characters");
+    }
+    // Memory never holds a credential (BACKLOG M-28): the shape of one is refused, unread.
+    if [subject, text, a.evidence.as_deref().unwrap_or("")].iter().any(|part| holds_a_secret(part)) {
+        return ToolOutcome::of(code::refusal(
+            "motus_remember",
+            "looks_like_a_secret",
+            "the record carries the shape of a password, a key or a token; memory never holds one".into(),
+        ));
     }
     let store = match store_for("motus_remember") {
         Ok(store) => store,
@@ -2329,6 +2365,37 @@ pub(crate) async fn actions_status(
 /// The latest steps of the caller's scope.
 pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
     ToolOutcome::of(json!({ "steps": d.recent_steps(&caller.scope(), 25) }))
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::holds_a_secret;
+
+    #[test]
+    fn the_shape_of_a_credential_is_seen_and_a_sentence_about_one_is_not() {
+        // Made at run time: no credential-shaped literal stands in the source.
+        let key = format!("{}{}", ["sk", "-"].concat(), "a1".repeat(12));
+        let run = "Zx9".repeat(9);
+        for held in [
+            format!("the key is {key}"),
+            format!("deploy with {run}"),
+            "password: hunter-two".to_owned(),
+            "Senha = abc".to_owned(),
+            format!("{}{}", ["ghp", "_"].concat(), "b2".repeat(10)),
+        ] {
+            assert!(holds_a_secret(&held), "a credential's shape: {} characters", held.len());
+        }
+        for plain in [
+            "The budget is counted in tokens per day.",
+            "The person types the password by hand; Motus never reads it.",
+            "Reports go to C:\\Users\\me\\Documents\\reports\\2026\\quarter-4-final-version",
+            "password:",
+            "Prefers the window on the left monitor.",
+            "operation 7a3478f6df3987fbe5588ab3e8cabab4 moved the files",
+        ] {
+            assert!(!holds_a_secret(plain), "{plain}");
+        }
+    }
 }
 
 #[cfg(test)]
