@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:043 (RFC 3339) 2026-12-02T20:55:45Z -->
+<!-- rev:044 (RFC 3339) 2026-12-02T21:01:27Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -484,7 +484,9 @@ hand, and the library was in no place Motus knew.
 - VM run `s27` (Windows 10 clone, 2026-12-02) gave the guest no `MOTUS_AUTOITX_DLL`: 7 steps, 0 failed, the
   30 `win32` and 78 `motus` tests that read and act on controls among them. The library was on the stick in the
   same folder as the test programs, so that run used the copy beside the program; the copy inside the program
-  has been seen on the host only.
+  had been seen on the host only.
+- VM run `s28` staged the two test programs and no AutoItX file, and gave no variable: 7 steps, 0 failed, the
+  same 30 and 78 tests. In that guest the only AutoItX there was is the copy inside the programs.
 - Not done: a 32-bit Motus carries none. Whether Motus may hand the AutoItX file to others is the operator's
   decision (its licence is the AutoIt Team's).
 
