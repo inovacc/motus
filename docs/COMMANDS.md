@@ -72,6 +72,24 @@ Keep objectives from using the skill
 |---|---|
 | `<name>` | The skill's name |
 
+## `motus do`
+
+Give Motus an objective, here, without any other program. It answers when the objective ended
+
+| Option | What it does |
+|---|---|
+| `<objective>` | What you want done, in your words |
+| `--read-only` | Motus may look and answer but changes nothing |
+| `--agent` | The agent to carry it out, by name. Not given: Motus picks one |
+
+## `motus panel`
+
+Write what Motus keeps as one page: what waits for you, operations, usage, schedule, learning, agents, skills, memory, applications, plans
+
+| Option | What it does |
+|---|---|
+| `--open` | Show the page once it is written |
+
 ## `motus apps`
 
 What Motus knows about applications, from every caller. Without a word: every note

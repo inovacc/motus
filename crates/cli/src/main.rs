@@ -41,6 +41,8 @@ fn main() -> ExitCode {
                 Some(commands::SkillAction::Disable { name }) => Some((name, false)),
             },
         ),
+        Command::Do { objective, read_only, agent } => motus::objective(out, objective, read_only, agent),
+        Command::Panel { open } => motus::panel(out, open),
         Command::Apps { action } => match action {
             None | Some(commands::AppsAction::List) => motus::apps(out, None, None),
             Some(commands::AppsAction::Show { application }) => motus::apps(out, Some(application), None),

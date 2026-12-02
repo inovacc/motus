@@ -37,6 +37,23 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<SkillAction>,
     },
+    /// Give Motus an objective, here, without any other program. It answers when the objective ended.
+    Do {
+        /// What you want done, in your words
+        objective: String,
+        /// Motus may look and answer but changes nothing.
+        #[arg(long)]
+        read_only: bool,
+        /// The agent to carry it out, by name. Not given: Motus picks one.
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Write what Motus keeps as one page: what waits for you, operations, usage, schedule, learning, agents, skills, memory, applications, plans.
+    Panel {
+        /// Show the page once it is written.
+        #[arg(long)]
+        open: bool,
+    },
     /// What Motus knows about applications, from every caller. Without a word: every note.
     Apps {
         #[command(subcommand)]

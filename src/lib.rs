@@ -77,6 +77,8 @@ mod files;
 #[cfg(all(windows, feature = "server"))]
 mod learning;
 #[cfg(all(windows, feature = "server"))]
+mod panel;
+#[cfg(all(windows, feature = "server"))]
 mod skills;
 #[cfg(all(windows, feature = "server"))]
 mod capabilities;
@@ -548,6 +550,104 @@ pub fn apps(lines: Lines, app: Option<String>, forget: Option<String>) -> Outcom
         let _ = (lines, app, forget);
         Err(not_windows())
     }
+}
+
+#[cfg(feature = "server")]
+/// Writes the views of what Motus keeps (what waits for the person, operations, usage, schedule,
+/// learning, agents, skills, memory, applications, plans) as `panel.html` in Motus's folder and
+/// says where; with `open`, hands the file to Windows to show. The page is a picture of now.
+pub fn panel(lines: Lines, open: bool) -> Outcome {
+    #[cfg(windows)]
+    {
+        let paths = config::Paths::locate()?;
+        if !paths.operations.exists() {
+            lines("nothing to show: start Motus once (motus run, or an MCP client) and ask again");
+            return Ok(1);
+        }
+        let store = operations::Store::open_beside(&paths.operations)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let taken = panel::snapshot(&store, &paths.dir, now);
+        let file = paths.dir.join("panel.html");
+        std::fs::write(&file, panel::html(&taken))?;
+        let waiting = &taken["waiting"];
+        let count: usize = ["approvals", "learning", "skills", "plans"].iter().map(|key| waiting[*key].as_array().map_or(0, Vec::len)).sum();
+        lines(&format!("{}", file.display()));
+        lines(&format!("{count} waiting for you"));
+        if open {
+            std::process::Command::new("explorer.exe").arg(&file).spawn()?;
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, open);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// Gives Motus an objective typed by the person, with no harness: this starts `motus mcp stdio`
+/// (which joins the Motus that is running, or is its own engine) and calls `motus_execute` as a
+/// harness would, so the policy, the limits and the record are the same. Exit code 0 when the
+/// objective completed, 1 when it did not.
+pub fn objective(lines: Lines, text: String, read_only: bool, agent: Option<String>) -> Outcome {
+    use std::io::{BufRead as _, Write as _};
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(["mcp", "stdio"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let asked = (|| -> Result<serde_json::Value, Error> {
+        let mut to = child.stdin.take().ok_or("no way in to the engine")?;
+        let mut from = std::io::BufReader::new(child.stdout.take().ok_or("no way out of the engine")?);
+        let mut ask = |id: Option<u32>, method: &str, params: serde_json::Value| -> Result<serde_json::Value, Error> {
+            let mut message = serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params });
+            if let Some(id) = id {
+                message["id"] = id.into();
+            }
+            writeln!(to, "{message}")?;
+            to.flush()?;
+            let Some(id) = id else { return Ok(serde_json::Value::Null) };
+            loop {
+                let mut line = String::new();
+                if from.read_line(&mut line)? == 0 {
+                    return Err("the engine ended before it answered".into());
+                }
+                if let Ok(answer) = serde_json::from_str::<serde_json::Value>(&line)
+                    && answer["id"] == id
+                {
+                    return Ok(answer);
+                }
+            }
+        };
+        ask(Some(1), "initialize", serde_json::json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "motus-do", "version": env!("CARGO_PKG_VERSION") } }))?;
+        ask(None, "notifications/initialized", serde_json::json!({}))?;
+        let arguments = serde_json::json!({ "objective": text, "allow_mutations": !read_only, "agent": agent });
+        let answer = ask(Some(2), "tools/call", serde_json::json!({ "name": "motus_execute", "arguments": arguments }))?;
+        let body = answer["result"]["content"][0]["text"].as_str().ok_or_else(|| format!("the engine answered without a report: {answer}"))?;
+        Ok(serde_json::from_str(body)?)
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    let report = asked?;
+    let text = |key: &str| report[key].as_str().unwrap_or_default().to_owned();
+    lines(&format!("{} ({})", text("status"), text("code")));
+    for (label, key) in [("", "summary"), ("why: ", "detail")] {
+        if !text(key).is_empty() {
+            lines(&format!("{label}{}", text(key)));
+        }
+    }
+    if let Some(id) = report["operation_id"].as_str() {
+        let numbers = &report["numbers"];
+        lines(&format!(
+            "operation {id}, agent {}, {} tool calls, {} ms of {} waiting for the model",
+            report["agent"]["name"].as_str().unwrap_or("-"), numbers["tool_calls"], numbers["model_ms"], report["elapsed_ms"]
+        ));
+    }
+    Ok(u8::from(report["status"] != "completed"))
 }
 
 /// What `motus memory` does.
