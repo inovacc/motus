@@ -851,6 +851,140 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         println!("FORM HELD {title:?}");
     }
 
+    /// A stand-in for the model that holds no place and no window: each turn it reads the report
+    /// of the tool it asked for last and asks for the next one from what the report says.
+    struct ReadsReports {
+        line: &'static str,
+        turn: std::sync::Mutex<u32>,
+        /// The window and the selector it found, for the check it gives at the end.
+        found: std::sync::Mutex<(i64, String)>,
+    }
+
+    impl crate::agent::Model for ReadsReports {
+        async fn ask(&self, id: String, messages: Vec<Value>, _: Vec<Value>) -> Result<crate::ai::Answer, crate::ai::AiError> {
+            let last: Value = messages
+                .iter()
+                .rev()
+                .find(|m| m["role"] == "tool")
+                .and_then(|m| m["content"].as_str())
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or(Value::Null);
+            let mut turn = self.turn.lock().expect("turn");
+            let give_up = |why: String| ("give_up", json!({ "reason": why }));
+            let (name, arguments) = match *turn {
+                0 => ("windows_list", json!({ "title_contains": "Notepad" })),
+                1 => match last["windows"].as_array().and_then(|w| w.iter().find(|w| w["class"] == "Notepad")).and_then(|w| w["id"].as_i64()) {
+                    Some(window) => {
+                        self.found.lock().expect("found").0 = window;
+                        ("windows_inspect", json!({ "window": window }))
+                    }
+                    None => give_up(format!("no Notepad in the list: {last}")),
+                },
+                2 => match last["controls"].as_array().and_then(|c| c.iter().find(|c| c["class"] == "Edit")).and_then(|c| c["selector"].as_str()) {
+                    Some(selector) => {
+                        let mut found = self.found.lock().expect("found");
+                        found.1 = selector.to_owned();
+                        ("control_click", json!({ "window_id": found.0, "selector": selector }))
+                    }
+                    None => give_up(format!("the map lists no edit control: {}", last["controls"])),
+                },
+                3 if last["status"] == "completed" => ("keyboard_type_text", json!({ "text": self.line })),
+                4 if last["status"] == "completed" => {
+                    let found = self.found.lock().expect("found");
+                    ("finish", json!({ "summary": "the line is typed in Notepad",
+                        "checks": [{ "window_id": found.0, "selector": found.1, "field": "text", "equals": self.line }] }))
+                }
+                _ => give_up(format!("the step before did not complete: {last}")),
+            };
+            *turn += 1;
+            Ok(crate::ai::Answer {
+                text: None,
+                message: json!({ "role": "assistant", "content": null }),
+                tool_calls: vec![crate::ai::ToolCall { id: format!("{id}-call"), name: name.to_owned(), arguments }],
+                finish_reason: "tool_calls".into(),
+                input_tokens: 0,
+                output_tokens: 0,
+                model: Some("stand-in (no model)".into()),
+                route: None,
+            })
+        }
+    }
+
+    #[test]
+    #[ignore = "Motus's loop moves the real pointer and types on the real keyboard into Notepad; run alone in the test VM, never on a person's desktop"]
+    fn hand_moves_the_pointer_when_the_loop_of_an_objective_asks_in_notepad() {
+        const LINE: &str = "typed by the loop of an objective 4217";
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        std::fs::create_dir_all(&home).expect("create the scratch folder");
+        std::fs::write(home.join("config.toml"), "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n")
+            .expect("write the test configuration");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        let _ = std::fs::create_dir_all(&seen);
+        let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
+            crate::CaptureOutcome::Taken { png, .. } => {
+                let file = seen.join(format!("{name}.png"));
+                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+            }
+            _ => println!("seen {name}: no picture"),
+        };
+
+        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("start Notepad");
+        let pid = notepad.id();
+        let mut window = None;
+        for _ in 0..40 {
+            window = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.pid == pid && w.class == "Notepad"));
+            if window.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let window = window.expect("Notepad's window");
+        // The pointer starts away from Notepad, so the click the loop asks for has to move it.
+        let _ = runtime.block_on(hand.move_to(5, 5, None));
+        shot("41-before-the-loop");
+
+        let caller = crate::Caller::local("loop-pointer-test", None);
+        let world = crate::tools::live_tools_for_test(&hand.desktop, &caller);
+        let model = ReadsReports { line: LINE, turn: std::sync::Mutex::new(0), found: std::sync::Mutex::new((0, String::new())) };
+        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 8, max_time: std::time::Duration::from_secs(120), max_tokens: 10_000, min_checks: 0 };
+        // As the built-in agent `desktop`: the tools an objective is offered when it names no agent.
+        let brief = crate::agent::Brief { tools: Some(crate::agents::DESKTOP_TOOLS.iter().map(|t| (*t).to_owned()).collect()), ..Default::default() };
+        let report = runtime.block_on(crate::agent::run_as(
+            &brief,
+            "Write one line in Notepad with the pointer and the keyboard.",
+            limits,
+            "loop-pointer-test",
+            &model,
+            &world,
+            &|_, _| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        ));
+        shot("42-after-the-loop");
+        println!("LOOP status {} code {} summary {}", report["status"], report["code"], report["summary"]);
+        for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
+            println!("  LOOP step {n}: {} {} -> {}", step["tool"], step["arguments"], step["code"]);
+        }
+        println!("LOOP verification {}", report["verification"]);
+        let at = win32::input::cursor_pos().ok();
+        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows");
+        let _ = notepad.kill();
+        let _ = notepad.wait();
+        assert_eq!((&report["status"], &report["code"]), (&json!("completed"), &json!("done")), "{report}");
+        assert_eq!(read.map(|t| t.text), Ok(LINE.to_owned()));
+        println!("LOOP NOTEPAD HOLDS {LINE:?}; pointer at {at:?}");
+    }
+
     #[test]
     #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone in the test VM"]
     fn hand_presses_a_button_without_the_pointer_and_leaves_its_evidence() {

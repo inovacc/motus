@@ -20,6 +20,10 @@ use serde_json::{Value, json};
 pub(crate) const TOOLS: [&str; 15] = ["screen_text", "screen_changed", "command_run", "control_scroll", "control_drag", "control_click", "screen_ask", "windows_list", "windows_inspect", "windows_control_act", "files_inventory", "files_plan", "files_apply", "keyboard_press_keys", "keyboard_type_text"];
 /// The tools of an agent whose definition lists none.
 pub(crate) const DEFAULT_TOOLS: [&str; 3] = ["windows_list", "windows_inspect", "windows_control_act"];
+/// The tools of the built-in agent `desktop`: the three, the pointer and the keyboard aimed through
+/// the map, and the text of a window read on this machine. Nothing that starts a program, moves
+/// files or sends a picture to a model.
+pub(crate) const DESKTOP_TOOLS: [&str; 9] = ["windows_list", "windows_inspect", "windows_control_act", "control_click", "control_scroll", "control_drag", "keyboard_press_keys", "keyboard_type_text", "screen_text"];
 /// The agent built in for organising a folder (BACKLOG M-30).
 pub(crate) const FILES: &str = "files";
 pub(crate) const TIERS: [&str; 4] = ["fast", "medium", "smart", "max"];
@@ -146,11 +150,20 @@ impl Definition {
         None
     }
 
+    /// The tools this agent lists; the built-in `desktop`, which lists none, has [`DESKTOP_TOOLS`].
+    /// None: an agent a person defined without a list, which gets [`DEFAULT_TOOLS`].
+    pub(crate) fn own_tools(&self) -> Option<Vec<String>> {
+        match &self.tools {
+            None if self.name == BUILT_IN => Some(DESKTOP_TOOLS.iter().map(|t| (*t).to_owned()).collect()),
+            tools => tools.clone(),
+        }
+    }
+
     pub(crate) fn row(&self) -> Value {
         json!({
             "agent": self.name, "version": self.version, "mission": self.mission, "keywords": self.keywords,
             "route": self.route, "allow_mutations": self.allow_mutations.unwrap_or(true),
-            "tools": self.tools.clone().unwrap_or_else(|| DEFAULT_TOOLS.iter().map(|t| (*t).to_owned()).collect()),
+            "tools": self.own_tools().unwrap_or_else(|| DEFAULT_TOOLS.iter().map(|t| (*t).to_owned()).collect()),
             "max_steps": self.max_steps, "max_tokens": self.max_tokens, "output_keys": self.output_keys, "input_keys": self.input_keys,
             "built_in": (self.name == BUILT_IN || self.name == FILES),
         })
@@ -265,6 +278,13 @@ mod tests {
     #[test]
     fn a_definition_only_narrows_and_says_why_it_is_not_one() {
         assert_eq!(Definition::built_in().invalid(), None);
+        // The built-in agent has the pointer and the keyboard; one a person defines without a list does not.
+        let own = Definition::built_in().own_tools().expect("the built-in agent's tools");
+        assert!(["control_click", "keyboard_type_text", "windows_inspect"].iter().all(|t| own.iter().any(|o| o == t)), "{own:?}");
+        assert!(!own.iter().any(|t| ["command_run", "files_apply", "screen_ask"].contains(&t.as_str())), "{own:?}");
+        assert!(own.iter().all(|t| TOOLS.contains(&t.as_str())));
+        assert_eq!(Definition { name: "mine".into(), ..Definition::built_in() }.own_tools(), None);
+        assert_eq!(Definition::built_in().row()["tools"].as_array().map(Vec::len), Some(DESKTOP_TOOLS.len()));
         let bad = |change: fn(&mut Definition)| {
             let mut d = agent("reader", &[]);
             change(&mut d);

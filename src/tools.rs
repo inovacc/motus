@@ -1029,6 +1029,17 @@ impl crate::agent::Model for LiveModel {
     }
 }
 
+/// The tools an objective runs, for a test that drives them with a stand-in for the model: the
+/// default policy, no trail, no approvals.
+#[cfg(test)]
+pub(crate) fn live_tools_for_test(desktop: &Arc<Desktop>, caller: &Caller) -> impl crate::agent::World {
+    LiveTools {
+        desktop: Arc::clone(desktop),
+        caller: caller.clone(),
+        guard: crate::policy::Guard { policy: crate::policy::Policy::default(), trail: None, approvals: None },
+    }
+}
+
 /// Motus's own tools for an objective, run for the caller that gave it.
 struct LiveTools {
     desktop: Arc<Desktop>,
@@ -1359,7 +1370,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     let operation = format!("motus-exec-{id}");
     // The person's limit comes last and only narrows: tools no objective is offered (BACKLOG M-26).
     let denied = crate::engine::load().map(|(_, config)| config.ai.objective_tools_denied).unwrap_or_default();
-    let (tools, taken) = crate::agents::within(agent.tools.as_deref(), &denied);
+    let (tools, taken) = crate::agents::within(agent.own_tools().as_deref(), &denied);
     let brief = crate::agent::Brief {
         mission: format!("{}{}{}{}{}", agent.mission, skills.1, memory.1, learned.1, resumed.1),
         tools,
