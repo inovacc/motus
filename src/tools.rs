@@ -1061,6 +1061,14 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => files_apply(a).await,
                 Err(refused) => refused,
             },
+            "mouse_scroll" => match parse::<ScrollArgs>(tool, arguments) {
+                Ok(a) => mouse_scroll(&self.desktop, &self.caller, a).await,
+                Err(refused) => refused,
+            },
+            "mouse_drag" => match parse::<DragArgs>(tool, arguments) {
+                Ok(a) => mouse_drag(&self.desktop, &self.caller, a).await,
+                Err(refused) => refused,
+            },
             "mouse_click" | "mouse_double_click" => match parse::<ClickArgs>(tool, arguments) {
                 Ok(a) => mouse_click(&self.desktop, &self.caller, a, if tool == "mouse_click" { 1 } else { 2 }).await,
                 Err(refused) => refused,

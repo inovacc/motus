@@ -104,6 +104,30 @@ fn offered_by_definition() -> Vec<Value> {
     let plan = json!({ "type": "string", "description": "The plan_id files_plan answered." });
     vec![
         tool(
+            "control_scroll",
+            "Turn the mouse wheel over the middle of one control of the map: dy notches, positive up and \
+             negative down (at most 50); dx to the right. The window must be in front.",
+            json!({
+                "window_id": { "type": "integer", "description": "A window id." },
+                "selector": { "type": "string" },
+                "dy": { "type": "integer" },
+                "dx": { "type": "integer" },
+            }),
+            &["window_id", "selector", "dy"],
+        ),
+        tool(
+            "control_drag",
+            "Drag with the left button from the middle of one control of a map to the middle of another \
+             (`to_window_id` when it is in another window). Both windows must have been read and be visible.",
+            json!({
+                "window_id": { "type": "integer", "description": "A window id." },
+                "selector": { "type": "string" },
+                "to_window_id": { "type": "integer" },
+                "to_selector": { "type": "string" },
+            }),
+            &["window_id", "selector", "to_selector"],
+        ),
+        tool(
             "control_click",
             "Click the middle of one control of the map with the pointer. Use it only when the map \
              offers no action for the control. The window must be in front. After a click, finish \
@@ -349,6 +373,73 @@ impl<W: World> Run<'_, W> {
             }
             // The window is read again by Motus itself, so the next act meets a current map.
             self.inspect(window).await;
+        }
+        report
+    }
+
+    /// The middle of a control of a map Motus read, as a screen point; or the refusal.
+    fn middle(&self, window: i64, selector: &str) -> Result<(i64, i64), Value> {
+        let Some(map) = self.maps.get(&window) else {
+            return Err(refused("inspect_first", "call windows_inspect on this window before acting on it"));
+        };
+        let Some(row) = map.get(selector) else {
+            return Err(refused("control_not_in_map", "the map of this window has no control with that selector"));
+        };
+        if row["visible"] == false || row["enabled"] == false {
+            return Err(refused("control_not_usable", "the map says this control is hidden or disabled"));
+        }
+        let side = |name: &str| row["position"][name].as_i64();
+        match (self.origins.get(&window).copied(), side("left"), side("top"), side("right"), side("bottom")) {
+            (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom)) if right > left && bottom > top => {
+                Ok((x + (left + right) / 2, y + (top + bottom) / 2))
+            }
+            _ => Err(refused("position_unknown", "the map does not say where this control is on the screen")),
+        }
+    }
+
+    /// `control_scroll` and `control_drag`, behind the gate: from and to controls of maps Motus read.
+    async fn wheel_or_drag(&mut self, tool: &'static str, arguments: &Value) -> Value {
+        if !self.limits.allow_mutations {
+            return refused("mutation_not_allowed", "this objective may only read");
+        }
+        let (Some(window), Some(selector)) = (arguments["window_id"].as_i64(), arguments["selector"].as_str()) else {
+            return refused("invalid", "window_id and selector are required");
+        };
+        let (x, y) = match self.middle(window, selector) {
+            Ok(point) => point,
+            Err(why) => return why,
+        };
+        let (name, call, other) = if tool == "control_scroll" {
+            let (Some(dy), dx) = (arguments["dy"].as_i64(), arguments["dx"].as_i64().unwrap_or(0)) else {
+                return refused("invalid", "dy is required");
+            };
+            if dy.abs() > 50 || dx.abs() > 50 || (dy == 0 && dx == 0) {
+                return refused("invalid", "dy and dx are at most 50 either way, and not both 0");
+            }
+            ("mouse_scroll", json!({ "x": x, "y": y, "dy": dy, "dx": dx, "idempotency_key": self.key() }), window)
+        } else {
+            let to_window = arguments["to_window_id"].as_i64().unwrap_or(window);
+            let Some(to_selector) = arguments["to_selector"].as_str() else {
+                return refused("invalid", "to_selector is required");
+            };
+            let (to_x, to_y) = match self.middle(to_window, to_selector) {
+                Ok(point) => point,
+                Err(why) => return why,
+            };
+            if (to_x, to_y) == (x, y) {
+                return refused("invalid", "the drag ends where it starts");
+            }
+            ("mouse_drag", json!({ "from_x": x, "from_y": y, "to_x": to_x, "to_y": to_y, "idempotency_key": self.key() }), to_window)
+        };
+        let report = self.world.call(name, call).await;
+        if report["status"] == "completed" {
+            self.acted += 1;
+            self.keyed = true;
+            // What moved is read again by Motus itself, so the next act meets current maps.
+            self.inspect(window).await;
+            if other != window {
+                self.inspect(other).await;
+            }
         }
         report
     }
@@ -673,6 +764,8 @@ pub async fn run_as<M: Model, W: World>(
                 },
                 "windows_control_act" => state.act(&call.arguments).await,
                 "control_click" => state.click(&call.arguments).await,
+                "control_scroll" => state.wheel_or_drag("control_scroll", &call.arguments).await,
+                "control_drag" => state.wheel_or_drag("control_drag", &call.arguments).await,
                 "screen_ask" => match (call.arguments["window"].as_i64(), call.arguments["question"].as_str()) {
                     (Some(window), Some(question)) if !question.trim().is_empty() => {
                         let report = world.call("screen_capture", json!({ "window": window, "ask": question })).await;
@@ -1142,6 +1235,58 @@ mod tests {
         let report = run_as(&brief, "press", limits(), "motus-exec-test", &script, &Acts, &|_, _| {}, &AtomicBool::new(false)).await;
         assert_eq!(report["steps"][0]["evidence"]["record"]["path"], "x.json", "{report}");
         assert!(report["steps"][1].get("evidence").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_wheel_and_the_drag_go_from_and_to_controls_of_the_map_only() {
+        struct Screen(Mutex<Vec<(&'static str, Value)>>);
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool != "windows_inspect" {
+                    self.0.lock().unwrap().push((tool, arguments));
+                    return json!({ "status": "completed", "code": "ok" });
+                }
+                json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 100, "y": 200 } }, "controls": [
+                    { "selector": "[CLASS:List; INSTANCE:1]", "text": "rows", "position": { "left": 0, "top": 0, "right": 100, "bottom": 100 } },
+                    { "selector": "[CLASS:Bin; INSTANCE:1]", "position": { "left": 200, "top": 0, "right": 300, "bottom": 100 } },
+                    { "selector": "[CLASS:Static; INSTANCE:1]" },
+                ] })
+            }
+        }
+        const LIST: &str = "[CLASS:List; INSTANCE:1]";
+        let on = |tool: &'static str, more: Value| {
+            let mut a = json!({ "window_id": 7, "selector": LIST });
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            (tool, a)
+        };
+        let brief = Brief { mission: String::new(), tools: Some(vec!["windows_inspect".into(), "control_scroll".into(), "control_drag".into()]) };
+        let script = Script::of(vec![
+            Ok(vec![on("control_scroll", json!({ "dy": -3 }))]),
+            Ok(vec![inspect()]),
+            Ok(vec![on("control_scroll", json!({ "dy": -3 })), on("control_drag", json!({ "to_selector": "[CLASS:Bin; INSTANCE:1]" }))]),
+            Ok(vec![on("control_scroll", json!({ "dy": 51 })), on("control_scroll", json!({ "dy": 0 })), on("control_drag", json!({ "to_selector": LIST })),
+                    on("control_drag", json!({ "to_selector": "[CLASS:Static; INSTANCE:1]" })), on("control_drag", json!({ "to_selector": "[CLASS:Gone; INSTANCE:1]" }))]),
+            Ok(vec![finish(json!([]))]),
+            Ok(vec![finish(json!([{ "window_id": 7, "selector": LIST, "field": "text", "equals": "rows" }]))]),
+        ]);
+        let screen = Screen(Mutex::new(Vec::new()));
+        let report = run_as(&brief, "tidy", limits(), "motus-exec-test", &script, &screen, &|_, _| {}, &AtomicBool::new(false)).await;
+        assert_eq!(report["code"], "done", "{report}");
+        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        assert_eq!(codes, ["inspect_first", "ok", "ok", "ok", "invalid", "invalid", "invalid", "position_unknown", "control_not_in_map", "checks_missing", "done"]);
+        // The middle of the list (100 + 50, 200 + 50) and of the bin (100 + 250, 200 + 50), each act with its step's key.
+        assert_eq!(*screen.0.lock().unwrap(), [
+            ("mouse_scroll", json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "idempotency_key": "motus-exec-test-s2" })),
+            ("mouse_drag", json!({ "from_x": 150, "from_y": 250, "to_x": 350, "to_y": 250, "idempotency_key": "motus-exec-test-s3" })),
+        ]);
+
+        // An objective that may only read reaches neither.
+        let script = Script::of(vec![Ok(vec![inspect(), on("control_scroll", json!({ "dy": 1 }))]), Ok(vec![("give_up", json!({ "reason": "read only" }))])]);
+        let screen = Screen(Mutex::new(Vec::new()));
+        let reading = Limits { allow_mutations: false, ..limits() };
+        let report = run_as(&brief, "tidy", reading, "motus-exec-test", &script, &screen, &|_, _| {}, &AtomicBool::new(false)).await;
+        assert_eq!(report["steps"][1]["code"], "mutation_not_allowed", "{report}");
+        assert!(screen.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
