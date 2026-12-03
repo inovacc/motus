@@ -69,6 +69,7 @@ mod testing;
 #[cfg(all(windows, feature = "server"))]
 mod tools;
 #[cfg(all(windows, feature = "server"))]
+mod notices;
 mod users;
 #[cfg(all(windows, feature = "server"))]
 mod agents;

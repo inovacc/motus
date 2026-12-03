@@ -118,7 +118,7 @@ pub(crate) const TABLE: [Capability; 14] = [
     },
     Capability {
         name: "coordination",
-        tools: &["status", "actions_status", "actions_history", "desktop_acquire", "desktop_release", "desktop_queue", "motus_callers", "motus_trail", "motus_capabilities"],
+        tools: &["status", "actions_status", "actions_history", "desktop_acquire", "desktop_release", "desktop_queue", "motus_callers", "motus_notices", "motus_trail", "motus_capabilities"],
         providers: &["rust"],
         state: "rust_only",
         notes: "Never crossed AutoItX.",

@@ -500,6 +500,14 @@ pub struct CapabilitiesArgs {}
 pub struct CallersArgs {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct NoticesArgs {
+    /// Only notices of this severity or above: `info` (default), `warning`, `critical`.
+    pub severity: Option<String>,
+    /// How many, newest first: 1 to 200, 50 when not given.
+    pub most: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CompareArgs {
     /// The earlier picture: an absolute path ending in .png
     pub before: String,
@@ -1304,6 +1312,14 @@ impl MotusMcp {
     async fn motus_callers(&self, Parameters(a): Parameters<CallersArgs>) -> String {
         self.tools
             .gated("motus_callers", &self.caller(), |_d, _c| async move { tools::motus_callers(a).await })
+            .await
+            .text()
+    }
+
+    #[tool(description = "Your notices since Motus started, newest first: what happened that a person may want to know (the end of each of your objectives), each with a severity (info, warning, critical), a group, a text made of codes and ids, when it was first and last posted, how many times, and whether the rate limit held it back from display. Reads only.")]
+    async fn motus_notices(&self, Parameters(a): Parameters<NoticesArgs>) -> String {
+        self.tools
+            .gated("motus_notices", &self.caller(), |_d, c| async move { tools::motus_notices(&c, a).await })
             .await
             .text()
     }

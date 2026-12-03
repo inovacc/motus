@@ -126,7 +126,7 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 55] = [
+static TABLE: [Entry; 56] = [
     tool!("app_identify", false, |_d, c, a: crate::mcp::AppIdentifyArgs| { app_identify(&c, a) }),
     tool!("app_remember", false, |_d, c, a: crate::mcp::AppRememberArgs| { app_remember(&c, a) }),
     tool!("app_knowledge", false, |_d, c, a: crate::mcp::AppKnowledgeArgs| { app_knowledge(&c, a) }),
@@ -143,6 +143,7 @@ static TABLE: [Entry; 55] = [
         motus_capabilities(a)
     }),
     tool!("motus_callers", false, |_d, _c, a: crate::mcp::CallersArgs| { motus_callers(a) }),
+    tool!("motus_notices", false, |_d, c, a: crate::mcp::NoticesArgs| { motus_notices(&c, a) }),
     tool!("motus_trail", false, |_d, c, a: crate::mcp::TrailArgs| { motus_trail(&c, a) }),
     tool!("motus_schedule", false, |_d, c, a: crate::mcp::ScheduleArgs| {
         motus_schedule(&c, a)
@@ -1398,6 +1399,8 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         report["code"] = json!(code);
         report["summary"] = json!("paused by its owner; resume_of takes it up");
     }
+    let (severity, text) = crate::notices::of_operation(&id, to, &code);
+    crate::notices::notices().post(&world.caller.scope().to_string(), severity, "operation", &text, day_ago_ms() + 86_400_000);
     let ended = match &store {
         Ok(store) => {
             // An operation that could not be recorded still answers, and says so.
@@ -2116,6 +2119,20 @@ pub(crate) async fn motus_capabilities(_a: crate::mcp::CapabilitiesArgs) -> Tool
     report["status"] = json!("completed");
     report["code"] = json!(code::OK);
     ToolOutcome::of(report)
+}
+
+/// The caller's own notices since this process started (BACKLOG M-21).
+pub(crate) async fn motus_notices(caller: &Caller, a: crate::mcp::NoticesArgs) -> ToolOutcome {
+    let least = a.severity.as_deref().unwrap_or("info");
+    let most = a.most.unwrap_or(50);
+    if !crate::notices::SEVERITIES.contains(&least) || !(1..=200).contains(&most) {
+        return ToolOutcome::of(code::refusal("motus_notices", code::INVALID, "severity is info, warning or critical; most is 1 to 200".into()));
+    }
+    let list = crate::notices::notices().list(&caller.scope().to_string(), least, most as usize);
+    ToolOutcome::of(json!({
+        "action": "motus_notices", "status": "completed", "code": code::OK,
+        "since": "this Motus process started", "notices": list,
+    }))
 }
 
 /// Who has used Motus since it started, with each caller's level and what its scope used in the
@@ -3689,6 +3706,7 @@ mod tests {
                 "motus_schedule",
                 "motus_jobs",
                 "motus_callers",
+                "motus_notices",
                 "motus_trail",
                 "screen_compare",
                 "motus_capabilities",
