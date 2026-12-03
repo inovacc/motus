@@ -68,6 +68,14 @@ impl Rect {
     }
 }
 
+/// The seconds since midnight on this machine's local clock.
+#[must_use]
+pub fn local_seconds_of_day() -> u32 {
+    // SAFETY: GetLocalTime takes no argument and always answers.
+    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    u32::from(now.wHour) * 3600 + u32::from(now.wMinute) * 60 + u32::from(now.wSecond)
+}
+
 /// Makes this process per-monitor DPI aware (v2), so every coordinate the OS gives or takes is
 /// a physical pixel. Fails when awareness was already set differently (for example by a
 /// manifest), which the caller reports rather than ignores: mixed awareness misplaces clicks.

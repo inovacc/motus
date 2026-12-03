@@ -1811,7 +1811,14 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     if objective.is_empty() || objective.chars().count() > 4000 {
         return invalid("objective is 1 to 4000 characters");
     }
-    let wait = a.in_seconds.unwrap_or(0);
+    let wait = match (&a.at_time, a.in_seconds) {
+        (Some(_), Some(_)) => return invalid("at_time and in_seconds are not given together"),
+        (Some(at), None) => match until_time(at, win32::local_seconds_of_day()) {
+            Some(wait) => wait,
+            None => return invalid("at_time is HH:MM, 00:00 to 23:59"),
+        },
+        (None, wait) => wait.unwrap_or(0),
+    };
     if wait > 2_592_000 {
         return invalid("in_seconds is 0 to 2592000");
     }
@@ -2247,6 +2254,19 @@ pub(crate) async fn motus_jobs(caller: &Caller, a: crate::mcp::JobsArgs) -> Tool
         }
         Err(error) => ToolOutcome::of(code::refusal("motus_jobs", error.code(), error.to_string())),
     }
+}
+
+/// The seconds from `now` (seconds since local midnight) to the next time the clock says `at`
+/// (`HH:MM`): today when it is still ahead, else tomorrow. `None`: not a time of day.
+fn until_time(at: &str, now: u32) -> Option<u64> {
+    let (hour, minute) = at.split_once(':')?;
+    let two = |part: &str| (part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<u32>().ok()).flatten();
+    let (hour, minute) = (two(hour)?, two(minute)?);
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    let at = hour * 3600 + minute * 60;
+    Some(u64::from(if at > now { at - now } else { at + 86_400 - now }))
 }
 
 /// What a job still waits for, if anything: the file its arguments name while it does not exist,
@@ -2978,6 +2998,20 @@ mod episode_tests {
         // A job that names nothing waits for nothing, and the windows are not asked.
         assert_eq!(super::awaited(&json!({ "when_file": null }), || panic!("not asked")), None);
         assert_eq!(super::awaited(&json!({}), || panic!("not asked")), None);
+    }
+
+    #[test]
+    fn a_time_of_day_is_the_next_time_the_clock_says_it() {
+        let at = |h: u32, m: u32, s: u32| h * 3600 + m * 60 + s;
+        assert_eq!(super::until_time("09:30", at(9, 0, 0)), Some(1800));
+        // Already past, or this very second: tomorrow.
+        assert_eq!(super::until_time("09:30", at(9, 30, 0)), Some(86_400));
+        assert_eq!(super::until_time("09:30", at(10, 0, 0)), Some(84_600));
+        assert_eq!(super::until_time("00:00", at(23, 59, 59)), Some(1));
+        assert_eq!(super::until_time("23:59", at(0, 0, 0)), Some(86_340));
+        for bad in ["24:00", "09:60", "9:30", "0930", "09:3", "ab:cd", "+9:30", "09:30:00", ""] {
+            assert_eq!(super::until_time(bad, 0), None, "{bad}");
+        }
     }
 
     #[test]
