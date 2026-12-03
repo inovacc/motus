@@ -382,6 +382,11 @@ pub struct ExecuteArgs {
     /// beside the objective. An agent that names `input_keys` is refused (input_contract) when a
     /// key is missing. The answer of an agent with `output_keys` has this shape.
     pub input: Option<serde_json::Value>,
+    /// motus_execute only. The name of a second agent: when this objective completes and its
+    /// summary is one JSON object, Motus carries out the same objective with that agent, the
+    /// object as its `input`, and the same limits; its report is `then` in this report. One hop.
+    /// Not reached or no object: `then` says skipped, with a code.
+    pub then_agent: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

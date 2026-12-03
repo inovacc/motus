@@ -1680,6 +1680,19 @@ pub(crate) async fn motus_execute(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
+    // The second run of a chain, made before the first takes the arguments: the same objective
+    // and limits, the agent named, and no further agent (one hop).
+    let follow = a.then_agent.clone().map(|agent| crate::mcp::ExecuteArgs {
+        objective: a.objective.clone(),
+        allow_mutations: a.allow_mutations,
+        max_steps: a.max_steps,
+        timeout_ms: a.timeout_ms,
+        max_tokens: a.max_tokens,
+        agent: Some(agent),
+        resume_of: None,
+        input: None,
+        then_agent: None,
+    });
     let prepared = match prepare("motus_execute", d, caller, a) {
         Ok(prepared) => prepared,
         Err(refused) => return refused,
@@ -1687,9 +1700,41 @@ pub(crate) async fn motus_execute(
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let id = prepared.id.clone();
     running().insert(id.clone(), Arc::clone(&cancel));
-    let report = carry_out(prepared, cancel).await;
+    let mut report = carry_out(prepared, cancel).await;
     running().remove(&id);
+    if let Some(mut next) = follow {
+        report["then"] = match handed_on(&report) {
+            Err(why) => json!({ "status": "skipped", "code": why }),
+            Ok(input) => {
+                next.input = Some(input);
+                // Its own operation: the gate, the budget and the contracts apply again.
+                match prepare("motus_execute", d, caller, next) {
+                    Err(refused) => refused.report,
+                    Ok(prepared) => {
+                        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let id = prepared.id.clone();
+                        running().insert(id.clone(), Arc::clone(&cancel));
+                        let second = carry_out(prepared, cancel).await;
+                        running().remove(&id);
+                        second
+                    }
+                }
+            }
+        };
+    }
     ToolOutcome::of(report)
+}
+
+/// What the first run of a chain hands to the second as its input: its summary, when it
+/// completed and the summary is one JSON object. Else the code `then` is skipped with.
+fn handed_on(report: &Value) -> Result<Value, &'static str> {
+    if report["status"] != "completed" {
+        return Err("then_not_reached");
+    }
+    match serde_json::from_str::<Value>(report["summary"].as_str().unwrap_or_default().trim()) {
+        Ok(object @ Value::Object(_)) => Ok(object),
+        _ => Err("then_no_input"),
+    }
 }
 
 /// Starts an objective and answers at once; the operation runs in this process.
@@ -1698,6 +1743,9 @@ pub(crate) async fn motus_submit(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
+    if a.then_agent.is_some() {
+        return ToolOutcome::of(code::refusal("motus_submit", code::INVALID, "then_agent is for motus_execute".to_owned()));
+    }
     let prepared = match prepare("motus_submit", d, caller, a) {
         Ok(prepared) => prepared,
         Err(refused) => return refused,
@@ -2999,6 +3047,17 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn the_answer_handed_on_is_the_object_of_a_completed_run() {
+        let done = json!({ "status": "completed", "summary": " {\"title\": \"Form\", \"fields\": 2} " });
+        assert_eq!(super::handed_on(&done), Ok(json!({ "title": "Form", "fields": 2 })));
+        assert_eq!(super::handed_on(&json!({ "status": "completed", "summary": "the form has two fields" })), Err("then_no_input"));
+        assert_eq!(super::handed_on(&json!({ "status": "completed", "summary": "[1, 2]" })), Err("then_no_input"));
+        assert_eq!(super::handed_on(&json!({ "status": "completed" })), Err("then_no_input"));
+        // A run that did not complete hands nothing on, whatever its summary says.
+        assert_eq!(super::handed_on(&json!({ "status": "failed", "summary": "{\"title\": \"Form\"}" })), Err("then_not_reached"));
+    }
 
     #[test]
     fn a_job_waits_for_its_file_until_the_file_exists() {
