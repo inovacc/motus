@@ -1,8 +1,12 @@
 //! The notices of this Motus process (BACKLOG M-21): what happened that a person may want to
 //! know, with a severity, grouped, rate limited and kept as a short history. A notice's text is
 //! made of codes and ids only: never typed text, a window title or what the screen shows.
+//!
+//! The history is kept in `notices.json` beside the operations database, written after every
+//! post, so it is still there after a restart. Two processes overwrite each other's file.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use serde_json::{Value, json};
@@ -29,9 +33,47 @@ struct Notice {
 }
 
 #[derive(Debug, Default)]
-pub struct Notices(VecDeque<Notice>);
+pub struct Notices(VecDeque<Notice>, Option<PathBuf>);
 
 impl Notices {
+    /// The notices kept in `file`: what it holds now, and where later posts are written. A file
+    /// that is missing or is not a list of notices starts an empty history.
+    pub fn kept_in(file: &Path) -> Self {
+        let rows = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok()).unwrap_or_default();
+        let kept = rows.iter().filter_map(|row| {
+            let text = |name: &str| row[name].as_str().map(str::to_owned);
+            Some(Notice {
+                scope: text("scope")?,
+                severity: SEVERITIES.iter().position(|s| Some(*s) == row["severity"].as_str())?,
+                group: text("group")?,
+                text: text("text")?,
+                first_ms: row["first_ms"].as_i64()?,
+                last_ms: row["last_ms"].as_i64()?,
+                count: u32::try_from(row["count"].as_u64()?).ok()?,
+                passed: row["rate_limited"] == false,
+            })
+        });
+        let mut all: VecDeque<Notice> = kept.collect();
+        while all.len() > KEPT {
+            all.pop_front();
+        }
+        Self(all, Some(file.to_owned()))
+    }
+
+    /// Writes the history to its file, through a file beside it so a reader never sees half of
+    /// it. A history that cannot be written stops nothing.
+    fn write(&self) {
+        let Some(file) = &self.1 else { return };
+        let rows: Vec<Value> = self.0.iter().map(|n| {
+            json!({ "scope": n.scope, "severity": SEVERITIES[n.severity], "group": n.group, "text": n.text, "first_ms": n.first_ms,
+                "last_ms": n.last_ms, "count": n.count, "rate_limited": !n.passed })
+        }).collect();
+        let beside = file.with_extension("json.new");
+        if std::fs::write(&beside, Value::Array(rows).to_string()).is_ok() {
+            let _ = std::fs::rename(&beside, file);
+        }
+    }
+
     /// Posts one notice of `scope`. Answers whether it is new and passed the rate limit.
     pub fn post(&mut self, scope: &str, severity: &str, group: &str, text: &str, now: i64) -> bool {
         let severity = SEVERITIES.iter().position(|s| *s == severity).unwrap_or(0);
@@ -40,6 +82,7 @@ impl Notices {
             seen.count += 1;
             seen.last_ms = now;
             seen.severity = seen.severity.max(severity);
+            self.write();
             return false;
         }
         let lately = self.0.iter().filter(|n| n.scope == scope && n.passed && now - n.first_ms < GROUP_MS).count();
@@ -48,6 +91,7 @@ impl Notices {
             self.0.pop_front();
         }
         self.0.push_back(Notice { scope: scope.into(), severity, group: group.into(), text: text.into(), first_ms: now, last_ms: now, count: 1, passed });
+        self.write();
         passed
     }
 
@@ -70,7 +114,16 @@ impl Notices {
 /// The notices of this process.
 pub fn notices() -> MutexGuard<'static, Notices> {
     static ALL: OnceLock<Mutex<Notices>> = OnceLock::new();
-    ALL.get_or_init(|| Mutex::new(Notices::default())).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    ALL.get_or_init(|| Mutex::new(kept())).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The notices of the home; in tests a history of memory only, so no test writes to the home.
+fn kept() -> Notices {
+    #[cfg(not(test))]
+    if let Some(home) = crate::engine::load().ok().and_then(|(paths, _)| paths.operations.parent().map(Path::to_owned)) {
+        return Notices::kept_in(&home.join("notices.json"));
+    }
+    Notices::default()
 }
 
 /// The notice the end of an objective leaves: its severity and its text, from the state and the code.
@@ -112,6 +165,29 @@ mod tests {
             n.post("c", "info", "g", &format!("{i}"), 1_000_000 + i);
         }
         assert_eq!((n.0.len(), n.list("a", "info", 300).len()), (KEPT, 0));
+    }
+
+    #[test]
+    fn the_history_is_read_again_from_its_file() {
+        let dir = std::env::temp_dir().join(format!("motus-notices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notices.json");
+        let _ = std::fs::remove_file(&file);
+        let mut first = Notices::kept_in(&file);
+        first.post("a", "warning", "operation", "op 1 ended failed (step_limit)", 10);
+        first.post("a", "warning", "operation", "op 1 ended failed (step_limit)", 20);
+        first.post("b", "critical", "operation", "op 2 ended failed (needs_operator)", 30);
+        let again = Notices::kept_in(&file);
+        assert_eq!(again.list("a", "info", 10), first.list("a", "info", 10));
+        assert_eq!(again.list("a", "info", 10)[0]["count"], 2);
+        assert_eq!(again.list("b", "critical", 10).len(), 1);
+        // A file that is not a list of notices starts an empty history and is written over by the next post.
+        std::fs::write(&file, "not json").unwrap();
+        let mut empty = Notices::kept_in(&file);
+        assert!(empty.list("a", "info", 10).is_empty());
+        empty.post("a", "info", "g", "t", 1);
+        assert_eq!(Notices::kept_in(&file).list("a", "info", 10).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
