@@ -554,6 +554,96 @@ enabled = false
     }
 
     #[test]
+    #[ignore = "moves the real pointer and types on the real keyboard into Edge; run alone in the test VM, never on a person's desktop"]
+    fn hand_moves_the_pointer_clicks_and_types_in_a_page_in_edge() {
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        std::fs::create_dir_all(&home).expect("create the scratch folder");
+        std::fs::write(home.join("config.toml"), "[activity]
+resume_after_seconds = 5
+[indicator]
+border_pixels = 0
+[recording]
+enabled = false
+")
+            .expect("write the test configuration");
+        // One text area over the whole page; what it holds is the page's title.
+        let page = home.join("motus-page.html");
+        std::fs::write(&page, "<!doctype html><title>motus page empty</title><body style='margin:0'>            <textarea id='t' style='width:100vw;height:100vh;font-size:28px;border:0'></textarea>            <script>t.oninput = () => { document.title = 'held:' + t.value + ':end'; };</script>").expect("write the page");
+        let edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).exists())
+            .expect("Edge on this machine");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        let _ = std::fs::create_dir_all(&seen);
+        let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
+            crate::CaptureOutcome::Taken { png, .. } => {
+                let file = seen.join(format!("{name}.png"));
+                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+            }
+            _ => println!("seen {name}: no picture"),
+        };
+        let completed = |what: &str, report: &Value| assert_eq!(report["status"].as_str().map(str::to_ascii_lowercase).as_deref(), Some("completed"), "{what}: {report}");
+        // The window of Edge whose title holds a text, waited for.
+        let titled = |text: &str| {
+            for _ in 0..60 {
+                let found = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
+                if found.is_some() {
+                    return found;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            None
+        };
+
+        let mut browser = std::process::Command::new(edge)
+            .arg(format!("--user-data-dir={}", home.join("edge-profile").display()))
+            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
+            .arg(format!("file:///{}", page.display().to_string().replace(r"\", "/")))
+            .spawn()
+            .expect("start Edge");
+        let window = titled("motus page empty");
+        if window.is_none() {
+            shot("11-edge-not-found");
+            let titles: Vec<String> = win32::window::list_windows().unwrap_or_default().into_iter().map(|w| w.title).filter(|t| !t.is_empty()).collect();
+            let _ = browser.kill();
+            let _ = browser.wait();
+            panic!("the page's window was not found; windows: {titles:?}");
+        }
+        let window = window.expect("the page's window");
+        shot("11-page-open");
+
+        // A click in the lower half of the window: inside the page, below the browser's own bars.
+        let (x, y) = (window.bounds.x + window.bounds.width / 2, window.bounds.y + window.bounds.height * 2 / 3);
+        completed("click", &runtime.block_on(hand.click(x, y, Button::Left, None)));
+        completed("type", &runtime.block_on(hand.type_text("typed in a page 4217", None)));
+        let first = titled("held:typed in a page 4217:end").is_some();
+        shot("12-line-typed");
+        // A shortcut: everything selected, and another line typed over it.
+        completed("ctrl+a", &runtime.block_on(hand.key("ctrl+a", None)));
+        completed("type", &runtime.block_on(hand.type_text("second line", None)));
+        let second = titled("held:second line:end").is_some();
+        shot("13-typed-over");
+        let _ = win32::window::post_close(window.id);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let _ = browser.kill();
+        let _ = browser.wait();
+        assert!(first, "the page did not hold the first line");
+        assert!(second, "the page did not hold the second line after Ctrl+A");
+        println!("PAGE HELD both lines; clicked at {x},{y}");
+    }
+
+    #[test]
     #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone in the test VM"]
     fn hand_presses_a_button_without_the_pointer_and_leaves_its_evidence() {
         let home = std::path::PathBuf::from(
