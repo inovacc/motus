@@ -15,6 +15,7 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- An objective that meets an elevated window (Device Manager, for example) is told `elevated_window` when it tries to act on it, instead of being sent to read it again.
 ## 0.1.0 - 2026-12-03
 
 The first public version.
