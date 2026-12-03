@@ -321,7 +321,7 @@ fn owner_drawn(class: &str, style: u32) -> bool {
 }
 
 /// Reads a control's state from its handle.
-fn control_state(control: HWND, class: &str) -> ControlState {
+pub(crate) fn control_state(control: HWND, class: &str) -> ControlState {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetDlgCtrlID, GetWindowLongW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,

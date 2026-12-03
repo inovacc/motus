@@ -190,6 +190,38 @@ pub fn window_map(window: WindowId) -> Result<(Vec<Mapped>, bool), ControlTextEr
     Ok((mapped, more))
 }
 
+/// The controls of `window` as the rows of the AutoItX map, read without AutoItX: class,
+/// instance, selector, rectangle, state and text. A password field's text is not read. What a
+/// list view or a tree view holds (`items`) is not read here: it is `None` on every row. The
+/// window's own facts are not part of this map.
+pub fn window_controls(window: WindowId) -> Result<(Vec<crate::autoitx::Control>, bool), ControlTextError> {
+    use crate::autoitx::{Control, Kind};
+    let hwnd = crate::autoitx::readable_window(window)?;
+    let all = children(hwnd);
+    let more = all.len() > crate::autoitx::MAX_CONTROLS;
+    let mut seen: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    let controls = all
+        .into_iter()
+        .take(crate::autoitx::MAX_CONTROLS)
+        .map(|(control, class)| {
+            let instance = seen.entry(class.to_ascii_lowercase()).or_insert(0);
+            *instance += 1;
+            let state = crate::autoitx::control_state(control, &class);
+            let text = if state.kind == Kind::Password { Ok(ControlText { text: String::new(), truncated: false }) } else { read_text(control) };
+            Control {
+                selector: format!("[CLASS:{class}; INSTANCE:{instance}]"),
+                instance: *instance,
+                position: placed_at(hwnd, control).map(|[x, y, w, h]| [x, y, x + w, y + h]),
+                state: Some(state),
+                text,
+                items: None,
+                class,
+            }
+        })
+        .collect();
+    Ok((controls, more))
+}
+
 /// Reads the text of the control `selector` names in `window`. `None`: the selector is not of a
 /// form this reader knows. The checks are AutoItX's reader's, in the same order.
 pub fn control_text(window: WindowId, selector: &str) -> Option<Result<ControlText, ControlTextError>> {
@@ -470,6 +502,37 @@ mod tests {
             let autoitx = crate::autoitx::window_controls(window).expect("the AutoItX map");
             let theirs: Vec<Mapped> = autoitx.controls.iter().map(|c| (c.class.clone(), c.instance, c.position)).collect();
             assert_eq!(rust, theirs);
+            assert_eq!(more, autoitx.truncated);
+        }
+    }
+
+    #[test]
+    fn the_rust_map_gives_each_control_its_state_and_text_and_no_password() {
+        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let (controls, more) = window_controls(WindowId(form.window_id())).expect("the map");
+        assert!(!more);
+        let edit = &controls[0];
+        assert_eq!((edit.selector.as_str(), edit.text.as_ref().map(|t| t.text.as_str())), ("[CLASS:Edit; INSTANCE:1]", Ok("old")));
+        assert_eq!(edit.state.map(|s| s.id), Some(100));
+        assert_eq!(controls[1].text.as_ref().map(|t| t.text.as_str()), Ok("Agree"));
+        // The password edit: its kind says so and its text is not read.
+        let password = controls.iter().find(|c| c.state.is_some_and(|s| s.kind == crate::autoitx::Kind::Password)).expect("the password edit");
+        assert_eq!(password.text.as_ref().map(|t| t.text.as_str()), Ok(""));
+        assert!(controls.iter().all(|c| c.items.is_none()));
+    }
+
+    #[test]
+    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    fn the_rust_map_and_the_autoitx_map_give_the_same_rows() {
+        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let hosted = Hosted::form();
+        for window in [WindowId(form.window_id()), hosted.window] {
+            let (rust, more) = window_controls(window).expect("the Rust map");
+            let autoitx = crate::autoitx::window_controls(window).expect("the AutoItX map");
+            // What a list or a tree holds is not read by the Rust map.
+            let theirs: Vec<crate::autoitx::Control> = autoitx.controls.into_iter().map(|mut c| { c.items = None; c }).collect();
+            let differ: Vec<String> = rust.iter().zip(&theirs).filter(|(ours, theirs)| ours != theirs).map(|(ours, theirs)| format!("rust {ours:?} autoitx {theirs:?}")).collect();
+            assert!(differ.is_empty() && rust.len() == theirs.len(), "the maps differ ({} and {} rows): {}", rust.len(), theirs.len(), differ.join(" | "));
             assert_eq!(more, autoitx.truncated);
         }
     }
