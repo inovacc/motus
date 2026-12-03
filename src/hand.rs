@@ -851,6 +851,74 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         println!("FORM HELD {title:?}");
     }
 
+    #[test]
+    #[ignore = "a PAID call to Motus's model that moves the real pointer: needs a network and a MOTUS_HOME that holds a sealed key; run alone in the test VM"]
+    fn a_real_objective_clicks_and_types_a_line_in_notepad() {
+        const LINE: &str = "typed by Motus for a real objective";
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a folder that holds the sealed key"));
+        assert!(home.join("ai_key.dpapi").is_file(), "no sealed key in {}: pipe it to `motus ai key set` first", home.display());
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        let _ = std::fs::create_dir_all(&seen);
+        let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
+            crate::CaptureOutcome::Taken { png, .. } => {
+                let file = seen.join(format!("{name}.png"));
+                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+            }
+            _ => println!("seen {name}: no picture"),
+        };
+        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("start Notepad");
+        let pid = notepad.id();
+        let mut window = None;
+        for _ in 0..40 {
+            window = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.pid == pid && w.class == "Notepad"));
+            if window.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let window = window.expect("Notepad's window");
+        let _ = runtime.block_on(hand.move_to(5, 5, None));
+        shot("51-before-the-objective");
+        let arguments = crate::mcp::ExecuteArgs {
+            objective: format!("Notepad is open and empty. Click in its text area with the pointer and type exactly this line with the keyboard: {LINE}"),
+            allow_mutations: Some(true),
+            max_steps: Some(10),
+            timeout_ms: Some(180_000),
+            max_tokens: Some(60_000),
+            input: None,
+            then_agent: None,
+            agent: None,
+            resume_of: None,
+        };
+        let caller = crate::Caller::local("real-objective-notepad-test", None);
+        let report = runtime.block_on(crate::tools::motus_execute(&hand.desktop, &caller, arguments)).report;
+        shot("52-after-the-objective");
+        println!("REAL status {} code {} summary {}", report["status"], report["code"], report["summary"]);
+        println!("REAL agent {} usage {}", report["agent"], report["usage"]);
+        for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
+            println!("  REAL step {n}: {} {} -> {}", step["tool"], step["arguments"], step["code"]);
+        }
+        println!("REAL verification {}", report["verification"]);
+        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows");
+        let _ = notepad.kill();
+        let _ = notepad.wait();
+        assert_eq!((&report["status"], &report["code"]), (&json!("completed"), &json!("done")), "{report}");
+        assert_eq!(read.map(|t| t.text), Ok(LINE.to_owned()));
+        let used: Vec<&str> = report["steps"].as_array().into_iter().flatten().filter_map(|step| step["tool"].as_str()).collect();
+        println!("REAL NOTEPAD HOLDS {LINE:?}; tools the model chose: {used:?}");
+    }
+
     /// A stand-in for the model that holds no place and no window: each turn it reads the report
     /// of the tool it asked for last and asks for the next one from what the report says.
     struct ReadsReports {
