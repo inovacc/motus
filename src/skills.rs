@@ -32,6 +32,8 @@ struct Manifest {
     description: String,
     #[serde(default)]
     keywords: Vec<String>,
+    /// Where the skill comes from, as its author wrote it: a person, a repository, a file.
+    origin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +42,8 @@ pub(crate) struct Skill {
     pub(crate) version: u32,
     pub(crate) description: String,
     pub(crate) keywords: Vec<String>,
+    /// Where it says it comes from; a claim of the file, checked by nobody.
+    pub(crate) origin: Option<String>,
     pub(crate) text: String,
     /// SHA-256 of the manifest, a zero byte and the text.
     pub(crate) hash: String,
@@ -71,6 +75,9 @@ fn read(folder: &Path) -> Result<Skill, String> {
     if manifest.keywords.is_empty() || manifest.keywords.len() > 32 || manifest.keywords.iter().any(|k| k.trim().is_empty() || k.chars().count() > 40) {
         return Err("keywords are 1 to 32 words of 1 to 40 characters".into());
     }
+    if manifest.origin.as_ref().is_some_and(|o| o.trim().is_empty() || o.chars().count() > 200) {
+        return Err("origin is 1 to 200 characters".into());
+    }
     if text.trim().is_empty() || text.chars().count() > 8000 {
         return Err(format!("{TEXT} is 1 to 8000 characters"));
     }
@@ -82,6 +89,7 @@ fn read(folder: &Path) -> Result<Skill, String> {
         version: manifest.version,
         description: manifest.description,
         keywords: manifest.keywords,
+        origin: manifest.origin,
         text,
         hash: win32::sha256_hex(&content),
     })
@@ -143,6 +151,7 @@ pub(crate) fn row(skill: &Skill, state: &str, registered: Option<&Value>) -> Val
     json!({
         "skill": skill.name, "version": skill.version, "description": skill.description,
         "keywords": skill.keywords, "sha256": skill.hash, "state": state,
+        "origin": skill.origin.as_deref().unwrap_or("not said"),
         "uses": registered.map_or(json!(0), |r| r["uses"].clone()),
         "characters": skill.text.chars().count(),
     })
@@ -168,6 +177,24 @@ mod tests {
     const FORMS: &str = "name = \"forms\"\nversion = 2\ndescription = \"Fill a form\"\nkeywords = [\"form\", \"fill\"]\n";
 
     #[test]
+    fn a_skill_says_where_it_comes_from_and_a_new_origin_is_a_new_content() {
+        let root = folder("origin");
+        write(&root, "forms", FORMS, "Read the window.");
+        let plain = load(&root).0.remove(0);
+        write(&root, "forms", &format!("{FORMS}origin = \"the operator, 2026-12-03\"
+"), "Read the window.");
+        let told = load(&root).0.remove(0);
+        write(&root, "forms", &format!("{FORMS}origin = \" \"
+"), "Read the window.");
+        let (found, bad) = load(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(row(&told, "active", None)["origin"], "the operator, 2026-12-03");
+        // The origin is part of what the person approved.
+        assert_ne!(plain.hash, told.hash);
+        assert!(found.is_empty() && bad[0].1.starts_with("origin"), "{bad:?}");
+    }
+
+    #[test]
     fn a_skill_is_two_files_and_a_folder_with_anything_else_is_not_one() {
         let root = folder("load");
         write(&root, "forms", FORMS, "Read the window, then write each field.");
@@ -179,6 +206,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].name.as_str(), found[0].version, found[0].hash.len()), ("forms", 2, 64));
+        assert_eq!(row(&found[0], "proposed", None)["origin"], "not said");
         let why: Vec<(&str, &str)> = bad.iter().map(|(n, w)| (n.as_str(), w.as_str())).collect();
         assert_eq!(why[0].0, "no-keywords");
         assert!(why[0].1.starts_with("keywords"));

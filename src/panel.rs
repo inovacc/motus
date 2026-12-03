@@ -44,7 +44,7 @@ pub(crate) fn snapshot(store: &Store, dir: &Path, now: i64) -> Value {
         "schedule": rows(store.jobs(PERSON)),
         "learning": learnings,
         "agents": agents.iter().map(crate::agents::Definition::row).collect::<Vec<_>>(),
-        "skills": skill_states.iter().map(|(skill, state)| json!({ "skill": skill.name, "version": skill.version, "state": state, "description": skill.description })).collect::<Vec<_>>(),
+        "skills": skill_states.iter().map(|(skill, state)| json!({ "skill": skill.name, "version": skill.version, "state": state, "origin": skill.origin.as_deref().unwrap_or("not said"), "description": skill.description })).collect::<Vec<_>>(),
         "not_definitions": not_agents.iter().chain(not_skills.iter()).map(|(file, why)| json!({ "file": file, "why": why })).collect::<Vec<_>>(),
         "memory": rows(store.memory_list(None, None, None, false)),
         "applications": rows(store.app_notes(None, None, false)),
