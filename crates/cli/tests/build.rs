@@ -48,8 +48,14 @@ fn fake_cargo() -> &'static Path {
         let exe = dir
             .path()
             .join(format!("cargo{}", std::env::consts::EXE_SUFFIX));
-        let status = Command::new("rustc")
-            .args(["--edition", "2021", "-o"])
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let mut command = Command::new(rustc);
+        command.args(["--edition", "2021"]);
+        if let Some(linker) = std::env::var_os("RUSTC_LINKER") {
+            command.arg("-C").arg(format!("linker={}", linker.to_string_lossy()));
+        }
+        let status = command
+            .arg("-o")
             .arg(&exe)
             .arg(&src)
             .status()

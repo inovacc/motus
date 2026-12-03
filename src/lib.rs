@@ -14,8 +14,10 @@ mod clipboard;
 mod code;
 mod config;
 #[cfg(windows)]
+mod contract;
 mod coordination;
-#[cfg(feature = "capture")]
+#[cfg(windows)]
+mod evidence;
 mod image;
 mod journal;
 mod keyboard;
@@ -23,6 +25,7 @@ mod keys;
 #[cfg(feature = "server")]
 mod limit;
 mod motion;
+mod policy;
 #[cfg(windows)]
 mod recording;
 mod rng;
@@ -37,7 +40,13 @@ mod wait;
 mod window_act;
 
 #[cfg(all(windows, feature = "server"))]
+mod agent;
+#[cfg(all(windows, feature = "server"))]
+mod ai;
+#[cfg(all(windows, feature = "server"))]
 mod app;
+#[cfg(all(windows, feature = "server"))]
+mod command;
 #[cfg(windows)]
 mod callers;
 #[cfg(windows)]
@@ -51,6 +60,8 @@ mod extension;
 #[cfg(all(windows, feature = "server"))]
 mod mcp;
 #[cfg(all(windows, feature = "server"))]
+mod operations;
+#[cfg(all(windows, feature = "server"))]
 mod presence;
 #[cfg(all(windows, feature = "server"))]
 mod server;
@@ -58,6 +69,21 @@ mod server;
 mod testing;
 #[cfg(all(windows, feature = "server"))]
 mod tools;
+#[cfg(all(windows, feature = "server"))]
+mod notices;
+mod users;
+#[cfg(all(windows, feature = "server"))]
+mod agents;
+#[cfg(all(windows, feature = "server"))]
+mod files;
+#[cfg(all(windows, feature = "server"))]
+mod learning;
+#[cfg(all(windows, feature = "server"))]
+mod panel;
+#[cfg(all(windows, feature = "server"))]
+mod skills;
+#[cfg(all(windows, feature = "server"))]
+mod capabilities;
 
 /// The in-process API: the MCP tools' actions, called directly, with no port and no process.
 #[cfg(windows)]
@@ -236,6 +262,71 @@ pub fn status(lines: Lines) -> Outcome {
     }
 }
 
+/// Started by a double click, Motus has a console of its own and nobody reads it: lets go of it.
+/// True when it did. A console shared with a shell is kept.
+pub fn leave_own_console() -> bool {
+    #[cfg(windows)]
+    {
+        win32::person::leave_own_console()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Tells the person something in a message box: for a Motus that has no console to write to.
+pub fn tell_person(text: &str) {
+    #[cfg(windows)]
+    win32::person::tell("Motus", text, true);
+    #[cfg(not(windows))]
+    let _ = text;
+}
+
+#[cfg(feature = "server")]
+/// Stores the key of Motus's application on the InovaCC Platform, read from `input`, sealed for
+/// this Windows user. `Ok(0)` stored, `Ok(2)` not a key.
+pub fn ai_key_set(lines: Lines, input: &mut dyn std::io::Read) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::ai_key_set(&lines, input)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, input);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// `motus ai models`: the routes Motus may ask for and what each was used for here; no call
+/// to the platform.
+pub fn ai_models(lines: Lines) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::ai_models(&lines)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lines;
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// One small model call with the stored key: `Ok(0)` answered, `Ok(1)` with the code of why not.
+pub fn ai_check(lines: Lines) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::ai_check(&lines)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lines;
+        Err(not_windows())
+    }
+}
+
 #[cfg(feature = "server")]
 /// Checks what Motus needs from this Windows session.
 pub fn doctor(lines: Lines) -> Outcome {
@@ -246,6 +337,517 @@ pub fn doctor(lines: Lines) -> Outcome {
     #[cfg(not(windows))]
     {
         let _ = lines;
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// The requests waiting for the person's approval, or the person's answer to one: `decide` is the
+/// request's id and whether it is approved. An approval admits that caller's next call of that
+/// tool, once, within ten minutes. Exit code 1 when the request is unknown or no longer waits.
+pub fn approvals(lines: Lines, decide: Option<(String, bool)>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let path = config::Paths::locate()?.operations;
+        if !path.exists() {
+            lines("no requests: Motus has not kept any operation here yet");
+            return Ok(0);
+        }
+        let store = operations::Store::open_beside(&path)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        if let Some((id, approve)) = decide {
+            return match store.approval_decide(&id, approve, now) {
+                Ok(request) => {
+                    lines(&format!(
+                        "{}: {} may call {} {}",
+                        id,
+                        request["caller"].as_str().unwrap_or_default(),
+                        request["tool"].as_str().unwrap_or_default(),
+                        if approve { "once, within 10 minutes" } else { "no more than before: denied" }
+                    ));
+                    Ok(0)
+                }
+                Err(error) => {
+                    lines(&format!("{id}: {error}"));
+                    Ok(1)
+                }
+            };
+        }
+        let requests = store.approvals(now)?;
+        if requests.is_empty() {
+            lines("no requests");
+        }
+        for request in requests {
+            let text = |key: &str| request[key].as_str().unwrap_or_default().to_owned();
+            let minutes = (now - request["created_ms"].as_i64().unwrap_or(now)) / 60_000;
+            lines(&format!(
+                "{}  {:<8}  {} asks for {} ({}, its level is {})  {} min ago",
+                text("approval_id"), text("state"), text("caller"), text("tool"), text("impact"), request["level"], minutes
+            ));
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, decide);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// The skills in Motus's `skills` folder with their state, or the person's answer for one:
+/// `decide` is the skill's name and whether it is approved. The answer is for the content the
+/// skill has now; a skill that changes is proposed again. Exit code 1 when there is no such skill.
+pub fn skills(lines: Lines, decide: Option<(String, bool)>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let paths = config::Paths::locate()?;
+        if !paths.operations.exists() {
+            lines("no register yet: start Motus once (motus run, or an MCP client) and ask again");
+            return Ok(1);
+        }
+        let store = operations::Store::open_beside(&paths.operations)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let (found, bad) = skills::load(&paths.dir.join("skills"));
+        let states = skills::sync(&store, &found, now)?;
+        if let Some((name, approve)) = decide {
+            if !found.iter().any(|skill| skill.name == name) {
+                lines(&format!("{name}: there is no skill with that name in {}", paths.dir.join("skills").display()));
+                return Ok(1);
+            }
+            store.skill_decide(&name, approve, now)?;
+            lines(&format!("{name}: {}", if approve { "active for the content it has now" } else { "disabled" }));
+            return Ok(0);
+        }
+        if states.is_empty() && bad.is_empty() {
+            lines(&format!("no skills in {}", paths.dir.join("skills").display()));
+        }
+        let register = store.skills()?;
+        for (skill, state) in &states {
+            let uses = register.iter().find(|r| r["skill"] == skill.name.as_str()).map_or(0, |r| r["uses"].as_i64().unwrap_or(0));
+            lines(&format!("{:<24} v{:<3} {:<9} used {uses}  sha256 {}  {}", skill.name, skill.version, state, &skill.hash[..12], skill.description));
+        }
+        for (folder, why) in bad {
+            lines(&format!("{folder:<24} not a skill: {why}"));
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, decide);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// What Motus's rules noted from ended objectives, for the person, or the person's act on one:
+/// `act` is the learning's id and `active`, `rejected` or `revoked`. Exit code 1 when the id is
+/// unknown or the learning is not in a state that allows the act.
+pub fn learning(lines: Lines, act: Option<(i64, &'static str)>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let path = config::Paths::locate()?.operations;
+        if !path.exists() {
+            lines("nothing was learned: Motus has not kept anything here yet");
+            return Ok(0);
+        }
+        let store = operations::Store::open_beside(&path)?;
+        if let Some((id, to)) = act {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+            return match store.learning_set(id, to, now) {
+                Ok(_) => {
+                    lines(&format!("{id}: {to}"));
+                    Ok(0)
+                }
+                Err(error) => {
+                    lines(&format!("{id}: {}", error.to_string().replace("operation", "learning")));
+                    Ok(1)
+                }
+            };
+        }
+        let all = store.learnings(None)?;
+        if all.is_empty() {
+            lines("nothing was learned yet");
+        }
+        for l in all {
+            lines(&format!(
+                "{:<4} {:<9} {:<10} seen in {} operations  {}",
+                l["learning_id"], l["state"].as_str().unwrap_or_default(), l["owner"].as_str().unwrap_or_default(),
+                l["operations"], l["text"].as_str().unwrap_or_default()
+            ));
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, act);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// The plans to organise a folder that Motus keeps, one of them move by move, or the person's
+/// approval of one: `act` is the plan's id and whether it is approved (true) or shown (false).
+/// The approval is for the plan file as it is now. Exit code 1 when there is no such plan.
+pub fn files(lines: Lines, act: Option<(String, bool)>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let dir = config::Paths::locate()?.dir.join("files");
+        let plans = files::plans(&dir);
+        let Some((id, approve)) = act else {
+            if plans.is_empty() {
+                lines("no plans; a caller makes one with the tool files_plan");
+            }
+            for p in plans {
+                lines(&format!(
+                    "{:<12} {:<17} {} of {} moves made  {}",
+                    p["plan_id"].as_str().unwrap_or_default(), p["approval"].as_str().unwrap_or_default(),
+                    p["made"], p["moves"], p["folder"].as_str().unwrap_or_default()
+                ));
+            }
+            return Ok(0);
+        };
+        if approve {
+            return match files::approve(&dir, &id) {
+                Ok(moves) => {
+                    lines(&format!("{id}: approved, {moves} moves; a caller applies it with the tool files_apply"));
+                    Ok(0)
+                }
+                Err((_, why)) => {
+                    lines(&format!("{id}: {why}"));
+                    Ok(1)
+                }
+            };
+        }
+        let Some(plan) = plans.iter().find(|p| p["plan_id"] == id.as_str()) else {
+            lines(&format!("{id}: there is no plan with that id"));
+            return Ok(1);
+        };
+        lines(&format!("{} moves in {}; nothing is deleted", plan["moves"], plan["folder"].as_str().unwrap_or_default()));
+        for step in plan["list"].as_array().into_iter().flatten() {
+            lines(&format!("{}  ->  {}", step["from"].as_str().unwrap_or_default(), step["to"].as_str().unwrap_or_default()));
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, act);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// What Motus knows about applications, for the person: the notes of every caller, of one
+/// application when `app` is given, or the end of one (`forget` is a note's id). Exit code 1 when
+/// the note is unknown or already revoked.
+pub fn apps(lines: Lines, app: Option<String>, forget: Option<String>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let path = config::Paths::locate()?.operations;
+        if !path.exists() {
+            lines("nothing is known: Motus has not kept anything here yet");
+            return Ok(0);
+        }
+        let store = operations::Store::open_beside(&path)?;
+        if let Some(id) = forget {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+            return match store.app_note_revoke(None, &id, now) {
+                Ok(()) => {
+                    lines(&format!("{id}: revoked; it is kept and no longer given to anything"));
+                    Ok(0)
+                }
+                Err(_) => {
+                    lines(&format!("{id}: no valid note with that id"));
+                    Ok(1)
+                }
+            };
+        }
+        let notes = store.app_notes(app.as_deref().map(str::to_lowercase).as_deref(), None, false)?;
+        if notes.is_empty() {
+            lines("nothing is known about applications yet");
+        }
+        for n in notes {
+            let text = |key: &str| n[key].as_str().unwrap_or("-").to_owned();
+            lines(&format!(
+                "{}  {:<20} v{:<16} {:<8} {:<10} {}",
+                text("note_id"), text("application"), text("version"), text("kind"), text("owner"), text("text")
+            ));
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, app, forget);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// Writes the views of what Motus keeps (what waits for the person, operations, usage, schedule,
+/// learning, agents, skills, memory, applications, plans) as `panel.html` in Motus's folder and
+/// says where; with `open`, hands the file to Windows to show. The page is a picture of now.
+pub fn panel(lines: Lines, open: bool) -> Outcome {
+    #[cfg(windows)]
+    {
+        let paths = config::Paths::locate()?;
+        if !paths.operations.exists() {
+            lines("nothing to show: start Motus once (motus run, or an MCP client) and ask again");
+            return Ok(1);
+        }
+        let store = operations::Store::open_beside(&paths.operations)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let taken = panel::snapshot(&store, &paths.dir, now);
+        let file = paths.dir.join("panel.html");
+        std::fs::write(&file, panel::html(&taken))?;
+        let waiting = &taken["waiting"];
+        let count: usize = ["approvals", "learning", "skills", "plans"].iter().map(|key| waiting[*key].as_array().map_or(0, Vec::len)).sum();
+        lines(&format!("{}", file.display()));
+        lines(&format!("{count} waiting for you"));
+        if open {
+            std::process::Command::new("explorer.exe").arg(&file).spawn()?;
+        }
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, open);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// Gives Motus an objective typed by the person, with no harness: this starts `motus mcp stdio`
+/// (which joins the Motus that is running, or is its own engine) and calls `motus_execute` as a
+/// harness would, so the policy, the limits and the record are the same. Exit code 0 when the
+/// objective completed, 1 when it did not.
+pub fn objective(lines: Lines, text: String, read_only: bool, agent: Option<String>) -> Outcome {
+    use std::io::{BufRead as _, Write as _};
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(["mcp", "stdio"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let asked = (|| -> Result<serde_json::Value, Error> {
+        let mut to = child.stdin.take().ok_or("no way in to the engine")?;
+        let mut from = std::io::BufReader::new(child.stdout.take().ok_or("no way out of the engine")?);
+        let mut ask = |id: Option<u32>, method: &str, params: serde_json::Value| -> Result<serde_json::Value, Error> {
+            let mut message = serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params });
+            if let Some(id) = id {
+                message["id"] = id.into();
+            }
+            writeln!(to, "{message}")?;
+            to.flush()?;
+            let Some(id) = id else { return Ok(serde_json::Value::Null) };
+            loop {
+                let mut line = String::new();
+                if from.read_line(&mut line)? == 0 {
+                    return Err("the engine ended before it answered".into());
+                }
+                if let Ok(answer) = serde_json::from_str::<serde_json::Value>(&line)
+                    && answer["id"] == id
+                {
+                    return Ok(answer);
+                }
+            }
+        };
+        ask(Some(1), "initialize", serde_json::json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "motus-do", "version": env!("CARGO_PKG_VERSION") } }))?;
+        ask(None, "notifications/initialized", serde_json::json!({}))?;
+        let arguments = serde_json::json!({ "objective": text, "allow_mutations": !read_only, "agent": agent });
+        let answer = ask(Some(2), "tools/call", serde_json::json!({ "name": "motus_execute", "arguments": arguments }))?;
+        let body = answer["result"]["content"][0]["text"].as_str().ok_or_else(|| format!("the engine answered without a report: {answer}"))?;
+        Ok(serde_json::from_str(body)?)
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    let report = asked?;
+    let text = |key: &str| report[key].as_str().unwrap_or_default().to_owned();
+    lines(&format!("{} ({})", text("status"), text("code")));
+    for (label, key) in [("", "summary"), ("why: ", "detail")] {
+        if !text(key).is_empty() {
+            lines(&format!("{label}{}", text(key)));
+        }
+    }
+    if let Some(id) = report["operation_id"].as_str() {
+        let numbers = &report["numbers"];
+        lines(&format!(
+            "operation {id}, agent {}, {} tool calls, {} ms of {} waiting for the model",
+            report["agent"]["name"].as_str().unwrap_or("-"), numbers["tool_calls"], numbers["model_ms"], report["elapsed_ms"]
+        ));
+    }
+    Ok(u8::from(report["status"] != "completed"))
+}
+
+/// One operation as lines for the person: what was asked, how it ended, what it cost, each step.
+#[cfg(all(windows, feature = "server"))]
+fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
+    let text = |value: &serde_json::Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+    let report = &operation["report"];
+    let mut out = vec![
+        format!("{}  {} ({})", text(&operation["operation_id"]), text(&operation["state"]), text(&operation["code"])),
+        format!("objective: {}", text(&operation["objective"])),
+    ];
+    if let Some(summary) = report["summary"].as_str().filter(|s| !s.is_empty()) {
+        out.push(format!("summary: {summary}"));
+    }
+    if report.is_object() {
+        let (usage, numbers) = (&report["usage"], &report["numbers"]);
+        out.push(format!(
+            "agent {}, {} model calls, {} + {} tokens, {} tool calls ({} not ok, {} recovered), {} ms of {} waiting for the model",
+            report["agent"]["name"].as_str().unwrap_or("-"), usage["model_calls"], usage["input_tokens"], usage["output_tokens"],
+            numbers["tool_calls"], numbers["tool_calls_not_ok"], numbers["recovered"], numbers["model_ms"], report["elapsed_ms"]
+        ));
+    }
+    for step in operation["steps"].as_array().into_iter().flatten() {
+        let body = &step["step"];
+        let arguments = if body["arguments"].is_null() { String::new() } else { format!("  {}", body["arguments"]) };
+        let arguments: String = arguments.chars().take(160).collect();
+        out.push(format!("  {:>2}  {:<22} {}{arguments}", step["n"].as_i64().unwrap_or(0), text(&body["tool"]), text(&body["code"])));
+    }
+    out
+}
+
+#[cfg(feature = "server")]
+/// The person's own operations: the last 20, or one with its steps when `id` is given. Exit code
+/// 1 when there is no operation with that id.
+pub fn operations(lines: Lines, id: Option<String>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let path = config::Paths::locate()?.operations;
+        if !path.exists() {
+            lines("no operations: Motus has not kept any here yet");
+            return Ok(0);
+        }
+        let store = operations::Store::open_beside(&path)?;
+        let Some(id) = id else {
+            let recent = store.recent("local", 20)?;
+            if recent.is_empty() {
+                lines("no operations yet; give Motus one with: motus do \"what you want\"");
+            }
+            for o in recent {
+                let text = |key: &str| o[key].as_str().unwrap_or("-").to_owned();
+                let objective: String = text("objective").chars().take(90).collect();
+                lines(&format!("{}  {:<11} {:<18} {objective}", text("operation_id"), text("state"), text("code")));
+            }
+            return Ok(0);
+        };
+        match store.get("local", &id) {
+            Ok(operation) => {
+                for line in operation_lines(&operation) {
+                    lines(&line);
+                }
+                Ok(0)
+            }
+            Err(_) => {
+                lines(&format!("{id}: you have no operation with that id"));
+                Ok(1)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, id);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// The policy's trail for the person: everybody's decisions, newest first.
+pub fn trail(lines: Lines, tool: Option<String>, denied_only: bool, most: usize) -> Outcome {
+    let file = config::Paths::locate()?.audit;
+    let entries = policy::trail(&file, None, tool.as_deref(), denied_only, most.clamp(1, 1000));
+    if entries.is_empty() {
+        lines("nothing in the trail: no call was refused, approved, or sent anything out");
+    }
+    for entry in entries {
+        let text = |key: &str| entry[key].as_str().unwrap_or("-").to_owned();
+        lines(&format!(
+            "{:>13}  {:<22} {:<10} level {}  {:<24} {}",
+            entry["at_ms"], text("decision"), text("impact"), entry["level"], text("tool"), text("caller")
+        ));
+    }
+    Ok(0)
+}
+
+/// What `motus memory` does.
+#[cfg(feature = "server")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoryAction {
+    /// The valid records, or all of them.
+    List { revoked_too: bool },
+    /// Every record, one JSON object per line.
+    Export,
+    /// Revoke a record: kept, and no longer given to anything.
+    Forget(String),
+    /// Remove a record for good.
+    Delete(String),
+}
+
+#[cfg(feature = "server")]
+/// What Motus remembers, for the person: every caller's records, to read, export, revoke or
+/// remove. Exit code 1 when the record is unknown or already revoked.
+pub fn memory(lines: Lines, action: MemoryAction) -> Outcome {
+    #[cfg(windows)]
+    {
+        let path = config::Paths::locate()?.operations;
+        if !path.exists() {
+            lines("nothing is remembered: Motus has not kept anything here yet");
+            return Ok(0);
+        }
+        let store = operations::Store::open_beside(&path)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let done = match action {
+            MemoryAction::List { revoked_too } => {
+                let records = store.memory_list(None, None, None, revoked_too)?;
+                if records.is_empty() {
+                    lines("nothing is remembered");
+                }
+                for r in records {
+                    let text = |key: &str| r[key].as_str().unwrap_or_default().to_owned();
+                    lines(&format!(
+                        "{}  {:<11} v{} {}{:<10} [{}] {}  (from {}, used {})",
+                        text("memory_id"), text("kind"), r["version"],
+                        if r["revoked_ms"].is_null() { "" } else { "REVOKED " },
+                        text("owner"), text("subject"), text("text"), text("origin"), r["uses"]
+                    ));
+                }
+                return Ok(0);
+            }
+            MemoryAction::Export => {
+                for r in store.memory_list(None, None, None, true)? {
+                    lines(&r.to_string());
+                }
+                return Ok(0);
+            }
+            MemoryAction::Forget(id) => store.memory_revoke(None, &id, now).map(|()| format!("{id}: revoked; it is kept and no longer given to anything")),
+            MemoryAction::Delete(id) => store.memory_delete(&id).map(|()| format!("{id}: removed")),
+        };
+        match done {
+            Ok(line) => {
+                lines(&line);
+                Ok(0)
+            }
+            Err(error) => {
+                lines(&error.to_string().replace("operation", "record"));
+                Ok(1)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, action);
         Err(not_windows())
     }
 }
@@ -282,6 +884,31 @@ pub fn mcp_setup(lines: Lines) -> Outcome {
 #[cfg(all(not(windows), feature = "server"))]
 fn not_windows() -> Error {
     "motus runs on Windows only".into()
+}
+
+#[cfg(all(test, windows, feature = "server"))]
+mod operation_tests {
+    #[test]
+    fn an_operation_reads_as_what_was_asked_how_it_ended_what_it_cost_and_each_step() {
+        let operation = serde_json::json!({
+            "operation_id": "op1", "objective": "Say which windows are open.", "state": "completed", "code": "answered",
+            "steps": [
+                { "n": 0, "step": { "tool": "windows_list", "arguments": { "title": "x" }, "code": "ok" } },
+                { "n": 1, "step": { "tool": "finish", "code": "answered" } },
+            ],
+            "report": { "summary": "Two windows.", "agent": { "name": "reader" }, "elapsed_ms": 900,
+                "usage": { "model_calls": 2, "input_tokens": 10, "output_tokens": 3 },
+                "numbers": { "tool_calls": 1, "tool_calls_not_ok": 0, "recovered": 0, "model_ms": 800 } },
+        });
+        let lines = super::operation_lines(&operation);
+        assert_eq!(lines[0], "op1  completed (answered)");
+        assert_eq!(lines[2], "summary: Two windows.");
+        assert_eq!(lines[3], "agent reader, 2 model calls, 10 + 3 tokens, 1 tool calls (0 not ok, 0 recovered), 800 ms of 900 waiting for the model");
+        assert_eq!(lines[4], "   0  windows_list           ok  {\"title\":\"x\"}");
+        assert_eq!(lines[5], "   1  finish                 answered");
+        let unfinished = serde_json::json!({ "operation_id": "op2", "objective": "x", "state": "running", "code": null, "steps": [], "report": null });
+        assert_eq!(super::operation_lines(&unfinished), ["op2  running (null)", "objective: x"]);
+    }
 }
 
 #[cfg(test)]

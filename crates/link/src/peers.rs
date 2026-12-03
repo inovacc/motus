@@ -464,7 +464,18 @@ mod tests {
 
     fn write_raw(store: &Store, file: &str, text: &str) {
         std::fs::create_dir_all(store.dir()).unwrap();
-        std::fs::write(store.dir().join(file), text).unwrap();
+        #[cfg(windows)]
+        let path = {
+            // `canonicalize` may already return an extended-length path on Windows.
+            // Avoid doubling its prefix, which makes the path unresolvable.
+            let canonical = store.dir().canonicalize().unwrap();
+            let canonical = canonical.to_string_lossy();
+            let canonical = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical);
+            PathBuf::from(format!(r"\\?\{canonical}")).join(file)
+        };
+        #[cfg(not(windows))]
+        let path = store.dir().join(file);
+        std::fs::write(path, text).unwrap();
     }
 
     #[test]

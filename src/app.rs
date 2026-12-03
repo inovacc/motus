@@ -57,7 +57,8 @@ pub(crate) fn run(
                 tray_notifier(tray.as_ref()),
                 config.indicator.announce_callers,
             ),
-        ));
+        )
+        .with_guard(crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: Some(paths.operations.clone()) }));
         let server = tokio::spawn(crate::server::serve(
             listener,
             Arc::clone(&tools),
@@ -70,6 +71,7 @@ pub(crate) fn run(
             Arc::clone(&lines),
             Some(state_tx),
         ));
+        let jobs = tokio::spawn(crate::tools::job_ticker(Arc::clone(&desktop)));
         let tray_updater = tray
             .as_ref()
             .map(|t| tokio::spawn(follow_tray(Arc::clone(&desktop), Arc::clone(t))));
@@ -95,6 +97,7 @@ pub(crate) fn run(
         drop(handle);
         let _ = stop_tx.send(true);
         watcher.abort();
+        jobs.abort();
         if let Some(updater) = tray_updater {
             updater.abort();
             let _ = updater.await;
@@ -107,6 +110,37 @@ pub(crate) fn run(
     Ok(0)
 }
 
+/// The menu's "Credencial de la plataforma": the person types the key into Windows' credential
+/// dialog and it is stored as `motus ai key set` stores it. The key is never shown, logged or
+/// kept in a line; the person is told only whether it was stored.
+fn ask_ai_key() {
+    const TITLE: &str = "Motus";
+    let typed = win32::person::ask_secret(
+        "Motus: credencial de la plataforma",
+        "Pega la clave de Motus en la plataforma (aik_ y 64 caracteres). Se guarda sellada para este usuario de Windows.",
+        "Motus",
+    );
+    let mut typed = match typed {
+        Ok(Some(typed)) => typed,
+        Ok(None) => return,
+        Err(error) => return win32::person::tell(TITLE, &format!("No se pudo abrir el diálogo de la credencial: {error}"), true),
+    };
+    let quiet: Lines = Arc::new(|_: &str| {});
+    let stored = ai_key_set(&quiet, &mut typed.as_slice());
+    typed.fill(0);
+    let (text, warning) = ai_key_told(&stored);
+    win32::person::tell(TITLE, &text, warning);
+}
+
+/// What the person is told after giving the credential, and whether it is a warning.
+fn ai_key_told(stored: &Outcome) -> (String, bool) {
+    match stored {
+        Ok(0) => ("La credencial quedó guardada, sellada para este usuario de Windows. Vale desde el próximo objetivo.".to_owned(), false),
+        Ok(_) => ("Eso no tiene la forma de la clave (aik_ y 64 caracteres hexadecimales). No se guardó nada.".to_owned(), true),
+        Err(error) => (format!("La credencial no se pudo guardar: {error}"), true),
+    }
+}
+
 /// The icon and its menu: Pause and Resume drive the emergency stop, Quit stops the server.
 fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tray>, Error> {
     use win32::tray::{Tray, TrayEvent};
@@ -116,6 +150,16 @@ fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tr
         TrayEvent::Pause => desktop.set_emergency(true),
         TrayEvent::Resume => desktop.set_emergency(false),
         TrayEvent::Quit => stop.stop(),
+        // Off the icon's thread: the page is written and handed to Windows, as `motus panel --open`.
+        TrayEvent::Panel => {
+            std::thread::spawn(|| {
+                let _ = crate::panel(Arc::new(|_: &str| {}), true);
+            });
+        }
+        // Off the icon's thread: the dialog waits for the person.
+        TrayEvent::Credential => {
+            std::thread::spawn(ask_ai_key);
+        }
     }))?;
     Ok(Arc::new(tray))
 }
@@ -171,8 +215,23 @@ fn tray_state(state: &State, recording: bool) -> win32::tray::TrayState {
 async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
     let mut last = None;
     let mut tick = tokio::time::interval(Duration::from_millis(200));
+    // The person's notices are shown on the icon: those posted from now on (BACKLOG M-21).
+    let mut shown_ms = crate::notices::notices().newest_ms();
+    let started_ms = shown_ms;
+    let mut ticks = 0u32;
     loop {
         tick.tick().await;
+        ticks = ticks.wrapping_add(1);
+        // Every two seconds. One notification replaces the one before it, so the newest is shown.
+        if ticks.is_multiple_of(10) {
+            // What the menu says waits: the requests still pending, the notices since the start.
+            tray.waiting(crate::tools::approvals_waiting(), crate::notices::notices().to_show(crate::notices::PERSON, started_ms).len());
+            let newest = crate::notices::notices().to_show(crate::notices::PERSON, shown_ms).pop();
+            if let Some((at, text)) = newest {
+                shown_ms = at;
+                tray.notify("Motus", &text);
+            }
+        }
         let state = desktop.state();
         let shown = (
             tray_state(&state, desktop.recording_active()),
@@ -206,9 +265,11 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
             lines(&format!("action border unavailable: {e}"));
         }
         let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines), None));
-        let tools = Arc::new(Tools::new(Arc::clone(&desktop)));
+        let jobs = tokio::spawn(crate::tools::job_ticker(Arc::clone(&desktop)));
+        let tools = Arc::new(Tools::new(Arc::clone(&desktop)).with_guard(crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: Some(paths.operations.clone()) }));
         let served = serve_stdio(crate::mcp::MotusMcp::new(tools, "stdio".into()), &stop).await;
         watcher.abort();
+        jobs.abort();
         served
     })?;
     Ok(0)
@@ -348,6 +409,115 @@ fn seal_token(plain: &[u8]) -> Result<Vec<u8>, String> {
 
 fn open_token(sealed: &[u8]) -> Result<Vec<u8>, String> {
     win32::dpapi::unprotect(sealed, TOKEN_ENTROPY).map_err(|e| e.to_string())
+}
+
+/// Bound into the DPAPI blob of the platform key, apart from the token's.
+pub(crate) const AI_KEY_ENTROPY: &[u8] = b"motus inovacc ai key v1";
+
+fn seal_ai_key(plain: &[u8]) -> Result<Vec<u8>, String> {
+    win32::dpapi::protect(plain, AI_KEY_ENTROPY).map_err(|e| e.to_string())
+}
+
+pub(crate) fn open_ai_key(sealed: &[u8]) -> Result<Vec<u8>, String> {
+    win32::dpapi::unprotect(sealed, AI_KEY_ENTROPY).map_err(|e| e.to_string())
+}
+
+/// `motus ai key set`: reads the key from `input` (a pipe, never the command line), checks its
+/// shape and stores it sealed. The key is never written to a line.
+pub(crate) fn ai_key_set(lines: &Lines, input: &mut dyn std::io::Read) -> Outcome {
+    use std::io::Read as _;
+    let (paths, _) = load()?;
+    let mut bytes = Vec::new();
+    input.take(1024).read_to_end(&mut bytes)?;
+    let Some(key) = crate::ai::Key::parse(&bytes) else {
+        lines("ai_key_invalid: expected aik_ and 64 hexadecimal characters; nothing was stored");
+        return Ok(2);
+    };
+    key.store(&paths, seal_ai_key)?;
+    lines(&format!(
+        "the key is stored, sealed for this Windows user: {}",
+        paths.ai_key.display()
+    ));
+    Ok(0)
+}
+
+/// `motus ai models`: the routes Motus may ask for and what each was used for here. Nothing is
+/// sent to the platform: the key is for chat only.
+pub(crate) fn ai_models(lines: &Lines) -> Outcome {
+    let (paths, config) = load()?;
+    let (agents, _) = crate::agents::load(&paths.dir.join("agents"));
+    lines(&format!("platform {}   daily tokens per caller: {}", config.ai.base_url, match config.ai.daily_tokens_per_caller {
+        0 => "no limit".to_owned(),
+        most => most.to_string(),
+    }));
+    let used = |since: i64| -> Vec<serde_json::Value> {
+        if !paths.operations.exists() {
+            return Vec::new();
+        }
+        crate::operations::Store::open_beside(&paths.operations).and_then(|store| store.usage_by_route(since)).unwrap_or_default()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let (day, all) = (used(now - 86_400_000), used(0));
+    let line = |route: &str, rows: &[serde_json::Value]| {
+        rows.iter().find(|row| row["route"] == route).map_or_else(
+            || "0 operations".to_owned(),
+            |row| format!("{} operations, {} model calls, {} + {} tokens", row["operations"], row["model_calls"], row["input_tokens"], row["output_tokens"]),
+        )
+    };
+    let mut routes: Vec<String> = crate::agents::TIERS.iter().map(|tier| format!("anthropic/{tier}")).collect();
+    routes.push("not recorded".into());
+    for route in &routes {
+        if route == "not recorded" && !all.iter().any(|row| row["route"] == "not recorded") {
+            continue;
+        }
+        let by: Vec<&str> = agents.iter().filter(|agent| agent.route.as_deref() == Some(route.as_str())).map(|agent| agent.name.as_str()).collect();
+        let served = all.iter().find(|row| row["route"] == route.as_str()).and_then(|row| row["served_by"].as_str()).unwrap_or("").to_owned();
+        lines(&format!(
+            "{route:<17}{}{}",
+            if *route == config.ai.model { " the configuration's route" } else { "" },
+            if by.is_empty() { String::new() } else { format!("  agents: {}", by.join(", ")) },
+        ));
+        lines(&format!("    last 24 hours: {}", line(route, &day)));
+        lines(&format!("    all:           {}{}", line(route, &all), if served.is_empty() { String::new() } else { format!("  served by {served}") }));
+    }
+    Ok(0)
+}
+
+/// `motus ai check`: one small chat call with the stored key. It costs a few tokens.
+pub(crate) fn ai_check(lines: &Lines) -> Outcome {
+    let (paths, config) = load()?;
+    let said = |error: &crate::ai::AiError| lines(&format!("{}: {error}", error.code()));
+    let key = match crate::ai::Key::load(&paths, open_ai_key) {
+        Ok(key) => key,
+        Err(error) => {
+            said(&error);
+            return Ok(1);
+        }
+    };
+    let client =
+        crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https);
+    let operation = format!("motus-check-{}", crate::desktop::new_id());
+    let question =
+        serde_json::json!({ "role": "user", "content": "Answer with the single word ok." });
+    match client.chat(&operation, &[question], &[], 16) {
+        Ok(answer) => {
+            lines(&format!(
+                "ok  asked {}  served by {} (route {})  {} input and {} output tokens",
+                config.ai.model,
+                answer.model.as_deref().unwrap_or("unknown"),
+                answer.route.as_deref().unwrap_or("unknown"),
+                answer.input_tokens,
+                answer.output_tokens
+            ));
+            Ok(0)
+        }
+        Err(error) => {
+            said(&error);
+            Ok(1)
+        }
+    }
 }
 
 fn machine_name() -> String {

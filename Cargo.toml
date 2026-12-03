@@ -29,10 +29,10 @@ workspace = true
 # `motus` CLI is unchanged; a program that only embeds the engine through `motus::Hand` takes
 # `default-features = false` and pulls none of the server's dependencies.
 default = ["server"]
-server = ["dep:rmcp", "dep:hyper", "dep:hyper-util", "dep:http", "dep:http-body-util", "dep:bytes", "dep:base64", "capture"]
+server = ["dep:rmcp", "dep:hyper", "dep:hyper-util", "dep:http", "dep:http-body-util", "dep:bytes", "dep:base64", "dep:ureq", "dep:rusqlite", "capture"]
 # Screen capture as an engine operation (`Desktop::capture`, `Hand::capture`): the PNG encoder and
 # nothing of the server, so a program that embeds only the engine can capture too.
-capture = ["dep:png"]
+capture = []
 
 [dependencies]
 # MCP over Streamable HTTP; `server` + `macros` for the tool router. Same SDK the monorepo's
@@ -50,11 +50,17 @@ serde_json = "1"
 toml = "0.9"
 # Events only; the embedding program installs the subscriber.
 tracing = "0.1"
-# Screenshot encoding for MCP image content.
-png = { version = "0.18", optional = true }
+# Screenshot encoding: MCP image content, and the before/after evidence of every action (always
+# on, so not optional).
+png = "0.18"
 base64 = { version = "0.22", optional = true }
 # Bearer token and operation ids.
 getrandom = "0.3"
+# Motus's own model calls (src/ai.rs): one blocking HTTPS POST, rustls with the `ring` provider (no aws-lc,
+# which needs cmake and nasm), no async runtime of its own.
+ureq = { version = "2", default-features = false, features = ["tls"], optional = true }
+# The operations Motus carries out (src/operations.rs). `bundled` compiles SQLite in: no DLL to ship or find.
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 
 [dev-dependencies]
 # A paused clock, so the `wait` tests measure exact times and depend on no machine speed.

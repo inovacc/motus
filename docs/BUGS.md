@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:023 (RFC 3339) 2026-11-27T14:01:17Z -->
+<!-- rev:055 (RFC 3339) 2026-12-03T19:54:50Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -253,6 +253,9 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
 - **Not known yet:** what UI Automation returns for that `textarea` inside WebView2 (its value, the text of
   another element, an empty value, line ends written differently) and so whether the read-back reads the wrong
   element or compares the right one wrongly. BUG-001 is a different case (the field really differed).
+- **Seen again:** 2026-11-27, casement session: on every typing into the Lumi assistant box, `verification:
+  mismatch` while the capture shows the exact text. Casement now files every Motus interaction as a penalty
+  (`D:\casement\motus\`, with a capture per interaction), so each occurrence has evidence.
 - **Owed:** the report says what kind of difference it saw (longer, shorter, same length different, counts only;
   never the text), so the next occurrence tells which; then the fix.
 
@@ -270,3 +273,363 @@ Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go her
   `available`) and actions are refused with `session_locked`. Seen on this machine with the session locked:
   `locked=Some(true) input_desktop=Other("Default (session locked)")`. Not yet seen: the installed server
   answering `session_locked` while locked, and the jiggle count holding still.
+
+## BUG-017: two callers on one MCP connection share one turn, and the first release ends it for both
+
+- **Found:** 2026-11-27, reported by the casement session. Two subagents of one Claude session used the same MCP
+  connection at once. Agent X called `desktop_acquire` with label `casement` and got a lease (about 17:30). While X
+  held it, agent Y called `desktop_acquire` with label `casement-zip` and got "acquired on the first try" with the
+  same `lease_id`; Y clicked and released it (about 17:34). X's later `desktop_release` with that id was refused
+  `lease_id does not belong to this session or has expired` (`src/tools.rs:776`). X saw Motus's state turn to
+  `executing` during one of its own waits: two callers acted on the desktop at once. No reconnect happened.
+- **Cause, read in the code (not yet reproduced in a test):** the turn's owner is `caller.rate_key()`
+  (`src/tools.rs:765`), which for a local caller is `local:<MCP session>` (`src/caller.rs:48`): one id per
+  connection, not per agent. `Turns::try_take` (`src/coordination.rs:227`) treats an acquire from the id that
+  already owns the turn as a renewal: it returns the owner's `lease_id` and overwrites the owner's label instead of
+  queueing the caller. `release` then ends the turn for every caller on that connection.
+- **Effect:** the desktop turn does not separate agents that share a connection, which is the normal shape of an
+  agent with subagents; they act at once, a label is silently replaced, and the agent that acquired first cannot
+  release what it holds. The one refusal text also covers two causes (expired, not yours).
+- **Owed:** a test in `src/coordination.rs` where one id acquires with label `a`, the same id acquires with label
+  `b`, and the second is not granted the first's lease. Then decide what identifies a holder: the `lease_id` (a
+  secret only the acquirer saw) carried on each act, or a re-acquire from the same id that is refused `busy` with
+  the holder's label instead of renewed. Split the release refusal into `lease_expired` and `lease_not_yours`.
+
+## BUG-018: no action and no capture can be proven in the test VM, because the test runs in session 0
+
+- **Found:** 2026-12-02, Windows 10 linked clone driven by Planchet (runs `r2`, `s5`; scripts
+  `.scripts/14-A_test_stage_run_slice.ps1`, `05-A_run_vm_usb_test.ps1` in the operator's home).
+- **Observed:** Planchet's guest agent is a service, so the test executables run in session 0. There
+  `Hand::state()` stays `session_locked` (`the input desktop is 'unavailable'`), so
+  `hand_presses_a_button_without_the_pointer_and_leaves_its_evidence` never starts its action, and a screen capture
+  fails with `BitBlt failed: Access is denied`. The same test on the host's interactive desktop
+  (`.scripts/20-A_test_host_hand_press.ps1`) exits 0 and leaves two pictures and a record per action.
+- **Effect:** everything that goes through `Desktop::run` (every action, the evidence pictures, `windows_control_act`)
+  is proven only on the operator's own desktop, never in a clean machine. Reads through AutoItX are not affected.
+- **Also (run `s8b`):** the two live UI Automation tests (`uia::tests::the_items_of_a_list_view_...`,
+  `tools::tests::an_inspect_names_the_reader_of_each_row_...`) find no element in session 0 even with the
+  fixture shown; on the host both pass (`.scripts/27-A_test_host_uia_live.ps1`, exit 0).
+- **Owed:** Planchet runs a step in the guest's interactive session (a logged-on user), then the `alone-` steps of
+  the slice runner move there. Not a Motus code defect: Motus refusing in session 0 is the intended behaviour.
+
+- **Read on 2026-12-02, run s10b (after s10 gave no events at all):** the dialog fixture cannot be made visible in
+  the VM. `ShowWindow` reported it was not visible before, `SetWindowPos(SWP_SHOWWINDOW)` returned `Ok`, and the
+  style read back was `0x94000000`: no `WS_VISIBLE`. The two UI Automation tests that need a visible window
+  (`uia::tests::the_items_of_a_list_view...`, `tools::tests::an_inspect_names_the_reader_of_each_row...`) fail there
+  for that reason and pass on the host. This fits session 0 and is not a second cause.
+- **2026-12-02, run `s13` (not committed, self-verified same-model):** Planchet now runs a step in the logged-on
+  user's session (`"session": "interactive"`, base snapshot `base-3`, `planchet run --logon win10`; scripts
+  `.scripts/67-A_run_vm_usb_interactive.ps1`, `68-A_test_stage_run_interactive.ps1`). In that run the VM steps ended
+  `win32-autoitx` 25 passed, `motus-slice` 37 passed, `motus-earlier` 9 passed, `motus-hand-read` 1 passed, 0 failed:
+  both UI Automation tests named above passed there, and the screen capture test was no longer skipped. The `alone-`
+  action tests are in run `s14`.
+- **Run `s15` (same day):** seven steps, 0 failed: the four above plus, each as its own step,
+  `hand_presses_a_button_without_the_pointer_and_leaves_its_evidence` (two pictures and a record in the guest's
+  `C:\work\motus-home\evidence`), `hand_checks_writes_and_selects_without_the_pointer_and_reads_each_back` and
+  `a_real_picture_of_the_screen_is_a_png_file_in_the_folder`. Actions through `Desktop::run` and a screen capture
+  have now run in a clean Windows 10 machine. Not run there: `motus_execute` with a model (no key in the guest),
+  Windows 7 and 11. The evidence pictures stayed in the clone, which is destroyed at the end of the run; none was
+  looked at.
+
+## BUG-019: `SetProcessDpiAwarenessContext` refused made the engine fail to start
+
+- **Found:** 2026-12-02, VM run `r2`: `Hand::start` failed with `Access is denied` in a process that was already
+  per-monitor aware.
+- **Fixed in the working tree (not committed):** `win32::make_process_dpi_aware` returns `Ok` when the call fails
+  and the thread is already per-monitor aware (`crates/desktop/win32/src/lib.rs`). VM run `r3`: the Hand read test
+  passed. No test fails without the fix on the host, where the call succeeds.
+
+## BUG-020: `windows_inspect` gives no `elements` for a hidden or minimized window, and says `ok`
+
+- **Found:** 2026-12-02, slice 8, host run of `uia::tests::the_items_of_a_list_view_are_elements_without_a_window_of_their_own`:
+  UI Automation returned an empty list for the hidden fixture and the list items once the same window was shown.
+- **Effect:** `elements_code` is `ok` with `element_count: 0` for a window UI Automation cannot see into, which reads
+  the same as a window that has no such elements. The classic controls (AutoItX) are read either way.
+- **Fixed in the working tree (2026-12-02, not committed, self-verified same model):** `elements_code:
+  "window_not_visible"` when the window is hidden or minimized (`win32::uia::Elements::window_visible`).
+- **Owed:** a code of its own when the window is not visible (for example `elements_code: "window_not_visible"`),
+  decided with the operator, and a test for it. Not checked: a minimized window of a real application.
+
+## BUG-021: a freshly started engine says `paused_by_human` for 60 s with nobody at the machine
+
+- **Found:** 2026-12-02, reported by the operator, who was away from the machine. A `motus-operator` subagent asked
+  to type one line gave up after about 70 s: every `status` said `paused_by_human`, "paused because the person is
+  using the computer". A second subagent sampled `status` 8 times over 55 s without acting: `resumes_in_ms` fell
+  steadily from 58360 to 2172 and never restarted, the pointer stayed at [735,1641], and all five
+  `recent_operations` carried `from_previous_run: true`.
+- **Cause, inferred (not reproduced in a test):** each subagent gets its own Motus server, so its engine has just
+  started; the engine counts its own start as the person's input (`crates/cli/tests/control.rs:9`, the comment in
+  `src/hand.rs` "The start counts as the person's input"). The first `status` came about 2 s after that start. No
+  physical event arrived during the 55 s. Not checked: a ninth sample showing `available`.
+- **Effect:** the state and its sentence name a person who is not there, so an agent concludes it must not act and
+  stops; with a subagent per task, every task loses its first minute or fails. The earlier run of the same day shows
+  the same shape (two `mouse_click` refused "resumes after 25 s" and "16 s", then one completed).
+- **Also:** the installed server's `status` (version 0.1.0) has no `last_physical_event`, no event kind and no
+  "since start" reason, so the cause cannot be read from the tool; it also has no `wait` tool although the tool list
+  of this worktree has one.
+- **Partly fixed in the working tree (2026-12-02, not committed, self-verified same model):** `status` and
+  `Hand::state` carry `pause_cause` (`engine_start` or `physical_input`) and the sentence of a pause caused by the
+  start says "Motus has just started and no physical input was seen since". The length of the pause is unchanged.
+- **Fixed in the tree (2026-12-02, second part):** the start is no longer counted as the person's input. At its
+  start the engine asks Windows how long ago the last input was (`GetLastInputInfo`) and the pause runs from that
+  moment. A machine nobody touched for the resume time gives an engine that is available at once; a machine in
+  use a moment before the start is paused for the rest of the time, with `pause_cause: engine_start` and a
+  sentence that says so.
+- **Deviation to know:** Windows keeps one time for real and injected input, so input another Motus injected a
+  moment before counts as use of the computer until the resume time has passed.
+- **Seen on the host, real binary:** with the machine idle for 57 minutes by Windows' count, the `status` of an
+  engine about one second old said `available`, `pause_cause` null. The other case (input a moment before the
+  start) was not seen.
+- **Not done:** a state of its own for the start; a test of both cases (it needs a machine nobody touches).
+
+## BUG-022: a Windows Forms control has kind `other` and no actions, so nothing can act on it
+
+- **Found:** 2026-12-02, by the first real `motus_execute` run on this machine (`.scripts/46-A_prove_motus_execute.py`).
+  The window held an edit field and a check box made by Windows Forms. `windows_inspect` listed both with their
+  texts, with `kind: other`, `actions: []`, `no_action_reason: unknown_kind`. The objective ended `needs_operator`;
+  nothing reached the desktop.
+- **Cause:** `win32::autoitx::kind_of` compared the class name with the system names (`Edit`, `Button`, ...).
+  Windows Forms registers its own class over each system one: `WindowsForms10.EDIT.app.0.1a3bcd5_r3_ad1`.
+- **Fixed in the working tree:** `base_class` takes the system class out of a `WindowsForms10.<BASE>.app...` name and
+  `kind_of` uses it. Same run after the fix: `set_text` and `check` completed, and the read-back gave
+  `text: "Motus 2026"`, `check: "checked"` (self-verified, same-model).
+- **Still owed:** the same question for other toolkits that put their own class over a system one (Delphi/VCL
+  `TEdit`, `TButton`; MFC `Afx:`). Not looked at. A control whose real class is unknown could be asked for it
+  (`GetClassLongPtr`/`RealGetWindowClass`) instead of matched by name.
+
+## BUG-023: one model call of `motus_execute` takes about 26 s
+
+- **Found:** 2026-12-02, same runs. `usage.model_ms` against `usage.model_calls`: 76620 ms for 3 calls, 155186 ms
+  for 6, 127732 ms for 5, all on `anthropic/fast` with 2000 to 4000 input tokens per call. An objective of two
+  actions took 131 s, of which 4 s were Motus's own work.
+- **Not known:** where the time goes. Not measured: the same request with `curl`, a call without tools, the time to
+  first byte against the whole answer, a second call on the same connection (`ai::Https` opens a new connection per
+  call). The operator's own check from their machine did not record a time.
+- **Why it matters:** the platform gives a model 60 s to start answering; at 26 s a ten-step objective is over four
+  minutes, past the default `timeout_ms` of 180000.
+- **Cause, measured 2026-12-02:** not the model. `motus ai check` (22 tokens) took 24.8 s and 24.1 s;
+  `curl -4` to the host answered in 0.11 s and `curl -6` gave up after 21.27 s. The host has IPv6 addresses, this
+  machine has no IPv6 route, and the client library tries the addresses in the order the resolver gives them.
+- **Fixed in the working tree:** `ai::agent()` tries IPv4 addresses first, gives a connect 5 s, and keeps one agent
+  for the process. After it: `motus ai check` 5.0 s; the two-action objective 15 s in all, `model_ms` 10980 for 5
+  calls (self-verified, same-model).
+- **Still owed:** the 5 s of a single `ai check` were not broken down (process start, TLS, the answer).
+
+## BUG-024: a live hand test counts every evidence record in the home it is given (fixed in the tree)
+
+- **Found:** 2026-12-02, VM run `s14`, step `alone-hand_checks_writes_and_selects`: `left: 7, right: 5` at
+  `src/hand.rs:429`, "one record per act that reached the engine".
+- **Cause:** the test counted every `.json` in `MOTUS_HOME/evidence`; the step before it (`hand_presses_...`) had
+  left two there. On the host each test had a fresh folder, so it never showed.
+- **Fix:** the test notes what the folder holds before its first act and counts what came after. Run `s15`: the
+  step exits 0. The other live tests that read the evidence folder were not checked for the same assumption.
+
+## BUG-025: a VM run ended by timeout with the guest agent ready and no task started (cause not found)
+
+Seen once, 2026-12-02, run `s23` of the Windows 10 linked clone (`base-3`, interactive session). This is a
+defect of the test bed (Planchet and the guest agent), kept here because it costs Motus a run.
+
+- The guest agent wrote `service_ready` at 19:28:10Z and nothing after it. No `run_start` in 900 s; `planchet run`
+  ended with exit code 2. In every other run of the day `run_start` follows `service_ready` within 4 s.
+- A capture of the host at 19:30Z shows that guest logged on at its desktop with nothing running.
+- The same staged task, run again 17 minutes later with nothing changed, ran its 7 steps with 0 failed.
+- Evidence: `vm-input\reports\motus-autoit-usb-s23-first` (events, serial log, the four logon pictures).
+- Not known: whether the guest did not see the task disc or the USB stick. The runner
+  (`C:\Users\dyamm\.scripts\112-A`, `131-A`) drops every line of Planchet that is not a step or the end, so
+  what the host said in that run is lost. `136-A` keeps the whole output; a runner that keeps it always is the
+  first step to a cause.
+- Not fixed.
+
+## BUG-026: "Apply the plan <id>" went to the desktop agent, which gave up (fixed in the tree)
+
+Seen 2026-12-02 with the real binary and the real key, on a copy of a made-up folder.
+
+- `motus do "Apply the plan a990941c17"` and `motus do "The person approved the plan a990941c17. Apply it."`
+  both ran as agent `desktop`: neither sentence held one of the words that pick the agent `files`. The desktop
+  agent listed the windows, tried to inspect seven of them, and ended `needs_operator`. No file moved; the plan
+  stayed `approved, 0 of 6 moves made`. Each cost 8 tool calls and about 13 to 16 s of model time.
+- Cause: the agent is picked by words of the objective, and the `files` agent's words covered organising a
+  folder and not applying a plan.
+- Fix: the words now include `the plan`, `files plan`, `el plan`; a test in `agents::tests` picks `files` for
+  both sentences.
+- Also seen in the same run: every `windows_inspect` answered `autoitx_not_configured`. That is BUG-028.
+
+## BUG-027: an objective that moved files ended `answered` (fixed in the tree)
+
+Seen 2026-12-02: `motus do "The person approved the plan a990941c17. Apply it."` ran as agent `files`, called
+`files_apply` once, moved 6 files, and ended `completed (answered)`. `answered` is the code of an objective that
+changed nothing; a caller that reads the code would take a move of files for a reading.
+
+- Cause: the ending was `done` only when the finish carried checks of controls, and moving files has none.
+- Fix: a `files_apply` that completed makes the ending `done`. No test of the loop covers it: the test world has
+  no `files_apply`. Seen once with the model after the fix, on a fresh copy: `files_apply` ok, then `finish done`, the 6 files moved.
+
+## BUG-028: Motus did not carry AutoItX: a Motus with no setting could read no window (fixed in the tree)
+
+Operator, 2026-12-02: AutoItX goes wherever Motus goes; until its code is part of Motus the library ships with
+Motus, always. Seen the same day on the host: `motus do` as agent `desktop` got `autoitx_not_configured` from
+seven `windows_inspect` calls, because the only way to the library was the variable `MOTUS_AUTOITX_DLL`, set by
+hand, and the library was in no place Motus knew.
+
+- Fix: the library is in the repository (`vendor/autoitx/AutoItX3_x64.dll`, the pinned 3.3.18.0 build); the
+  build of `cli` copies it beside `motus.exe`; with nothing named, Motus loads the copy beside its own program.
+  `MOTUS_AUTOITX_DLL` still names another copy. The SHA-256 check is the same for both.
+- `motus_capabilities` says where the library is (`from`, `file`) or the code of why it is not there.
+- The library is also inside the program (64-bit): with none named and none beside it, Motus writes its copy
+  under `%LOCALAPPDATA%\motus\autoitx\<first 16 of the SHA-256>\` and loads that one. So a `motus.exe` copied
+  alone, and the test programs, carry it too. The order is: the named copy, the copy beside the program, the
+  carried copy.
+- Seen with the real binary and no variable, reading a real window with `windows_inspect`: from the build folder
+  (copy beside it), from another folder with the library beside it, and from a folder with `motus.exe` alone.
+- VM run `s27` (Windows 10 clone, 2026-12-02) gave the guest no `MOTUS_AUTOITX_DLL`: 7 steps, 0 failed, the
+  30 `win32` and 78 `motus` tests that read and act on controls among them. The library was on the stick in the
+  same folder as the test programs, so that run used the copy beside the program; the copy inside the program
+  had been seen on the host only.
+- VM run `s28` staged the two test programs and no AutoItX file, and gave no variable: 7 steps, 0 failed, the
+  same 30 and 78 tests. In that guest the only AutoItX there was is the copy inside the programs.
+- Not done: a 32-bit Motus carries none. Whether Motus may hand the AutoItX file to others is the operator's
+  decision (its licence is the AutoIt Team's).
+
+## BUG-029: a press said `ok` with no look at whether anything happened (fixed in the tree)
+
+Seen 2026-12-02 on the host, real binary, the library Motus carries. A window of `vmware.exe` titled
+`motus-autoit-usb-s25 - VMware Workstation` had three controls: a label, a `VMwareStaticLink` with the text of an
+unrecoverable error, and `[CLASS:Button; INSTANCE:1]` `OK` with the action `press`.
+
+- `windows_control_act` `press` answered `completed`, `ok`, "press done ... the window is still open". A minute
+  later the dialog was still there. Motus had not looked at the window after pressing: `ok` meant only that the
+  click was sent.
+- What was learnt on the third try, after the fix: that first press HAD reached the dialog. Its OK button was
+  disabled afterwards (`control_disabled`, nothing sent). The dialog stayed because VMware itself was hung after
+  its own error (BUG-030), not because the press was lost. The first reading of this defect ("the press did
+  nothing") was wrong.
+- The first try of all, on an engine 2 s old, was refused `human_paused` (BUG-021).
+- Fix in the tree: before and after a press Motus compares the window (enabled or not, title, each child window
+  with whether it is visible and enabled, how many visible windows its thread has). In a dialog (`#32770`) that
+  is as it was, the press is made a second way: pointer move, button down, button up, posted to the control at
+  its centre. A press after which nothing compared changed answers `failed`, `no_change_seen`.
+- Deviations to know: a button whose press changes none of the compared things (it only changes a list's
+  contents, say) answers `no_change_seen` although it worked, and in a dialog it is pressed twice. Outside
+  dialogs the second way is not tried.
+- Not seen: `no_change_seen` and the second way on a real window. The test fixture's buttons now show their
+  click in the window title; the tests that press them ran in the VM in `s26` and `s27`, 0 failed.
+
+## BUG-030: VMware Workstation ended VM run `s25` with its own unrecoverable error (mks, access violation)
+
+Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it cost a run and left things behind.
+
+- `planchet run` printed `start`, then `stop (hard)`, and ended with exit code 2: "stop failed: DEADMAN: cancelled
+  after 120 s while waiting for the VM to stop". No logon, no step ran.
+- VMware Workstation was showing "unrecoverable error: (mks) Exception 0xc0000005 (access violation)" for that
+  clone (read through Motus, see BUG-029).
+- Left behind: the clone's `vmware-vmx` process, hung, holding VNC port 5931, and the dialog on the screen.
+  The process was ended by hand (`164-A`); after it `vmrun list` gave 0 and the port was free. The clone's
+  folder `D:\Virtual Machines\fleet\work\motus-autoit-usb-s25` was not removed.
+- Evidence: `%TEMP%\motus-vm-s25.log` (the whole output of Planchet, kept since runner `146-A`).
+- **Second time and cause, 2026-12-02:** run `s41` ended the same way. Both `vmware.log` files show, within one
+  second and five to six seconds after power-on: the guest destroys the firmware's first screen, a VNC client
+  disconnects, the next VNC connection is added, and the access violation follows. Planchet's `--logon` looked
+  over VNC right after the start. Planchet now waits 20 seconds before its first look (its BUG-023). Neither run
+  says anything about Motus's code.
+
+## BUG-031: a Windows Forms button could not be pressed: kind `other`, `action_not_available`
+
+- **Found:** 2026-12-02, on the host, by `windows_control_act` `press` on a real Windows Forms window with two
+  buttons (script `191-A_prove_press_after_the_pause.py`). Both answers: `refused`, `action_not_available`,
+  "a control of kind other in this state does not take press; nothing was sent".
+- **Cause:** `kind_of` read the low four bits of a button's style and knew types 0 to 9. A Windows Forms button
+  with the default FlatStyle has type 11 (BS_OWNERDRAW); split buttons (12, 13) and command links (14, 15) were
+  unknown too. All fell to `other`, which takes no action.
+- **Fix:** types 11, 12 and 14 are push buttons, 13 and 15 default push buttons
+  (`crates/desktop/win32/src/autoitx.rs`, `kind_of`).
+- **Left open:** a Windows Forms check box or radio button is owner-drawn as well and its style does not say so;
+  it reads as a push button, a press toggles it, and because the window's look does not change the answer is
+  `no_change_seen`. Telling them apart needs UI Automation's control type.
+- **Second part, 2026-12-02:** probe `194-A_probe_winforms_buttons.py` showed the three Windows Forms kinds
+  answer the same to the style (type 11), WM_GETDLGCODE (0x2000) and BM_GETCHECK (0, also after a click). For a
+  button of type 11 Motus now asks UI Automation for the control type and the mark (`win32::uia::marked`), and
+  `check` / `uncheck` on one go through UI Automation's Toggle or Select (`win32::uia::mark`).
+- **State:** fixed in the tree; no test of its own in the suite (the fixture windows are not owner-drawn), seen
+  only with the proof script on a real Windows Forms window.
+
+## BUG-032: the VM tests made a new linked clone for every run
+
+- **Found:** 2026-12-02, by the operator: the number of linked-clone instances was out of control; work on one
+  instance is one instance until it ends, not one per run.
+- **Cause:** the test runner calls `planchet run` with a new `--name` each time; Planchet clones per run and
+  destroys at the end, and the runs that failed (`s25`, `s41`, the earlier route and logon probes) left theirs.
+- **Fix:** Planchet `run --instance` (its BUG-024); the runner names the one instance `motus-vmtest`, which is put
+  back to its clean snapshot before each run. The leftover folders are removed only on the operator's word.
+
+## BUG-033: an objective cannot act on a field of a page: the loop clicks only classic controls
+
+- **Found:** 2026-12-03, VM run `s136`, `a_real_objective_fills_a_form_in_a_page_in_edge`, Motus's own model (paid).
+- **Seen:** the objective was to type Ana in the field Nombre, Lisboa in the field Ciudad and press Guardar in a page shown
+  by Edge. The model asked `control_click` on `[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]` (the whole page: its middle),
+  then `windows_control_act set_text` with the selectors `Nombre` and `Ciudad`, both answered `control_not_in_map`. The page
+  ended as `form:|Ana|open:end` (Ana typed into Ciudad, the field under the page's middle) and the objective ended `failed`,
+  `token_limit` (120 000).
+- **Cause (read from the steps, not yet from the code):** `windows_inspect` shows the page's fields as accessibility elements
+  with a name and a place, but `control_click` and `windows_control_act` take only the selector of a classic control. A page
+  has one classic control: itself.
+- **Not the cause:** the pointer and the keyboard (the same form is filled by `hand_moves_the_pointer_to_fields_found_by_name_in_a_page_in_edge`,
+  which reads the elements' places itself).
+- **Fix (2026-12-03):** an element with a name, a place and on the screen gets the selector `[ELEMENT:<kind>; NAME:<name>]`
+  (a second one with the same kind and name: `; N:2`) and enters the loop's map of the window, so `control_click`,
+  `control_scroll`, `control_drag` and the checks at `finish` (field `text` = its value) take it. An edit offers `set_text`
+  (click, select all, type) and a button, link, check box, radio button, menu, tab, list or tree item offers `press`
+  (click), both through `windows_control_act`.
+- **Seen (self-verified, same-model, not reviewed):** run `s137`, selectors only: Ana in the right field, then
+  `token_limit`. Run `s138`, with the actions and 200 000 tokens: `completed`/`done`, the page's title
+  `form:Ana|Lisboa|saved:end`, 12 model calls, 154 951 input tokens. The model clicked and typed; it did not ask `set_text`,
+  so that action is seen only in a unit test.
+- **Left:** an element with no name cannot be pointed at; 155 000 tokens for a three-field form is a cost to bring down
+  (the whole map is sent again after every act).
+  2026-12-03: a later reading of a window now replaces the earlier ones of the same window in the history sent to the
+  model. A report's `usage` now says it (`history_chars_sent`, `history_chars_not_sent`, summed over the model calls).
+  VM run `s146`, a stand-in model that reads the window between its acts as the real one did: 103 684 characters sent,
+  99 050 not sent, in 11 calls (49 % less). Characters, not billed tokens.
+- **State:** fixed, not reviewed.
+
+## BUG-034 — `set_text` on a page's element answered ok and typed nothing
+
+- **Found:** 2026-12-03, VM run `s140` (real objective, form in Edge). The model asked `windows_control_act set_text` on
+  `[ELEMENT:edit; NAME:Nombre]` and `…Ciudad]`, both answered `ok`, pressed Guardar, and the page's title was
+  `form:||saved:end`: the fields were empty. The checks at `finish` did not hold and the run ended `needs_operator`,
+  so the failure was not reported as a success.
+- **Cause:** the action is three acts (click, select all, type) and all three carried the step's idempotency key;
+  Motus's journal answers a repeated key with the record of the first act, so only the click ran. The unit test of
+  the action used a stand-in world with no journal, so it could not see it.
+- **Fix:** each part has a key of its own (`<step key>.1`, `.2`, `.3`); the unit test asserts the keys differ.
+- **Seen (self-verified, same-model):** VM run `s143`, a stand-in model, no network: one `windows_inspect`, `set_text` on
+  Nombre and Ciudad, `press` on Guardar, `finish` with a check on each field: `done`, the page's title
+  `form:Ana|Lisboa|saved:end` (it failed in `s142` before the fix of BUG-035). Not seen with the real model: the
+  platform answered `quota_exceeded` in `s141`.
+- **State:** fixed, not reviewed.
+- **Seen with the real model (self-verified, same-model):** VM run `s148`, 2026-12-03, the objective of
+  `a_real_objective_fills_a_form_in_a_page_in_edge`: the model chose `windows_list`, one `windows_inspect`, `set_text` on
+  Nombre and on Ciudad, `press` on Guardar, `windows_inspect`, `finish`; every step `ok`; the page's title
+  `form:Ana|Lisboa|saved:end`. Seven model calls (twelve in `s138`, by pointer and keyboard). The token numbers of the
+  run were not read: the test's output was cut in the run's log before its usage line.
+
+## BUG-035 — the first reading of a browser's window has no fields of its page
+
+- **Found:** 2026-12-03, VM run `s142` (stand-in model): after one `windows_inspect` of Edge's window,
+  `windows_control_act` on `[ELEMENT:edit; NAME:Nombre]` answered `control_not_in_map`. The real model met the same in
+  `s138` and `s140` (its first click refused, a second `windows_inspect`, then the fields were there) and paid a
+  model call for it.
+- **Cause (read from the runs, not from the browser's code):** the browser builds the accessibility tree of its page
+  only after it is first asked.
+- **Fix:** the loop reads a window that has a `Chrome_RenderWidgetHostHWND` control a second time, 800 ms later, the
+  first time it reads it in a run. `windows_inspect` called from outside the loop is unchanged: its caller reads twice.
+- **Seen (self-verified, same-model):** VM run `s143`, a stand-in model, no network: one `windows_inspect`, `set_text` on
+  Nombre and Ciudad, `press` on Guardar, `finish` with a check on each field: `done`, the page's title
+  `form:Ana|Lisboa|saved:end` (it failed in `s142` before the fix of BUG-035). Not seen with the real model: the
+  platform answered `quota_exceeded` in `s141`.
+- **State:** fixed, not reviewed.
+- **Seen with the real model (self-verified, same-model):** VM run `s148`, 2026-12-03, the objective of
+  `a_real_objective_fills_a_form_in_a_page_in_edge`: the model chose `windows_list`, one `windows_inspect`, `set_text` on
+  Nombre and on Ciudad, `press` on Guardar, `windows_inspect`, `finish`; every step `ok`; the page's title
+  `form:Ana|Lisboa|saved:end`. Seven model calls (twelve in `s138`, by pointer and keyboard). The token numbers of the
+  run were not read: the test's output was cut in the run's log before its usage line.
+

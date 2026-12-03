@@ -19,6 +19,106 @@ pub struct Config {
     pub idle: Idle,
     pub indicator: Indicator,
     pub recording: Recording,
+    pub evidence: Evidence,
+    pub ai: Ai,
+    /// What each caller may do: an autonomy level, 0 to 4, by default and per caller.
+    pub policy: crate::policy::Policy,
+    /// Which provider answers a capability that has two (BACKLOG M-25).
+    pub providers: Providers,
+    /// How the scheduled jobs run.
+    pub schedule: Schedule,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Schedule {
+    /// 0: one run of any job at a time. 1 to 8: that many runs of jobs that start a program at a
+    /// time, beside the one run of a job with an objective (the desktop is one). More than 8 is 8.
+    pub concurrent_programs: u8,
+}
+
+/// The provider tried first for each capability that Rust and AutoItX both provide.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Providers {
+    /// Reading a control's text (`windows_control_text`).
+    pub control_text: Order,
+}
+
+/// `legacy_first`: AutoItX, and Rust only when the DLL is not usable. `rust_first`: Rust when
+/// it knows the selector's form, AutoItX otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    #[default]
+    LegacyFirst,
+    RustFirst,
+}
+
+/// Motus's own model calls on the InovaCC Platform AI API. The key is not here: it is sealed in
+/// `ai_key.dpapi` by `motus ai key set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ai {
+    /// The address of the AI API: `https://` and the host.
+    pub base_url: String,
+    /// The route: `anthropic/` and a tier (`fast`, `medium`, `smart`, `max`). No other provider is
+    /// accepted (the operator's rule, 2026-12-02).
+    pub model: String,
+    /// The most tokens the objectives of one caller may use in 24 hours; 0 is no limit. Reached:
+    /// a new objective of that caller is refused with `budget_limit`.
+    pub daily_tokens_per_caller: u64,
+    /// Whether a picture of the screen may be given to Motus's model (`screen_capture` with
+    /// `ask`, `screen_ask` in an objective). False: such a call is refused and no picture is taken.
+    pub pictures_to_model: bool,
+    /// The person's own limit: tools no objective is offered, whatever its agent's definition
+    /// lists (`command_run`, `control_click`, `files_apply`, ...).
+    pub objective_tools_denied: Vec<String>,
+    /// The currency the prices are in, as the person writes it (`USD`, `BRL`). Only repeated in reports.
+    pub currency: String,
+    /// What a route costs, written by the person from their own bill: no price is built in.
+    /// With a price for the route an objective used, its report carries `usage.cost`.
+    pub prices: std::collections::BTreeMap<String, Price>,
+}
+
+/// The price of one route, in millionths of the currency per million tokens (whole numbers, so
+/// no amount of money is ever a floating-point number): 3 of the currency per million is 3000000.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Price {
+    pub input_micros_per_million: u64,
+    pub output_micros_per_million: u64,
+}
+
+impl Price {
+    /// What these tokens cost, in millionths of the currency, rounded up.
+    pub fn cost_micros(&self, input_tokens: u64, output_tokens: u64) -> u64 {
+        let part = |tokens: u64, price: u64| (u128::from(tokens) * u128::from(price)).div_ceil(1_000_000);
+        u64::try_from(part(input_tokens, self.input_micros_per_million) + part(output_tokens, self.output_micros_per_million)).unwrap_or(u64::MAX)
+    }
+}
+
+impl Default for Ai {
+    fn default() -> Self {
+        Self {
+            base_url: "https://ai.inovacc.dev".into(),
+            model: "anthropic/fast".into(),
+            daily_tokens_per_caller: 0,
+            pictures_to_model: true,
+            objective_tools_denied: Vec::new(),
+            currency: String::new(),
+            prices: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+/// The picture before and after every action. It has no off switch: the pictures are always
+/// taken. `debug` adds to each action's record the intention, the window in control and the
+/// window's controls as AutoItX lists them (control texts included).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Evidence {
+    pub debug: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +157,12 @@ pub struct Indicator {
     /// Thickness of the red border drawn around the monitor while an action runs, in physical
     /// pixels; 0 turns it off.
     pub border_pixels: i32,
+    /// How long the border is up before the act it marks, in milliseconds, when it was not up
+    /// already; 0 to 2000.
+    pub border_lead_ms: u64,
+    /// How long the border stays after an act, in milliseconds; an act that starts within that
+    /// time finds it up, so a run of acts shows one border and not one flash for each. 0 to 2000.
+    pub border_linger_ms: u64,
     /// Whether the tray icon shows a notification, "<name> está usando Motus", when the
     /// application using Motus changes, or comes back after 5 minutes without using it. Needs
     /// the tray icon: there is none with `--no-tray`.
@@ -67,6 +173,8 @@ impl Default for Indicator {
     fn default() -> Self {
         Self {
             border_pixels: 3,
+            border_lead_ms: 500,
+            border_linger_ms: 500,
             announce_callers: true,
         }
     }
@@ -156,6 +264,17 @@ pub struct Paths {
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
     )]
+    /// The key of Motus's application on the InovaCC Platform, encrypted for this Windows user
+    /// (DPAPI): `ai_key.dpapi`. Written by `motus ai key set`.
+    pub ai_key: PathBuf,
+    /// The operations Motus carried out for an objective: `operations.sqlite`.
+    pub operations: PathBuf,
+    /// The trail of the policy's decisions, one JSON object per line.
+    pub audit: PathBuf,
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     /// Where earlier versions kept the token in plain text; migrated and removed on start.
     pub legacy_token: PathBuf,
     /// The operation journal (`operations.jsonl`).
@@ -164,6 +283,8 @@ pub struct Paths {
     pub steps: PathBuf,
     /// Local MP4 clips, one per accepted action.
     pub recordings: PathBuf,
+    /// The picture before and after each action, and its record: a ring of 50 pictures.
+    pub evidence: PathBuf,
     /// The marker file of the emergency stop (`emergency_stop`): present while it is on, so a
     /// restart does not clear it.
     pub emergency_stop: PathBuf,
@@ -183,10 +304,14 @@ impl Paths {
             dir: dir.to_path_buf(),
             config: dir.join("config.toml"),
             token: dir.join("token.dpapi"),
+            ai_key: dir.join("ai_key.dpapi"),
+            operations: dir.join("operations.sqlite"),
+            audit: dir.join("audit.jsonl"),
             legacy_token: dir.join("token"),
             journal: dir.join("operations.jsonl"),
             steps: dir.join("steps.jsonl"),
             recordings: dir.join("recordings"),
+            evidence: dir.join("evidence"),
             emergency_stop: dir.join("emergency_stop"),
         }
     }
@@ -248,6 +373,9 @@ impl Config {
                 BORDER_PIXELS.end()
             )));
         }
+        if self.indicator.border_lead_ms > 2000 || self.indicator.border_linger_ms > 2000 {
+            return Err(ConfigError::Invalid("indicator.border_lead_ms and indicator.border_linger_ms are 0 to 2000".into()));
+        }
         if self.server.port == 0 {
             return Err(ConfigError::Invalid("server.port must not be 0".into()));
         }
@@ -255,6 +383,22 @@ impl Config {
             return Err(ConfigError::Invalid(format!(
                 "activity.resume_after_seconds must be at least {MIN_RESUME_AFTER_SECONDS}"
             )));
+        }
+        if let Some(why) = self.policy.invalid() {
+            return Err(ConfigError::Invalid(why));
+        }
+        if self.ai.base_url.len() <= "https://".len() || !self.ai.base_url.starts_with("https://") {
+            return Err(ConfigError::Invalid(
+                "ai.base_url must be an https:// address".into(),
+            ));
+        }
+        let tier = self.ai.model.strip_prefix("anthropic/").unwrap_or("");
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        if tier.is_empty() || !tier.bytes().all(plain) {
+            return Err(ConfigError::Invalid(
+                "ai.model must be anthropic/<tier>, for example anthropic/fast; no other provider is used"
+                    .into(),
+            ));
         }
         if !RECORDING_FPS.contains(&self.recording.frames_per_second) {
             return Err(ConfigError::Invalid(format!(
@@ -461,6 +605,11 @@ mod tests {
     #[test]
     fn the_action_border_defaults_to_three_pixels_and_has_bounds() {
         assert_eq!(Config::default().indicator.border_pixels, 3);
+        // The border is seen half a second before an act and stays half a second after it.
+        assert_eq!((Config::default().indicator.border_lead_ms, Config::default().indicator.border_linger_ms), (500, 500));
+        let still = Config::parse("[indicator]\nborder_lead_ms = 0\nborder_linger_ms = 0\n").expect("0 is the old behaviour");
+        assert_eq!((still.indicator.border_lead_ms, still.indicator.border_linger_ms), (0, 0));
+        assert!(Config::parse("[indicator]\nborder_linger_ms = 2001\n").is_err());
         let off = Config::parse("[indicator]\nborder_pixels = 0\n").expect("0 is off");
         assert_eq!(off.indicator.border_pixels, 0);
         for ok in [2, 20] {

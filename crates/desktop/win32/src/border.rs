@@ -106,6 +106,14 @@ pub struct Border {
     thread: Option<JoinHandle<()>>,
     target: Arc<Mutex<Option<Rect>>>,
     excluded: bool,
+    /// Whether the border is drawn now.
+    up: Arc<std::sync::atomic::AtomicBool>,
+    /// Counts the shows and the hides: a hide that waited acts only if nothing came after it.
+    turn: Arc<std::sync::atomic::AtomicU64>,
+    /// How long the border is up before the act it marks, when it was not up already.
+    pub lead: std::time::Duration,
+    /// How long the border stays after the act it marked.
+    pub linger: std::time::Duration,
 }
 
 impl Border {
@@ -124,6 +132,10 @@ impl Border {
                 thread: Some(thread),
                 target,
                 excluded,
+                up: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                turn: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                lead: std::time::Duration::ZERO,
+                linger: std::time::Duration::ZERO,
             }),
             Ok(Err(e)) => {
                 let _ = thread.join();
@@ -139,9 +151,35 @@ impl Border {
         }
     }
 
-    /// Draws the border around `area` (a monitor).
-    pub fn show(&self, area: Rect) {
+    /// Draws the border around `area` (a monitor). True when it was not drawn before: the caller
+    /// then waits [`Border::lead`] before it acts, so the border is seen first.
+    pub fn show(&self, area: Rect) -> bool {
+        use std::sync::atomic::Ordering;
+        self.turn.fetch_add(1, Ordering::AcqRel);
+        let fresh = !self.up.swap(true, Ordering::AcqRel);
         self.set(Some(area));
+        fresh
+    }
+
+    /// Takes the border away [`Border::linger`] from now, unless it is shown or hidden again
+    /// before: the acts of one run keep one border.
+    pub fn hide_later(&self) {
+        use std::sync::atomic::Ordering;
+        if self.linger.is_zero() {
+            return self.hide();
+        }
+        let mine = self.turn.fetch_add(1, Ordering::AcqRel) + 1;
+        let (turn, up, target, thread_id, linger) = (Arc::clone(&self.turn), Arc::clone(&self.up), Arc::clone(&self.target), self.thread_id, self.linger);
+        let waited = std::thread::Builder::new().name("motus-border-linger".into()).spawn(move || {
+            std::thread::sleep(linger);
+            if turn.load(Ordering::Acquire) == mine {
+                up.store(false, Ordering::Release);
+                post(&target, thread_id, None);
+            }
+        });
+        if waited.is_err() {
+            self.hide();
+        }
     }
 
     /// Whether Windows keeps the border out of screen captures (false before Windows 10 2004).
@@ -150,18 +188,25 @@ impl Border {
     }
 
     pub fn hide(&self) {
+        use std::sync::atomic::Ordering;
+        self.turn.fetch_add(1, Ordering::AcqRel);
+        self.up.store(false, Ordering::Release);
         self.set(None);
     }
 
     fn set(&self, area: Option<Rect>) {
-        if let Ok(mut target) = self.target.lock() {
-            *target = area;
-        }
-        // SAFETY: posting a thread message without pointers; a failure means the thread is
-        // gone, and then there is no border to update.
-        let _ =
-            unsafe { PostThreadMessageW(self.thread_id, WM_BORDER_UPDATE, WPARAM(0), LPARAM(0)) };
+        post(&self.target, self.thread_id, area);
     }
+}
+
+/// Tells the border's thread what to draw.
+fn post(target: &Mutex<Option<Rect>>, thread_id: u32, area: Option<Rect>) {
+    if let Ok(mut target) = target.lock() {
+        *target = area;
+    }
+    // SAFETY: posting a thread message without pointers; a failure means the thread is
+    // gone, and then there is no border to update.
+    let _ = unsafe { PostThreadMessageW(thread_id, WM_BORDER_UPDATE, WPARAM(0), LPARAM(0)) };
 }
 
 impl Drop for Border {

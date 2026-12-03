@@ -5,8 +5,7 @@
 //!
 //! Every program here runs with `MOTUS_HOME` in a temp folder, so it has its own data and its own
 //! control pipe. Nothing sends input, moves the pointer, reads the screen or records: the
-//! emergency stop is on from the marker file before the programs start (and the engine counts its
-//! own start as the person's input besides), recording and the border are off,
+//! emergency stop is on from the marker file before the programs start, recording and the border are off,
 //! and the only tool called is `mouse_move`, which both refuse.
 
 use std::io::{BufRead, BufReader, Write};
@@ -83,6 +82,26 @@ fn wait_for(rx: &Receiver<String>, needle: &str) -> String {
             Ok(line) if line.contains(needle) => return line,
             Ok(_) => {}
             Err(_) => break,
+        }
+    }
+    panic!("no line with {needle:?} in time");
+}
+
+/// Includes the child error stream when a program closes stdout before its startup line.
+fn wait_for_with_stderr(rx: &Receiver<String>, stderr: &Receiver<String>, needle: &str) -> String {
+    let until = Instant::now() + WAIT;
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(line) if line.contains(needle) => return line,
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let mut errors = Vec::new();
+                while let Ok(line) = stderr.recv_timeout(Duration::from_millis(250)) {
+                    errors.push(line);
+                }
+                panic!("stdout closed before {needle:?}; stderr: {}", errors.join("\\n"));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
         }
     }
     panic!("no line with {needle:?} in time");
@@ -191,19 +210,37 @@ impl Mcp {
     }
 }
 
-fn the_fifteen_tools() -> Vec<String> {
+fn the_tool_list() -> Vec<String> {
     let mut names: Vec<String> = [
         "clipboard_read",
         "clipboard_copy",
         "clipboard_paste",
         "clipboard_history",
+        "command_run",
         "status",
+        "windows_control_text",
+        "windows_inspect",
         "windows_list",
         "screen_capture",
+        "screen_compare",
         "mouse_move",
         "mouse_click",
         "mouse_double_click",
         "keyboard_type_text",
+        "motus_agents",
+        "motus_callers",
+        "motus_cancel",
+        "motus_capabilities",
+        "motus_jobs",
+        "motus_learning",
+        "motus_memory",
+        "motus_remember",
+        "motus_schedule",
+        "motus_skills",
+        "motus_trail",
+        "motus_execute",
+        "motus_operation",
+        "motus_submit",
         "keyboard_type_file",
         "mouse_scroll",
         "mouse_drag",
@@ -214,6 +251,18 @@ fn the_fifteen_tools() -> Vec<String> {
         "actions_history",
         "windows_activate",
         "windows_minimize",
+        "windows_set_state",
+        "windows_move",
+        "windows_close",
+        "windows_control_act",
+        "windows_set_topmost",
+        "app_identify",
+        "app_knowledge",
+        "app_remember",
+        "files_apply",
+        "files_inventory",
+        "files_plan",
+        "files_rollback",
         "keyboard_hold_keys",
         "desktop_acquire",
         "desktop_release",
@@ -242,9 +291,9 @@ fn a_stdio_server_forwards_to_the_running_motus_and_has_its_own_engine_without_o
         .spawn()
         .expect("motus run starts");
     let run_out = lines_of(run.stdout.take().expect("stdout"));
-    let _run_err = lines_of(run.stderr.take().expect("stderr"));
+    let run_err = lines_of(run.stderr.take().expect("stderr"));
     let _run = Program(run);
-    wait_for(&run_out, "Ctrl+C stops Motus");
+    wait_for_with_stderr(&run_out, &run_err, "Ctrl+C stops Motus");
     wait_for_pipe(data.path());
 
     let mut stdio = motus(data.path(), &["mcp", "stdio"])
@@ -261,7 +310,7 @@ fn a_stdio_server_forwards_to_the_running_motus_and_has_its_own_engine_without_o
     mcp.start();
     let said = wait_for(&stdio_err, "forwarding");
     assert!(said.contains("running Motus"), "{said}");
-    assert_eq!(mcp.tool_names(), the_fifteen_tools());
+    assert_eq!(mcp.tool_names(), the_tool_list());
     let report = mcp.refused_move();
     assert_eq!(report["status"], "refused", "{report}");
     assert_eq!(report["code"], "emergency_stop", "{report}");
@@ -294,7 +343,7 @@ fn a_stdio_server_forwards_to_the_running_motus_and_has_its_own_engine_without_o
     mcp.start();
     let said = wait_for(&stdio_err, "own engine");
     assert!(said.contains("no Motus is running"), "{said}");
-    assert_eq!(mcp.tool_names(), the_fifteen_tools());
+    assert_eq!(mcp.tool_names(), the_tool_list());
     let report = mcp.refused_move();
     assert_eq!(report["code"], "emergency_stop", "{report}");
     let step = steps(alone.path())

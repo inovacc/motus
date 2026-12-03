@@ -24,6 +24,210 @@ Check what Motus needs from this Windows session
 
 Show the configuration in effect and where it lives
 
+## `motus trail`
+
+What the policy decided: refusals, your approvals, and calls that sent something out. Newest first
+
+| Option | What it does |
+|---|---|
+| `--tool` | Only the decisions about this tool |
+| `--denied` | Only the refusals |
+| `--most` | How many lines |
+
+## `motus approvals`
+
+What callers asked to do above their autonomy level, and your answer. Without a word: the list
+
+## `motus approvals list`
+
+The last requests and their state
+
+## `motus approvals approve`
+
+Let that caller make that call once, within 10 minutes
+
+| Option | What it does |
+|---|---|
+| `<id>` | The request's id, as the refused call and the list give it |
+
+## `motus approvals deny`
+
+Refuse the request
+
+| Option | What it does |
+|---|---|
+| `<id>` | The request's id, as the refused call and the list give it |
+
+## `motus skills`
+
+The skills in Motus's skills folder and whether you approved them. Without a word: the list
+
+## `motus skills list`
+
+Every skill with its version, state, uses and the start of its SHA-256
+
+## `motus skills approve`
+
+Let objectives use the skill with the content it has now. A skill that changes is proposed again
+
+| Option | What it does |
+|---|---|
+| `<name>` | The skill's name |
+
+## `motus skills disable`
+
+Keep objectives from using the skill
+
+| Option | What it does |
+|---|---|
+| `<name>` | The skill's name |
+
+## `motus do`
+
+Give Motus an objective, here, without any other program. It answers when the objective ended
+
+| Option | What it does |
+|---|---|
+| `<objective>` | What you want done, in your words |
+| `--read-only` | Motus may look and answer but changes nothing |
+| `--agent` | The agent to carry it out, by name. Not given: Motus picks one |
+
+## `motus operations`
+
+Your operations: the last 20. With show: one of them, step by step
+
+## `motus operations list`
+
+The last 20: id, state, code, objective
+
+## `motus operations show`
+
+One operation: what was asked, how it ended, what it cost, each step with its tool and code
+
+| Option | What it does |
+|---|---|
+| `<id>` | The operation's id |
+
+## `motus panel`
+
+Write what Motus keeps as one page: what waits for you, operations, usage, schedule, learning, agents, skills, memory, applications, plans
+
+| Option | What it does |
+|---|---|
+| `--open` | Show the page once it is written |
+
+## `motus apps`
+
+What Motus knows about applications, from every caller. Without a word: every note
+
+## `motus apps list`
+
+Every note: id, application, the version it was written for, kind, caller, text
+
+## `motus apps show`
+
+The notes about one application
+
+| Option | What it does |
+|---|---|
+| `<application>` | The executable's file name, as notepad.exe |
+
+## `motus apps forget`
+
+Revoke a note: it is kept and no longer given to anything
+
+| Option | What it does |
+|---|---|
+| `<id>` | The note's id |
+
+## `motus files`
+
+The plans to organise a folder, and your approval of one. Without a word: the list
+
+## `motus files list`
+
+Every plan: id, approved or not, moves made, folder
+
+## `motus files show`
+
+Every move of a plan, from and to
+
+| Option | What it does |
+|---|---|
+| `<id>` | The plan's id |
+
+## `motus files approve`
+
+Approve the plan exactly as it is now. A plan that changes afterwards is not approved
+
+| Option | What it does |
+|---|---|
+| `<id>` | The plan's id |
+
+## `motus learning`
+
+What Motus's rules noted from ended objectives, and your answer to what they propose. Without a word: the list
+
+## `motus learning list`
+
+Every learning: id, state, caller, in how many operations it was seen, what it says
+
+## `motus learning approve`
+
+Validate a proposed learning: that caller's later objectives are given it, as data
+
+| Option | What it does |
+|---|---|
+| `<id>` | The learning's id |
+
+## `motus learning reject`
+
+Reject a proposed learning: it is kept and never proposed again
+
+| Option | What it does |
+|---|---|
+| `<id>` | The learning's id |
+
+## `motus learning revoke`
+
+Take back a learning you validated
+
+| Option | What it does |
+|---|---|
+| `<id>` | The learning's id |
+
+## `motus memory`
+
+What Motus remembers, from every caller: read it, export it, revoke or remove a record. Without a word: the valid records
+
+## `motus memory list`
+
+The records: id, kind, version, owner, subject, text, origin, uses
+
+| Option | What it does |
+|---|---|
+| `--all` | Show the revoked records too |
+
+## `motus memory export`
+
+Every record, revoked ones too, one JSON object per line
+
+## `motus memory forget`
+
+Revoke a record: it is kept and no longer given to anything
+
+| Option | What it does |
+|---|---|
+| `<id>` | The record's id |
+
+## `motus memory delete`
+
+Remove a record for good. It cannot be brought back
+
+| Option | What it does |
+|---|---|
+| `<id>` | The record's id |
+
 ## `motus mcp stdio`
 
 Serve the MCP tools over stdin and stdout to the process that started this one; when `motus run` is up, every call is forwarded to it and this process has no engine of its own
@@ -140,6 +344,18 @@ Set the address to dial a peer at when its host name does not resolve
 |---|---|
 | `<name>` | The peer's name |
 | `<address>` | An IP address, with or without a port |
+
+## `motus ai key set`
+
+Store the key (aik_ and 64 hexadecimal characters) read from standard input, sealed for this Windows user. Pipe it in; it is never taken from the command line and never printed
+
+## `motus ai check`
+
+Make one small model call with the stored key and say which route served it and the tokens it used. Each run costs a few tokens. Exit code 0 answered, 1 with the code of why not
+
+## `motus ai models`
+
+The routes Motus may ask for, which one the configuration and each agent name, and what each was used for here (operations, model calls, tokens). Nothing is sent to the platform
 
 ## `motus commands`
 

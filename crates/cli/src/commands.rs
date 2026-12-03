@@ -9,8 +9,9 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(name = "motus", version, disable_help_subcommand = true)]
 pub struct Cli {
+    /// Without a command: `run`, as a double click on the executable starts it.
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -27,6 +28,70 @@ pub enum Command {
     Doctor,
     /// Show the configuration in effect and where it lives.
     Config,
+    /// What the policy decided: refusals, your approvals, and calls that sent something out. Newest first.
+    Trail {
+        /// Only the decisions about this tool
+        #[arg(long)]
+        tool: Option<String>,
+        /// Only the refusals
+        #[arg(long)]
+        denied: bool,
+        /// How many lines
+        #[arg(long, default_value_t = 30)]
+        most: usize,
+    },
+    /// What callers asked to do above their autonomy level, and your answer. Without a word: the list.
+    Approvals {
+        #[command(subcommand)]
+        action: Option<ApprovalAction>,
+    },
+    /// The skills in Motus's skills folder and whether you approved them. Without a word: the list.
+    Skills {
+        #[command(subcommand)]
+        action: Option<SkillAction>,
+    },
+    /// Give Motus an objective, here, without any other program. It answers when the objective ended.
+    Do {
+        /// What you want done, in your words
+        objective: String,
+        /// Motus may look and answer but changes nothing.
+        #[arg(long)]
+        read_only: bool,
+        /// The agent to carry it out, by name. Not given: Motus picks one.
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Your operations: the last 20. With show: one of them, step by step.
+    Operations {
+        #[command(subcommand)]
+        action: Option<OperationsAction>,
+    },
+    /// Write what Motus keeps as one page: what waits for you, operations, usage, schedule, learning, agents, skills, memory, applications, plans.
+    Panel {
+        /// Show the page once it is written.
+        #[arg(long)]
+        open: bool,
+    },
+    /// What Motus knows about applications, from every caller. Without a word: every note.
+    Apps {
+        #[command(subcommand)]
+        action: Option<AppsAction>,
+    },
+    /// The plans to organise a folder, and your approval of one. Without a word: the list.
+    Files {
+        #[command(subcommand)]
+        action: Option<FilesAction>,
+    },
+    /// What Motus's rules noted from ended objectives, and your answer to what they propose. Without a word: the list.
+    Learning {
+        #[command(subcommand)]
+        action: Option<LearningAction>,
+    },
+    /// What Motus remembers, from every caller: read it, export it, revoke or remove a record. Without a word: the valid records.
+    Memory {
+        #[command(subcommand)]
+        action: Option<MemoryAction>,
+    },
     /// The MCP server for one client, and its registration.
     #[command(subcommand)]
     Mcp(Mcp),
@@ -38,8 +103,28 @@ pub enum Command {
     /// The machines this machine trusts, and what each may do here.
     #[command(subcommand)]
     Peer(PeerAction),
+    /// Motus's own model calls on the InovaCC Platform: its key and a check.
+    #[command(subcommand)]
+    Ai(AiAction),
     /// Print this program's commands as the Markdown of docs/COMMANDS.md.
     Commands,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AiAction {
+    /// The key of Motus's application on the platform.
+    #[command(subcommand)]
+    Key(AiKeyAction),
+    /// Make one small model call with the stored key and say which route served it and the tokens it used. Each run costs a few tokens. Exit code 0 answered, 1 with the code of why not.
+    Check,
+    /// The routes Motus may ask for, which one the configuration and each agent name, and what each was used for here (operations, model calls, tokens). Nothing is sent to the platform.
+    Models,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AiKeyAction {
+    /// Store the key (aik_ and 64 hexadecimal characters) read from standard input, sealed for this Windows user. Pipe it in; it is never taken from the command line and never printed.
+    Set,
 }
 
 #[derive(Debug, Subcommand)]
@@ -155,6 +240,124 @@ pub struct BuildArgs {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum ApprovalAction {
+    /// The last requests and their state.
+    List,
+    /// Let that caller make that call once, within 10 minutes.
+    Approve {
+        /// The request's id, as the refused call and the list give it
+        id: String,
+    },
+    /// Refuse the request.
+    Deny {
+        /// The request's id, as the refused call and the list give it
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SkillAction {
+    /// Every skill with its version, state, uses and the start of its SHA-256.
+    List,
+    /// Let objectives use the skill with the content it has now. A skill that changes is proposed again.
+    Approve {
+        /// The skill's name
+        name: String,
+    },
+    /// Keep objectives from using the skill.
+    Disable {
+        /// The skill's name
+        name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OperationsAction {
+    /// The last 20: id, state, code, objective.
+    List,
+    /// One operation: what was asked, how it ended, what it cost, each step with its tool and code.
+    Show {
+        /// The operation's id
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AppsAction {
+    /// Every note: id, application, the version it was written for, kind, caller, text.
+    List,
+    /// The notes about one application.
+    Show {
+        /// The executable's file name, as notepad.exe
+        application: String,
+    },
+    /// Revoke a note: it is kept and no longer given to anything.
+    Forget {
+        /// The note's id
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FilesAction {
+    /// Every plan: id, approved or not, moves made, folder.
+    List,
+    /// Every move of a plan, from and to.
+    Show {
+        /// The plan's id
+        id: String,
+    },
+    /// Approve the plan exactly as it is now. A plan that changes afterwards is not approved.
+    Approve {
+        /// The plan's id
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LearningAction {
+    /// Every learning: id, state, caller, in how many operations it was seen, what it says.
+    List,
+    /// Validate a proposed learning: that caller's later objectives are given it, as data.
+    Approve {
+        /// The learning's id
+        id: i64,
+    },
+    /// Reject a proposed learning: it is kept and never proposed again.
+    Reject {
+        /// The learning's id
+        id: i64,
+    },
+    /// Take back a learning you validated.
+    Revoke {
+        /// The learning's id
+        id: i64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MemoryAction {
+    /// The records: id, kind, version, owner, subject, text, origin, uses.
+    List {
+        /// Show the revoked records too.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Every record, revoked ones too, one JSON object per line.
+    Export,
+    /// Revoke a record: it is kept and no longer given to anything.
+    Forget {
+        /// The record's id
+        id: String,
+    },
+    /// Remove a record for good. It cannot be brought back.
+    Delete {
+        /// The record's id
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum BuildAction {
     /// The managed target directories under the governor's root.
     #[command(subcommand)]
@@ -252,6 +455,14 @@ fn section(page: &mut String, command: &clap::Command, path: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn motus_alone_is_a_command_line_and_names_no_command() {
+        use clap::Parser as _;
+        // A double click gives no word: the program then runs with its icon (main.rs).
+        assert!(super::Cli::try_parse_from(["motus"]).unwrap().command.is_none());
+        assert!(matches!(super::Cli::try_parse_from(["motus", "run"]).unwrap().command, Some(super::Command::Run { no_tray: false })));
+    }
+
     use super::*;
 
     #[test]
@@ -339,7 +550,7 @@ mod tests {
     #[test]
     fn the_governors_commands_and_the_passthrough_do_not_mix() {
         let kind = |line: &str| -> String {
-            match Cli::try_parse_from(line.split(' ')).unwrap().command {
+            match Cli::try_parse_from(line.split(' ')).unwrap().command.expect("a command") {
                 Command::Build(b) => match b.action {
                     Some(BuildAction::Doctor) => "doctor".into(),
                     Some(BuildAction::Target(TargetAction::List)) => "target list".into(),
@@ -439,7 +650,7 @@ mod tests {
     /// Everything after the first Cargo word belongs to Cargo, motus's own flags included.
     #[test]
     fn the_cargo_arguments_are_taken_whole() {
-        let args = |line: &str| match Cli::try_parse_from(line.split(' ')).unwrap().command {
+        let args = |line: &str| match Cli::try_parse_from(line.split(' ')).unwrap().command.expect("a command") {
             Command::Build(b) => (
                 b.jobs,
                 b.cargo_args

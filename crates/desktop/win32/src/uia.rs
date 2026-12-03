@@ -116,3 +116,320 @@ fn read_text(element: &IUIAutomationElement) -> Option<String> {
         None
     }
 }
+
+/// One element UI Automation shows inside a window that has no window of its own, so AutoItX
+/// cannot address it: the content of a modern application, an item of a list, a menu entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Element {
+    /// How deep under the window: 1 is a child of the window.
+    pub depth: u32,
+    /// The control type, as a fixed name (`button`, `edit`, `list_item`, ...; `other` for a
+    /// type this list does not name).
+    pub kind: &'static str,
+    pub name: String,
+    pub automation_id: String,
+    pub class: String,
+    /// Left, top, right, bottom in screen pixels; `None` when the element has no rectangle.
+    pub position: Option<[i32; 4]>,
+    pub enabled: bool,
+    pub offscreen: bool,
+    pub password: bool,
+    /// What the element holds, when it has a value. Never read for a password field.
+    pub value: Option<String>,
+}
+
+/// The elements of a window, in the order of the tree, parents before children.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Elements {
+    pub elements: Vec<Element>,
+    /// Whether the window was shown and not minimized. UI Automation lists nothing under a
+    /// window that is not, so `false` means "not looked at", not "has none".
+    pub window_visible: bool,
+    /// There were more than [`MAX_ELEMENTS`], they went deeper than [`MAX_DEPTH`], or the walk
+    /// took longer than [`WALK_BUDGET`].
+    pub truncated: bool,
+}
+
+pub const MAX_ELEMENTS: usize = 200;
+pub const MAX_DEPTH: u32 = 12;
+pub const WALK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+/// The most characters of a value kept.
+pub const MAX_VALUE_CHARS: usize = 2000;
+
+/// The fixed name of a UI Automation control type id.
+pub fn kind_name(control_type: i32) -> &'static str {
+    match control_type {
+        50000 => "button",
+        50002 => "check_box",
+        50003 => "combo_box",
+        50004 => "edit",
+        50005 => "hyperlink",
+        50006 => "image",
+        50007 => "list_item",
+        50008 => "list",
+        50009 => "menu",
+        50010 => "menu_bar",
+        50011 => "menu_item",
+        50012 => "progress_bar",
+        50013 => "radio_button",
+        50014 => "scroll_bar",
+        50015 => "slider",
+        50016 => "spinner",
+        50017 => "status_bar",
+        50018 => "tab",
+        50019 => "tab_item",
+        50020 => "text",
+        50021 => "tool_bar",
+        50023 => "tree",
+        50024 => "tree_item",
+        50025 => "custom",
+        50026 => "group",
+        50027 => "thumb",
+        50028 => "data_grid",
+        50029 => "data_item",
+        50030 => "document",
+        50031 => "split_button",
+        50032 => "window",
+        50033 => "pane",
+        50034 => "header",
+        50035 => "header_item",
+        50036 => "table",
+        50037 => "title_bar",
+        50038 => "separator",
+        _ => "other",
+    }
+}
+
+/// Whether an element is left out of the list with everything under it: the title bar (the
+/// window's frame actions cover it) and scroll bars.
+fn skipped_with_its_children(kind: &str) -> bool {
+    matches!(kind, "title_bar" | "scroll_bar")
+}
+
+/// Whether an element is only a container with nothing to say.
+fn says_nothing(kind: &str, name: &str) -> bool {
+    name.is_empty() && matches!(kind, "pane" | "group" | "custom" | "separator" | "thumb" | "other")
+}
+
+/// What UI Automation says an owner-drawn button is, when it is a check box or a radio button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marked {
+    /// A radio button; else a check box.
+    pub radio: bool,
+    /// 0 without the mark, 1 with it, 2 neither (a check box of three states).
+    pub state: i32,
+}
+
+/// The element of a control's own window.
+fn element_of(control: isize) -> Option<IUIAutomationElement> {
+    let uia = automation().ok()?;
+    let hwnd = windows::Win32::Foundation::HWND(control as *mut core::ffi::c_void);
+    // SAFETY: a read of the UIA element of a window handle through COM; a stale handle is an error.
+    unsafe { uia.ElementFromHandle(hwnd) }.ok()
+}
+
+/// Whether the control is a check box or a radio button, and its mark. `None`: neither, or UI
+/// Automation did not answer. Read-only.
+pub fn marked(control: isize) -> Option<Marked> {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, UIA_CheckBoxControlTypeId,
+        UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    };
+    let element = element_of(control)?;
+    // SAFETY: reads of a live UIA element through COM; failures are `None`.
+    unsafe {
+        let kind = element.CurrentControlType().ok()?;
+        if kind == UIA_CheckBoxControlTypeId {
+            let toggle: IUIAutomationTogglePattern = element.GetCurrentPatternAs(UIA_TogglePatternId).ok()?;
+            Some(Marked { radio: false, state: toggle.CurrentToggleState().ok()?.0 })
+        } else if kind == UIA_RadioButtonControlTypeId {
+            let item: IUIAutomationSelectionItemPattern = element.GetCurrentPatternAs(UIA_SelectionItemPatternId).ok()?;
+            Some(Marked { radio: true, state: i32::from(item.CurrentIsSelected().ok()?.as_bool()) })
+        } else {
+            None
+        }
+    }
+}
+
+/// Puts or takes the mark of a check box, or picks a radio button, through UI Automation, without
+/// the pointer. `false`: the control is neither, a radio button was asked to lose its mark, or UI
+/// Automation refused.
+pub fn mark(control: isize, on: bool) -> bool {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, UIA_SelectionItemPatternId,
+        UIA_TogglePatternId,
+    };
+    let Some(now) = marked(control) else { return false };
+    if (now.state == 1) == on && now.state != 2 {
+        return true;
+    }
+    let Some(element) = element_of(control) else { return false };
+    // SAFETY: one UIA pattern call on a live element through COM; failures are `false`.
+    unsafe {
+        if now.radio {
+            on && element
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                .and_then(|item| item.Select())
+                .is_ok()
+        } else {
+            // A check box of three states may need two steps to reach the one asked.
+            (0..2).any(|_| {
+                let toggled = element
+                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                    .and_then(|toggle| toggle.Toggle())
+                    .is_ok();
+                toggled && marked(control).is_some_and(|after| (after.state == 1) == on && after.state != 2)
+            })
+        }
+    }
+}
+
+/// The elements inside a window that have no window of their own, read through UI Automation's
+/// control view. Read-only. The caller has already checked that the window exists, answers and
+/// is not elevated.
+pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, Error> {
+    let uia = automation()?;
+    let hwnd = windows::Win32::Foundation::HWND(window.0 as isize as *mut core::ffi::c_void);
+    // SAFETY: two reads of a window's state by its handle.
+    let exists_and_not_shown = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, IsWindowVisible};
+        IsWindow(Some(hwnd)).as_bool()
+            && !(IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool())
+    };
+    if exists_and_not_shown {
+        return Ok(Elements::default());
+    }
+    // SAFETY: the calls read a live UIA tree through COM; failures are returned as errors.
+    unsafe {
+        let root = uia.ElementFromHandle(hwnd).map_err(|e| Error::os("ElementFromHandle", &e))?;
+        let walker = uia.ControlViewWalker().map_err(|e| Error::os("ControlViewWalker", &e))?;
+        let mut out = Elements { window_visible: true, ..Elements::default() };
+        let until = std::time::Instant::now() + WALK_BUDGET;
+        walk(&walker, &root, 1, until, &mut out);
+        Ok(out)
+    }
+}
+
+/// Lists the children of `parent`, each before its own children.
+unsafe fn walk(
+    walker: &windows::Win32::UI::Accessibility::IUIAutomationTreeWalker,
+    parent: &IUIAutomationElement,
+    depth: u32,
+    until: std::time::Instant,
+    out: &mut Elements,
+) {
+    // SAFETY: property reads and tree steps on live elements; an error ends that branch.
+    unsafe {
+        let mut next = walker.GetFirstChildElement(parent).ok();
+        while let Some(element) = next {
+            if out.elements.len() >= MAX_ELEMENTS || std::time::Instant::now() >= until {
+                out.truncated = true;
+                return;
+            }
+            let kind = kind_name(element.CurrentControlType().map(|t| t.0).unwrap_or(0));
+            if !skipped_with_its_children(kind) {
+                let name = element.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                let own_window =
+                    element.CurrentNativeWindowHandle().is_ok_and(|h| !h.0.is_null());
+                if !own_window && !says_nothing(kind, &name) {
+                    let password = element.CurrentIsPassword().is_ok_and(|b| b.as_bool());
+                    let value = if password { None } else { read_value(&element) };
+                    let position = element
+                        .CurrentBoundingRectangle()
+                        .ok()
+                        .filter(|r| r.right > r.left && r.bottom > r.top)
+                        .map(|r| [r.left, r.top, r.right, r.bottom]);
+                    out.elements.push(Element {
+                        depth,
+                        kind,
+                        name,
+                        automation_id: element
+                            .CurrentAutomationId()
+                            .map(|b| b.to_string())
+                            .unwrap_or_default(),
+                        class: element.CurrentClassName().map(|b| b.to_string()).unwrap_or_default(),
+                        position,
+                        enabled: element.CurrentIsEnabled().is_ok_and(|b| b.as_bool()),
+                        offscreen: element.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()),
+                        password,
+                        value,
+                    });
+                }
+                if depth < MAX_DEPTH {
+                    walk(walker, &element, depth + 1, until, out);
+                    if out.truncated {
+                        return;
+                    }
+                } else if walker.GetFirstChildElement(&element).is_ok() {
+                    out.truncated = true;
+                    return;
+                }
+            }
+            next = walker.GetNextSiblingElement(&element).ok();
+        }
+    }
+}
+
+/// The value of an element that has one, cut at [`MAX_VALUE_CHARS`].
+fn read_value(element: &IUIAutomationElement) -> Option<String> {
+    // SAFETY: a pattern query on a live element; it returns an owned COM interface or an error.
+    unsafe {
+        let pattern = element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()?;
+        let value = pattern.CurrentValue().ok()?.to_string();
+        Some(value.chars().take(MAX_VALUE_CHARS).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_control_type_has_one_fixed_name_and_an_unknown_one_is_other() {
+        assert_eq!(kind_name(50000), "button");
+        assert_eq!(kind_name(50007), "list_item");
+        assert_eq!(kind_name(50037), "title_bar");
+        assert_eq!(kind_name(0), "other");
+        assert_eq!(kind_name(59999), "other");
+        assert!(skipped_with_its_children("title_bar"));
+        assert!(!skipped_with_its_children("menu_bar"));
+        assert!(says_nothing("pane", ""));
+        assert!(!says_nothing("pane", "Results"));
+        assert!(!says_nothing("button", ""));
+    }
+
+    #[test]
+    fn a_window_that_is_gone_is_an_error_not_an_empty_list() {
+        assert!(windowless_elements(crate::window::WindowId(0)).is_err());
+    }
+
+    #[test]
+    #[ignore = "reads a live UI Automation tree; run explicitly in the Windows test VM"]
+    fn the_items_of_a_list_view_are_elements_without_a_window_of_their_own() {
+        let fixture = crate::autoitx::test_support::Window::lists().expect("the lists fixture");
+        // Hidden, the window has no elements at all for UI Automation.
+        let hidden = windowless_elements(crate::window::WindowId(fixture.window_id()))
+            .expect("walk the hidden fixture");
+        assert_eq!(hidden.elements, Vec::new());
+        assert!(!hidden.window_visible, "a hidden window is reported as not looked at");
+        fixture.show().expect("the fixture is shown");
+        let listed = windowless_elements(crate::window::WindowId(fixture.window_id()))
+            .expect("walk the fixture");
+        let named = |name: &str| listed.elements.iter().find(|e| e.name == name);
+        assert!(listed.window_visible);
+        let item = named("a.txt").unwrap_or_else(|| panic!("no a.txt in {:?}", listed.elements));
+        assert_eq!(item.kind, "list_item", "{item:?}");
+        assert!(!item.password);
+        assert!(named("Child A").is_some() || named("Root").is_some(), "{:?}", listed.elements);
+        // The list and the tree themselves have windows: AutoItX lists those, not this reader.
+        assert!(listed.elements.iter().all(|e| e.kind != "list" && e.kind != "tree"));
+        // A window whose controls all have windows of their own adds nothing.
+        let dialog = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        dialog.show().expect("the fixture is shown");
+        let listed = windowless_elements(crate::window::WindowId(dialog.window_id()))
+            .expect("walk the dialog");
+        assert_eq!(listed.elements, Vec::new(), "{:?}", listed.elements);
+    }
+}

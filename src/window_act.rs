@@ -13,7 +13,8 @@
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use win32::window::{self, Foreground, WindowId, WindowInfo};
+use win32::Rect;
+use win32::window::{self, Foreground, WindowId, WindowInfo, WindowState};
 
 use crate::code;
 use crate::desktop::Status;
@@ -128,6 +129,26 @@ pub trait WindowSystem {
     fn foreground(&self) -> Option<i64>;
     /// Whether the window is minimized now; `None` when it no longer exists.
     fn is_minimized(&self, id: i64) -> Option<bool>;
+    /// The show state now; `None` when the window no longer exists.
+    fn state(&self, id: i64) -> Option<WindowState>;
+    /// Asks the window to maximize, restore or minimize.
+    fn set_state(&self, id: i64, state: WindowState) -> Result<(), String>;
+    /// The window's frame as `windows_list` reports it; `None` when it no longer exists.
+    fn frame(&self, id: i64) -> Option<Rect>;
+    /// Moves and resizes the window so that its frame is `to`, without activating it.
+    fn move_to(&self, id: i64, to: Rect) -> Result<(), String>;
+    /// Posts `WM_CLOSE` and nothing else: the application decides.
+    fn post_close(&self, id: i64) -> Result<(), String>;
+    /// Whether the window has the always-on-top style; `None` when it no longer exists.
+    fn is_topmost(&self, id: i64) -> Option<bool>;
+    /// Puts the window in or out of the always-on-top group.
+    fn set_topmost(&self, id: i64, topmost: bool) -> Result<(), String>;
+    /// The integrity level of the process that owns the window; `None` when it cannot be read.
+    fn target_level(&self, id: i64) -> Option<u32>;
+    /// This process's integrity level.
+    fn own_level(&self) -> Option<u32>;
+    /// Waits `ms` milliseconds (the close poll); a test records it instead of sleeping.
+    fn pause(&self, ms: u64);
 }
 
 /// The desktop itself.
@@ -149,6 +170,67 @@ impl WindowSystem for Real {
     fn is_minimized(&self, id: i64) -> Option<bool> {
         window::is_minimized(WindowId(id))
     }
+    fn state(&self, id: i64) -> Option<WindowState> {
+        window::state(WindowId(id))
+    }
+    fn set_state(&self, id: i64, state: WindowState) -> Result<(), String> {
+        window::set_state(WindowId(id), state).map_err(|e| e.to_string())
+    }
+    fn frame(&self, id: i64) -> Option<Rect> {
+        window::frame(WindowId(id))
+    }
+    fn move_to(&self, id: i64, to: Rect) -> Result<(), String> {
+        window::move_to(WindowId(id), to).map_err(|e| e.to_string())
+    }
+    fn post_close(&self, id: i64) -> Result<(), String> {
+        window::post_close(WindowId(id)).map_err(|e| e.to_string())
+    }
+    fn is_topmost(&self, id: i64) -> Option<bool> {
+        window::is_topmost(WindowId(id))
+    }
+    fn set_topmost(&self, id: i64, topmost: bool) -> Result<(), String> {
+        window::set_topmost(WindowId(id), topmost).map_err(|e| e.to_string())
+    }
+    fn target_level(&self, id: i64) -> Option<u32> {
+        window::owner_pid(WindowId(id)).and_then(|pid| win32::session::integrity_of_pid(pid).ok())
+    }
+    fn own_level(&self) -> Option<u32> {
+        own_level()
+    }
+    fn pause(&self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+/// A rectangle as the tools report it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Frame {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl From<Rect> for Frame {
+    fn from(r: Rect) -> Self {
+        Self {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        }
+    }
+}
+
+impl From<Frame> for Rect {
+    fn from(f: Frame) -> Self {
+        Self {
+            x: f.x,
+            y: f.y,
+            width: f.width,
+            height: f.height,
+        }
+    }
 }
 
 /// What a window act reports of the window, flattened into the report.
@@ -164,6 +246,29 @@ pub enum WindowOutcome {
     Minimized {
         window_id: i64,
         minimized: bool,
+    },
+    /// `windows_set_state`: the state asked for and the one read back (`null` when the window
+    /// is gone).
+    State {
+        window_id: i64,
+        requested_state: &'static str,
+        state: Option<&'static str>,
+    },
+    /// `windows_move`: the frame asked for and the one read back, in the coordinates of
+    /// `windows_list`.
+    Moved {
+        window_id: i64,
+        requested: Frame,
+        bounds: Option<Frame>,
+        restored_first: bool,
+    },
+    /// `windows_close`: whether the window is gone after the wait.
+    Closed { window_id: i64, closed: bool },
+    /// `windows_set_topmost`: the flag asked for and the one read back.
+    Topmost {
+        window_id: i64,
+        requested_topmost: bool,
+        topmost: Option<bool>,
     },
 }
 
@@ -260,6 +365,300 @@ pub fn minimize(sys: &dyn WindowSystem, id: i64) -> ActOutcome {
         window: Some(WindowOutcome::Minimized {
             window_id: id,
             minimized: minimized == Some(true),
+        }),
+    }
+}
+
+// --- state, move, close and topmost ------------------------------------------------------------
+
+/// How long `windows_close` waits for the window to go, and how often it looks.
+const CLOSE_WAIT_MS: u64 = 2_000;
+const CLOSE_STEP_MS: u64 = 100;
+
+/// The detail of a refusal for a target at a higher integrity level than Motus.
+pub const ELEVATED_TARGET_DETAIL: &str =
+    "the window belongs to an elevated process; Windows refuses changes to it from Motus";
+
+/// Reads a state word of `windows_set_state`.
+pub fn parse_state(word: &str) -> Option<WindowState> {
+    match word.trim().to_ascii_lowercase().as_str() {
+        "maximized" => Some(WindowState::Maximized),
+        "restored" => Some(WindowState::Restored),
+        "minimized" => Some(WindowState::Minimized),
+        _ => None,
+    }
+}
+
+/// Refuses when the window's process runs above Motus or its level cannot be read (fail
+/// closed): Windows would reject the change and say nothing. `None` lets the act go on.
+fn elevated_target(sys: &dyn WindowSystem, id: i64) -> Option<ActOutcome> {
+    let front = Front::Process {
+        level: sys.target_level(id),
+    };
+    is_elevated(&front, sys.own_level()).then(|| ActOutcome {
+        status: Status::Refused,
+        code: code::ELEVATED_WINDOW,
+        detail: Some(ELEVATED_TARGET_DETAIL.into()),
+        window: None,
+    })
+}
+
+/// What stands between a window act and the window: it must exist, and not be elevated.
+fn guard_target(sys: &dyn WindowSystem, id: i64) -> Option<ActOutcome> {
+    if !sys.exists(id) {
+        return Some(missing(id));
+    }
+    elevated_target(sys, id)
+}
+
+fn invalid(detail: String) -> ActOutcome {
+    ActOutcome {
+        status: Status::Refused,
+        code: code::INVALID,
+        detail: Some(detail),
+        window: None,
+    }
+}
+
+/// How often and how long a read-back is repeated: the asynchronous calls (`ShowWindowAsync`,
+/// `SWP_ASYNCWINDOWPOS`) return before the window changes, and a hung window never answers.
+const READBACK_STEP_MS: u64 = 100;
+const READBACK_TRIES: u32 = 5;
+
+/// Reads once, then up to five more times 100 ms apart (about 500 ms) until `done` accepts the
+/// value; returns the last read. A read-back that never matches ends with what was last seen.
+fn read_back<T>(
+    sys: &dyn WindowSystem,
+    read: impl Fn() -> Option<T>,
+    done: impl Fn(&T) -> bool,
+) -> Option<T> {
+    let mut seen = read();
+    for _ in 0..READBACK_TRIES {
+        if seen.as_ref().is_some_and(&done) {
+            break;
+        }
+        sys.pause(READBACK_STEP_MS);
+        seen = read();
+    }
+    seen
+}
+
+/// The verdict of a state change, from the read-back alone: reached only when the state read
+/// back is the one asked for.
+pub fn state_verdict(
+    requested: WindowState,
+    read: Option<WindowState>,
+) -> (Status, &'static str) {
+    if read == Some(requested) {
+        (Status::Completed, code::OK)
+    } else {
+        (Status::Failed, code::STATE_NOT_REACHED)
+    }
+}
+
+/// Maximizes, restores or minimizes window `id` and reads the state back.
+pub fn set_state(sys: &dyn WindowSystem, id: i64, requested: WindowState) -> ActOutcome {
+    if let Some(refused) = guard_target(sys, id) {
+        return refused;
+    }
+    let asked = sys.set_state(id, requested);
+    let read = read_back(sys, || sys.state(id), |s| *s == requested);
+    let (status, code) = state_verdict(requested, read);
+    let detail = match (status, asked) {
+        (Status::Completed, _) => Some(format!("window {id} is {}", requested.name())),
+        (_, Err(e)) => Some(format!(
+            "window {id} did not become {} ({e})",
+            requested.name()
+        )),
+        (_, Ok(())) => Some(match read {
+            Some(now) => format!(
+                "window {id} did not become {}; it is {}",
+                requested.name(),
+                now.name()
+            ),
+            None => format!("window {id} did not become {}; it is gone", requested.name()),
+        }),
+    };
+    ActOutcome {
+        status,
+        code,
+        detail,
+        window: Some(WindowOutcome::State {
+            window_id: id,
+            requested_state: requested.name(),
+            state: read.map(WindowState::name),
+        }),
+    }
+}
+
+/// The values of a `windows_move`; a missing one keeps the window's current value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MoveRequest {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+}
+
+impl MoveRequest {
+    /// The refusal for a request that cannot be carried out as written, before any window is
+    /// touched.
+    fn refusal(&self) -> Option<ActOutcome> {
+        if self.x.is_none() && self.y.is_none() && self.width.is_none() && self.height.is_none() {
+            return Some(ActOutcome {
+                status: Status::Refused,
+                code: code::NOTHING_TO_CHANGE,
+                detail: Some("give at least one of x, y, width, height; nothing was moved".into()),
+                window: None,
+            });
+        }
+        if self.width.is_some_and(|w| w <= 0) || self.height.is_some_and(|h| h <= 0) {
+            return Some(invalid(
+                "width and height must be greater than 0; nothing was moved".into(),
+            ));
+        }
+        None
+    }
+
+    fn over(&self, now: Rect) -> Rect {
+        Rect {
+            x: self.x.unwrap_or(now.x),
+            y: self.y.unwrap_or(now.y),
+            width: self.width.unwrap_or(now.width),
+            height: self.height.unwrap_or(now.height),
+        }
+    }
+}
+
+/// Moves and resizes window `id`. A maximized or minimized window is restored first (a
+/// maximized window cannot be placed), and the report says so. The frame is read back: equal to
+/// the request is `ok`; anything else Windows did (a minimum size, DPI rounding) is `adjusted`
+/// with both rectangles, never silent.
+pub fn move_window(sys: &dyn WindowSystem, id: i64, request: MoveRequest) -> ActOutcome {
+    if let Some(refused) = request.refusal() {
+        return refused;
+    }
+    if let Some(refused) = guard_target(sys, id) {
+        return refused;
+    }
+    let mut restored_first = false;
+    if sys.state(id).is_some_and(|s| s != WindowState::Restored) {
+        restored_first = true;
+        let _ = sys.set_state(id, WindowState::Restored);
+        read_back(sys, || sys.state(id), |s| *s == WindowState::Restored);
+    }
+    let Some(now) = sys.frame(id) else {
+        return ActOutcome {
+            status: Status::Failed,
+            code: code::FAILED,
+            detail: Some(format!("window {id} could not be measured; nothing was moved")),
+            window: None,
+        };
+    };
+    let wanted = request.over(now);
+    let asked = sys.move_to(id, wanted);
+    let read = read_back(sys, || sys.frame(id), |f| *f == wanted);
+    let requested = Frame::from(wanted);
+    let bounds = read.map(Frame::from);
+    let (status, code, detail) = match (bounds, asked) {
+        (Some(b), _) if b == requested => {
+            (Status::Completed, code::OK, format!("window {id} is at the requested frame"))
+        }
+        (Some(_), Ok(())) => (
+            Status::Completed,
+            code::ADJUSTED,
+            format!("window {id} was placed, but Windows adjusted the frame; bounds says where it is"),
+        ),
+        (Some(_), Err(e)) => (
+            Status::Failed,
+            code::FAILED,
+            format!("window {id} did not move ({e})"),
+        ),
+        (None, _) => (
+            Status::Failed,
+            code::FAILED,
+            format!("window {id} could not be read back after the move"),
+        ),
+    };
+    ActOutcome {
+        status,
+        code,
+        detail: Some(detail),
+        window: Some(WindowOutcome::Moved {
+            window_id: id,
+            requested,
+            bounds,
+            restored_first,
+        }),
+    }
+}
+
+/// Asks window `id` to close with `WM_CLOSE` alone, then looks every 100 ms for up to 2 s. Gone
+/// is `closed`; still there is `failed` with `still_open`: the application may be asking to save, and it
+/// decides. Motus never ends the process and never tries again.
+pub fn close(sys: &dyn WindowSystem, id: i64) -> ActOutcome {
+    if let Some(refused) = guard_target(sys, id) {
+        return refused;
+    }
+    let asked = sys.post_close(id);
+    let mut waited = 0;
+    let mut gone = false;
+    while waited < CLOSE_WAIT_MS && !gone {
+        sys.pause(CLOSE_STEP_MS);
+        waited += CLOSE_STEP_MS;
+        gone = !sys.exists(id);
+    }
+    let (status, code, detail) = match (gone, asked) {
+        (true, _) => (Status::Completed, code::CLOSED, format!("window {id} is closed")),
+        (false, Ok(())) => (
+            Status::Failed,
+            code::STILL_OPEN,
+            "the window may be asking to save; it is still open".to_owned(),
+        ),
+        (false, Err(e)) => (
+            Status::Failed,
+            code::FAILED,
+            format!("window {id} was not asked to close ({e})"),
+        ),
+    };
+    ActOutcome {
+        status,
+        code,
+        detail: Some(detail),
+        window: Some(WindowOutcome::Closed {
+            window_id: id,
+            closed: gone,
+        }),
+    }
+}
+
+/// Puts window `id` in or out of the always-on-top group and reads the flag back.
+pub fn set_topmost(sys: &dyn WindowSystem, id: i64, topmost: bool) -> ActOutcome {
+    if let Some(refused) = guard_target(sys, id) {
+        return refused;
+    }
+    let asked = sys.set_topmost(id, topmost);
+    let read = read_back(sys, || sys.is_topmost(id), |t| *t == topmost);
+    let (status, code) = if read == Some(topmost) {
+        (Status::Completed, code::OK)
+    } else {
+        (Status::Failed, code::FAILED)
+    };
+    let detail = match (status, asked) {
+        (Status::Completed, _) => Some(format!("window {id} topmost is {topmost}")),
+        (_, Err(e)) => Some(format!("window {id} topmost did not change ({e})")),
+        (_, Ok(())) => Some(format!(
+            "window {id} topmost did not become {topmost}; it reads {read:?}"
+        )),
+    };
+    ActOutcome {
+        status,
+        code,
+        detail,
+        window: Some(WindowOutcome::Topmost {
+            window_id: id,
+            requested_topmost: topmost,
+            topmost: read,
         }),
     }
 }
@@ -366,6 +765,8 @@ pub fn list_report(
                 "pid": w.pid,
                 "bounds": { "x": w.bounds.x, "y": w.bounds.y, "width": w.bounds.width, "height": w.bounds.height },
                 "minimized": w.minimized,
+                "maximized": w.maximized,
+                "topmost": w.topmost,
                 "foreground": w.foreground,
             })
         })
@@ -476,6 +877,8 @@ mod tests {
                 height: 10,
             },
             minimized: false,
+            maximized: false,
+            topmost: false,
             foreground,
         }
     }
@@ -516,6 +919,36 @@ mod tests {
         minimized_after: Option<bool>,
         raise_error: Option<&'static str>,
         calls: RefCell<Vec<&'static str>>,
+        /// The state the window is in now; `set_state` changes it unless `refuses_state`.
+        shown: RefCell<WindowState>,
+        refuses_state: bool,
+        /// The frame now; `move_to` sets it to the request unless `frame_instead` is given.
+        at: RefCell<Rect>,
+        frame_instead: Option<Rect>,
+        moved_to: RefCell<Vec<Rect>>,
+        /// The `topmost` flag now; `set_topmost` changes it unless `refuses_topmost`.
+        on_top: RefCell<bool>,
+        refuses_topmost: bool,
+        /// The window is gone after this many pauses; `None` it never goes.
+        gone_after_pauses: Option<usize>,
+        pauses: RefCell<Vec<u64>>,
+        gone: RefCell<bool>,
+        /// The asynchronous calls take effect only after this many read-backs.
+        settles_after_reads: usize,
+        pending_state: RefCell<Option<WindowState>>,
+        pending_frame: RefCell<Option<Rect>>,
+        reads: RefCell<usize>,
+        target: Option<u32>,
+        mine: Option<u32>,
+    }
+
+    fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     impl Fake {
@@ -526,14 +959,116 @@ mod tests {
                 minimized_after: Some(true),
                 raise_error: None,
                 calls: RefCell::new(Vec::new()),
+                shown: RefCell::new(WindowState::Restored),
+                refuses_state: false,
+                at: RefCell::new(rect(100, 200, 640, 480)),
+                frame_instead: None,
+                moved_to: RefCell::new(Vec::new()),
+                on_top: RefCell::new(false),
+                refuses_topmost: false,
+                gone_after_pauses: None,
+                pauses: RefCell::new(Vec::new()),
+                gone: RefCell::new(false),
+                settles_after_reads: 0,
+                pending_state: RefCell::new(None),
+                pending_frame: RefCell::new(None),
+                reads: RefCell::new(0),
+                target: Some(MEDIUM),
+                mine: Some(MEDIUM),
             }
+        }
+
+        /// What was asked of the window, without the reads.
+        fn acts(&self) -> Vec<&'static str> {
+            self.calls
+                .borrow()
+                .iter()
+                .copied()
+                .filter(|c| {
+                    ["set_state", "move_to", "post_close", "set_topmost", "raise", "minimize"]
+                        .contains(c)
+                })
+                .collect()
         }
     }
 
     impl WindowSystem for Fake {
         fn exists(&self, _: i64) -> bool {
             self.calls.borrow_mut().push("exists");
-            self.present
+            self.present && !*self.gone.borrow()
+        }
+        fn state(&self, _: i64) -> Option<WindowState> {
+            self.calls.borrow_mut().push("state");
+            let pending_state = *self.pending_state.borrow();
+            if let Some(next) = pending_state {
+                if *self.reads.borrow() >= self.settles_after_reads {
+                    *self.shown.borrow_mut() = next;
+                    *self.pending_state.borrow_mut() = None;
+                } else {
+                    *self.reads.borrow_mut() += 1;
+                }
+            }
+            Some(*self.shown.borrow())
+        }
+        fn set_state(&self, _: i64, state: WindowState) -> Result<(), String> {
+            self.calls.borrow_mut().push("set_state");
+            if !self.refuses_state {
+                *self.reads.borrow_mut() = 0;
+                *self.pending_state.borrow_mut() = Some(state);
+            }
+            Ok(())
+        }
+        fn frame(&self, _: i64) -> Option<Rect> {
+            self.calls.borrow_mut().push("frame");
+            let pending_frame = *self.pending_frame.borrow();
+            if let Some(next) = pending_frame {
+                if *self.reads.borrow() >= self.settles_after_reads {
+                    *self.at.borrow_mut() = next;
+                    *self.pending_frame.borrow_mut() = None;
+                } else {
+                    *self.reads.borrow_mut() += 1;
+                }
+            }
+            Some(*self.at.borrow())
+        }
+        fn move_to(&self, _: i64, to: Rect) -> Result<(), String> {
+            self.calls.borrow_mut().push("move_to");
+            self.moved_to.borrow_mut().push(to);
+            *self.reads.borrow_mut() = 0;
+            *self.pending_frame.borrow_mut() = Some(self.frame_instead.unwrap_or(to));
+            Ok(())
+        }
+        fn post_close(&self, _: i64) -> Result<(), String> {
+            self.calls.borrow_mut().push("post_close");
+            Ok(())
+        }
+        fn is_topmost(&self, _: i64) -> Option<bool> {
+            self.calls.borrow_mut().push("is_topmost");
+            Some(*self.on_top.borrow())
+        }
+        fn set_topmost(&self, _: i64, topmost: bool) -> Result<(), String> {
+            self.calls.borrow_mut().push("set_topmost");
+            if !self.refuses_topmost {
+                *self.on_top.borrow_mut() = topmost;
+            }
+            Ok(())
+        }
+        fn target_level(&self, _: i64) -> Option<u32> {
+            self.calls.borrow_mut().push("target_level");
+            self.target
+        }
+        fn own_level(&self) -> Option<u32> {
+            self.calls.borrow_mut().push("own_level");
+            self.mine
+        }
+        fn pause(&self, ms: u64) {
+            self.pauses.borrow_mut().push(ms);
+            if self
+                .gone_after_pauses
+                .is_some_and(|n| self.pauses.borrow().len() >= n)
+            {
+                *self.gone.borrow_mut() = true;
+            }
         }
         fn raise(&self, _: i64) -> Result<(), String> {
             self.calls.borrow_mut().push("raise");
@@ -739,5 +1274,431 @@ mod tests {
         let from_rows = list_report(&marked, None, None);
         assert_eq!(from_rows["foreground_window_id"], 4);
         assert_eq!(from_rows["foreground_process"], "p.exe");
+    }
+
+    #[test]
+    fn the_list_says_whether_a_window_is_maximized_or_topmost() {
+        let mut one = info(1, "T", "p.exe", false);
+        one.maximized = true;
+        one.topmost = true;
+        let r = list_report(&[one, info(2, "U", "q.exe", false)], None, None);
+        assert_eq!(r["windows"][0]["maximized"], true);
+        assert_eq!(r["windows"][0]["topmost"], true);
+        assert_eq!(r["windows"][1]["maximized"], false);
+        assert_eq!(r["windows"][1]["topmost"], false);
+    }
+
+    // --- state, move, close, topmost ---
+
+    #[test]
+    fn a_state_words_are_the_three_and_nothing_else() {
+        assert_eq!(parse_state("maximized"), Some(WindowState::Maximized));
+        assert_eq!(parse_state(" Restored "), Some(WindowState::Restored));
+        assert_eq!(parse_state("MINIMIZED"), Some(WindowState::Minimized));
+        assert_eq!(parse_state("fullscreen"), None);
+        assert_eq!(parse_state(""), None);
+    }
+
+    #[test]
+    fn a_maximize_that_reads_back_not_maximized_is_failed_with_the_state_it_is_in() {
+        let sys = Fake {
+            refuses_state: true,
+            ..Fake::new()
+        };
+        let out = set_state(&sys, 5, WindowState::Maximized);
+        assert_eq!((out.status, out.code), (Status::Failed, "state_not_reached"));
+        assert_eq!(
+            out.window,
+            Some(WindowOutcome::State {
+                window_id: 5,
+                requested_state: "maximized",
+                state: Some("restored"),
+            })
+        );
+        // The verdict follows a read of the state after the act.
+        assert_eq!(
+            sys.calls.borrow()[..5],
+            ["exists", "target_level", "own_level", "set_state", "state"]
+        );
+        assert_eq!(sys.acts(), ["set_state"]);
+        // It looked again for 500 ms (the asynchronous call returns before the window moves).
+        assert_eq!(sys.pauses.borrow().as_slice(), [100; 5]);
+    }
+
+    #[test]
+    fn a_state_that_reads_back_as_asked_is_done_and_restored_means_neither_zoomed_nor_iconic() {
+        for requested in [
+            WindowState::Maximized,
+            WindowState::Restored,
+            WindowState::Minimized,
+        ] {
+            let sys = Fake::new();
+            let out = set_state(&sys, 5, requested);
+            assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+            assert_eq!(sys.acts(), ["set_state"]);
+        }
+        // Asking to restore a window that stays maximized is not reached.
+        let sys = Fake {
+            refuses_state: true,
+            shown: RefCell::new(WindowState::Maximized),
+            ..Fake::new()
+        };
+        let out = set_state(&sys, 5, WindowState::Restored);
+        assert_eq!((out.status, out.code), (Status::Failed, "state_not_reached"));
+        assert_eq!(
+            state_verdict(WindowState::Restored, Some(WindowState::Minimized)),
+            (Status::Failed, "state_not_reached")
+        );
+        assert_eq!(
+            state_verdict(WindowState::Restored, None),
+            (Status::Failed, "state_not_reached")
+        );
+    }
+
+    #[test]
+    fn a_move_with_only_a_width_keeps_the_other_three_values() {
+        let sys = Fake::new();
+        let out = move_window(
+            &sys,
+            5,
+            MoveRequest {
+                width: Some(800),
+                ..MoveRequest::default()
+            },
+        );
+        assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+        assert_eq!(sys.moved_to.borrow().as_slice(), [rect(100, 200, 800, 480)]);
+        assert_eq!(
+            out.window,
+            Some(WindowOutcome::Moved {
+                window_id: 5,
+                requested: Frame::from(rect(100, 200, 800, 480)),
+                bounds: Some(Frame::from(rect(100, 200, 800, 480))),
+                restored_first: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_move_of_a_maximized_window_restores_it_first_and_says_so() {
+        let sys = Fake {
+            shown: RefCell::new(WindowState::Maximized),
+            ..Fake::new()
+        };
+        let out = move_window(
+            &sys,
+            5,
+            MoveRequest {
+                x: Some(0),
+                ..MoveRequest::default()
+            },
+        );
+        assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+        assert_eq!(sys.acts(), ["set_state", "move_to"]);
+        assert_eq!(*sys.shown.borrow(), WindowState::Restored);
+        let Some(WindowOutcome::Moved { restored_first, .. }) = out.window else {
+            panic!("not a move outcome");
+        };
+        assert!(restored_first);
+        // A minimized one is restored first too.
+        let sys = Fake {
+            shown: RefCell::new(WindowState::Minimized),
+            ..Fake::new()
+        };
+        move_window(
+            &sys,
+            5,
+            MoveRequest {
+                y: Some(1),
+                ..MoveRequest::default()
+            },
+        );
+        assert_eq!(sys.acts(), ["set_state", "move_to"]);
+    }
+
+    #[test]
+    fn a_restored_window_is_moved_without_a_restore() {
+        let sys = Fake::new();
+        move_window(
+            &sys,
+            5,
+            MoveRequest {
+                x: Some(1),
+                ..MoveRequest::default()
+            },
+        );
+        assert_eq!(sys.acts(), ["move_to"]);
+    }
+
+    #[test]
+    fn a_move_that_windows_adjusted_is_completed_as_adjusted_with_both_rectangles() {
+        let sys = Fake {
+            frame_instead: Some(rect(100, 200, 200, 480)),
+            ..Fake::new()
+        };
+        let out = move_window(
+            &sys,
+            5,
+            MoveRequest {
+                width: Some(50),
+                ..MoveRequest::default()
+            },
+        );
+        assert_eq!((out.status, out.code), (Status::Completed, "adjusted"));
+        assert_eq!(
+            out.window,
+            Some(WindowOutcome::Moved {
+                window_id: 5,
+                requested: Frame::from(rect(100, 200, 50, 480)),
+                bounds: Some(Frame::from(rect(100, 200, 200, 480))),
+                restored_first: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_move_with_nothing_to_change_or_a_size_of_zero_is_refused_and_touches_nothing() {
+        let sys = Fake::new();
+        let none = move_window(&sys, 5, MoveRequest::default());
+        assert_eq!((none.status, none.code), (Status::Refused, "nothing_to_change"));
+        for bad in [
+            MoveRequest {
+                width: Some(0),
+                ..MoveRequest::default()
+            },
+            MoveRequest {
+                x: Some(3),
+                height: Some(-4),
+                ..MoveRequest::default()
+            },
+        ] {
+            let out = move_window(&sys, 5, bad);
+            assert_eq!((out.status, out.code), (Status::Refused, "invalid"));
+        }
+        assert!(sys.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_close_of_a_window_that_goes_is_closed_and_waits_in_steps_of_100_ms() {
+        let sys = Fake {
+            gone_after_pauses: Some(3),
+            ..Fake::new()
+        };
+        let out = close(&sys, 5);
+        assert_eq!((out.status, out.code), (Status::Completed, "closed"));
+        assert_eq!(
+            out.window,
+            Some(WindowOutcome::Closed {
+                window_id: 5,
+                closed: true
+            })
+        );
+        assert_eq!(sys.pauses.borrow().as_slice(), [100, 100, 100]);
+        assert_eq!(sys.acts(), ["post_close"]);
+    }
+
+    #[test]
+    fn a_window_still_there_after_two_seconds_is_still_open_and_nothing_else_is_sent() {
+        let sys = Fake::new();
+        let out = close(&sys, 5);
+        assert_eq!((out.status, out.code), (Status::Failed, "still_open"));
+        assert_eq!(
+            out.window,
+            Some(WindowOutcome::Closed {
+                window_id: 5,
+                closed: false
+            })
+        );
+        assert!(out.detail.as_deref().is_some_and(|d| d.contains("asking to save")));
+        assert_eq!(sys.pauses.borrow().len(), 20);
+        assert_eq!(sys.pauses.borrow().iter().sum::<u64>(), 2_000);
+        // Exactly one WM_CLOSE and no other act: no second close, no state change, no kill.
+        assert_eq!(sys.acts(), ["post_close"]);
+    }
+
+    #[test]
+    fn a_topmost_is_done_only_when_the_flag_reads_back_as_asked() {
+        let sys = Fake::new();
+        let out = set_topmost(&sys, 5, true);
+        assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+        assert_eq!(
+            out.window,
+            Some(WindowOutcome::Topmost {
+                window_id: 5,
+                requested_topmost: true,
+                topmost: Some(true),
+            })
+        );
+        assert_eq!(sys.acts(), ["set_topmost"]);
+        let sys = Fake {
+            refuses_topmost: true,
+            ..Fake::new()
+        };
+        let out = set_topmost(&sys, 5, true);
+        assert_eq!((out.status, out.code), (Status::Failed, "failed"));
+        assert_eq!(
+            out.window,
+            Some(WindowOutcome::Topmost {
+                window_id: 5,
+                requested_topmost: true,
+                topmost: Some(false),
+            })
+        );
+        let sys = Fake {
+            on_top: RefCell::new(true),
+            ..Fake::new()
+        };
+        let out = set_topmost(&sys, 5, false);
+        assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+    }
+
+    #[test]
+    fn the_four_acts_refuse_a_target_above_motus_or_unreadable_and_ask_nothing_of_it() {
+        for target in [Some(HIGH), None] {
+            let go = |sys: &Fake| {
+                [
+                    set_state(sys, 5, WindowState::Maximized),
+                    move_window(
+                        sys,
+                        5,
+                        MoveRequest {
+                            x: Some(1),
+                            ..MoveRequest::default()
+                        },
+                    ),
+                    close(sys, 5),
+                    set_topmost(sys, 5, true),
+                ]
+            };
+            let sys = Fake {
+                target,
+                ..Fake::new()
+            };
+            for out in go(&sys) {
+                assert_eq!((out.status, out.code), (Status::Refused, "elevated_window"));
+                assert_eq!(out.detail.as_deref(), Some(ELEVATED_TARGET_DETAIL));
+                assert!(out.window.is_none());
+            }
+            assert!(sys.acts().is_empty(), "{:?}", sys.calls.borrow());
+            assert!(sys.pauses.borrow().is_empty());
+        }
+        // Motus's own level unreadable fails closed too.
+        let sys = Fake {
+            mine: None,
+            ..Fake::new()
+        };
+        let out = close(&sys, 5);
+        assert_eq!((out.status, out.code), (Status::Refused, "elevated_window"));
+        assert!(sys.acts().is_empty());
+        // An equal or lower level goes through.
+        let sys = Fake {
+            target: Some(LOW),
+            ..Fake::new()
+        };
+        assert_eq!(set_topmost(&sys, 5, true).status, Status::Completed);
+    }
+
+    #[test]
+    fn the_four_acts_refuse_a_window_that_does_not_exist_and_ask_nothing_of_it() {
+        let sys = Fake {
+            present: false,
+            ..Fake::new()
+        };
+        let outs = [
+            set_state(&sys, 5, WindowState::Maximized),
+            move_window(
+                &sys,
+                5,
+                MoveRequest {
+                    x: Some(1),
+                    ..MoveRequest::default()
+                },
+            ),
+            close(&sys, 5),
+            set_topmost(&sys, 5, true),
+        ];
+        for out in outs {
+            assert_eq!((out.status, out.code), (Status::Refused, "invalid"));
+            assert!(out.detail.is_some_and(|d| d.contains("does not exist")));
+        }
+        assert!(sys.calls.borrow().iter().all(|c| *c == "exists"));
+    }
+
+    #[test]
+    fn the_outcomes_serialize_flat_and_never_carry_a_title() {
+        let said = [
+            set_state(&Fake::new(), 5, WindowState::Minimized),
+            move_window(
+                &Fake::new(),
+                5,
+                MoveRequest {
+                    x: Some(1),
+                    ..MoveRequest::default()
+                },
+            ),
+            set_topmost(&Fake::new(), 5, true),
+        ]
+        .map(|o| serde_json::to_value(o.window).expect("json"));
+        assert_eq!(
+            said[0],
+            json!({ "window_id": 5, "requested_state": "minimized", "state": "minimized" })
+        );
+        assert_eq!(said[1]["requested"]["x"], 1);
+        assert_eq!(said[1]["bounds"]["width"], 640);
+        assert_eq!(said[1]["restored_first"], false);
+        assert_eq!(
+            said[2],
+            json!({ "window_id": 5, "requested_topmost": true, "topmost": true })
+        );
+    }
+
+    #[test]
+    fn a_read_back_that_matches_only_on_the_second_look_is_still_completed() {
+        let sys = Fake {
+            settles_after_reads: 1,
+            ..Fake::new()
+        };
+        let out = set_state(&sys, 5, WindowState::Maximized);
+        assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+        assert_eq!(sys.pauses.borrow().as_slice(), [100]);
+        let sys = Fake {
+            settles_after_reads: 2,
+            ..Fake::new()
+        };
+        let out = move_window(
+            &sys,
+            5,
+            MoveRequest {
+                x: Some(9),
+                ..MoveRequest::default()
+            },
+        );
+        assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+        assert_eq!(sys.pauses.borrow().as_slice(), [100, 100]);
+    }
+
+    #[test]
+    fn a_read_back_that_never_matches_ends_after_about_500_ms_as_before() {
+        let sys = Fake {
+            refuses_state: true,
+            ..Fake::new()
+        };
+        let out = set_state(&sys, 5, WindowState::Maximized);
+        assert_eq!((out.status, out.code), (Status::Failed, "state_not_reached"));
+        assert_eq!(sys.pauses.borrow().iter().sum::<u64>(), 500);
+        let sys = Fake {
+            frame_instead: Some(rect(0, 0, 10, 10)),
+            ..Fake::new()
+        };
+        let out = move_window(
+            &sys,
+            5,
+            MoveRequest {
+                x: Some(9),
+                ..MoveRequest::default()
+            },
+        );
+        assert_eq!((out.status, out.code), (Status::Completed, "adjusted"));
+        assert_eq!(sys.pauses.borrow().iter().sum::<u64>(), 500);
     }
 }

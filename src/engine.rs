@@ -26,7 +26,11 @@ pub(crate) fn engine(
     // it and says so in the banner.
     let mut border_error = None;
     let border = if config.indicator.border_pixels > 0 {
-        match win32::border::Border::start(config.indicator.border_pixels) {
+        match win32::border::Border::start(config.indicator.border_pixels).map(|mut border| {
+            border.lead = std::time::Duration::from_millis(config.indicator.border_lead_ms);
+            border.linger = std::time::Duration::from_millis(config.indicator.border_linger_ms);
+            border
+        }) {
             Ok(b) => Some(b),
             Err(e) => {
                 border_error = Some(e.to_string());
@@ -44,6 +48,10 @@ pub(crate) fn engine(
         recordings_dir: paths.recordings.clone(),
         recording_enabled: config.recording.enabled,
         recording_fps: config.recording.frames_per_second,
+        evidence: crate::evidence::Evidence::new(
+            paths.evidence.clone(),
+            config.evidence.debug || crate::evidence::debug_from_env(),
+        ),
         border,
         emergency_file: Some(paths.emergency_stop.clone()),
     }));

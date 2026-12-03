@@ -14,17 +14,78 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use commands::{Cli, Command, Mcp};
+use commands::{AiAction, AiKeyAction, Cli, Command, Mcp};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let out: motus::Lines = Arc::new(|line| println!("{line}"));
     let err: motus::Lines = Arc::new(|line| eprintln!("{line}"));
-    let outcome = match cli.command {
+    // No command is a double click (or `motus` alone): the icon in the notification area and
+    // nothing else. A console opened only for this process is let go of.
+    let alone = cli.command.is_none() && motus::leave_own_console();
+    let outcome = match cli.command.unwrap_or(Command::Run { no_tray: false }) {
         Command::Run { no_tray } => run(out, no_tray),
         Command::Status => motus::status(out),
         Command::Doctor => motus::doctor(out),
         Command::Config => motus::show_config(out),
+        Command::Approvals { action } => motus::approvals(
+            out,
+            match action {
+                None | Some(commands::ApprovalAction::List) => None,
+                Some(commands::ApprovalAction::Approve { id }) => Some((id, true)),
+                Some(commands::ApprovalAction::Deny { id }) => Some((id, false)),
+            },
+        ),
+        Command::Skills { action } => motus::skills(
+            out,
+            match action {
+                None | Some(commands::SkillAction::List) => None,
+                Some(commands::SkillAction::Approve { name }) => Some((name, true)),
+                Some(commands::SkillAction::Disable { name }) => Some((name, false)),
+            },
+        ),
+        Command::Do { objective, read_only, agent } => motus::objective(out, objective, read_only, agent),
+        Command::Panel { open } => motus::panel(out, open),
+        Command::Trail { tool, denied, most } => motus::trail(out, tool, denied, most),
+        Command::Operations { action } => motus::operations(
+            out,
+            match action {
+                None | Some(commands::OperationsAction::List) => None,
+                Some(commands::OperationsAction::Show { id }) => Some(id),
+            },
+        ),
+        Command::Apps { action } => match action {
+            None | Some(commands::AppsAction::List) => motus::apps(out, None, None),
+            Some(commands::AppsAction::Show { application }) => motus::apps(out, Some(application), None),
+            Some(commands::AppsAction::Forget { id }) => motus::apps(out, None, Some(id)),
+        },
+        Command::Files { action } => motus::files(
+            out,
+            match action {
+                None | Some(commands::FilesAction::List) => None,
+                Some(commands::FilesAction::Show { id }) => Some((id, false)),
+                Some(commands::FilesAction::Approve { id }) => Some((id, true)),
+            },
+        ),
+        Command::Learning { action } => motus::learning(
+            out,
+            match action {
+                None | Some(commands::LearningAction::List) => None,
+                Some(commands::LearningAction::Approve { id }) => Some((id, "active")),
+                Some(commands::LearningAction::Reject { id }) => Some((id, "rejected")),
+                Some(commands::LearningAction::Revoke { id }) => Some((id, "revoked")),
+            },
+        ),
+        Command::Memory { action } => motus::memory(
+            out,
+            match action {
+                None => motus::MemoryAction::List { revoked_too: false },
+                Some(commands::MemoryAction::List { all }) => motus::MemoryAction::List { revoked_too: all },
+                Some(commands::MemoryAction::Export) => motus::MemoryAction::Export,
+                Some(commands::MemoryAction::Forget { id }) => motus::MemoryAction::Forget(id),
+                Some(commands::MemoryAction::Delete { id }) => motus::MemoryAction::Delete(id),
+            },
+        ),
         Command::Mcp(Mcp::Stdio) => mcp_stdio(err),
         Command::Mcp(Mcp::Setup) => motus::mcp_setup(out),
         // Cargo's exit code goes out as the system gave it (a crash code is wider than a u8),
@@ -35,6 +96,9 @@ fn main() -> ExitCode {
         },
         Command::Pair(action) => pair::run(action),
         Command::Peer(action) => peer::run(action),
+        Command::Ai(AiAction::Key(AiKeyAction::Set)) => ai_key_set(out),
+        Command::Ai(AiAction::Check) => motus::ai_check(out),
+        Command::Ai(AiAction::Models) => motus::ai_models(out),
         Command::Commands => {
             print!("{}", commands::markdown());
             Ok(0)
@@ -43,10 +107,27 @@ fn main() -> ExitCode {
     match outcome {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("motus: {error}");
+            if alone {
+                // Nobody reads a line: the reason Motus did not stay is said in a box.
+                motus::tell_person(&format!("Motus no pudo quedarse en marcha: {error}"));
+            } else {
+                eprintln!("motus: {error}");
+            }
             ExitCode::from(1)
         }
     }
+}
+
+/// `motus ai key set`: the key comes through a pipe. Typed at a terminal it would be shown on the
+/// screen, so that is refused.
+fn ai_key_set(out: motus::Lines) -> motus::Outcome {
+    use std::io::IsTerminal as _;
+    let mut input = std::io::stdin();
+    if input.is_terminal() {
+        out("ai_key_invalid: pipe the key to this command; it is not read from the keyboard");
+        return Ok(2);
+    }
+    motus::ai_key_set(out, &mut input)
 }
 
 /// `motus run`: the server, with the control pipe served beside it. When the pipe's name cannot
