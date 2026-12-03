@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 6] = ["windows_list", "windows_inspect", "windows_control_act", "files_inventory", "files_plan", "files_apply"];
+pub(crate) const TOOLS: [&str; 8] = ["windows_list", "windows_inspect", "windows_control_act", "files_inventory", "files_plan", "files_apply", "keyboard_press_keys", "keyboard_type_text"];
 /// The tools of an agent whose definition lists none.
 pub(crate) const DEFAULT_TOOLS: [&str; 3] = ["windows_list", "windows_inspect", "windows_control_act"];
 /// The agent built in for organising a folder (BACKLOG M-30).

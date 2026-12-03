@@ -98,11 +98,26 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     }})
 }
 
-/// The tools only an agent whose definition lists them is offered: the file organiser's.
+/// The tools only an agent whose definition lists them is offered: the file organiser's and the keyboard.
 fn offered_by_definition() -> Vec<Value> {
     let folder = json!({ "type": "string", "description": "The full path of a folder." });
     let plan = json!({ "type": "string", "description": "The plan_id files_plan answered." });
     vec![
+        tool(
+            "keyboard_press_keys",
+            "Press one key or combination in the window that has the focus: enter, tab, esc, ctrl+s, \
+             alt+f4. Use it when the map offers no action for what is needed. After the keyboard, \
+             finish needs a check that shows its effect.",
+            json!({ "keys": { "type": "string" } }),
+            &["keys"],
+        ),
+        tool(
+            "keyboard_type_text",
+            "Type text into the control that has the focus, as a keyboard would. Prefer set_text of \
+             windows_control_act when the map offers it.",
+            json!({ "text": { "type": "string" } }),
+            &["text"],
+        ),
         tool(
             "files_inventory",
             "What is in a folder: counts, a category per file by content then extension, the files \
@@ -190,6 +205,8 @@ struct Run<'a, W> {
     maps: BTreeMap<i64, BTreeMap<String, Value>>,
     /// The controls whose state was changed, to be covered by a check at the end.
     changed: Vec<(i64, String)>,
+    /// The keyboard was used: what it changed is not known by control, so the end needs a check.
+    keyed: bool,
     acted: u32,
     steps: Vec<Value>,
     checkpoint: &'a (dyn Fn(usize, &Value) + Sync),
@@ -292,6 +309,24 @@ impl<W: World> Run<'_, W> {
         report
     }
 
+    /// A keyboard tool, behind the gate: only where changes are allowed. What it did is read at the end.
+    async fn keyboard(&mut self, tool: &'static str, field: &str, arguments: &Value) -> Value {
+        if !self.limits.allow_mutations {
+            return refused("mutation_not_allowed", "this objective may only read");
+        }
+        let Some(value) = arguments[field].as_str().filter(|v| !v.is_empty()) else {
+            return refused("invalid", format!("{field} is required"));
+        };
+        let report = self.world.call(tool, json!({ field: value })).await;
+        if report["status"] == "completed" {
+            self.acted += 1;
+            self.keyed = true;
+            // The maps are of before the keys: an act on a control needs a new one.
+            self.maps.clear();
+        }
+        report
+    }
+
     /// `finish`: reads the windows again and compares. `Ok` is the list of checks that held.
     async fn verify(&mut self, arguments: &Value) -> Result<Vec<Value>, Value> {
         let empty = Vec::new();
@@ -322,6 +357,12 @@ impl<W: World> Run<'_, W> {
             })
             .map(|(_, selector)| selector.as_str())
             .collect();
+        if self.keyed && asked.is_empty() {
+            return Err(refused(
+                "checks_missing",
+                "the keyboard was used: give at least one check that shows what it changed",
+            ));
+        }
         if !uncovered.is_empty() {
             return Err(refused(
                 "checks_missing",
@@ -365,10 +406,12 @@ impl<W: World> Run<'_, W> {
 /// The arguments of a step as kept in the report: a `value` is replaced by its length.
 fn recorded(arguments: &Value) -> Value {
     let mut kept = arguments.clone();
-    if let Some(value) = arguments["value"].as_str() {
-        kept["value_chars"] = json!(value.chars().count());
-        if let Some(map) = kept.as_object_mut() {
-            map.remove("value");
+    for field in ["value", "text"] {
+        if let Some(value) = arguments[field].as_str() {
+            kept[format!("{field}_chars")] = json!(value.chars().count());
+            if let Some(map) = kept.as_object_mut() {
+                map.remove(field);
+            }
         }
     }
     kept
@@ -448,6 +491,7 @@ pub async fn run_as<M: Model, W: World>(
         limits,
         maps: BTreeMap::new(),
         changed: Vec::new(),
+        keyed: false,
         acted: 0,
         steps: Vec::new(),
         checkpoint,
@@ -540,6 +584,8 @@ pub async fn run_as<M: Model, W: World>(
                     None => refused("invalid", "window is required"),
                 },
                 "windows_control_act" => state.act(&call.arguments).await,
+                "keyboard_press_keys" => state.keyboard("keyboard_press_keys", "keys", &call.arguments).await,
+                "keyboard_type_text" => state.keyboard("keyboard_type_text", "text", &call.arguments).await,
                 "files_inventory" => world.call("files_inventory", json!({ "folder": call.arguments["folder"] })).await,
                 "files_plan" => world.call("files_plan", json!({ "folder": call.arguments["folder"] })).await,
                 // Moving files is a change: only where the caller allowed changes.
@@ -845,6 +891,43 @@ mod tests {
         assert_eq!(step["arguments"]["value_chars"], 5);
         assert!(step["arguments"].get("value").is_none(), "{step}");
         assert!(CODES.contains(&report["code"].as_str().expect("a code")));
+    }
+
+    #[tokio::test]
+    async fn the_keyboard_is_for_an_agent_that_lists_it_needs_changes_allowed_and_a_check_at_the_end() {
+        let keys = ("keyboard_press_keys", json!({ "keys": "ctrl+a" }));
+        let typed = ("keyboard_type_text", json!({ "text": "secret words" }));
+        let brief = Brief { mission: String::new(), tools: Some(
+            ["windows_inspect", "keyboard_press_keys", "keyboard_type_text"].map(String::from).to_vec()) };
+        let script = Script::of(vec![
+            Ok(vec![keys.clone(), typed.clone()]),
+            Ok(vec![finish(json!([]))]),
+            Ok(vec![finish(json!([text_is("old")]))]),
+        ]);
+        let desk = Desk::new();
+        let report = run_as(&brief, "type", limits(), "motus-exec-test", &script, &desk, &|_, _| {}, &AtomicBool::new(false)).await;
+        assert_eq!(report["code"], "done", "{report}");
+        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        assert_eq!(codes, ["ok", "ok", "checks_missing", "done"]);
+        assert_eq!(report["steps"][1]["arguments"], json!({ "text_chars": 12 }));
+        assert_eq!(report["verification"]["controls_acted_on"], 2);
+        let sent: Vec<(&str, Value)> = desk.calls.lock().unwrap().iter().filter(|(t, _)| t.starts_with("keyboard")).cloned().collect();
+        assert_eq!(sent, [("keyboard_press_keys", json!({ "keys": "ctrl+a" })), ("keyboard_type_text", json!({ "text": "secret words" }))]);
+
+        // The agent every objective had before is not offered the keyboard.
+        let script = Script::of(vec![Ok(vec![keys.clone()]), Ok(vec![("give_up", json!({ "reason": "no keyboard" }))])]);
+        let desk = Desk::new();
+        let report = go(&script, &desk, limits()).await;
+        assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
+        assert!(desk.calls.lock().unwrap().is_empty());
+
+        // An objective that may only read does not reach the keyboard.
+        let script = Script::of(vec![Ok(vec![typed]), Ok(vec![("give_up", json!({ "reason": "read only" }))])]);
+        let desk = Desk::new();
+        let reading = Limits { allow_mutations: false, ..limits() };
+        let report = run_as(&brief, "type", reading, "motus-exec-test", &script, &desk, &|_, _| {}, &AtomicBool::new(false)).await;
+        assert_eq!(report["steps"][0]["code"], "mutation_not_allowed", "{report}");
+        assert!(desk.calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

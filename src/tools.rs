@@ -1059,6 +1059,14 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => files_apply(a).await,
                 Err(refused) => refused,
             },
+            "keyboard_press_keys" => match parse::<crate::mcp::KeysArgs>(tool, arguments) {
+                Ok(a) => keyboard_press_keys(&self.desktop, &self.caller, a).await,
+                Err(refused) => refused,
+            },
+            "keyboard_type_text" => match parse::<crate::mcp::TypeArgs>(tool, arguments) {
+                Ok(a) => keyboard_type_text(&self.desktop, &self.caller, a).await,
+                Err(refused) => refused,
+            },
             _ => ToolOutcome::of(code::refusal(
                 tool,
                 code::INVALID,
