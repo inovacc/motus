@@ -1230,9 +1230,13 @@ fn prepare(
         }
     }
     let (agents, _) = crate::agents::load(&paths.dir.join("agents"));
-    let agent = crate::agents::pick(&agents, a.agent.as_deref(), &objective)
+    let mut agent = crate::agents::pick(&agents, a.agent.as_deref(), &objective)
         .map_err(|why| refuse("agent_unknown", why))?
         .clone();
+    // The agent's contract for what it is given: checked before anything is spent. The input
+    // follows the mission of this run's copy of the agent.
+    let given = agent.input_given(a.input.as_ref()).map_err(|why| refuse("input_contract", why))?;
+    agent.mission.push_str(&given);
     // The skills the person approved whose keywords the objective holds. A register that cannot
     // be read gives none: a skill is never used on trust.
     let now = day_ago_ms() + 86_400_000;

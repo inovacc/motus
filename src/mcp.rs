@@ -378,6 +378,10 @@ pub struct ExecuteArgs {
     /// agent is told which steps had ended and reads the windows again before it repeats anything.
     /// The report names it in `resumes`. Another state is refused with operation_state.
     pub resume_of: Option<String>,
+    /// Values for the agent, as one JSON object of at most 4000 characters: given to it as data
+    /// beside the objective. An agent that names `input_keys` is refused (input_contract) when a
+    /// key is missing. The answer of an agent with `output_keys` has this shape.
+    pub input: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

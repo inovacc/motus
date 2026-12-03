@@ -465,6 +465,7 @@ mod tests {
             max_steps: Some(10),
             timeout_ms: Some(180_000),
             max_tokens: Some(60_000),
+            input: None,
             agent: None,
             resume_of: None,
         };
