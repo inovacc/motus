@@ -676,17 +676,44 @@ pub(crate) fn tool_result(tool: &str, outcome: &ToolOutcome) -> CallToolResult {
     }
 }
 
+/// Both servers: tools, and the evidence of an operation as resources.
 fn server_config() -> ServerConfig {
-    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
         .with_server_info(Implementation::new("motus", env!("CARGO_PKG_VERSION")))
         .with_instructions(INSTRUCTIONS)
 }
 
-/// The engine's own server: tools, and the evidence of an operation as resources.
-fn engine_config() -> ServerConfig {
-    ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
-        .with_server_info(Implementation::new("motus", env!("CARGO_PKG_VERSION")))
-        .with_instructions(INSTRUCTIONS)
+/// The two kinds of resource Motus has.
+fn evidence_templates() -> ListResourceTemplatesResult {
+    ListResourceTemplatesResult::with_all_items(vec![
+        ResourceTemplate::new("motus://operations/{operation_id}/evidence/{n}", "evidence")
+            .with_description("The record of the action of step n of one of your operations, and whether its two pictures are still kept.")
+            .with_mime_type("application/json"),
+        ResourceTemplate::new("motus://operations/{operation_id}/evidence/{n}/{side}", "evidence_picture")
+            .with_description("The picture taken before or after (side) the action of step n, as it was kept.")
+            .with_mime_type("image/png"),
+    ])
+}
+
+/// The arguments `motus_operation` takes to answer the evidence at `uri`; an MCP error for an
+/// address that is not one of evidence.
+fn evidence_arguments(uri: &str) -> Result<serde_json::Value, McpError> {
+    let (id, reference, side) = evidence_address(uri)
+        .ok_or_else(|| McpError::resource_not_found("not an address of evidence: motus://operations/<id>/evidence/<n>[/before|after]", None))?;
+    Ok(serde_json::json!({ "operation_id": id, "evidence": reference, "picture": side }))
+}
+
+/// What `motus_operation` answered, as the resource at `uri`: the picture when it gave one, its
+/// report as JSON otherwise. What it refused is not found, with its report as data.
+fn evidence_contents(outcome: ToolOutcome, uri: String) -> Result<ReadResourceResponse, McpError> {
+    if outcome.is_error {
+        return Err(McpError::resource_not_found("the evidence was not read", Some(outcome.report)));
+    }
+    let contents = match &outcome.png {
+        Some(png) => ResourceContents::blob(base64::engine::general_purpose::STANDARD.encode(png), uri).with_mime_type("image/png"),
+        None => ResourceContents::text(outcome.text(), uri).with_mime_type("application/json"),
+    };
+    Ok(ReadResourceResult::new(vec![contents]).into())
 }
 
 /// What a resource address of evidence names: the operation, the reference `motus_operation`
@@ -768,6 +795,31 @@ fn went_away(tool: &str) -> CallToolResult {
 impl ServerHandler for ForwardMcp {
     fn get_info(&self) -> ServerConfig {
         server_config()
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
+        Ok(evidence_templates())
+    }
+
+    /// Evidence is read in the running engine, as `motus_operation` is: its gate, its owner.
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        let arguments = evidence_arguments(&request.uri)?;
+        match self.forward.call("motus_operation", arguments, declared_client(&context)).await {
+            Ok(outcome) => evidence_contents(outcome, request.uri),
+            Err(_) => {
+                // The text of the error comes from the other end of the pipe: not logged, not passed on.
+                tracing::warn!("forwarded resource read failed");
+                Err(McpError::internal_error(WENT_AWAY_LIST, None))
+            }
+        }
     }
 
     async fn list_tools(
@@ -1523,7 +1575,7 @@ impl MotusMcp {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for MotusMcp {
     fn get_info(&self) -> ServerConfig {
-        engine_config()
+        server_config()
     }
 
     async fn list_resource_templates(
@@ -1531,14 +1583,7 @@ impl ServerHandler for MotusMcp {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, McpError> {
-        Ok(ListResourceTemplatesResult::with_all_items(vec![
-            ResourceTemplate::new("motus://operations/{operation_id}/evidence/{n}", "evidence")
-                .with_description("The record of the action of step n of one of your operations, and whether its two pictures are still kept.")
-                .with_mime_type("application/json"),
-            ResourceTemplate::new("motus://operations/{operation_id}/evidence/{n}/{side}", "evidence_picture")
-                .with_description("The picture taken before or after (side) the action of step n, as it was kept.")
-                .with_mime_type("image/png"),
-        ]))
+        Ok(evidence_templates())
     }
 
     /// Evidence read as a resource is `motus_operation` with `evidence`: the same gate, the same
@@ -1549,24 +1594,13 @@ impl ServerHandler for MotusMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         let uri = request.uri;
-        let Some((id, reference, side)) = evidence_address(&uri) else {
-            return Err(McpError::resource_not_found("not an address of evidence: motus://operations/<id>/evidence/<n>[/before|after]", None));
-        };
-        let args: StoredOperationArgs = serde_json::from_value(serde_json::json!({ "operation_id": id, "evidence": reference, "picture": side }))
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let args: StoredOperationArgs = serde_json::from_value(evidence_arguments(&uri)?).map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let caller = Caller::local(self.session.clone(), declared_client(&context).as_deref());
         let outcome = self
             .tools
             .gated("motus_operation", &caller, |_d, c| async move { tools::motus_operation(&c, args).await })
             .await;
-        if outcome.is_error {
-            return Err(McpError::resource_not_found("the evidence was not read", Some(outcome.report)));
-        }
-        let contents = match outcome.png {
-            Some(png) => ResourceContents::blob(base64::engine::general_purpose::STANDARD.encode(png), uri).with_mime_type("image/png"),
-            None => ResourceContents::text(outcome.text(), uri).with_mime_type("application/json"),
-        };
-        Ok(ReadResourceResult::new(vec![contents]).into())
+        evidence_contents(outcome, uri)
     }
 
     /// What the macro would write, with the client's declared name read from this request and
@@ -1606,9 +1640,32 @@ mod tests {
         ] {
             assert_eq!(evidence_address(other), None, "{other}");
         }
-        // The engine's server says it has resources; the forwarding one does not.
-        assert!(engine_config().capabilities.resources.is_some());
-        assert!(server_config().capabilities.resources.is_none());
+        // Both servers say they have resources, and list the two kinds.
+        assert!(server_config().capabilities.resources.is_some());
+        assert_eq!(evidence_templates().resource_templates.len(), 2);
+        assert_eq!(evidence_arguments("motus://operations/op-1/evidence/3/before").unwrap(),
+            serde_json::json!({ "operation_id": "op-1", "evidence": "motus://operations/op-1/evidence/3", "picture": "before" }));
+        assert!(evidence_arguments("file:///c:/windows/win.ini").is_err());
+    }
+
+    #[test]
+    fn what_motus_operation_answers_is_the_resource_and_a_refusal_is_not_found() {
+        let uri = || "motus://operations/op-1/evidence/3".to_owned();
+        let read = |outcome: ToolOutcome| match evidence_contents(outcome, uri()) {
+            Ok(ReadResourceResponse::Complete(result)) => Ok(serde_json::to_value(&result.contents[0]).unwrap()),
+            Ok(_) => panic!("a read asks no input"),
+            Err(error) => Err(error),
+        };
+        let text = read(ToolOutcome::of(serde_json::json!({ "status": "completed", "n": 3 }))).unwrap();
+        assert_eq!((&text["mimeType"], &text["uri"]), (&serde_json::json!("application/json"), &serde_json::json!(uri())));
+        assert!(text["text"].as_str().unwrap().contains("\"n\": 3"));
+        let mut pictured = ToolOutcome::of(serde_json::json!({ "status": "completed" }));
+        pictured.png = Some(vec![1, 2, 3]);
+        let blob = read(pictured).unwrap();
+        assert_eq!((&blob["mimeType"], &blob["blob"]), (&serde_json::json!("image/png"), &serde_json::json!("AQID")));
+        let mut refused = ToolOutcome::of(serde_json::json!({ "status": "refused", "code": "evidence_gone" }));
+        refused.is_error = true;
+        assert_eq!(read(refused).unwrap_err().data.unwrap()["code"], "evidence_gone");
     }
 
     use serde_json::{Value, json};

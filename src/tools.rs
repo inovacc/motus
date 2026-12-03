@@ -61,7 +61,7 @@ impl ToolOutcome {
     }
 
     /// A report from the engine or a tool body: an error when it was refused or failed.
-    fn of(report: Value) -> Self {
+    pub(crate) fn of(report: Value) -> Self {
         let is_error = matches!(
             report.get("status").and_then(Value::as_str),
             Some("refused" | "failed")
