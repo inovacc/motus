@@ -1127,9 +1127,47 @@ struct Prepared {
     learned: (Vec<i64>, String),
     /// The skills it is given: name, version, and what the agent is told of them.
     skills: (Vec<(String, u32)>, String),
+    /// The interrupted operation this one takes up, and what the agent is told of it.
+    resumed: (Option<String>, String),
     id: String,
     /// Where it is recorded, or why it could not be.
     store: Result<&'static crate::operations::Store, String>,
+}
+
+/// What an operation that takes up an interrupted one starts from: the objective, and what the agent
+/// is told of the steps that had ended. `Err` is a code and why: only an interrupted operation is taken up.
+fn taken_up(stored: &Value, objective: &str) -> Result<(String, String), (&'static str, String)> {
+    let state = stored["state"].as_str().unwrap_or_default();
+    if state != crate::operations::INTERRUPTED {
+        return Err(("operation_state", format!("the operation is {state}; only an interrupted one is resumed")));
+    }
+    let first = stored["objective"].as_str().unwrap_or_default().trim();
+    if !objective.is_empty() && objective != first {
+        return Err((code::INVALID, "objective is not the one of the operation to resume; leave it empty".into()));
+    }
+    let ended: String = stored["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(40)
+        .map(|row| {
+            let step = &row["step"];
+            format!(
+                "\n- {} {} -> {}",
+                step["tool"].as_str().unwrap_or("?"),
+                step.get("arguments").map(Value::to_string).unwrap_or_default(),
+                step["code"].as_str().unwrap_or("?")
+            )
+        })
+        .collect();
+    let told = format!(
+        "\n\nThis objective was begun before and Motus stopped in the middle. The steps that had ended then, as \
+         data{}{ended}\nA step that had begun and not ended is not listed: it may have happened or not. The \
+         desktop may have changed since. Read the windows again and compare with the objective before any \
+         act; do not repeat what is already done.",
+        if ended.is_empty() { ": none." } else { ":" }
+    );
+    Ok((first.to_owned(), told))
 }
 
 fn prepare(
@@ -1140,13 +1178,22 @@ fn prepare(
 ) -> Result<Prepared, ToolOutcome> {
     let refuse =
         |code: &'static str, detail: String| ToolOutcome::of(code::refusal(action, code, detail));
-    let objective = a.objective.trim().to_owned();
-    if objective.is_empty() || objective.chars().count() > 4000 {
+    let mut objective = a.objective.trim().to_owned();
+    if (objective.is_empty() && a.resume_of.is_none()) || objective.chars().count() > 4000 {
         return Err(refuse(code::INVALID, "objective is 1 to 4000 characters".into()));
     }
     let (paths, config) = crate::engine::load()
         .map_err(|e| e.to_string())
         .map_err(|why| refuse(code::FAILED, why))?;
+    // Taking up an interrupted operation: its owner only, and only in that state.
+    let mut resumed = (None, String::new());
+    if let Some(of) = a.resume_of.as_deref().map(str::trim) {
+        let store = operations(&paths.operations).map_err(|why| refuse("operations_store_failed", why))?;
+        let stored = store.get(&caller.scope().to_string(), of).map_err(|error| refuse(error.code(), error.to_string()))?;
+        let (first, told) = taken_up(&stored, &objective).map_err(|(code, why)| refuse(code, why))?;
+        objective = first;
+        resumed = (Some(of.to_owned()), told);
+    }
     // The caller's budget for a day, counted from what its ended operations used.
     let daily = config.ai.daily_tokens_per_caller;
     if daily > 0 {
@@ -1245,6 +1292,7 @@ fn prepare(
         memory,
         learned,
         skills,
+        resumed,
         id,
         store,
     })
@@ -1261,6 +1309,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         memory,
         learned,
         skills,
+        resumed,
         id,
         store,
     } = p;
@@ -1273,7 +1322,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         }
     };
     let operation = format!("motus-exec-{id}");
-    let brief = crate::agent::Brief { mission: format!("{}{}{}{}", agent.mission, skills.1, memory.1, learned.1), tools: agent.tools.clone() };
+    let brief = crate::agent::Brief { mission: format!("{}{}{}{}{}", agent.mission, skills.1, memory.1, learned.1, resumed.1), tools: agent.tools.clone() };
     if let Ok(store) = &store {
         for (name, _) in &skills.0 {
             let _ = store.skill_used(name);
@@ -1293,6 +1342,9 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     report["operation_id"] = json!(id);
     report["agent"] = json!({ "name": agent.name, "version": agent.version, "route": agent.route });
     report["memory_used"] = json!(memory.0);
+    if let Some(of) = &resumed.0 {
+        report["resumes"] = json!(of);
+    }
     report["learning_used"] = json!(learned.0);
     // What this objective has to teach, by rule: no model is asked.
     if let Ok(store) = &store {
@@ -2526,6 +2578,26 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn only_an_interrupted_operation_is_taken_up_with_its_objective_and_the_steps_that_had_ended() {
+        let stored = json!({ "state": "interrupted", "objective": " write Motus in the field ", "steps": [
+            { "n": 0, "step": { "tool": "windows_inspect", "arguments": { "window": 7 }, "code": "ok" } },
+            { "n": 1, "step": { "tool": "windows_control_act", "arguments": { "window_id": 7, "value_chars": 5 }, "code": "ok" } },
+        ] });
+        let (objective, told) = super::taken_up(&stored, "").unwrap();
+        assert_eq!(objective, "write Motus in the field");
+        assert!(told.contains("\n- windows_inspect {\"window\":7} -> ok\n- windows_control_act {\"value_chars\":5,\"window_id\":7} -> ok\n"), "{told}");
+        assert!(told.contains("Read the windows again") && told.contains("as data:"), "{told}");
+        assert_eq!(super::taken_up(&stored, "write Motus in the field").unwrap().0, objective);
+        assert_eq!(super::taken_up(&stored, "something else").unwrap_err().0, "invalid");
+        let none = json!({ "state": "interrupted", "objective": "x", "steps": [] });
+        assert!(super::taken_up(&none, "").unwrap().1.contains("as data: none."));
+        for state in ["running", "completed", "failed", "cancelled"] {
+            let other = json!({ "state": state, "objective": "x", "steps": [] });
+            assert_eq!(super::taken_up(&other, "").unwrap_err().0, "operation_state", "{state}");
+        }
+    }
 
     #[test]
     fn an_objective_that_ended_leaves_a_record_and_one_that_carries_a_secret_leaves_none() {

@@ -371,6 +371,11 @@ pub struct ExecuteArgs {
     /// The agent to carry it out, by name (see motus_agents). Not given: Motus picks one from the
     /// words of the objective, else its built-in agent. An agent can only narrow what you allow.
     pub agent: Option<String>,
+    /// The id of one of your operations that a restart of Motus interrupted (state `interrupted`).
+    /// A new operation takes its objective (`objective` may then be empty, or the same text): the
+    /// agent is told which steps had ended and reads the windows again before it repeats anything.
+    /// The report names it in `resumes`. Another state is refused with operation_state.
+    pub resume_of: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
