@@ -52,6 +52,44 @@ pub fn technology(class: &str) -> &'static str {
     }
 }
 
+/// What the window class and the names of the files beside the program say together. The files
+/// say more than a class that many toolkits share (`Chrome_WidgetWin` is Chromium and Electron; a
+/// plain class may hold a WebView2, a Flutter or a Qt interface). `beside` is lower-case names,
+/// with `resources/` before the names inside that folder.
+pub fn technology_with(class: &str, beside: &[String]) -> &'static str {
+    let has = |name: &str| beside.iter().any(|b| b == name);
+    let by_class = technology(class);
+    if class.starts_with("WinUIDesktopWin32WindowClass") {
+        "winui"
+    } else if by_class == "chromium" && (has("resources/app.asar") || has("resources/app")) {
+        "electron"
+    } else if by_class != "win32" && by_class != "win32_dialog" {
+        by_class
+    } else if has("flutter_windows.dll") {
+        "flutter"
+    } else if has("qt5core.dll") || has("qt6core.dll") {
+        "qt"
+    } else if has("webview2loader.dll") {
+        "webview2"
+    } else {
+        by_class
+    }
+}
+
+/// The lower-case names of the files beside a program and inside its `resources` folder, at
+/// most 2000 of each; none when the folder cannot be listed. Names only: nothing is opened.
+fn beside(path: &str) -> Vec<String> {
+    let Some(dir) = std::path::Path::new(path).parent() else { return Vec::new() };
+    let names = |dir: &std::path::Path, prefix: &str| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|entries| entries.filter_map(Result::ok).take(2000).map(|e| format!("{prefix}{}", e.file_name().to_string_lossy().to_lowercase())).collect())
+            .unwrap_or_default()
+    };
+    let mut all = names(dir, "");
+    all.extend(names(&dir.join("resources"), "resources/"));
+    all
+}
+
 /// The program of a window; `None` when the window does not exist or its process cannot be
 /// opened (an elevated process, for example).
 pub fn of_window(id: WindowId) -> Option<Application> {
@@ -88,7 +126,7 @@ pub fn of_file(path: &str, class: String) -> Application {
         path: path.to_owned(),
         version,
         publisher,
-        technology: technology(&class),
+        technology: technology_with(&class, &beside(path)),
         class,
     }
 }
@@ -150,6 +188,23 @@ mod tests {
         let none = of_file("C:\\Windows\\win.ini", String::new());
         assert_eq!((none.version, none.publisher), (None, None));
         assert_eq!(of_window(WindowId(0)), None);
+    }
+
+    #[test]
+    fn the_files_beside_a_program_say_more_than_its_class() {
+        let files = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<String>>();
+        assert_eq!(technology_with("Chrome_WidgetWin_1", &files(&["app.exe", "resources/app.asar"])), "electron");
+        assert_eq!(technology_with("Chrome_WidgetWin_1", &files(&["chrome.exe", "chrome.dll"])), "chromium");
+        assert_eq!(technology_with("MyAppWindow", &files(&["webview2loader.dll"])), "webview2");
+        assert_eq!(technology_with("FLUTTER_RUNNER_WIN32_WINDOW", &files(&["flutter_windows.dll", "data"])), "flutter");
+        assert_eq!(technology_with("MainWindow", &files(&["qt6core.dll", "qt6gui.dll"])), "qt");
+        assert_eq!(technology_with("WinUIDesktopWin32WindowClass", &[]), "winui");
+        // A class that already says it is not overruled by a file, and no files change nothing.
+        assert_eq!(technology_with("WindowsForms10.Window.8.app", &files(&["webview2loader.dll"])), "winforms");
+        assert_eq!(technology_with("Notepad", &[]), "win32");
+        assert_eq!(technology_with("#32770", &[]), "win32_dialog");
+        // A real folder: this test's own program has no toolkit file beside it, and a missing folder lists nothing.
+        assert!(beside("Z:/no/such/folder/app.exe").is_empty());
     }
 
     #[test]
