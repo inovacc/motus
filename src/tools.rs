@@ -1518,6 +1518,16 @@ The journal has no act for the step that had begun then: none ran to an end.".to
     }
 }
 
+/// How a job's run of a program is recorded, from the command's report: completed only when it exited with 0.
+fn program_run_end(report: &Value) -> (&'static str, String) {
+    let code = report["code"].as_str().unwrap_or("failed");
+    match (report["status"].as_str(), report["exit_code"].as_i64()) {
+        (Some("completed"), Some(0)) => (crate::operations::COMPLETED, code.to_owned()),
+        (Some("completed"), _) => (crate::operations::FAILED, "exit_nonzero".to_owned()),
+        _ => (crate::operations::FAILED, code.to_owned()),
+    }
+}
+
 /// The state and the code an operation is recorded with, from its report and whether its owner asked a pause.
 fn ended_as(status: &str, code: &str, paused: bool) -> (&'static str, String) {
     match (status, code) {
@@ -1687,7 +1697,21 @@ fn store_for(action: &'static str) -> Result<&'static crate::operations::Store, 
 /// ticker starts it when it is due.
 pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs) -> ToolOutcome {
     let invalid = |why: &str| ToolOutcome::of(code::refusal("motus_schedule", code::INVALID, why.into()));
-    let objective = a.objective.trim().to_owned();
+    let program = a.program.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
+    if program.is_some() && !a.objective.trim().is_empty() {
+        return invalid("give an objective or a program, not both");
+    }
+    if program.is_none() && a.args.is_some() {
+        return invalid("args go with program");
+    }
+    if a.args.as_ref().is_some_and(|args| args.len() > 128) {
+        return invalid("args are at most 128");
+    }
+    // A job that runs a program is named by it where an objective's text would be.
+    let objective = match &program {
+        Some(program) => format!("run the program {program}"),
+        None => a.objective.trim().to_owned(),
+    };
     if objective.is_empty() || objective.chars().count() > 4000 {
         return invalid("objective is 1 to 4000 characters");
     }
@@ -1718,6 +1742,7 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     let arguments = json!({
         "allow_mutations": a.allow_mutations, "max_steps": a.max_steps,
         "timeout_ms": a.timeout_ms, "max_tokens": a.max_tokens, "agent": a.agent,
+        "program": program, "args": a.args,
     });
     let first = now.saturating_add(ms(wait));
     let deadline = a.until_seconds.map(|until| now.saturating_add(ms(until)));
@@ -2122,6 +2147,30 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     if let Err(denied) = guard.decide(&due.owner, "motus_submit", unix_ms) {
         let _ = denied;
         let _ = store.job_ended(&due.id, None, code::POLICY_DENIED);
+        return;
+    }
+    // A job that runs a program: the command's own gate too, an operation of the owner, no model.
+    if let Some(program) = due.arguments["program"].as_str().map(str::to_owned) {
+        if guard.decide(&due.owner, "command_run", unix_ms).is_err() {
+            let _ = store.job_ended(&due.id, None, code::POLICY_DENIED);
+            return;
+        }
+        let args = serde_json::from_value::<Option<Vec<String>>>(due.arguments["args"].clone()).ok().flatten();
+        let operation = crate::desktop::new_id();
+        if store.begin(&operation, &due.owner, &due.objective).is_err() {
+            let _ = store.job_ended(&due.id, None, "operations_store_failed");
+            return;
+        }
+        tokio::spawn(async move {
+            let run = crate::mcp::CommandRunArgs { program, args, cwd: None, timeout_ms: None, full: None, stdin: None, env: None };
+            let report = command_run(&caller, run).await.report;
+            let (to, ended) = program_run_end(&report);
+            let _ = store.finish(&operation, to, &ended, &report);
+            let _ = store.job_ended(&due.id, Some(&operation), &ended);
+            if to == crate::operations::FAILED {
+                let _ = store.job_retry(&due.id, day_ago_ms() + 86_400_000);
+            }
+        });
         return;
     }
     let mut arguments = due.arguments.clone();
@@ -2749,6 +2798,15 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn a_jobs_program_run_is_completed_only_on_exit_code_zero() {
+        use crate::operations::{COMPLETED, FAILED};
+        assert_eq!(super::program_run_end(&json!({ "status": "completed", "code": "ok", "exit_code": 0 })), (COMPLETED, "ok".to_owned()));
+        assert_eq!(super::program_run_end(&json!({ "status": "completed", "code": "ok", "exit_code": 3 })), (FAILED, "exit_nonzero".to_owned()));
+        assert_eq!(super::program_run_end(&json!({ "status": "refused", "code": "program_not_allowed" })), (FAILED, "program_not_allowed".to_owned()));
+        assert_eq!(super::program_run_end(&json!({ "status": "failed", "code": "command_timeout" })), (FAILED, "command_timeout".to_owned()));
+    }
 
     #[test]
     fn a_resumed_objective_is_told_whether_the_step_that_had_begun_ended() {

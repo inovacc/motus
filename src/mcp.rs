@@ -380,8 +380,16 @@ pub struct ExecuteArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ScheduleArgs {
-    /// What must be true at the end of each run, in words, as for motus_execute.
+    /// What must be true at the end of each run, in words, as for motus_execute. Empty when
+    /// `program` is given.
+    #[serde(default)]
     pub objective: String,
+    /// Instead of an objective: a program each run starts and waits for, as command_run does
+    /// (the same rules and the same list of allowed programs; no model is called). The run is
+    /// an operation of yours and ends completed only when the program exits with 0.
+    pub program: Option<String>,
+    /// The program's arguments, one per item (at most 128).
+    pub args: Option<Vec<String>>,
     /// Seconds from now to the first run (0-2592000). Default 0.
     pub in_seconds: Option<u64>,
     /// Seconds between the start of one run and the next (60-604800). Not given: one run.
