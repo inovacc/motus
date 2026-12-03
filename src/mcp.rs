@@ -541,6 +541,12 @@ pub struct CommandRunArgs {
 pub struct StoredOperationArgs {
     /// The `operation_id` a motus_execute report gave. Not given: your latest 20 operations.
     pub operation_id: Option<String>,
+    /// With an id, how much of the operation is answered: `minimal` (state and code), `summary`
+    /// (the end, usage, the steps that were not ok), `standard` (every step as tool and code),
+    /// `detailed` (steps with their arguments, the report without its steps), `diagnostic`
+    /// (everything). Not given: everything. No level leaves out a step that was not ok, a record
+    /// that was not stored or an operation that has not ended.
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

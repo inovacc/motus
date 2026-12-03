@@ -1393,6 +1393,59 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     report
 }
 
+pub(crate) const DETAIL_LEVELS: [&str; 5] = ["minimal", "summary", "standard", "detailed", "diagnostic"];
+
+/// A stored operation at one of [`DETAIL_LEVELS`]. What says something went wrong or is not over is
+/// at every level: the state, the code, how many steps were not ok, a record that was not stored.
+fn at_level(operation: &Value, level: &str) -> Value {
+    if level == "diagnostic" {
+        return operation.clone();
+    }
+    let empty = Vec::new();
+    let steps = operation["steps"].as_array().unwrap_or(&empty);
+    let not_ok: Vec<&Value> = steps.iter().filter(|row| row["step"]["code"].as_str().is_some_and(|c| !["ok", "done", "answered"].contains(&c))).collect();
+    let report = &operation["report"];
+    let mut out = json!({
+        "operation_id": operation["operation_id"], "state": operation["state"], "code": operation["code"],
+        "ended": operation["state"] != crate::operations::RUNNING,
+        "steps": steps.len(), "steps_not_ok": not_ok.len(),
+    });
+    if report["record"]["stored"] == false {
+        out["record"] = report["record"].clone();
+    }
+    if level == "minimal" {
+        return out;
+    }
+    let brief = |row: &Value| json!({ "n": row["n"], "tool": row["step"]["tool"], "code": row["step"]["code"] });
+    for key in ["objective", "created_ms", "updated_ms"] {
+        out[key] = operation[key].clone();
+    }
+    for key in ["summary", "usage", "resumes", "agent"] {
+        if !report[key].is_null() {
+            out[key] = report[key].clone();
+        }
+    }
+    if let Some(v) = report.get("verification") {
+        out["checks_held"] = json!(v["checks_held"].as_array().map_or(0, Vec::len));
+    }
+    if level == "summary" {
+        out["not_ok"] = json!(not_ok.iter().map(|row| brief(row)).collect::<Vec<_>>());
+        return out;
+    }
+    if level == "standard" {
+        out["step_list"] = json!(steps.iter().map(brief).collect::<Vec<_>>());
+        return out;
+    }
+    // detailed: every step as it was kept, and the report without the steps said twice.
+    out["step_list"] = json!(steps);
+    let mut rest = report.clone();
+    if let Some(map) = rest.as_object_mut() {
+        map.remove("steps");
+    }
+    out["report"] = rest;
+    out
+}
+
 /// The state and the code an operation is recorded with, from its report and whether its owner asked a pause.
 fn ended_as(status: &str, code: &str, paused: bool) -> (&'static str, String) {
     match (status, code) {
@@ -2084,8 +2137,12 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
         Err(why) => return refuse("operations_store_failed", why),
     };
     let owner = caller.scope().to_string();
+    let level = a.detail.as_deref().unwrap_or("diagnostic");
+    if !DETAIL_LEVELS.contains(&level) {
+        return refuse(code::INVALID, format!("detail is one of {}", DETAIL_LEVELS.join(", ")));
+    }
     let read = match &a.operation_id {
-        Some(id) => store.get(&owner, id).map(|operation| json!({ "operation": operation })),
+        Some(id) => store.get(&owner, id).map(|operation| json!({ "operation": at_level(&operation, level), "detail": level })),
         None => store.recent(&owner, 20).and_then(|list| {
             Ok(json!({
                 "operations": list,
@@ -2601,6 +2658,39 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn every_detail_level_says_what_went_wrong_and_only_diagnostic_says_everything() {
+        let operation = json!({
+            "operation_id": "op", "objective": "write", "state": "failed", "code": "needs_operator", "created_ms": 1, "updated_ms": 2,
+            "steps": [
+                { "n": 0, "at_ms": 1, "step": { "tool": "windows_inspect", "arguments": { "window": 7 }, "code": "ok" } },
+                { "n": 1, "at_ms": 2, "step": { "tool": "windows_control_act", "arguments": { "value_chars": 5 }, "code": "disabled" } },
+                { "n": 2, "at_ms": 3, "step": { "tool": "give_up", "code": "needs_operator" } },
+            ],
+            "report": { "summary": "the field is disabled", "usage": { "model_calls": 3 }, "steps": ["said twice"],
+                        "verification": { "checks_held": [] }, "record": { "stored": false, "code": "operations_store_failed" } },
+        });
+        let at = |level| super::at_level(&operation, level);
+        assert_eq!(at("diagnostic"), operation);
+        assert_eq!(at("minimal"), json!({ "operation_id": "op", "state": "failed", "code": "needs_operator", "ended": true, "steps": 3,
+            "steps_not_ok": 2, "record": { "stored": false, "code": "operations_store_failed" } }));
+        let summary = at("summary");
+        assert_eq!(summary["not_ok"], json!([{ "n": 1, "tool": "windows_control_act", "code": "disabled" }, { "n": 2, "tool": "give_up", "code": "needs_operator" }]));
+        assert_eq!((&summary["summary"], &summary["usage"]["model_calls"], &summary["checks_held"]), (&json!("the field is disabled"), &json!(3), &json!(0)));
+        assert!(summary.get("step_list").is_none() && summary.get("report").is_none());
+        assert_eq!(at("standard")["step_list"][0], json!({ "n": 0, "tool": "windows_inspect", "code": "ok" }));
+        let detailed = at("detailed");
+        assert_eq!(detailed["step_list"][1]["step"]["arguments"]["value_chars"], 5);
+        assert!(detailed["report"].get("steps").is_none() && detailed["report"]["summary"] == "the field is disabled");
+        // Each level holds what the level below it holds about the end.
+        for level in super::DETAIL_LEVELS.iter().filter(|l| **l != "diagnostic") {
+            let v = at(level);
+            assert_eq!((&v["state"], &v["steps_not_ok"], &v["record"]["stored"]), (&json!("failed"), &json!(2), &json!(false)), "{level}");
+        }
+        let running = json!({ "operation_id": "r", "state": "running", "code": null, "steps": [], "report": null });
+        assert_eq!(super::at_level(&running, "minimal")["ended"], false);
+    }
 
     #[test]
     fn a_pause_ends_an_operation_interrupted_and_a_cancel_cancelled() {
