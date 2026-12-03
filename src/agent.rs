@@ -236,6 +236,13 @@ struct Run<'a, W> {
     acted: u32,
     steps: Vec<Value>,
     checkpoint: &'a (dyn Fn(usize, &Value) + Sync),
+    /// The id the objective runs under; an act's idempotency key starts with it.
+    operation: &'a str,
+}
+
+/// The idempotency key of the act that is step `n` of `operation`: what the journal keeps it under.
+pub fn step_key(operation: &str, n: usize) -> String {
+    format!("{operation}-s{n}")
 }
 
 fn refused(code: &str, detail: impl Into<String>) -> Value {
@@ -254,6 +261,11 @@ fn for_model(report: &Value) -> String {
 
 impl<W: World> Run<'_, W> {
     /// Keeps a step that ended and hands it to the checkpoint before anything else runs.
+    /// The key of the act about to run: the step it will be.
+    fn key(&self) -> String {
+        step_key(self.operation, self.steps.len())
+    }
+
     fn note(&mut self, step: Value) {
         (self.checkpoint)(self.steps.len(), &step);
         self.steps.push(step);
@@ -322,7 +334,7 @@ impl<W: World> Run<'_, W> {
                 ),
             );
         }
-        let mut call = json!({ "window_id": window, "selector": selector, "action": action });
+        let mut call = json!({ "window_id": window, "selector": selector, "action": action, "idempotency_key": self.key() });
         if let Some(value) = arguments["value"].as_str() {
             call["value"] = json!(value);
         }
@@ -372,7 +384,7 @@ impl<W: World> Run<'_, W> {
             return refused("position_unknown", "the map gives this control no area");
         }
         let tool = if arguments["double"] == true { "mouse_double_click" } else { "mouse_click" };
-        let point = json!({ "x": x + (left + right) / 2, "y": y + (top + bottom) / 2, "button": button });
+        let point = json!({ "x": x + (left + right) / 2, "y": y + (top + bottom) / 2, "button": button, "idempotency_key": self.key() });
         let report = self.world.call(tool, point).await;
         if report["status"] == "completed" {
             self.acted += 1;
@@ -391,7 +403,7 @@ impl<W: World> Run<'_, W> {
         let Some(value) = arguments[field].as_str().filter(|v| !v.is_empty()) else {
             return refused("invalid", format!("{field} is required"));
         };
-        let report = self.world.call(tool, json!({ field: value })).await;
+        let report = self.world.call(tool, json!({ field: value, "idempotency_key": self.key() })).await;
         if report["status"] == "completed" {
             self.acted += 1;
             self.keyed = true;
@@ -570,6 +582,7 @@ pub async fn run_as<M: Model, W: World>(
         acted: 0,
         steps: Vec::new(),
         checkpoint,
+        operation,
     };
     let mut messages = vec![
         json!({ "role": "system", "content": brief.system() }),
@@ -1003,7 +1016,7 @@ mod tests {
         assert_eq!(report["steps"][1]["arguments"], json!({ "text_chars": 12 }));
         assert_eq!(report["verification"]["controls_acted_on"], 2);
         let sent: Vec<(&str, Value)> = desk.calls.lock().unwrap().iter().filter(|(t, _)| t.starts_with("keyboard")).cloned().collect();
-        assert_eq!(sent, [("keyboard_press_keys", json!({ "keys": "ctrl+a" })), ("keyboard_type_text", json!({ "text": "secret words" }))]);
+        assert_eq!(sent, [("keyboard_press_keys", json!({ "keys": "ctrl+a", "idempotency_key": "motus-exec-test-s0" })), ("keyboard_type_text", json!({ "text": "secret words", "idempotency_key": "motus-exec-test-s1" }))]);
 
         // The agent every objective had before is not offered the keyboard.
         let script = Script::of(vec![Ok(vec![keys.clone()]), Ok(vec![("give_up", json!({ "reason": "no keyboard" }))])]);
@@ -1099,8 +1112,9 @@ mod tests {
                            "invalid", "checks_missing", "done"]);
         // The origin of the client area plus the middle of the control: 100 + 60, 200 + 40.
         assert_eq!(*screen.0.lock().unwrap(), [
-            ("mouse_click", json!({ "x": 160, "y": 240, "button": "left" })),
-            ("mouse_double_click", json!({ "x": 160, "y": 240, "button": "right" })),
+            // Each act carries the key of the step it is.
+            ("mouse_click", json!({ "x": 160, "y": 240, "button": "left", "idempotency_key": "motus-exec-test-s2" })),
+            ("mouse_double_click", json!({ "x": 160, "y": 240, "button": "right", "idempotency_key": "motus-exec-test-s3" })),
         ]);
 
         // An objective that may only read does not reach the pointer.

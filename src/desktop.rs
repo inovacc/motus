@@ -671,6 +671,11 @@ impl Desktop {
     }
 
     /// The earlier report of `scope` for `key`, marked `replayed`, when there is one.
+    /// The report of the action this scope ran under `key`, when the journal has one.
+    pub fn by_key(&self, scope: &str, key: &str) -> Option<Value> {
+        self.replay(scope, key)
+    }
+
     fn replay(&self, scope: &str, key: &str) -> Option<Value> {
         let journal = self.journal.lock().ok()?;
         let mut report = journal.by_key(scope, key)?.report.clone();

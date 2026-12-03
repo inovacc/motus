@@ -1190,7 +1190,11 @@ fn prepare(
     if let Some(of) = a.resume_of.as_deref().map(str::trim) {
         let store = operations(&paths.operations).map_err(|why| refuse("operations_store_failed", why))?;
         let stored = store.get(&caller.scope().to_string(), of).map_err(|error| refuse(error.code(), error.to_string()))?;
-        let (first, told) = taken_up(&stored, &objective).map_err(|(code, why)| refuse(code, why))?;
+        let (first, mut told) = taken_up(&stored, &objective).map_err(|(code, why)| refuse(code, why))?;
+        // The step that had begun when Motus stopped: its act carried a key, so the journal says whether it ended.
+        let begun = stored["steps"].as_array().map_or(0, Vec::len);
+        let key = crate::agent::step_key(&format!("motus-exec-{of}"), begun);
+        told.push_str(&begun_told(d.by_key(&caller.scope().to_string(), &key).as_ref()));
         objective = first;
         resumed = (Some(of.to_owned()), told);
     }
@@ -1485,6 +1489,21 @@ fn at_level(operation: &Value, level: &str) -> Value {
     }
     out["report"] = rest;
     out
+}
+
+/// What the agent is told of the step that had begun when Motus stopped, from the journal's report under its key.
+fn begun_told(report: Option<&Value>) -> String {
+    match report {
+        Some(report) => format!(
+            "
+The step that had begun then is in the journal: {} ended {} ({}). Read the window to see what it left.",
+            report["action"].as_str().unwrap_or("an act"),
+            report["status"].as_str().unwrap_or("?"),
+            report["code"].as_str().unwrap_or("?")
+        ),
+        None => "
+The journal has no act for the step that had begun then: none ran to an end.".to_owned(),
+    }
 }
 
 /// The state and the code an operation is recorded with, from its report and whether its owner asked a pause.
@@ -2718,6 +2737,14 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn a_resumed_objective_is_told_whether_the_step_that_had_begun_ended() {
+        assert_eq!(crate::agent::step_key("motus-exec-abc", 3), "motus-exec-abc-s3");
+        let ended = super::begun_told(Some(&json!({ "action": "control_act", "status": "completed", "code": "ok" })));
+        assert!(ended.contains("control_act ended completed (ok)"), "{ended}");
+        assert!(super::begun_told(None).contains("none ran to an end"));
+    }
 
     #[test]
     fn evidence_is_named_by_reference_and_answered_to_its_owner_while_it_is_kept() {
