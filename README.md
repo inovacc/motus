@@ -1,5 +1,5 @@
 # Motus
-<!-- rev:007 (RFC 3339) 2026-12-03T20:22:37Z -->
+<!-- rev:008 (RFC 3339) 2026-12-03T20:47:00Z -->
 
 Motus lets an AI agent use a Windows desktop the way a person does: it looks at the screen, finds
 windows and controls, moves the pointer, clicks and types. It runs on your machine as a local
@@ -117,8 +117,10 @@ The tests run with Cargo's usual test command.
 ## Third-party software
 
 Motus reads and acts on native controls through AutoItX 3.3.18.0, the work of the AutoIt Team
-(<https://www.autoitscript.com>), carried unchanged in `vendor/autoitx` under its own licence.
+(<https://www.autoitscript.com>), carried unchanged in `vendor/autoitx` and inside `motus.exe`, under its own licence, which is not the BSD licence
+of Motus: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Licence
 
-BSD 3-Clause ([LICENSE](LICENSE)).
+BSD 3-Clause ([LICENSE](LICENSE)) for Motus's own code. Third-party software keeps its own terms
+([THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).

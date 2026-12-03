@@ -29,3 +29,5 @@ The first public version.
 - The credential is stored from the tray menu or with `motus ai key set`, sealed with Windows DPAPI.
 - Double-clicking `motus.exe` starts the server with the tray icon and no console window.
 - Installation by a PowerShell script from the GitHub release, or with `cargo install --git`.
+- AutoItX 3.3.18.0 travels inside the program under the AutoIt licence, whose text is in the repository and
+  attached to the release.
