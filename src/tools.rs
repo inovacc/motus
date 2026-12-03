@@ -1233,12 +1233,14 @@ fn prepare(
     // The skills the person approved whose keywords the objective holds. A register that cannot
     // be read gives none: a skill is never used on trust.
     let now = day_ago_ms() + 86_400_000;
-    let skills = operations(&paths.operations)
+    let (skills, skill_checks) = operations(&paths.operations)
         .ok()
         .and_then(|store| crate::skills::sync(store, &crate::skills::load(&paths.dir.join("skills")).0, now).ok())
         .map(|states| {
             let picked = crate::skills::pick(&states, &objective);
-            (picked.iter().map(|s| (s.name.clone(), s.version)).collect::<Vec<_>>(), crate::skills::guidance(&picked))
+            // With two skills, the larger number of checks holds.
+            let checks = picked.iter().map(|s| s.min_checks).max().unwrap_or(0);
+            ((picked.iter().map(|s| (s.name.clone(), s.version)).collect::<Vec<_>>(), crate::skills::guidance(&picked)), checks)
         })
         .unwrap_or_default();
     // What this caller had Motus remember about what the objective names. It is data for the
@@ -1288,6 +1290,7 @@ fn prepare(
             a.timeout_ms.unwrap_or(180_000).clamp(1_000, 600_000),
         ),
         max_tokens: a.max_tokens.unwrap_or(200_000).clamp(1_000, 2_000_000).min(agent.max_tokens.unwrap_or(2_000_000)),
+        min_checks: skill_checks,
     };
     let id = crate::desktop::new_id();
     // The record: begun before the first step, a checkpoint per step, the end with the report.

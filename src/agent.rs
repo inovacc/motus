@@ -80,6 +80,8 @@ pub struct Limits {
     pub max_time: Duration,
     /// Tokens, read and written together, over all the requests of the objective.
     pub max_tokens: u64,
+    /// The checks `finish` must carry, when a skill in use asks a number; 0 asks none.
+    pub min_checks: u32,
 }
 
 const SYSTEM: &str = "You operate a Windows desktop through Motus's tools to reach the objective \
@@ -552,6 +554,12 @@ impl<W: World> Run<'_, W> {
             })
             .map(|(_, selector)| selector.as_str())
             .collect();
+        if (asked.len() as u64) < u64::from(self.limits.min_checks) {
+            return Err(refused(
+                "checks_missing",
+                format!("the skill in use asks for at least {} checks at finish; {} given", self.limits.min_checks, asked.len()),
+            ));
+        }
         if self.keyed && asked.is_empty() {
             return Err(refused(
                 "checks_missing",
@@ -1104,6 +1112,7 @@ mod tests {
             max_model_calls: 6,
             max_time: Duration::from_secs(60),
             max_tokens: 1_000_000,
+            min_checks: 0,
         }
     }
 
@@ -1123,6 +1132,23 @@ mod tests {
 
     async fn go(script: &Script, desk: &Desk, limits: Limits) -> Value {
         run("write Motus in the field", limits, "motus-exec-test", script, desk, &|_, _| {}, &AtomicBool::new(false)).await
+    }
+
+    #[tokio::test]
+    async fn a_finish_with_fewer_checks_than_the_skill_asks_is_refused_and_the_agent_goes_on() {
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![write("Motus")]),
+            Ok(vec![finish(json!([text_is("Motus")]))]),
+            Ok(vec![finish(json!([text_is("Motus"), text_is("Motus")]))]),
+        ]);
+        let desk = Desk::new();
+        let report = go(&script, &desk, Limits { min_checks: 2, ..limits() }).await;
+        assert_eq!(report["status"], "completed", "{report}");
+        assert_eq!(report["usage"]["model_calls"], 4);
+        assert_eq!(report["verification"]["checks_held"].as_array().map(Vec::len), Some(2));
+        let refused = report["steps"].as_array().unwrap().iter().find(|s| s["code"] == "checks_missing");
+        assert!(refused.is_some(), "{report}");
     }
 
     #[tokio::test]

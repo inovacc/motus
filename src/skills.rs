@@ -34,6 +34,8 @@ struct Manifest {
     keywords: Vec<String>,
     /// Where the skill comes from, as its author wrote it: a person, a repository, a file.
     origin: Option<String>,
+    /// How many checks an objective carried out with this skill gives when it finishes.
+    min_checks: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +46,8 @@ pub(crate) struct Skill {
     pub(crate) keywords: Vec<String>,
     /// Where it says it comes from; a claim of the file, checked by nobody.
     pub(crate) origin: Option<String>,
+    /// The checks `finish` must carry when this skill is in use; 0 when the skill asks none.
+    pub(crate) min_checks: u32,
     pub(crate) text: String,
     /// SHA-256 of the manifest, a zero byte and the text.
     pub(crate) hash: String,
@@ -78,6 +82,9 @@ fn read(folder: &Path) -> Result<Skill, String> {
     if manifest.origin.as_ref().is_some_and(|o| o.trim().is_empty() || o.chars().count() > 200) {
         return Err("origin is 1 to 200 characters".into());
     }
+    if manifest.min_checks.is_some_and(|n| n == 0 || n > 8) {
+        return Err("min_checks is 1 to 8".into());
+    }
     if text.trim().is_empty() || text.chars().count() > 8000 {
         return Err(format!("{TEXT} is 1 to 8000 characters"));
     }
@@ -90,6 +97,7 @@ fn read(folder: &Path) -> Result<Skill, String> {
         description: manifest.description,
         keywords: manifest.keywords,
         origin: manifest.origin,
+        min_checks: manifest.min_checks.unwrap_or(0),
         text,
         hash: win32::sha256_hex(&content),
     })
@@ -152,6 +160,7 @@ pub(crate) fn row(skill: &Skill, state: &str, registered: Option<&Value>) -> Val
         "skill": skill.name, "version": skill.version, "description": skill.description,
         "keywords": skill.keywords, "sha256": skill.hash, "state": state,
         "origin": skill.origin.as_deref().unwrap_or("not said"),
+        "min_checks": skill.min_checks,
         "uses": registered.map_or(json!(0), |r| r["uses"].clone()),
         "characters": skill.text.chars().count(),
     })
@@ -175,6 +184,23 @@ mod tests {
     }
 
     const FORMS: &str = "name = \"forms\"\nversion = 2\ndescription = \"Fill a form\"\nkeywords = [\"form\", \"fill\"]\n";
+
+    #[test]
+    fn a_skill_says_how_many_checks_its_objectives_give() {
+        let root = folder("min-checks");
+        write(&root, "forms", FORMS, "Read the window.");
+        let plain = load(&root).0.remove(0);
+        write(&root, "forms", &format!("{FORMS}min_checks = 2\n"), "Read the window.");
+        let asks = load(&root).0.remove(0);
+        write(&root, "forms", &format!("{FORMS}min_checks = 9\n"), "Read the window.");
+        let (found, bad) = load(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!((plain.min_checks, asks.min_checks), (0, 2));
+        assert_eq!(row(&asks, "active", None)["min_checks"], 2);
+        // The number is part of what the person approved.
+        assert_ne!(plain.hash, asks.hash);
+        assert!(found.is_empty() && bad[0].1.starts_with("min_checks"), "{bad:?}");
+    }
 
     #[test]
     fn a_skill_says_where_it_comes_from_and_a_new_origin_is_a_new_content() {
