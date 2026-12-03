@@ -1077,6 +1077,10 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => screen_capture(&self.desktop, &self.caller, a).await,
                 Err(refused) => refused,
             },
+            "command_run" => match parse::<crate::mcp::CommandRunArgs>(tool, arguments) {
+                Ok(a) => command_run(&self.caller, a).await,
+                Err(refused) => refused,
+            },
             "keyboard_press_keys" => match parse::<crate::mcp::KeysArgs>(tool, arguments) {
                 Ok(a) => keyboard_press_keys(&self.desktop, &self.caller, a).await,
                 Err(refused) => refused,

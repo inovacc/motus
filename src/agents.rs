@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 12] = ["control_scroll", "control_drag", "control_click", "screen_ask", "windows_list", "windows_inspect", "windows_control_act", "files_inventory", "files_plan", "files_apply", "keyboard_press_keys", "keyboard_type_text"];
+pub(crate) const TOOLS: [&str; 13] = ["command_run", "control_scroll", "control_drag", "control_click", "screen_ask", "windows_list", "windows_inspect", "windows_control_act", "files_inventory", "files_plan", "files_apply", "keyboard_press_keys", "keyboard_type_text"];
 /// The tools of an agent whose definition lists none.
 pub(crate) const DEFAULT_TOOLS: [&str; 3] = ["windows_list", "windows_inspect", "windows_control_act"];
 /// The agent built in for organising a folder (BACKLOG M-30).
@@ -186,7 +186,7 @@ mod tests {
         assert!(bad(|d| d.version = 0).starts_with("version"));
         assert!(bad(|d| d.route = Some("openai/fast".into())).contains("anthropic/"));
         assert!(bad(|d| d.route = Some("anthropic/huge".into())).contains("fast, medium"));
-        assert!(bad(|d| d.tools = Some(vec!["command_run".into()])).starts_with("command_run is not a tool"));
+        assert!(bad(|d| d.tools = Some(vec!["screen_capture".into()])).starts_with("screen_capture is not a tool"));
         assert!(bad(|d| d.max_steps = Some(41)).starts_with("max_steps"));
         let mut ok = agent("reader", &["read"]);
         (ok.route, ok.tools, ok.allow_mutations) = (Some("anthropic/smart".into()), Some(vec!["windows_list".into()]), Some(false));
