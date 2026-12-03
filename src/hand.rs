@@ -484,6 +484,76 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "moves the real pointer and types on the real keyboard into Notepad; run alone in the test VM, never on a person's desktop"]
+    fn hand_moves_the_pointer_clicks_and_types_in_notepad() {
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        std::fs::create_dir_all(&home).expect("create the scratch folder");
+        std::fs::write(home.join("config.toml"), "[activity]
+resume_after_seconds = 5
+[indicator]
+border_pixels = 0
+[recording]
+enabled = false
+")
+            .expect("write the test configuration");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        // The pictures go beside this program, so they leave the machine with it.
+        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        let _ = std::fs::create_dir_all(&seen);
+        let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
+            crate::CaptureOutcome::Taken { png, .. } => {
+                let file = seen.join(format!("{name}.png"));
+                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+            }
+            _ => println!("seen {name}: no picture"),
+        };
+        let completed = |what: &str, report: &Value| assert_eq!(report["status"].as_str().map(str::to_ascii_lowercase).as_deref(), Some("completed"), "{what}: {report}");
+
+        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("start Notepad");
+        let pid = notepad.id();
+        let mut window = None;
+        for _ in 0..40 {
+            window = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.pid == pid && w.class == "Notepad"));
+            if window.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let window = window.expect("Notepad's window");
+        shot("01-notepad-open");
+
+        // The pointer: moved to the middle of Notepad, and Windows says where it is.
+        let (x, y) = (window.bounds.x + window.bounds.width / 2, window.bounds.y + window.bounds.height / 2);
+        completed("move", &runtime.block_on(hand.move_to(x, y, None)));
+        let at = win32::input::cursor_pos().expect("the pointer's place");
+        assert!((at.0 - x).abs() <= 3 && (at.1 - y).abs() <= 3, "the pointer is at {at:?}, asked {x},{y}");
+        shot("02-pointer-moved");
+
+        // A click there, then a line typed on the keyboard.
+        completed("click", &runtime.block_on(hand.click(x, y, Button::Left, None)));
+        let line = "Motus typed this line 4217";
+        completed("type", &runtime.block_on(hand.type_text(line, None)));
+        shot("03-line-typed");
+
+        // Notepad's own edit control holds the line.
+        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows");
+        let _ = notepad.kill();
+        let _ = notepad.wait();
+        assert_eq!(read.map(|t| t.text), Ok(line.to_owned()));
+        println!("NOTEPAD HOLDS {line:?}; pointer at {at:?}");
+    }
+
+    #[test]
     #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone in the test VM"]
     fn hand_presses_a_button_without_the_pointer_and_leaves_its_evidence() {
         let home = std::path::PathBuf::from(

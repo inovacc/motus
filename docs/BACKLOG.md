@@ -1,5 +1,8 @@
 # Motus: backlog
-<!-- rev:111 (RFC 3339) 2026-12-03T13:36:22Z -->
+<!-- rev:112 (RFC 3339) 2026-12-03T13:46:06Z -->
+
+> **Mouse and keyboard, seen (2026-12-03).** Operator: in no run, of today or of any day, was the mouse seen to move; and moving the mouse and typing is what Motus is for. Checked: until this date no test in the tree moved the real pointer or typed into a real application; the VM runs acted on hidden fixtures with messages ("without the pointer"). VM run s119, the first: `hand_moves_the_pointer_clicks_and_types_in_notepad` starts Notepad in the guest, Motus moves the pointer to the middle of its window (Windows read the pointer at the place asked), clicks and types a line, and Notepad's own edit control holds the line; three pictures of the guest's screen were kept (self-verified, same-model; the steps are written in the test, no model chose them; the pictures do not draw the pointer). Not done: a page in a browser, a drag, the keys of a shortcut, any of it chosen by the model.
+
 
 Capabilities Motus does not have yet. Defects go in [BUGS.md](BUGS.md); limitations accepted on purpose in
 [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
