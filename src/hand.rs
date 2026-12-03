@@ -437,6 +437,51 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a PAID call to Motus's model: needs a network and a MOTUS_HOME that holds a sealed key; run alone in the test VM"]
+    fn a_real_objective_writes_a_line_in_motus_own_window() {
+        const LINE: &str = "written by a real objective";
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a folder that holds the sealed key"),
+        );
+        assert!(home.join("ai_key.dpapi").is_file(), "no sealed key in {}: pipe it to `motus ai key set` first", home.display());
+        let form = win32::autoitx::test_support::Window::form().expect("the form fixture");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let arguments = crate::mcp::ExecuteArgs {
+            objective: format!(
+                "In the window whose id is {}, make the first edit control (its text is `old`) hold exactly: {LINE}",
+                form.window_id()
+            ),
+            allow_mutations: Some(true),
+            max_steps: Some(10),
+            timeout_ms: Some(180_000),
+            max_tokens: Some(60_000),
+            agent: None,
+            resume_of: None,
+        };
+        let caller = crate::Caller::local("real-objective-test", None);
+        let report = runtime.block_on(crate::tools::motus_execute(&hand.desktop, &caller, arguments)).report;
+        println!("status {} code {} summary {}", report["status"], report["code"], report["summary"]);
+        println!("agent {} usage {}", report["agent"], report["usage"]);
+        for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
+            println!("  step {n}: {} {} -> {}", step["tool"], step["arguments"], step["code"]);
+        }
+        println!("verification {}", report["verification"]);
+        assert_eq!((&report["status"], &report["code"]), (&serde_json::json!("completed"), &serde_json::json!("done")), "{report}");
+        let text = hand.control_text(form.window_id(), "[CLASS:Edit; INSTANCE:1]").expect("read the edit back");
+        assert_eq!(text.text, LINE, "the edit does not hold the line");
+    }
+
+    #[test]
     #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone in the test VM"]
     fn hand_presses_a_button_without_the_pointer_and_leaves_its_evidence() {
         let home = std::path::PathBuf::from(
