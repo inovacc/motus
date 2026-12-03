@@ -74,6 +74,45 @@ pub fn by_text(selector: &str) -> Option<(Option<String>, String, usize)> {
     text.map(|text| (class, text, instance))
 }
 
+/// What a selector with a position names: the class (if it gives one), the X, Y, W and H asked
+/// (each or not) and the 1-based instance among the controls that match. Read from a bracketed
+/// selector with one of `X`, `Y`, `W`, `H` at least, with or without `CLASS` and `INSTANCE`.
+/// `None`: none of the four, another property, or no brackets.
+pub fn by_place(selector: &str) -> Option<(Option<String>, [Option<i32>; 4], usize)> {
+    let inner = selector.trim().strip_prefix('[').and_then(|s| s.strip_suffix(']'))?;
+    let number = |text: &str| -> Option<i32> {
+        let text = text.trim();
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        (!digits.is_empty() && digits.len() <= 6 && digits.chars().all(|c| c.is_ascii_digit())).then(|| text.parse().ok()).flatten()
+    };
+    let (mut class, mut place, mut instance) = (None, [None; 4], 1usize);
+    for part in inner.split(';') {
+        let (key, value) = part.split_once(':')?;
+        match key.trim().to_ascii_uppercase().as_str() {
+            "CLASS" => class = Some(value.trim().to_owned()).filter(|c| !c.is_empty()),
+            "X" => place[0] = Some(number(value)?),
+            "Y" => place[1] = Some(number(value)?),
+            "W" => place[2] = Some(number(value)?),
+            "H" => place[3] = Some(number(value)?),
+            "INSTANCE" => instance = value.trim().parse().ok().filter(|n| *n >= 1)?,
+            _ => return None,
+        }
+    }
+    place.iter().any(Option::is_some).then_some((class, place, instance))
+}
+
+/// Where `control` is in the client area of `window`, and its size: x, y, width, height.
+fn placed_at(window: HWND, control: HWND) -> Option<[i32; 4]> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    let mut rect = RECT::default();
+    // SAFETY: writes one RECT that outlives the call; a handle that is gone gives an error.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(control, &raw mut rect) }.ok()?;
+    let mut corner = POINT { x: rect.left, y: rect.top };
+    // SAFETY: rewrites one POINT that outlives the call.
+    unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(window, &raw mut corner) }.as_bool().then_some(())?;
+    Some([corner.x, corner.y, rect.right - rect.left, rect.bottom - rect.top])
+}
+
 /// Whether `control` is an edit that hides what is typed. Its text is never compared with a text
 /// a caller gives: found or not found would say whether a guess is right. AutoItX compares it;
 /// this reader does not, on purpose.
@@ -128,12 +167,26 @@ fn children(window: HWND) -> Vec<(HWND, String)> {
 /// Reads the text of the control `selector` names in `window`. `None`: the selector is not of a
 /// form this reader knows. The checks are AutoItX's reader's, in the same order.
 pub fn control_text(window: WindowId, selector: &str) -> Option<Result<ControlText, ControlTextError>> {
-    let (ways, id, text) = (class_instance(selector).unwrap_or_default(), by_id(selector), by_text(selector));
-    if ways.is_empty() && id.is_none() && text.is_none() {
+    let (ways, id, text, place) = (class_instance(selector).unwrap_or_default(), by_id(selector), by_text(selector), by_place(selector));
+    if ways.is_empty() && id.is_none() && text.is_none() && place.is_none() {
         return None;
     }
     Some(crate::autoitx::readable_window(window).and_then(|hwnd| {
         let controls = children(hwnd);
+        // By position: of the controls of the class, when one is given, whose place in the
+        // window's client area and whose size are the numbers asked, the one the instance names.
+        if let Some((class, wanted, instance)) = &place {
+            let found = controls
+                .iter()
+                .filter(|(control, name)| {
+                    class.as_ref().is_none_or(|class| name.eq_ignore_ascii_case(class))
+                        && placed_at(hwnd, *control).is_some_and(|at| wanted.iter().zip(at).all(|(asked, is)| asked.is_none_or(|asked| asked == is)))
+                })
+                .nth(instance - 1)
+                .map(|(control, _)| *control)
+                .ok_or(ControlTextError::ControlNotFound)?;
+            return read_text(found);
+        }
         let control = match (&text, id) {
             // By text: of the controls of the class, when one is given, whose text is the text
             // asked, the one the instance names. An edit that hides its text is never one.
@@ -222,7 +275,7 @@ mod tests {
         assert_eq!(control_text(window, "Edit2"), Some(Err(ControlTextError::ControlNotFound)));
         assert_eq!(control_text(window, "[TEXT:ok]"), Some(Err(ControlTextError::ControlNotFound)));
         // A form this reader does not know goes to AutoItX.
-        assert_eq!(control_text(window, "[X:10; Y:10]"), None);
+        assert_eq!(control_text(window, "[REGEXPCLASS:Ed.*]"), None);
         assert_eq!(control_text(WindowId(1), "Edit1"), Some(Err(ControlTextError::WindowGone)));
     }
 
@@ -258,6 +311,19 @@ mod tests {
         assert_eq!(control_text(window, "[CLASS:Button; TEXT:Agree]").unwrap().unwrap().text, "Agree");
         assert_eq!(control_text(window, "[TEXT:old]"), control_text(window, "Edit1"));
         for none in ["[CLASS:Edit; TEXT:Agree]", "[TEXT:nothing here]", "[TEXT:Agree; INSTANCE:2]"] {
+            assert_eq!(control_text(window, none), Some(Err(ControlTextError::ControlNotFound)), "{none}");
+        }
+        // By position in the client area, with or without a size and a class.
+        assert_eq!(by_place("[X:10; Y:40]"), Some((None, [Some(10), Some(40), None, None], 1)));
+        assert_eq!(by_place("[class:Button; w:200; h:24; instance:2]"), Some((Some("Button".into()), [None, None, Some(200), Some(24)], 2)));
+        for other in ["[CLASS:Button]", "[X:ten]", "[X:10; ID:1]", "X:10", "[X:10; INSTANCE:0]"] {
+            assert_eq!(by_place(other), None, "{other}");
+        }
+        assert_eq!(control_text(window, "[X:10; Y:10]").unwrap().unwrap().text, "old");
+        assert_eq!(control_text(window, "[X:10; Y:40]").unwrap().unwrap().text, "Agree");
+        assert_eq!(control_text(window, "[CLASS:Button; X:10; Y:40]").unwrap().unwrap().text, "Agree");
+        assert_eq!(control_text(window, "[X:10; Y:10; W:200; H:24]").unwrap().unwrap().text, "old");
+        for none in ["[X:11; Y:10]", "[CLASS:Edit; X:10; Y:40]", "[X:10; Y:10; W:201]"] {
             assert_eq!(control_text(window, none), Some(Err(ControlTextError::ControlNotFound)), "{none}");
         }
         // The password edit holds "pw": it is not found by it.
@@ -342,7 +408,9 @@ mod tests {
         // The password edit (Edit2, id 103) is not read.
         for selector in ["Edit1", "Button1", "Button2", "[CLASS:Edit; INSTANCE:1]", "[CLASS:Button; INSTANCE:1]", "[ID:100]", "[ID:101]",
             "[ID:102]", "[ID:999]", "[CLASS:Button; ID:100]", "[ID:100; INSTANCE:2]",
-            "[TEXT:Agree]", "[CLASS:Button; TEXT:Agree]", "[CLASS:Edit; TEXT:Agree]", "[TEXT:old]", "[TEXT:agree]", "[TEXT:Agr]", "[TEXT:nothing here]", "[TEXT:Agree; INSTANCE:2]"] {
+            "[TEXT:Agree]", "[CLASS:Button; TEXT:Agree]", "[CLASS:Edit; TEXT:Agree]", "[TEXT:old]", "[TEXT:agree]", "[TEXT:Agr]", "[TEXT:nothing here]", "[TEXT:Agree; INSTANCE:2]",
+            // By position. The place of the password edit (Y:100) is not asked.
+            "[X:10; Y:10]", "[X:10; Y:40]", "[CLASS:Button; X:10; Y:40]", "[X:10; Y:10; W:200; H:24]", "[X:11; Y:10]", "[CLASS:Edit; X:10; Y:40]", "[X:10; Y:10; W:201]", "[Y:40]", "[W:200; H:24]", "[W:200; H:24; INSTANCE:2]"] {
             let (rust, autoitx) = (control_text(hosted.window, selector).expect("a form the Rust reader knows"), crate::autoitx::control_text(hosted.window, selector));
             if rust != autoitx {
                 differ.push(format!("{selector}: rust {rust:?}, autoitx {autoitx:?}"));
@@ -374,7 +442,9 @@ mod tests {
         for selector in ["[ID:100]", "[ID:101]", "[ID:102]", "[ID:999]", "[CLASS:Edit; ID:100]", "[CLASS:Button; ID:101]",
             "[CLASS:Button; ID:100]", "[ID:100; INSTANCE:1]", "[ID:100; INSTANCE:2]", "[ID:101; INSTANCE:1]", "[CLASS:Edit; ID:100; INSTANCE:2]",
             // By text. The password edit's text is not asked.
-            "[TEXT:Agree]", "[CLASS:Button; TEXT:Agree]", "[CLASS:Edit; TEXT:Agree]", "[TEXT:old]", "[TEXT:agree]", "[TEXT:Agr]", "[TEXT:nothing here]", "[TEXT:Agree; INSTANCE:2]"] {
+            "[TEXT:Agree]", "[CLASS:Button; TEXT:Agree]", "[CLASS:Edit; TEXT:Agree]", "[TEXT:old]", "[TEXT:agree]", "[TEXT:Agr]", "[TEXT:nothing here]", "[TEXT:Agree; INSTANCE:2]",
+            // By position. The place of the password edit (Y:100) is not asked.
+            "[X:10; Y:10]", "[X:10; Y:40]", "[CLASS:Button; X:10; Y:40]", "[X:10; Y:10; W:200; H:24]", "[X:11; Y:10]", "[CLASS:Edit; X:10; Y:40]", "[X:10; Y:10; W:201]", "[Y:40]", "[W:200; H:24]", "[W:200; H:24; INSTANCE:2]"] {
             let (rust, autoitx) = (control_text(window, selector).expect("a form the Rust reader knows"), crate::autoitx::control_text(window, selector));
             if rust != autoitx {
                 differ.push(format!("{selector}: rust {rust:?}, autoitx {autoitx:?}"));
