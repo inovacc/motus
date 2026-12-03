@@ -1949,10 +1949,17 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
         Ok(store) => store,
         Err(refused) => return refused,
     };
+    if a.then_agent.is_some() && !json!(&program).is_null() {
+        return invalid("then_agent is for an objective's job, not a program's");
+    }
+    if a.then_agent.as_ref().is_some_and(|agent| agent.is_empty() || agent.chars().count() > 64) {
+        return invalid("then_agent is 1 to 64 characters");
+    }
     let now = day_ago_ms() + 86_400_000;
     let ms = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX).saturating_mul(1000);
     let id = crate::desktop::new_id();
     let arguments = json!({
+        "then_agent": a.then_agent,
         "allow_mutations": a.allow_mutations, "max_steps": a.max_steps,
         "timeout_ms": a.timeout_ms, "max_tokens": a.max_tokens, "agent": a.agent,
         "program": program, "args": a.args, "when_file": a.when_file,
@@ -2458,7 +2465,10 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
         map.remove("when_process");
     }
     arguments["objective"] = json!(due.objective);
-    let prepared = serde_json::from_value::<crate::mcp::ExecuteArgs>(arguments)
+    let parsed = serde_json::from_value::<crate::mcp::ExecuteArgs>(arguments);
+    // A job with a second agent: each run is a chain, as in motus_submit.
+    let follow = parsed.as_ref().ok().and_then(follow_of);
+    let prepared = parsed
         .map_err(|_| code::INVALID.to_owned())
         .and_then(|a| prepare("motus_submit", d, &caller, a).map_err(|refused| refused.code().to_owned()))
         .and_then(|prepared| match &prepared.store {
@@ -2475,15 +2485,19 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let operation = prepared.id.clone();
     running().insert(operation.clone(), Arc::clone(&cancel));
+    let d = Arc::clone(d);
     tokio::spawn(async move {
         let report = carry_out(prepared, cancel).await;
         running().remove(&operation);
-        let ended = report["code"].as_str().unwrap_or("failed");
-        let _ = store.job_ended(&due.id, Some(&operation), ended);
+        let ended = report["code"].as_str().unwrap_or("failed").to_owned();
+        let _ = store.job_ended(&due.id, Some(&operation), &ended);
         // A run that began and failed is made again when the job has a retry left (BACKLOG M-20).
         if report["status"] == "failed" && ended != "cancelled" {
             let _ = store.job_retry(&due.id, day_ago_ms() + 86_400_000);
         }
+        // The job's end is the first run's; the second run, when there is one, comes after it.
+        let report = then_run(report, follow, |next| second_run("motus_submit", &d, &caller, next)).await;
+        keep_then(&operation, &report);
     });
 }
 
@@ -3139,6 +3153,18 @@ mod episode_tests {
         // What the second run refuses is its report: the first is not undone.
         let refused = runtime.block_on(super::then_run(first, Some(follow()), |_| async { json!({ "status": "failed", "code": "input_contract" }) }));
         assert_eq!((&refused["status"], &refused["then"]["code"]), (&json!("completed"), &json!("input_contract")));
+    }
+
+    #[test]
+    fn a_jobs_stored_arguments_name_the_second_agent_of_its_runs() {
+        // What motus_schedule stores for a job is read back as the arguments of each run.
+        let stored = json!({ "allow_mutations": true, "max_steps": 5, "timeout_ms": null, "max_tokens": null, "agent": "reader",
+            "then_agent": "filler", "program": null, "args": null, "objective": "read the form" });
+        let run: crate::mcp::ExecuteArgs = serde_json::from_value(stored).expect("the arguments of a run");
+        let next = super::follow_of(&run).expect("a second run");
+        assert_eq!((next.agent.as_deref(), next.objective.as_str(), next.max_steps, next.then_agent), (Some("filler"), "read the form", Some(5), None));
+        let plain: crate::mcp::ExecuteArgs = serde_json::from_value(json!({ "objective": "read the form" })).unwrap();
+        assert!(super::follow_of(&plain).is_none());
     }
 
     #[test]

@@ -424,6 +424,9 @@ pub struct ScheduleArgs {
     /// The full path of a file: the job runs only once that file exists. Until then it waits
     /// (looked at every five seconds) and uses no run; `until_seconds` ends the wait.
     pub when_file: Option<String>,
+    /// For an objective's job: the name of a second agent, as in motus_submit. Each run of the
+    /// job hands its answer to that agent; the second report is `then` in the run's operation.
+    pub then_agent: Option<String>,
     /// A program's file name (`setup.exe`; 1-100 characters, no folder; `.exe` may be left out):
     /// the job runs only once a process with that name is running, letter case not compared. It
     /// waits as for `when_file`; given with it or with `when_window`, all must hold.
