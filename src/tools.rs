@@ -1691,6 +1691,9 @@ pub(crate) async fn motus_execute(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
+    if let Some(why) = chain_invalid(a.then_agent.as_deref()) {
+        return ToolOutcome::of(code::refusal("motus_execute", code::INVALID, why.to_owned()));
+    }
     let follow = follow_of(&a);
     let prepared = match prepare("motus_execute", d, caller, a) {
         Ok(prepared) => prepared,
@@ -1706,36 +1709,64 @@ pub(crate) async fn motus_execute(
     ToolOutcome::of(report)
 }
 
-/// The second run of a chain, read from the arguments before the first run takes them: the same
-/// objective and limits, the agent named, and no further agent (one hop).
+/// The most agents a chain names after the first run: a chain cannot grow without end.
+const CHAIN_MOST: usize = 3;
+
+/// Why `then_agent` is not a chain: it names one to [`CHAIN_MOST`] agents, separated by commas,
+/// each 1 to 64 characters. `None`: it is one, or there is none.
+fn chain_invalid(then_agent: Option<&str>) -> Option<&'static str> {
+    let names: Vec<&str> = then_agent?.split(',').map(str::trim).collect();
+    (names.len() > CHAIN_MOST || names.iter().any(|name| name.is_empty() || name.chars().count() > 64))
+        .then_some("then_agent names 1 to 3 agents, separated by commas, each 1 to 64 characters")
+}
+
+/// The next run of a chain, read from the arguments before the run takes them: the same
+/// objective and limits, the first agent `then_agent` names, and the agents after it as its own
+/// `then_agent`.
 fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
-    a.then_agent.clone().map(|agent| crate::mcp::ExecuteArgs {
+    let named = a.then_agent.as_deref()?;
+    let (agent, rest) = match named.split_once(',') {
+        Some((agent, rest)) => (agent.trim(), Some(rest.trim().to_owned())),
+        None => (named.trim(), None),
+    };
+    Some(crate::mcp::ExecuteArgs {
         objective: a.objective.clone(),
         allow_mutations: a.allow_mutations,
         max_steps: a.max_steps,
         timeout_ms: a.timeout_ms,
         max_tokens: a.max_tokens,
-        agent: Some(agent),
+        agent: Some(agent.to_owned()),
         resume_of: None,
         input: None,
-        then_agent: None,
+        then_agent: rest,
     })
 }
 
-/// Makes the second run of a chain. It is its own operation: the gate, the budget and the
-/// contracts apply again, and what they refuse is its report.
-async fn second_run(action: &str, d: &Arc<Desktop>, caller: &Caller, next: crate::mcp::ExecuteArgs) -> Value {
-    match prepare(action, d, caller, next) {
-        Err(refused) => refused.report,
-        Ok(prepared) => {
-            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let id = prepared.id.clone();
-            running().insert(id.clone(), Arc::clone(&cancel));
-            let second = carry_out(prepared, cancel).await;
-            running().remove(&id);
-            second
+/// Makes the next run of a chain, and the runs after it when it names more agents. Each is its
+/// own operation: the gate, the budget and the contracts apply again, and what they refuse is
+/// its report and the end of the chain. Each keeps the report of the run after it as `then`.
+fn second_run<'a>(
+    action: &'a str,
+    d: &'a Arc<Desktop>,
+    caller: &'a Caller,
+    next: crate::mcp::ExecuteArgs,
+) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
+    Box::pin(async move {
+        let follow = follow_of(&next);
+        match prepare(action, d, caller, next) {
+            Err(refused) => refused.report,
+            Ok(prepared) => {
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let id = prepared.id.clone();
+                running().insert(id.clone(), Arc::clone(&cancel));
+                let report = carry_out(prepared, cancel).await;
+                running().remove(&id);
+                let report = then_run(report, follow, |after| second_run(action, d, caller, after)).await;
+                keep_then(&id, &report);
+                report
+            }
         }
-    }
+    })
 }
 
 /// Keeps `then` in the stored report of the first operation of a chain, so it is read later. A
@@ -1787,6 +1818,9 @@ pub(crate) async fn motus_submit(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
+    if let Some(why) = chain_invalid(a.then_agent.as_deref()) {
+        return ToolOutcome::of(code::refusal("motus_submit", code::INVALID, why.to_owned()));
+    }
     let follow = follow_of(&a);
     let prepared = match prepare("motus_submit", d, caller, a) {
         Ok(prepared) => prepared,
@@ -1952,8 +1986,8 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     if a.then_agent.is_some() && !json!(&program).is_null() {
         return invalid("then_agent is for an objective's job, not a program's");
     }
-    if a.then_agent.as_ref().is_some_and(|agent| agent.is_empty() || agent.chars().count() > 64) {
-        return invalid("then_agent is 1 to 64 characters");
+    if let Some(why) = chain_invalid(a.then_agent.as_deref()) {
+        return invalid(why);
     }
     let now = day_ago_ms() + 86_400_000;
     let ms = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX).saturating_mul(1000);
@@ -3153,6 +3187,27 @@ mod episode_tests {
         // What the second run refuses is its report: the first is not undone.
         let refused = runtime.block_on(super::then_run(first, Some(follow()), |_| async { json!({ "status": "failed", "code": "input_contract" }) }));
         assert_eq!((&refused["status"], &refused["then"]["code"]), (&json!("completed"), &json!("input_contract")));
+    }
+
+    #[test]
+    fn a_chain_names_up_to_three_agents_and_each_run_names_the_rest() {
+        let first: crate::mcp::ExecuteArgs =
+            serde_json::from_value(json!({ "objective": "read, fill, check", "then_agent": "reader, filler ,checker", "max_steps": 4 })).unwrap();
+        let second = super::follow_of(&first).expect("a second run");
+        assert_eq!((second.agent.as_deref(), second.then_agent.as_deref(), second.max_steps), (Some("reader"), Some("filler ,checker"), Some(4)));
+        let third = super::follow_of(&second).expect("a third run");
+        assert_eq!((third.agent.as_deref(), third.then_agent.as_deref()), (Some("filler"), Some("checker")));
+        let fourth = super::follow_of(&third).expect("a fourth run");
+        assert_eq!((fourth.agent.as_deref(), fourth.then_agent.as_deref(), fourth.objective.as_str()), (Some("checker"), None, "read, fill, check"));
+        assert!(super::follow_of(&fourth).is_none());
+        // One to three names; more, or an empty one, is not a chain.
+        for good in [None, Some("filler"), Some("a,b"), Some("a, b, c")] {
+            assert_eq!(super::chain_invalid(good), None, "{good:?}");
+        }
+        let long = "x".repeat(65);
+        for bad in ["", "a,,b", "a,b,c,d", "a, ", long.as_str()] {
+            assert!(super::chain_invalid(Some(bad)).is_some(), "{bad}");
+        }
     }
 
     #[test]

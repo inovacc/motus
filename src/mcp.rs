@@ -382,11 +382,12 @@ pub struct ExecuteArgs {
     /// beside the objective. An agent that names `input_keys` is refused (input_contract) when a
     /// key is missing. The answer of an agent with `output_keys` has this shape.
     pub input: Option<serde_json::Value>,
-    /// The name of a second agent: when this objective completes and its summary is one JSON
-    /// object, Motus carries out the same objective with that agent, the object as its `input`,
-    /// and the same limits; its report is `then` in this operation's report (read it with
-    /// motus_operation after motus_submit). One hop. Not reached or no object: `then` says
-    /// skipped, with a code.
+    /// The name of a second agent, or up to three names separated by commas: when this objective
+    /// completes and its summary is one JSON object, Motus carries out the same objective with
+    /// the next agent named, the object as its `input`, and the same limits; its report is
+    /// `then` in this operation's report (read it with motus_operation after motus_submit), and
+    /// so on for each agent after it. Not reached or no object: `then` says skipped, with a
+    /// code, and the chain ends there.
     pub then_agent: Option<String>,
 }
 
@@ -424,8 +425,9 @@ pub struct ScheduleArgs {
     /// The full path of a file: the job runs only once that file exists. Until then it waits
     /// (looked at every five seconds) and uses no run; `until_seconds` ends the wait.
     pub when_file: Option<String>,
-    /// For an objective's job: the name of a second agent, as in motus_submit. Each run of the
-    /// job hands its answer to that agent; the second report is `then` in the run's operation.
+    /// For an objective's job: the agents after the first (up to three names, separated by
+    /// commas), as in motus_submit. Each run of the job hands its answer along that chain; each
+    /// report is `then` in the operation before it.
     pub then_agent: Option<String>,
     /// A program's file name (`setup.exe`; 1-100 characters, no folder; `.exe` may be left out):
     /// the job runs only once a process with that name is running, letter case not compared. It
