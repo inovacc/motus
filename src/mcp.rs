@@ -418,6 +418,10 @@ pub struct ScheduleArgs {
     /// The full path of a file: the job runs only once that file exists. Until then it waits
     /// (looked at every five seconds) and uses no run; `until_seconds` ends the wait.
     pub when_file: Option<String>,
+    /// A program's file name (`setup.exe`; 1-100 characters, no folder; `.exe` may be left out):
+    /// the job runs only once a process with that name is running, letter case not compared. It
+    /// waits as for `when_file`; given with it or with `when_window`, all must hold.
+    pub when_process: Option<String>,
     /// A time of day on this machine's local clock, as `HH:MM` (00:00 to 23:59): the job first
     /// runs the next time the clock says it. Not together with `in_seconds`. With `every_seconds`
     /// 86400 it runs each day; the interval is counted in seconds, so a change of the clock

@@ -68,6 +68,33 @@ impl Rect {
     }
 }
 
+/// The file names of the programs running now (`notepad.exe`), as the system lists them. Names
+/// only: no path, no command line. Empty when the list cannot be taken.
+#[must_use]
+pub fn process_names() -> Vec<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let mut names = Vec::new();
+    // SAFETY: a snapshot of the process list; the handle is closed below.
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return names;
+    };
+    let mut entry = PROCESSENTRY32W { dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0), ..Default::default() };
+    // SAFETY: `entry` is a valid PROCESSENTRY32W with its size set, as the calls require.
+    let mut more = unsafe { Process32FirstW(snapshot, &raw mut entry) }.is_ok();
+    while more {
+        let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+        names.push(String::from_utf16_lossy(&entry.szExeFile[..end]));
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot, &raw mut entry) }.is_ok();
+    }
+    // SAFETY: the handle came from CreateToolhelp32Snapshot and is closed once.
+    let _ = unsafe { CloseHandle(snapshot) };
+    names
+}
+
 /// The seconds since midnight on this machine's local clock.
 #[must_use]
 pub fn local_seconds_of_day() -> u32 {

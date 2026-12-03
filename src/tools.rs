@@ -1846,6 +1846,9 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     if a.when_window.as_ref().is_some_and(|text| text.trim().is_empty() || text.chars().count() > 200) {
         return invalid("when_window is 1 to 200 characters");
     }
+    if a.when_process.as_ref().is_some_and(|name| name.trim().is_empty() || name.chars().count() > 100 || name.contains(['/', '\\', ':'])) {
+        return invalid("when_process is a program's file name, 1 to 100 characters, with no folder");
+    }
     let store = match store_for("motus_schedule") {
         Ok(store) => store,
         Err(refused) => return refused,
@@ -1858,6 +1861,7 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
         "timeout_ms": a.timeout_ms, "max_tokens": a.max_tokens, "agent": a.agent,
         "program": program, "args": a.args, "when_file": a.when_file,
         "when_window": a.when_window.as_deref().map(str::trim),
+        "when_process": a.when_process.as_deref().map(str::trim),
     });
     let first = now.saturating_add(ms(wait));
     let deadline = a.until_seconds.map(|until| now.saturating_add(ms(until)));
@@ -2261,6 +2265,15 @@ pub(crate) async fn motus_jobs(caller: &Caller, a: crate::mcp::JobsArgs) -> Tool
     }
 }
 
+/// The process a job still waits for: the one its arguments name, while no running program has
+/// that file name (letter case not compared, `.exe` may be left out). `names` gives the names of
+/// the programs running now, and is asked only when the job names a process.
+fn awaited_process(arguments: &Value, names: impl FnOnce() -> Vec<String>) -> Option<String> {
+    let wanted = arguments["when_process"].as_str()?.to_lowercase();
+    let with_exe = format!("{wanted}.exe");
+    (!names().iter().any(|name| { let name = name.to_lowercase(); name == wanted || name == with_exe })).then(|| format!("process {wanted}"))
+}
+
 /// The seconds from `now` (seconds since local midnight) to the next time the clock says `at`
 /// (`HH:MM`): today when it is still ahead, else tomorrow. `None`: not a time of day.
 fn until_time(at: &str, now: u32) -> Option<u64> {
@@ -2297,7 +2310,8 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     // A job on an event: while what it waits for has not happened it is looked at again later.
     // A list of windows that cannot be read gives no titles: the job waits.
     let titles = || win32::window::list_windows().map(|windows| windows.into_iter().map(|w| w.title).collect()).unwrap_or_default();
-    if awaited(&due.arguments, titles).is_some() {
+    // The same for the list of processes: an empty list is a wait.
+    if awaited(&due.arguments, titles).or_else(|| awaited_process(&due.arguments, win32::process_names)).is_some() {
         let _ = store.job_wait(&due.id, now + 5_000);
         return;
     }
@@ -2345,6 +2359,7 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     if let Some(map) = arguments.as_object_mut() {
         map.remove("when_file");
         map.remove("when_window");
+        map.remove("when_process");
     }
     arguments["objective"] = json!(due.objective);
     let prepared = serde_json::from_value::<crate::mcp::ExecuteArgs>(arguments)
@@ -3003,6 +3018,20 @@ mod episode_tests {
         // A job that names nothing waits for nothing, and the windows are not asked.
         assert_eq!(super::awaited(&json!({ "when_file": null }), || panic!("not asked")), None);
         assert_eq!(super::awaited(&json!({}), || panic!("not asked")), None);
+    }
+
+    #[test]
+    fn a_job_waits_for_a_process_with_the_name_it_gives() {
+        let names = |list: &[&str]| { let list: Vec<String> = list.iter().map(|n| (*n).to_owned()).collect(); move || list };
+        let job = json!({ "when_process": "Setup" });
+        assert_eq!(super::awaited_process(&job, names(&["explorer.exe", "setup-helper.exe"])).as_deref(), Some("process setup"));
+        assert_eq!(super::awaited_process(&job, names(&[])).as_deref(), Some("process setup"), "no list is a wait");
+        assert_eq!(super::awaited_process(&job, names(&["explorer.exe", "SETUP.EXE"])), None);
+        assert_eq!(super::awaited_process(&json!({ "when_process": "setup.exe" }), names(&["Setup.exe"])), None);
+        assert_eq!(super::awaited_process(&json!({}), || panic!("not asked")), None);
+        // The real list holds this very test program.
+        let this = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(super::awaited_process(&json!({ "when_process": this }), win32::process_names), None);
     }
 
     #[test]
