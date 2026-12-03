@@ -36,6 +36,9 @@ struct Manifest {
     origin: Option<String>,
     /// How many checks an objective carried out with this skill gives when it finishes.
     min_checks: Option<u32>,
+    /// The keys the answer of an objective carried out with this skill holds, as one JSON object.
+    #[serde(default)]
+    output_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +51,8 @@ pub(crate) struct Skill {
     pub(crate) origin: Option<String>,
     /// The checks `finish` must carry when this skill is in use; 0 when the skill asks none.
     pub(crate) min_checks: u32,
+    /// The keys the answer holds when this skill is in use; none: any text.
+    pub(crate) output_keys: Vec<String>,
     pub(crate) text: String,
     /// SHA-256 of the manifest, a zero byte and the text.
     pub(crate) hash: String,
@@ -85,6 +90,10 @@ fn read(folder: &Path) -> Result<Skill, String> {
     if manifest.min_checks.is_some_and(|n| n == 0 || n > 8) {
         return Err("min_checks is 1 to 8".into());
     }
+    let key = |k: &String| !k.is_empty() && k.len() <= 40 && k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if manifest.output_keys.len() > 16 || !manifest.output_keys.iter().all(key) {
+        return Err("output_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _".into());
+    }
     if text.trim().is_empty() || text.chars().count() > 8000 {
         return Err(format!("{TEXT} is 1 to 8000 characters"));
     }
@@ -98,6 +107,7 @@ fn read(folder: &Path) -> Result<Skill, String> {
         keywords: manifest.keywords,
         origin: manifest.origin,
         min_checks: manifest.min_checks.unwrap_or(0),
+        output_keys: manifest.output_keys,
         text,
         hash: win32::sha256_hex(&content),
     })
@@ -142,6 +152,18 @@ pub(crate) fn pick<'a>(skills: &'a [(Skill, String)], objective: &str) -> Vec<&'
     scored.into_iter().take(MOST_PER_OBJECTIVE).map(|(_, skill)| skill).collect()
 }
 
+/// The keys an answer holds: the agent's own, then those of the skills in use that it does not
+/// already name. At most 32: more are not asked.
+pub(crate) fn output_keys(agent: &[String], skills: &[&Skill]) -> Vec<String> {
+    let mut keys = agent.to_vec();
+    for key in skills.iter().flat_map(|skill| &skill.output_keys) {
+        if !keys.contains(key) && keys.len() < 32 {
+            keys.push(key.clone());
+        }
+    }
+    keys
+}
+
 /// What the agent is told of the skills picked, after its mission.
 pub(crate) fn guidance(skills: &[&Skill]) -> String {
     skills
@@ -160,7 +182,7 @@ pub(crate) fn row(skill: &Skill, state: &str, registered: Option<&Value>) -> Val
         "skill": skill.name, "version": skill.version, "description": skill.description,
         "keywords": skill.keywords, "sha256": skill.hash, "state": state,
         "origin": skill.origin.as_deref().unwrap_or("not said"),
-        "min_checks": skill.min_checks,
+        "min_checks": skill.min_checks, "output_keys": skill.output_keys,
         "uses": registered.map_or(json!(0), |r| r["uses"].clone()),
         "characters": skill.text.chars().count(),
     })
@@ -184,6 +206,28 @@ mod tests {
     }
 
     const FORMS: &str = "name = \"forms\"\nversion = 2\ndescription = \"Fill a form\"\nkeywords = [\"form\", \"fill\"]\n";
+
+    #[test]
+    fn a_skill_says_the_keys_of_the_answer_and_they_join_the_agents() {
+        let root = folder("output-keys");
+        write(&root, "forms", FORMS, "Read the window.");
+        let plain = load(&root).0.remove(0);
+        write(&root, "forms", &format!("{FORMS}output_keys = [\"title\", \"fields\"]
+"), "Read the window.");
+        let asks = load(&root).0.remove(0);
+        write(&root, "forms", &format!("{FORMS}output_keys = [\"Not A Key\"]
+"), "Read the window.");
+        let (found, bad) = load(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(plain.output_keys.is_empty());
+        assert_eq!(row(&asks, "active", None)["output_keys"], json!(["title", "fields"]));
+        // The keys are part of what the person approved.
+        assert_ne!(plain.hash, asks.hash);
+        assert!(found.is_empty() && bad[0].1.starts_with("output_keys"), "{bad:?}");
+        let agent = vec!["fields".to_owned(), "window".to_owned()];
+        assert_eq!(output_keys(&agent, &[&asks, &plain]), ["fields", "window", "title"]);
+        assert_eq!(output_keys(&[], &[&plain]), Vec::<String>::new());
+    }
 
     #[test]
     fn a_skill_says_how_many_checks_its_objectives_give() {

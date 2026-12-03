@@ -1247,6 +1247,8 @@ fn prepare(
             let picked = crate::skills::pick(&states, &objective);
             // With two skills, the larger number of checks holds.
             let checks = picked.iter().map(|s| s.min_checks).max().unwrap_or(0);
+            // The answer's keys: this run's copy of the agent asks its own and the skills' together.
+            agent.output_keys = crate::skills::output_keys(&agent.output_keys, &picked);
             ((picked.iter().map(|s| (s.name.clone(), s.version)).collect::<Vec<_>>(), crate::skills::guidance(&picked)), checks)
         })
         .unwrap_or_default();
