@@ -1287,6 +1287,16 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
             })
             .collect();
         report["learning_noted"] = json!(noted);
+        // What happened, kept as an episodic record of the caller (BACKLOG M-28).
+        if let Some((subject, text)) = episode(&id, &report, &objective) {
+            let memory_id = crate::desktop::new_id().chars().take(10).collect::<String>();
+            let kept = store
+                .memory_add(&memory_id, &owner, "episodic", &subject, &text, "motus: after an objective", Some(&id), None, now)
+                .and_then(|_| store.memory_expires(&memory_id, now + EPISODE_DAYS * 86_400_000));
+            if kept.is_ok() {
+                report["memory_noted"] = json!(memory_id);
+            }
+        }
     }
     report["skills"] = json!(skills.0.iter().map(|(name, version)| json!({ "name": name, "version": version })).collect::<Vec<_>>());
     let lost = lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -1312,6 +1322,21 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         Some(why) => json!({ "stored": false, "code": "operations_store_failed", "detail": why }),
     };
     report
+}
+
+/// How long the record of an objective is given back by `motus_memory`.
+const EPISODE_DAYS: i64 = 30;
+
+/// The episodic record of an objective that ended: its subject and its text. None when the
+/// objective's text has the shape of a secret: memory never holds one.
+fn episode(id: &str, report: &Value, objective: &str) -> Option<(String, String)> {
+    if holds_a_secret(objective) {
+        return None;
+    }
+    let short: String = id.chars().take(8).collect();
+    let said: String = objective.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(1500).collect();
+    let (status, code) = (report["status"].as_str().unwrap_or("failed"), report["code"].as_str().unwrap_or("failed"));
+    Some((format!("objective {short}"), format!("{status} ({code}): {said}")))
 }
 
 /// The stop flags of the operations running in this process, by operation id.
@@ -2478,6 +2503,32 @@ pub(crate) async fn actions_status(
 /// The latest steps of the caller's scope.
 pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
     ToolOutcome::of(json!({ "steps": d.recent_steps(&caller.scope(), 25) }))
+}
+
+#[cfg(test)]
+mod episode_tests {
+    use serde_json::json;
+
+    #[test]
+    fn an_objective_that_ended_leaves_a_record_and_one_that_carries_a_secret_leaves_none() {
+        let report = json!({ "status": "failed", "code": "model_unavailable" });
+        let (subject, text) = super::episode("0123456789abcdef", &report, "open   the\nnotes and  save").unwrap();
+        assert_eq!(subject, "objective 01234567");
+        assert_eq!(text, "failed (model_unavailable): open the notes and save");
+        let long = "word ".repeat(1000);
+        let (_, text) = super::episode("id", &json!({ "status": "completed", "code": "ok" }), &long).unwrap();
+        assert!(text.starts_with("completed (ok): word word") && text.chars().count() <= 2000);
+        let secret = ["log in with pass", "word=", "hunter2hunter2"].concat();
+        assert_eq!(super::holds_a_secret(&secret), super::episode("id", &report, &secret).is_none());
+
+        // The record is the caller's, is found by a search and is not given to a later objective.
+        let store = crate::operations::Store::in_memory();
+        store.memory_add("m1", "local", "episodic", &subject, "failed (model_unavailable): open the notes and save", "motus: after an objective", Some("0123456789abcdef"), None, 1).unwrap();
+        let found = store.memory_list(Some("local"), Some("episodic"), Some("notes"), false).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["origin"], "motus: after an objective");
+        assert!(store.memory_for("local", "open the notes and save", 5).unwrap().is_empty());
+    }
 }
 
 #[cfg(test)]
