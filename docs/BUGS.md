@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:053 (RFC 3339) 2026-12-03T18:50:50Z -->
+<!-- rev:054 (RFC 3339) 2026-12-03T19:45:27Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -586,7 +586,9 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
 - **Left:** an element with no name cannot be pointed at; 155 000 tokens for a three-field form is a cost to bring down
   (the whole map is sent again after every act).
   2026-12-03: a later reading of a window now replaces the earlier ones of the same window in the history sent to the
-  model (unit test only); what it saves is not measured, the platform's quota ended before a run could tell.
+  model. A report's `usage` now says it (`history_chars_sent`, `history_chars_not_sent`, summed over the model calls).
+  VM run `s146`, a stand-in model that reads the window between its acts as the real one did: 103 684 characters sent,
+  99 050 not sent, in 11 calls (49 % less). Characters, not billed tokens.
 - **State:** fixed, not reviewed.
 
 ## BUG-034 — `set_text` on a page's element answered ok and typed nothing

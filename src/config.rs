@@ -157,6 +157,12 @@ pub struct Indicator {
     /// Thickness of the red border drawn around the monitor while an action runs, in physical
     /// pixels; 0 turns it off.
     pub border_pixels: i32,
+    /// How long the border is up before the act it marks, in milliseconds, when it was not up
+    /// already; 0 to 2000.
+    pub border_lead_ms: u64,
+    /// How long the border stays after an act, in milliseconds; an act that starts within that
+    /// time finds it up, so a run of acts shows one border and not one flash for each. 0 to 2000.
+    pub border_linger_ms: u64,
     /// Whether the tray icon shows a notification, "<name> está usando Motus", when the
     /// application using Motus changes, or comes back after 5 minutes without using it. Needs
     /// the tray icon: there is none with `--no-tray`.
@@ -167,6 +173,8 @@ impl Default for Indicator {
     fn default() -> Self {
         Self {
             border_pixels: 3,
+            border_lead_ms: 500,
+            border_linger_ms: 500,
             announce_callers: true,
         }
     }
@@ -364,6 +372,9 @@ impl Config {
                 BORDER_PIXELS.start(),
                 BORDER_PIXELS.end()
             )));
+        }
+        if self.indicator.border_lead_ms > 2000 || self.indicator.border_linger_ms > 2000 {
+            return Err(ConfigError::Invalid("indicator.border_lead_ms and indicator.border_linger_ms are 0 to 2000".into()));
         }
         if self.server.port == 0 {
             return Err(ConfigError::Invalid("server.port must not be 0".into()));
@@ -594,6 +605,11 @@ mod tests {
     #[test]
     fn the_action_border_defaults_to_three_pixels_and_has_bounds() {
         assert_eq!(Config::default().indicator.border_pixels, 3);
+        // The border is seen half a second before an act and stays half a second after it.
+        assert_eq!((Config::default().indicator.border_lead_ms, Config::default().indicator.border_linger_ms), (500, 500));
+        let still = Config::parse("[indicator]\nborder_lead_ms = 0\nborder_linger_ms = 0\n").expect("0 is the old behaviour");
+        assert_eq!((still.indicator.border_lead_ms, still.indicator.border_linger_ms), (0, 0));
+        assert!(Config::parse("[indicator]\nborder_linger_ms = 2001\n").is_err());
         let off = Config::parse("[indicator]\nborder_pixels = 0\n").expect("0 is off");
         assert_eq!(off.indicator.border_pixels, 0);
         for ok in [2, 20] {

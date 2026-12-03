@@ -90,6 +90,12 @@ pub fn find_by_class(class: &str) -> Option<WindowId> {
     (!found.0.is_null()).then_some(WindowId(found.0 as isize as _))
 }
 
+/// Whether Windows draws this window now (`IsWindowVisible`).
+pub fn is_shown(window: WindowId) -> bool {
+    // SAFETY: a call with a window handle and no pointer; a handle that is no window answers false.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(window.0 as isize as _)) }.as_bool()
+}
+
 /// Every visible, uncloaked top-level window with a title, in Z order (topmost first).
 pub fn list_windows() -> Result<Vec<WindowInfo>, Error> {
     let mut handles: Vec<HWND> = Vec::new();

@@ -356,16 +356,20 @@ const OLD_READING: &str = r#"{"status":"completed","code":"ok","note":"an older 
 /// Called before the report of an ok `tool` on `window` is added to `messages`: the earlier
 /// readings of that window by that tool become one line, so each model call carries the newest
 /// reading only. Tools that read no window are left alone.
-fn drop_older_readings(messages: &mut [Value], readings: &mut Vec<(String, String, usize)>, tool: &str, window: &Value) {
+/// Answers how many characters left the history.
+fn drop_older_readings(messages: &mut [Value], readings: &mut Vec<(String, String, usize)>, tool: &str, window: &Value) -> usize {
     if !["windows_inspect", "screen_text"].contains(&tool) || window.is_null() {
-        return;
+        return 0;
     }
     let window = window.to_string();
+    let mut gone = 0;
     for (_, _, at) in readings.iter().filter(|(t, w, _)| t == tool && *w == window) {
+        gone += messages[*at]["content"].as_str().map_or(0, str::len).saturating_sub(OLD_READING.len());
         messages[*at]["content"] = json!(OLD_READING);
     }
     readings.retain(|(t, w, _)| !(t == tool && *w == window));
     readings.push((tool.to_owned(), window, messages.len()));
+    gone
 }
 
 fn for_model(report: &Value) -> String {
@@ -915,6 +919,9 @@ pub async fn run_as<M: Model, W: World>(
     let mut refusals: Vec<(String, String, String)> = Vec::new();
     // Where the readings of windows are in `messages`: (tool, window, index).
     let mut readings: Vec<(String, String, usize)> = Vec::new();
+    // What old readings took out of the history so far, and over the model calls: the characters
+    // of the conversation that went, and the ones that did not go because of it.
+    let (mut dropped, mut history_sent, mut history_not_sent) = (0usize, 0u64, 0u64);
     // (status, code, summary, checks that held)
     let cancelled = || {
         (
@@ -959,6 +966,8 @@ pub async fn run_as<M: Model, W: World>(
             );
         }
         calls += 1;
+        history_sent += messages.iter().map(|m| m["content"].as_str().map_or(0, str::len) as u64).sum::<u64>();
+        history_not_sent += dropped as u64;
         let asked_at = Instant::now();
         let asked = model
             .ask(format!("{operation}-{calls}"), messages.clone(), brief.offered())
@@ -1131,7 +1140,7 @@ pub async fn run_as<M: Model, W: World>(
                 refusals.push(seen);
             }
             if code == "ok" {
-                drop_older_readings(&mut messages, &mut readings, &call.name, &call.arguments["window"]);
+                dropped += drop_older_readings(&mut messages, &mut readings, &call.name, &call.arguments["window"]);
             }
             messages.push(json!({ "role": "tool", "tool_call_id": call.id,
                 "content": for_model(&report) }));
@@ -1150,6 +1159,8 @@ pub async fn run_as<M: Model, W: World>(
         "steps": state.steps,
         "usage": {
             "model_calls": calls,
+            "history_chars_sent": history_sent,
+            "history_chars_not_sent": history_not_sent,
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
             "served_by": served_by,
@@ -1543,7 +1554,8 @@ mod tests {
         let mut messages = vec![json!({ "role": "user", "content": "objective" })];
         let mut readings = Vec::new();
         let mut read = |messages: &mut Vec<Value>, name: &str, window: Value, text: &str| {
-            super::drop_older_readings(messages, &mut readings, name, &window);
+            let gone = super::drop_older_readings(messages, &mut readings, name, &window);
+            assert!(gone == 0, "the texts of this test are shorter than the line that replaces them");
             messages.push(tool(text));
         };
         read(&mut messages, "windows_inspect", json!(7), "map one of 7");

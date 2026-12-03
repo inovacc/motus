@@ -841,8 +841,11 @@ impl Desktop {
                 // The border marks the monitor where the action lands, for as long as it runs.
                 if let Some(border) = &self.border
                     && let Some(area) = monitor
+                    && border.show(area)
+                    && !border.lead.is_zero()
                 {
-                    border.show(area);
+                    // The border is seen before the act, not at the same instant.
+                    tokio::time::sleep(border.lead).await;
                 }
                 let mut recorder = if self.recording_enabled {
                     match monitor {
@@ -1646,7 +1649,8 @@ struct Running<'a> {
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         if let Some(border) = &self.desktop.border {
-            border.hide();
+            // It stays a moment: an act that follows at once finds it up.
+            border.hide_later();
         }
         if let Ok(mut callers) = self.desktop.callers.lock() {
             callers.clear();

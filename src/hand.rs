@@ -1211,6 +1211,52 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         assert_eq!(read, Ok("uno-tres-dos".to_owned()));
     }
 
+    #[test]
+    #[ignore = "Motus moves the real pointer and draws its border; run alone in the test VM, never on a person's desktop"]
+    fn the_border_is_up_before_an_act_and_stays_a_moment_after_it() {
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        std::fs::create_dir_all(&home).expect("create the scratch folder");
+        // The border as a person has it: its thickness, its lead and its linger are the defaults.
+        std::fs::write(home.join("config.toml"), "[activity]
+resume_after_seconds = 5
+[recording]
+enabled = false
+").expect("write the test configuration");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let shown = || win32::window::find_by_class("MotusActionBorder").is_some_and(win32::window::is_shown);
+        let timed = |x: i32, y: i32| {
+            let at = std::time::Instant::now();
+            let report = runtime.block_on(hand.move_to(x, y, None));
+            (at.elapsed().as_millis(), report["status"].clone(), shown())
+        };
+        let before = shown();
+        let first = timed(200, 200);
+        let second = timed(320, 260);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let soon = shown();
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        let later = shown();
+        let third = timed(260, 320);
+        println!("BORDER before {before}; first act {first:?}; second act at once {second:?}; shown 200 ms after {soon}; shown 1200 ms after {later}; an act after that {third:?}");
+        assert!(!before && !later, "the border is hidden when nothing runs: before {before}, later {later}");
+        assert!(first.1 == "completed" && second.1 == "completed" && third.1 == "completed");
+        // An act that finds no border waits the lead; one that finds it up does not.
+        assert!(first.0 >= 500 && third.0 >= 500, "{first:?} {third:?}");
+        assert!(second.0 + 400 < first.0, "the second act waited again: {second:?} after {first:?}");
+        // It stays after the act.
+        assert!(first.2 && second.2 && soon, "{first:?} {second:?} {soon}");
+    }
+
     /// A stand-in for the model for a form in a page: it asks `set_text` on the two fields by
     /// their selectors, `press` on the button, and finishes with a check on each field.
     struct FillsForm {
@@ -1230,6 +1276,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             let mut turn = self.turn.lock().expect("turn");
             let mut window = self.window.lock().expect("window");
             let give_up = |why: String| ("give_up", json!({ "reason": why }));
+            let went = last["status"] != "refused" && last["status"] != "failed";
             let act = |window: i64, selector: &str, action: &str, value: Option<&str>| {
                 let mut call = json!({ "window_id": window, "selector": selector, "action": action });
                 if let Some(value) = value {
@@ -1246,10 +1293,13 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
                     }
                     None => give_up("no window with the page in the list".to_owned()),
                 },
-                2 if last["code"] == "ok" => act(*window, "[ELEMENT:edit; NAME:Nombre]", "set_text", Some("Ana")),
-                3 if last["code"] == "ok" => act(*window, "[ELEMENT:edit; NAME:Ciudad]", "set_text", Some("Lisboa")),
-                4 if last["code"] == "ok" => act(*window, "[ELEMENT:button; NAME:Guardar]", "press", None),
-                5 if last["code"] == "ok" => ("finish", json!({ "summary": "the form is filled and saved", "checks": [
+                // It reads the window between its acts, as the real model did (run s138).
+                2 | 7 if went => ("screen_text", json!({ "window": *window })),
+                3 if went => act(*window, "[ELEMENT:edit; NAME:Nombre]", "set_text", Some("Ana")),
+                4 | 6 | 9 if went => ("windows_inspect", json!({ "window": *window })),
+                5 if went => act(*window, "[ELEMENT:edit; NAME:Ciudad]", "set_text", Some("Lisboa")),
+                8 if went => act(*window, "[ELEMENT:button; NAME:Guardar]", "press", None),
+                10 if went => ("finish", json!({ "summary": "the form is filled and saved", "checks": [
                     { "window_id": *window, "selector": "[ELEMENT:edit; NAME:Nombre]", "field": "text", "equals": "Ana" },
                     { "window_id": *window, "selector": "[ELEMENT:edit; NAME:Ciudad]", "field": "text", "equals": "Lisboa" }] })),
                 _ => give_up(format!("the step before did not end ok: {}", last.to_string().chars().take(300).collect::<String>())),
@@ -1339,7 +1389,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let caller = crate::Caller::local("loop-form-test", None);
         let world = crate::tools::live_tools_for_test(&hand.desktop, &caller);
         let model = FillsForm { turn: std::sync::Mutex::new(0), window: std::sync::Mutex::new(0) };
-        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 10, max_time: std::time::Duration::from_secs(150), max_tokens: 10_000, min_checks: 0 };
+        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 14, max_time: std::time::Duration::from_secs(150), max_tokens: 10_000, min_checks: 0 };
         let brief = crate::agent::Brief { tools: Some(crate::agents::DESKTOP_TOOLS.iter().map(|t| (*t).to_owned()).collect()), ..Default::default() };
         let report = runtime.block_on(crate::agent::run_as(
             &brief,

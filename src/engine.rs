@@ -26,7 +26,11 @@ pub(crate) fn engine(
     // it and says so in the banner.
     let mut border_error = None;
     let border = if config.indicator.border_pixels > 0 {
-        match win32::border::Border::start(config.indicator.border_pixels) {
+        match win32::border::Border::start(config.indicator.border_pixels).map(|mut border| {
+            border.lead = std::time::Duration::from_millis(config.indicator.border_lead_ms);
+            border.linger = std::time::Duration::from_millis(config.indicator.border_linger_ms);
+            border
+        }) {
             Ok(b) => Some(b),
             Err(e) => {
                 border_error = Some(e.to_string());
