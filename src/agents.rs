@@ -44,6 +44,9 @@ pub(crate) struct Definition {
     pub(crate) tools: Option<Vec<String>>,
     pub(crate) max_steps: Option<u32>,
     pub(crate) max_tokens: Option<u64>,
+    /// The keys its answer holds, as one JSON object; none: any text.
+    #[serde(default)]
+    pub(crate) output_keys: Vec<String>,
 }
 
 impl Definition {
@@ -58,6 +61,7 @@ impl Definition {
             tools: None,
             max_steps: None,
             max_tokens: None,
+            output_keys: Vec::new(),
         }
     }
 
@@ -107,6 +111,10 @@ impl Definition {
         if self.max_steps.is_some_and(|n| !(1..=40).contains(&n)) || self.max_tokens.is_some_and(|n| !(1000..=2_000_000).contains(&n)) {
             return Some("max_steps is 1 to 40 and max_tokens is 1000 to 2000000".into());
         }
+        let key = |k: &String| !k.is_empty() && k.len() <= 40 && k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if self.output_keys.len() > 16 || !self.output_keys.iter().all(key) {
+            return Some("output_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _".into());
+        }
         None
     }
 
@@ -115,7 +123,7 @@ impl Definition {
             "agent": self.name, "version": self.version, "mission": self.mission, "keywords": self.keywords,
             "route": self.route, "allow_mutations": self.allow_mutations.unwrap_or(true),
             "tools": self.tools.clone().unwrap_or_else(|| DEFAULT_TOOLS.iter().map(|t| (*t).to_owned()).collect()),
-            "max_steps": self.max_steps, "max_tokens": self.max_tokens,
+            "max_steps": self.max_steps, "max_tokens": self.max_tokens, "output_keys": self.output_keys,
             "built_in": (self.name == BUILT_IN || self.name == FILES),
         })
     }

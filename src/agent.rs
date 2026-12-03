@@ -644,16 +644,36 @@ pub struct Brief {
     pub mission: String,
     /// The tools offered besides `finish` and `give_up`; none: all of them.
     pub tools: Option<Vec<String>>,
+    /// The keys the summary given at `finish` holds, as one JSON object; none: any text.
+    pub output_keys: Vec<String>,
 }
 
 impl Brief {
     /// The rules every agent is given, then this agent's mission. The mission comes after and
     /// replaces nothing: the rules the loop holds are in code.
     fn system(&self) -> String {
+        let contract = if self.output_keys.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nThe summary you give to finish is one JSON object and nothing else, with these keys: {}.", self.output_keys.join(", "))
+        };
         if self.mission.trim().is_empty() {
-            return SYSTEM.to_owned();
+            return format!("{SYSTEM}{contract}");
         }
-        format!("{SYSTEM}\n\nYour mission within those rules: {}", self.mission.trim())
+        format!("{SYSTEM}\n\nYour mission within those rules: {}{contract}", self.mission.trim())
+    }
+
+    /// Why `summary` is not what this agent's contract asks, if it is not.
+    fn output_broken(&self, summary: &str) -> Option<String> {
+        if self.output_keys.is_empty() {
+            return None;
+        }
+        let keys = self.output_keys.join(", ");
+        let Ok(Value::Object(object)) = serde_json::from_str::<Value>(summary.trim()) else {
+            return Some(format!("the summary must be one JSON object with the keys {keys}"));
+        };
+        let missing: Vec<&str> = self.output_keys.iter().filter(|k| !object.contains_key(k.as_str())).map(String::as_str).collect();
+        (!missing.is_empty()).then(|| format!("the summary lacks the keys {}", missing.join(", ")))
     }
 
     fn offers(&self, tool: &str) -> bool {
@@ -855,11 +875,17 @@ pub async fn run_as<M: Model, W: World>(
                 "finish" => match state.verify(&call.arguments).await {
                     Ok(held) => {
                         let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
-                        // Nothing was changed and nothing was asked to be checked: an answer.
-                        let code = if held.is_empty() && !files_moved { "answered" } else { "done" };
-                        state.note(json!({ "tool": "finish", "status": "completed",
-                            "code": code }));
-                        break 'run ("completed", code.into(), summary, held);
+                        match brief.output_broken(&summary) {
+                            // The agent's contract for its answer: it goes on until the answer has that shape.
+                            Some(why) => refused("output_contract", why),
+                            None => {
+                                // Nothing was changed and nothing was asked to be checked: an answer.
+                                let code = if held.is_empty() && !files_moved { "answered" } else { "done" };
+                                state.note(json!({ "tool": "finish", "status": "completed",
+                                    "code": code }));
+                                break 'run ("completed", code.into(), summary, held);
+                            }
+                        }
                     }
                     Err(why) => why,
                 },
@@ -975,13 +1001,13 @@ mod tests {
         let all = Brief::default();
         assert_eq!(all.system(), SYSTEM);
         assert_eq!(all.offered().len(), offered().len());
-        let reader = Brief { mission: " Only read. ".into(), tools: Some(vec!["windows_list".into()]) };
+        let reader = Brief { output_keys: Vec::new(), mission: " Only read. ".into(), tools: Some(vec!["windows_list".into()]) };
         assert!(reader.system().starts_with(SYSTEM) && reader.system().ends_with("Your mission within those rules: Only read."));
         let names: Vec<String> = reader.offered().iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect();
         assert_eq!(names, ["windows_list", "finish", "give_up"]);
         assert!(!reader.offers("windows_control_act") && reader.offers("finish"));
         assert!(!all.offers("files_apply"), "the file tools are offered only by a definition that lists them");
-        let files = Brief { mission: String::new(), tools: Some(vec!["files_inventory".into(), "files_plan".into()]) };
+        let files = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["files_inventory".into(), "files_plan".into()]) };
         let names: Vec<String> = files.offered().iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect();
         assert_eq!(names, ["finish", "give_up", "files_inventory", "files_plan"]);
     }
@@ -1135,6 +1161,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agent_with_an_output_contract_finishes_only_with_an_answer_of_that_shape() {
+        let brief = Brief { tools: Some(vec!["windows_inspect".into()]), output_keys: vec!["title".into(), "fields".into()], ..Brief::default() };
+        assert!(brief.system().contains("with these keys: title, fields."));
+        assert_eq!(brief.output_broken("the window is a form").unwrap(), "the summary must be one JSON object with the keys title, fields");
+        assert_eq!(brief.output_broken(r#"{"title":"Form"}"#).unwrap(), "the summary lacks the keys fields");
+        assert_eq!(brief.output_broken(r#" {"title":"Form","fields":2,"more":true} "#), None);
+        assert_eq!(Brief::default().output_broken("any text"), None);
+        let say = |summary: &str| ("finish", json!({ "summary": summary, "checks": [] }));
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![say("a form with two fields")]),
+            Ok(vec![say(r#"{"title":"Form","fields":2}"#)]),
+        ]);
+        let desk = Desk::new();
+        let reading = Limits { allow_mutations: false, ..limits() };
+        let report = run_as(&brief, "describe the window", reading, "motus-exec-test", &script, &desk, &|_, _| {}, &AtomicBool::new(false)).await;
+        assert_eq!((&report["status"], &report["code"]), (&json!("completed"), &json!("answered")), "{report}");
+        assert_eq!(report["summary"], r#"{"title":"Form","fields":2}"#);
+        assert!(report["steps"].as_array().unwrap().iter().any(|s| s["code"] == "output_contract"), "{report}");
+    }
+
+    #[tokio::test]
     async fn a_finish_with_fewer_checks_than_the_skill_asks_is_refused_and_the_agent_goes_on() {
         let script = Script::of(vec![
             Ok(vec![inspect()]),
@@ -1177,7 +1225,7 @@ mod tests {
     async fn the_keyboard_is_for_an_agent_that_lists_it_needs_changes_allowed_and_a_check_at_the_end() {
         let keys = ("keyboard_press_keys", json!({ "keys": "ctrl+a" }));
         let typed = ("keyboard_type_text", json!({ "text": "secret words" }));
-        let brief = Brief { mission: String::new(), tools: Some(
+        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(
             ["windows_inspect", "keyboard_press_keys", "keyboard_type_text"].map(String::from).to_vec()) };
         let script = Script::of(vec![
             Ok(vec![keys.clone(), typed.clone()]),
@@ -1221,7 +1269,7 @@ mod tests {
                     "usage": { "input_tokens": 900, "output_tokens": 30 } })
             }
         }
-        let brief = Brief { mission: String::new(), tools: Some(vec!["screen_ask".into()]) };
+        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["screen_ask".into()]) };
         let script = Script::of(vec![
             Ok(vec![("screen_ask", json!({ "window": 7, "question": "what does the banner say?" }))]),
             Ok(vec![("screen_ask", json!({ "window": 7 }))]),
@@ -1270,7 +1318,7 @@ mod tests {
             a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             ("control_click", a)
         };
-        let brief = Brief { mission: String::new(), tools: Some(vec!["windows_inspect".into(), "control_click".into()]) };
+        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["windows_inspect".into(), "control_click".into()]) };
         let script = Script::of(vec![
             Ok(vec![click(CANVAS, json!({}))]),
             Ok(vec![inspect()]),
@@ -1310,7 +1358,7 @@ mod tests {
                 json!({ "status": "completed", "code": "ok", "evidence": { "record": { "path": "x.json" } } })
             }
         }
-        let brief = Brief { mission: String::new(), tools: Some(vec!["keyboard_press_keys".into()]) };
+        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["keyboard_press_keys".into()]) };
         let script = Script::of(vec![
             Ok(vec![("keyboard_press_keys", json!({ "keys": "a" }))]),
             Ok(vec![("give_up", json!({ "reason": "enough" }))]),
@@ -1342,7 +1390,7 @@ mod tests {
             a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             (tool, a)
         };
-        let brief = Brief { mission: String::new(), tools: Some(vec!["windows_inspect".into(), "control_scroll".into(), "control_drag".into()]) };
+        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["windows_inspect".into(), "control_scroll".into(), "control_drag".into()]) };
         let script = Script::of(vec![
             Ok(vec![on("control_scroll", json!({ "dy": -3 }))]),
             Ok(vec![inspect()]),
@@ -1383,7 +1431,7 @@ mod tests {
 b" })
             }
         }
-        let brief = Brief { mission: String::new(), tools: Some(vec!["command_run".into()]) };
+        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["command_run".into()]) };
         let run = ("command_run", json!({ "program": "sort.exe", "args": ["/r"], "stdin": "b
 a", "cwd": "C:/", "env": { "X": "1" }, "timeout_ms": 600000 }));
         let script = Script::of(vec![
@@ -1433,7 +1481,7 @@ a" })]);
                 }
             }
         }
-        let brief = Brief { mission: String::new(), tools: Some(vec!["screen_changed".into()]) };
+        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["screen_changed".into()]) };
         let look = || ("screen_changed", json!({ "window": 7 }));
         let script = Script::of(vec![Ok(vec![look()]), Ok(vec![look()]), Ok(vec![look(), ("screen_changed", json!({}))]), Ok(vec![finish(json!([]))])]);
         let eyes = Eyes(Mutex::new(Vec::new()));

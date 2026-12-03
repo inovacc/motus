@@ -1349,7 +1349,11 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     // The person's limit comes last and only narrows: tools no objective is offered (BACKLOG M-26).
     let denied = crate::engine::load().map(|(_, config)| config.ai.objective_tools_denied).unwrap_or_default();
     let (tools, taken) = crate::agents::within(agent.tools.as_deref(), &denied);
-    let brief = crate::agent::Brief { mission: format!("{}{}{}{}{}", agent.mission, skills.1, memory.1, learned.1, resumed.1), tools };
+    let brief = crate::agent::Brief {
+        mission: format!("{}{}{}{}{}", agent.mission, skills.1, memory.1, learned.1, resumed.1),
+        tools,
+        output_keys: agent.output_keys.clone(),
+    };
     if let Ok(store) = &store {
         for (name, _) in &skills.0 {
             let _ = store.skill_used(name);
