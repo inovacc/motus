@@ -39,6 +39,9 @@ struct Manifest {
     /// The keys the answer of an objective carried out with this skill holds, as one JSON object.
     #[serde(default)]
     output_keys: Vec<String>,
+    /// The keys the input of an objective carried out with this skill holds.
+    #[serde(default)]
+    input_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +56,8 @@ pub(crate) struct Skill {
     pub(crate) min_checks: u32,
     /// The keys the answer holds when this skill is in use; none: any text.
     pub(crate) output_keys: Vec<String>,
+    /// The keys the objective's input holds when this skill is in use; none: it asks no input.
+    pub(crate) input_keys: Vec<String>,
     pub(crate) text: String,
     /// SHA-256 of the manifest, a zero byte and the text.
     pub(crate) hash: String,
@@ -94,6 +99,9 @@ fn read(folder: &Path) -> Result<Skill, String> {
     if manifest.output_keys.len() > 16 || !manifest.output_keys.iter().all(key) {
         return Err("output_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _".into());
     }
+    if manifest.input_keys.len() > 16 || !manifest.input_keys.iter().all(key) {
+        return Err("input_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _".into());
+    }
     if text.trim().is_empty() || text.chars().count() > 8000 {
         return Err(format!("{TEXT} is 1 to 8000 characters"));
     }
@@ -108,6 +116,7 @@ fn read(folder: &Path) -> Result<Skill, String> {
         origin: manifest.origin,
         min_checks: manifest.min_checks.unwrap_or(0),
         output_keys: manifest.output_keys,
+        input_keys: manifest.input_keys,
         text,
         hash: win32::sha256_hex(&content),
     })
@@ -152,6 +161,18 @@ pub(crate) fn pick<'a>(skills: &'a [(Skill, String)], objective: &str) -> Vec<&'
     scored.into_iter().take(MOST_PER_OBJECTIVE).map(|(_, skill)| skill).collect()
 }
 
+/// Why the input of an objective does not serve the skills picked for it: the first skill one of
+/// whose input keys the input lacks, with the keys. `None`: every key is there.
+pub(crate) fn input_missing(skills: &[&Skill], input: Option<&Value>) -> Option<String> {
+    let object = input.and_then(Value::as_object);
+    skills.iter().find_map(|skill| {
+        let missing: Vec<&str> =
+            skill.input_keys.iter().filter(|k| !object.is_some_and(|o| o.contains_key(k.as_str()))).map(String::as_str).collect();
+        (!missing.is_empty())
+            .then(|| format!("the skill {} needs input with the keys {}; missing: {}", skill.name, skill.input_keys.join(", "), missing.join(", ")))
+    })
+}
+
 /// The keys an answer holds: the agent's own, then those of the skills in use that it does not
 /// already name. At most 32: more are not asked.
 pub(crate) fn output_keys(agent: &[String], skills: &[&Skill]) -> Vec<String> {
@@ -182,7 +203,7 @@ pub(crate) fn row(skill: &Skill, state: &str, registered: Option<&Value>) -> Val
         "skill": skill.name, "version": skill.version, "description": skill.description,
         "keywords": skill.keywords, "sha256": skill.hash, "state": state,
         "origin": skill.origin.as_deref().unwrap_or("not said"),
-        "min_checks": skill.min_checks, "output_keys": skill.output_keys,
+        "min_checks": skill.min_checks, "output_keys": skill.output_keys, "input_keys": skill.input_keys,
         "uses": registered.map_or(json!(0), |r| r["uses"].clone()),
         "characters": skill.text.chars().count(),
     })
@@ -206,6 +227,29 @@ mod tests {
     }
 
     const FORMS: &str = "name = \"forms\"\nversion = 2\ndescription = \"Fill a form\"\nkeywords = [\"form\", \"fill\"]\n";
+
+    #[test]
+    fn a_skill_says_the_keys_of_the_input_and_an_objective_without_them_is_named() {
+        let root = folder("input-keys");
+        write(&root, "forms", FORMS, "Read the window.");
+        let plain = load(&root).0.remove(0);
+        write(&root, "forms", &format!("{FORMS}input_keys = [\"title\", \"fields\"]
+"), "Read the window.");
+        let asks = load(&root).0.remove(0);
+        write(&root, "forms", &format!("{FORMS}input_keys = [\"Not A Key\"]
+"), "Read the window.");
+        let (found, bad) = load(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(row(&asks, "active", None)["input_keys"], json!(["title", "fields"]));
+        assert_ne!(plain.hash, asks.hash);
+        assert!(found.is_empty() && bad[0].1.starts_with("input_keys"), "{bad:?}");
+        assert_eq!(input_missing(&[&plain], None), None);
+        let why = input_missing(&[&plain, &asks], Some(&json!({ "title": "Form" }))).unwrap();
+        assert_eq!(why, format!("the skill {} needs input with the keys title, fields; missing: fields", asks.name));
+        assert!(input_missing(&[&asks], None).unwrap().ends_with("missing: title, fields"));
+        assert!(input_missing(&[&asks], Some(&json!("a text"))).is_some());
+        assert_eq!(input_missing(&[&asks], Some(&json!({ "title": "Form", "fields": 2, "more": true }))), None);
+    }
 
     #[test]
     fn a_skill_says_the_keys_of_the_answer_and_they_join_the_agents() {

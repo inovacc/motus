@@ -1240,7 +1240,7 @@ fn prepare(
     // The skills the person approved whose keywords the objective holds. A register that cannot
     // be read gives none: a skill is never used on trust.
     let now = day_ago_ms() + 86_400_000;
-    let (skills, skill_checks) = operations(&paths.operations)
+    let (skills, skill_checks, skill_input) = operations(&paths.operations)
         .ok()
         .and_then(|store| crate::skills::sync(store, &crate::skills::load(&paths.dir.join("skills")).0, now).ok())
         .map(|states| {
@@ -1249,9 +1249,14 @@ fn prepare(
             let checks = picked.iter().map(|s| s.min_checks).max().unwrap_or(0);
             // The answer's keys: this run's copy of the agent asks its own and the skills' together.
             agent.output_keys = crate::skills::output_keys(&agent.output_keys, &picked);
-            ((picked.iter().map(|s| (s.name.clone(), s.version)).collect::<Vec<_>>(), crate::skills::guidance(&picked)), checks)
+            let missing = crate::skills::input_missing(&picked, a.input.as_ref());
+            ((picked.iter().map(|s| (s.name.clone(), s.version)).collect::<Vec<_>>(), crate::skills::guidance(&picked)), checks, missing)
         })
         .unwrap_or_default();
+    // A skill's contract for the input, like the agent's: refused before anything is spent.
+    if let Some(why) = skill_input {
+        return Err(refuse("input_contract", why));
+    }
     // What this caller had Motus remember about what the objective names. It is data for the
     // agent: it is said to be so, and it changes no tool, limit or rule.
     let memory = operations(&paths.operations)
