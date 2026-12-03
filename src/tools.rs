@@ -1395,6 +1395,41 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
 
 pub(crate) const DETAIL_LEVELS: [&str; 5] = ["minimal", "summary", "standard", "detailed", "diagnostic"];
 
+/// The reference of the evidence of step `n` of operation `id`.
+fn evidence_ref(id: &str, n: i64) -> String {
+    format!("motus://operations/{id}/evidence/{n}")
+}
+
+/// One piece of a stored operation's evidence, named by its reference or by the step number: the record of the
+/// step's action and whether its two pictures are still kept (the folder is a ring). Paths are for the local caller.
+fn evidence_of(stored: &Value, id: &str, which: &str, local: bool) -> Result<Value, (&'static str, String)> {
+    let number = which.trim().strip_prefix(&format!("motus://operations/{id}/evidence/")).unwrap_or(which.trim());
+    let n: i64 = number.parse().map_err(|_| (code::INVALID, "evidence is a reference of this operation or a step number".to_owned()))?;
+    let row = stored["steps"].as_array().into_iter().flatten().find(|row| row["n"] == n);
+    let kept = row.map(|row| &row["step"]["evidence"]).filter(|e| !e.is_null())
+        .ok_or(("evidence_unknown", format!("step {n} of this operation left no evidence")))?;
+    let side = |name: &str| {
+        let path = kept[name]["path"].as_str();
+        let mut said = json!({ "kept": path.is_some_and(|p| std::path::Path::new(p).is_file()) });
+        if local && let Some(path) = path {
+            said["path"] = json!(path);
+        }
+        said
+    };
+    let record = kept["record"]["path"].as_str()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let (before, after) = (side("before"), side("after"));
+    if record.is_none() && before["kept"] == false && after["kept"] == false {
+        return Err(("evidence_gone", format!("the evidence of step {n} is no longer kept: the folder holds the latest pictures only")));
+    }
+    Ok(json!({
+        "operation_id": id, "evidence": evidence_ref(id, n), "n": n,
+        "tool": row.map(|row| row["step"]["tool"].clone()),
+        "record": record, "before": before, "after": after,
+    }))
+}
+
 /// A stored operation at one of [`DETAIL_LEVELS`]. What says something went wrong or is not over is
 /// at every level: the state, the code, how many steps were not ok, a record that was not stored.
 fn at_level(operation: &Value, level: &str) -> Value {
@@ -1427,6 +1462,12 @@ fn at_level(operation: &Value, level: &str) -> Value {
     }
     if let Some(v) = report.get("verification") {
         out["checks_held"] = json!(v["checks_held"].as_array().map_or(0, Vec::len));
+    }
+    // The evidence the steps left, by reference: `motus_operation` with `evidence` answers one.
+    let id = operation["operation_id"].as_str().unwrap_or_default();
+    let refs: Vec<String> = steps.iter().filter(|row| !row["step"]["evidence"].is_null()).filter_map(|row| row["n"].as_i64()).map(|n| evidence_ref(id, n)).collect();
+    if !refs.is_empty() {
+        out["evidence"] = json!(refs);
     }
     if level == "summary" {
         out["not_ok"] = json!(not_ok.iter().map(|row| brief(row)).collect::<Vec<_>>());
@@ -2141,6 +2182,25 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
     if !DETAIL_LEVELS.contains(&level) {
         return refuse(code::INVALID, format!("detail is one of {}", DETAIL_LEVELS.join(", ")));
     }
+    if let Some(which) = a.evidence.as_deref() {
+        let Some(id) = &a.operation_id else {
+            return refuse(code::INVALID, "evidence needs operation_id".into());
+        };
+        // Its owner only: another caller's operation is unknown.
+        let stored = match store.get(&owner, id) {
+            Ok(stored) => stored,
+            Err(error) => return refuse(error.code(), error.to_string()),
+        };
+        return match evidence_of(&stored, id, which, matches!(caller, Caller::Local { .. })) {
+            Ok(mut answer) => {
+                answer["action"] = json!("motus_operation");
+                answer["status"] = json!("completed");
+                answer["code"] = json!(code::OK);
+                ToolOutcome::of(answer)
+            }
+            Err((code, why)) => refuse(code, why),
+        };
+    }
     let read = match &a.operation_id {
         Some(id) => store.get(&owner, id).map(|operation| json!({ "operation": at_level(&operation, level), "detail": level })),
         None => store.recent(&owner, 20).and_then(|list| {
@@ -2658,6 +2718,37 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn evidence_is_named_by_reference_and_answered_to_its_owner_while_it_is_kept() {
+        let dir = std::env::temp_dir().join(format!("motus-evidence-ref-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (record, before) = (dir.join("1-op.json"), dir.join("1-op-1-before.png"));
+        std::fs::write(&record, br#"{"action":"control_act","status":"completed"}"#).unwrap();
+        std::fs::write(&before, b"png").unwrap();
+        let path = |p: &std::path::Path| json!({ "path": p.to_string_lossy() });
+        let stored = json!({ "operation_id": "op", "state": "completed", "code": "done", "report": null, "steps": [
+            { "n": 0, "step": { "tool": "windows_inspect", "code": "ok" } },
+            { "n": 1, "step": { "tool": "windows_control_act", "code": "ok",
+                "evidence": { "before": path(&before), "after": path(&dir.join("gone.png")), "record": path(&record) } } },
+            { "n": 2, "step": { "tool": "keyboard_press_keys", "code": "ok",
+                "evidence": { "before": path(&dir.join("a.png")), "after": path(&dir.join("b.png")), "record": path(&dir.join("c.json")) } } },
+        ] });
+        assert_eq!(super::at_level(&stored, "summary")["evidence"], json!(["motus://operations/op/evidence/1", "motus://operations/op/evidence/2"]));
+        assert!(super::at_level(&stored, "minimal").get("evidence").is_none());
+        let one = super::evidence_of(&stored, "op", "motus://operations/op/evidence/1", true).unwrap();
+        assert_eq!((&one["record"]["action"], &one["tool"], &one["n"]), (&json!("control_act"), &json!("windows_control_act"), &json!(1)));
+        assert_eq!((&one["before"]["kept"], &one["after"]["kept"]), (&json!(true), &json!(false)));
+        assert!(one["before"]["path"].is_string());
+        // By number too; a caller that is not on this machine gets no path.
+        let far = super::evidence_of(&stored, "op", "1", false).unwrap();
+        assert!(far["before"].get("path").is_none() && far["before"]["kept"] == true);
+        assert_eq!(super::evidence_of(&stored, "op", "0", true).unwrap_err().0, "evidence_unknown");
+        assert_eq!(super::evidence_of(&stored, "op", "9", true).unwrap_err().0, "evidence_unknown");
+        assert_eq!(super::evidence_of(&stored, "op", "2", true).unwrap_err().0, "evidence_gone");
+        assert_eq!(super::evidence_of(&stored, "op", "motus://operations/other/evidence/1", true).unwrap_err().0, "invalid");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn every_detail_level_says_what_went_wrong_and_only_diagnostic_says_everything() {

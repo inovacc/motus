@@ -701,12 +701,17 @@ pub async fn run_as<M: Model, W: World>(
                 _ => refused("unknown_tool", "that tool is not offered"),
             };
             let code = report["code"].as_str().unwrap_or("ok").to_owned();
-            state.note(json!({
+            let mut step = json!({
                 "tool": call.name,
                 "arguments": recorded(&call.arguments),
                 "status": report["status"].as_str().unwrap_or("completed"),
                 "code": code,
-            }));
+            });
+            // The pictures and the record the action left: kept with the step, given by reference.
+            if !report["evidence"].is_null() {
+                step["evidence"] = report["evidence"].clone();
+            }
+            state.note(step);
             if PERSON_CODES.contains(&code.as_str()) {
                 break 'run (
                     "failed",
@@ -1105,6 +1110,24 @@ mod tests {
         let report = run_as(&brief, "click", reading, "motus-exec-test", &script, &screen, &|_, _| {}, &AtomicBool::new(false)).await;
         assert_eq!(report["steps"][1]["code"], "mutation_not_allowed", "{report}");
         assert!(screen.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_step_keeps_the_evidence_its_action_left() {
+        struct Acts;
+        impl World for Acts {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                json!({ "status": "completed", "code": "ok", "evidence": { "record": { "path": "x.json" } } })
+            }
+        }
+        let brief = Brief { mission: String::new(), tools: Some(vec!["keyboard_press_keys".into()]) };
+        let script = Script::of(vec![
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "a" }))]),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        let report = run_as(&brief, "press", limits(), "motus-exec-test", &script, &Acts, &|_, _| {}, &AtomicBool::new(false)).await;
+        assert_eq!(report["steps"][0]["evidence"]["record"]["path"], "x.json", "{report}");
+        assert!(report["steps"][1].get("evidence").is_none());
     }
 
     #[tokio::test]

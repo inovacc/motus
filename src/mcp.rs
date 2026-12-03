@@ -547,6 +547,10 @@ pub struct StoredOperationArgs {
     /// (everything). Not given: everything. No level leaves out a step that was not ok, a record
     /// that was not stored or an operation that has not ended.
     pub detail: Option<String>,
+    /// With an id: one piece of the operation's evidence, by its reference
+    /// (`motus://operations/<id>/evidence/<n>`, as the answer lists them) or by the step number.
+    /// Answers the record of that step's action and whether its two pictures are still kept.
+    pub evidence: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
