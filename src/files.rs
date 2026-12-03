@@ -61,8 +61,30 @@ fn by_content(head: &[u8], ext: &str) -> Option<&'static str> {
     } else if is(b"MZ") && head.len() >= 64 {
         Some("Programs")
     } else {
-        None
+        by_container(head)
     }
+}
+
+/// The kind a container says it holds, read past its first bytes: RIFF, ISO media, Matroska, TIFF.
+fn by_container(head: &[u8]) -> Option<&'static str> {
+    let at = |from: usize, magic: &[u8]| head.get(from..from + magic.len()) == Some(magic);
+    if at(0, b"RIFF") {
+        // The form type is after the four bytes of the size.
+        return [(&b"WAVE"[..], "Audio"), (b"AVI ", "Video"), (b"WEBP", "Images")].iter().find(|(form, _)| at(8, form)).map(|(_, kind)| *kind);
+    }
+    if at(4, b"ftyp") {
+        // The major brand says what the ISO media file is for.
+        let brand = head.get(8..12)?;
+        return Some(match brand {
+            b"M4A " | b"M4B " => "Audio",
+            b"heic" | b"heix" | b"mif1" | b"avif" => "Images",
+            _ => "Video",
+        });
+    }
+    if at(0, b"\x1AE\xDF\xA3") {
+        return Some("Video");
+    }
+    (at(0, b"II*\0") || at(0, b"MM\0*")).then_some("Images")
 }
 
 struct Found {
@@ -439,6 +461,26 @@ pub(crate) fn plans(dir: &Path) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_says_what_it_holds_past_its_first_bytes() {
+        let riff = |form: &[u8]| [b"RIFF\x10\0\0\0", form].concat();
+        let iso = |brand: &[u8]| [b"\0\0\0\x18ftyp", brand].concat();
+        assert_eq!(by_content(&riff(b"WAVE"), "wav"), Some("Audio"));
+        assert_eq!(by_content(&riff(b"AVI "), "avi"), Some("Video"));
+        assert_eq!(by_content(&riff(b"WEBP"), "jpg"), Some("Images"));
+        assert_eq!(by_content(&riff(b"CDR "), "cdr"), None);
+        assert_eq!(by_content(&iso(b"M4A "), "mp4"), Some("Audio"));
+        assert_eq!(by_content(&iso(b"heic"), "heic"), Some("Images"));
+        assert_eq!(by_content(&iso(b"isom"), "txt"), Some("Video"));
+        assert_eq!(by_content(b"\x1AE\xDF\xA3rest", "mkv"), Some("Video"));
+        assert_eq!(by_content(b"II*\0rest", "tif"), Some("Images"));
+        assert_eq!(by_content(b"MM\0*rest", "tif"), Some("Images"));
+        // Too short to say, and plain text: the name decides.
+        assert_eq!(by_content(b"RIFF", "wav"), None);
+        assert_eq!(by_content(b"\0\0\0\x18ftyp", "mp4"), None);
+        assert_eq!(by_content(b"hello", "txt"), None);
+    }
 
     fn tree(name: &str) -> (PathBuf, PathBuf) {
         let base = std::env::temp_dir().join(format!("motus-files-{}-{name}", std::process::id()));
