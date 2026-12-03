@@ -1149,14 +1149,23 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let names = |class: &str| -> Vec<String> {
             win32::window::find_by_class(class)
                 .and_then(|window| win32::uia::windowless_elements(window).ok())
-                .map_or_else(Vec::new, |all| all.elements.into_iter().filter(|e| !e.name.is_empty()).map(|e| format!("{}:{}", e.kind, e.name)).take(40).collect())
+                .map_or_else(Vec::new, |all| all.elements.into_iter().filter(|e| !e.name.is_empty()).map(|e| format!("{}:{}", e.kind, e.name.replace(char::is_control, " "))).take(60).collect())
         };
         let mut stored = None;
         'menu: {
             let mut icon = element("Shell_TrayWnd", "motus");
             if icon.is_none() {
                 // Windows keeps a new icon among the hidden ones: open them.
-                let chevron = ["chevron", "hidden icons", "iconos ocultos"].iter().find_map(|part| element("Shell_TrayWnd", part));
+                let by_name = ["chevron", "hidden icons", "iconos ocultos", "ocultos"].iter().find_map(|part| element("Shell_TrayWnd", part));
+                // The arrow is also a classic control of the taskbar: a Button, placed in its client area.
+                let taskbar = win32::window::find_by_class("Shell_TrayWnd");
+                let origin = taskbar.and_then(win32::window::frame);
+                let buttons: Vec<(String, [i32; 4])> = taskbar
+                    .and_then(|window| win32::autoitx::window_controls(window).ok())
+                    .map_or_else(Vec::new, |all| all.controls.into_iter().filter(|c| c.class == "Button").filter_map(|c| Some((c.selector, c.position?))).collect());
+                println!("TRAY the taskbar at {origin:?}; its Button controls {buttons:?}");
+                let by_class = origin.and_then(|at| buttons.iter().map(|(_, [l, t, r, b])| ("the arrow, by its class".to_owned(), at.x + (l + r) / 2, at.y + (t + b) / 2)).max_by_key(|(_, x, _)| *x));
+                let chevron = by_name.or(by_class);
                 println!("TRAY the icon is not on the taskbar; the way to the hidden ones: {chevron:?}; the taskbar names {:?}", names("Shell_TrayWnd"));
                 let Some((_, x, y)) = chevron else { break 'menu };
                 let _ = runtime.block_on(hand.click(x, y, Button::Left, None));
