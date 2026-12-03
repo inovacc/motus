@@ -25,6 +25,16 @@ pub struct Config {
     pub policy: crate::policy::Policy,
     /// Which provider answers a capability that has two (BACKLOG M-25).
     pub providers: Providers,
+    /// How the scheduled jobs run.
+    pub schedule: Schedule,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Schedule {
+    /// 0: one run of any job at a time. 1 to 8: that many runs of jobs that start a program at a
+    /// time, beside the one run of a job with an objective (the desktop is one). More than 8 is 8.
+    pub concurrent_programs: u8,
 }
 
 /// The provider tried first for each capability that Rust and AutoItX both provide.

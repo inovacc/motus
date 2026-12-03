@@ -2230,7 +2230,7 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     let Ok((paths, config)) = crate::engine::load() else { return };
     let Ok(store) = operations(&paths.operations) else { return };
     let now = day_ago_ms() + 86_400_000;
-    let Ok(Some(due)) = store.job_due(now) else { return };
+    let Ok(Some(due)) = store.job_due_beside(now, i64::from(config.schedule.concurrent_programs)) else { return };
     if store.job_began(&due.id, now).is_err() {
         return;
     }

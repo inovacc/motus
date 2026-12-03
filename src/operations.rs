@@ -924,10 +924,29 @@ impl Store {
 
     /// The oldest job that is due at `now` and not running, if no job is running at all: one run
     /// at a time, the desktop is one.
+    #[cfg(test)]
     pub fn job_due(&self, now: i64) -> Result<Option<Due>, StoreError> {
+        self.job_due_beside(now, 0)
+    }
+
+    /// [`Self::job_due`] where up to `programs` runs of jobs that start a program may go on at a
+    /// time beside the one run of a job with an objective. With 0 it is one run of any kind.
+    pub fn job_due_beside(&self, now: i64, programs: i64) -> Result<Option<Due>, StoreError> {
         let db = self.db();
-        let busy: i64 = db.query_row("SELECT COUNT(*) FROM jobs WHERE running = 1", [], |r| r.get(0))?;
-        if busy > 0 {
+        const IS_PROGRAM: &str = "json_extract(arguments, '$.program') IS NOT NULL";
+        let (running_programs, running_objectives): (i64, i64) = db.query_row(
+            &format!("SELECT COALESCE(SUM({IS_PROGRAM}), 0), COALESCE(SUM(NOT ({IS_PROGRAM})), 0) FROM jobs WHERE running = 1"),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        // Which kinds have a place now: 1 when a program job may start, 1 when an objective job may.
+        let (program_free, objective_free) = if programs <= 0 {
+            let free = i64::from(running_programs + running_objectives == 0);
+            (free, free)
+        } else {
+            (i64::from(running_programs < programs.min(8)), i64::from(running_objectives == 0))
+        };
+        if program_free + objective_free == 0 {
             return Ok(None);
         }
         // A job past its deadline ends here, before any run of it could begin.
@@ -938,9 +957,12 @@ impl Store {
         )?;
         Ok(db
             .query_row(
-                "SELECT id, owner, objective, arguments FROM jobs WHERE state = ?1 AND next_ms <= ?2
-                 ORDER BY next_ms, rowid LIMIT 1",
-                params![ACTIVE, now],
+                &format!(
+                    "SELECT id, owner, objective, arguments FROM jobs WHERE state = ?1 AND next_ms <= ?2 AND running = 0
+                       AND (({IS_PROGRAM}) AND ?3 = 1 OR NOT ({IS_PROGRAM}) AND ?4 = 1)
+                     ORDER BY next_ms, rowid LIMIT 1"
+                ),
+                params![ACTIVE, now, program_free, objective_free],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
             )
             .optional()?
@@ -1355,6 +1377,37 @@ mod tests {
         store.learning_given(&[id, 999], true).unwrap();
         let row = &store.learnings(Some("local")).unwrap()[0];
         assert_eq!((&row["given"], &row["given_completed"], &row["state"]), (&json!(3), &json!(2), &json!("active")));
+    }
+
+    #[test]
+    fn program_jobs_run_beside_one_objective_job_up_to_the_limit() {
+        let store = Store::in_memory();
+        let add = |id: &str, program: bool, at: i64| {
+            let arguments = if program { json!({ "program": "tool.exe" }) } else { json!({}) };
+            store.job_add(id, "local", "x", &arguments, at, None, 1, 0).unwrap();
+        };
+        add("o1", false, 1);
+        add("p1", true, 2);
+        add("p2", true, 3);
+        add("p3", true, 4);
+        add("o2", false, 5);
+        let next = |programs: i64| store.job_due_beside(100, programs).unwrap().map(|due| due.id);
+        // As before: one run of any kind.
+        assert_eq!(next(0).as_deref(), Some("o1"));
+        store.job_began("o1", 100).unwrap();
+        assert_eq!(next(0), None);
+        // Two programs beside the objective that runs; the second objective waits for the first.
+        assert_eq!(next(2).as_deref(), Some("p1"));
+        store.job_began("p1", 100).unwrap();
+        assert_eq!(next(2).as_deref(), Some("p2"));
+        store.job_began("p2", 100).unwrap();
+        assert_eq!(next(2), None, "p3 has no place and o2 waits for o1");
+        store.job_ended("o1", None, "done").unwrap();
+        assert_eq!(next(2).as_deref(), Some("o2"));
+        store.job_ended("p1", None, "ok").unwrap();
+        assert_eq!(next(2).as_deref(), Some("p3"));
+        // A limit past 8 is 8, and a running job is never due again.
+        assert_eq!(next(99).as_deref(), Some("p3"));
     }
 
     #[test]
