@@ -1700,29 +1700,44 @@ pub(crate) async fn motus_execute(
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let id = prepared.id.clone();
     running().insert(id.clone(), Arc::clone(&cancel));
-    let mut report = carry_out(prepared, cancel).await;
+    let report = carry_out(prepared, cancel).await;
     running().remove(&id);
+    // The second run is its own operation: the gate, the budget and the contracts apply again.
+    let report = then_run(report, follow, |next| async move {
+        match prepare("motus_execute", d, caller, next) {
+            Err(refused) => refused.report,
+            Ok(prepared) => {
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let id = prepared.id.clone();
+                running().insert(id.clone(), Arc::clone(&cancel));
+                let second = carry_out(prepared, cancel).await;
+                running().remove(&id);
+                second
+            }
+        }
+    })
+    .await;
+    ToolOutcome::of(report)
+}
+
+/// The chain of two runs: when there is a second (`follow`), `report` (the first run's) gets
+/// `then`: the report of the second run, made by `run` with the first's answer as its input, or
+/// why there was no second run.
+async fn then_run<F, Fut>(mut report: Value, follow: Option<crate::mcp::ExecuteArgs>, run: F) -> Value
+where
+    F: FnOnce(crate::mcp::ExecuteArgs) -> Fut,
+    Fut: Future<Output = Value>,
+{
     if let Some(mut next) = follow {
         report["then"] = match handed_on(&report) {
             Err(why) => json!({ "status": "skipped", "code": why }),
             Ok(input) => {
                 next.input = Some(input);
-                // Its own operation: the gate, the budget and the contracts apply again.
-                match prepare("motus_execute", d, caller, next) {
-                    Err(refused) => refused.report,
-                    Ok(prepared) => {
-                        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        let id = prepared.id.clone();
-                        running().insert(id.clone(), Arc::clone(&cancel));
-                        let second = carry_out(prepared, cancel).await;
-                        running().remove(&id);
-                        second
-                    }
-                }
+                run(next).await
             }
         };
     }
-    ToolOutcome::of(report)
+    report
 }
 
 /// What the first run of a chain hands to the second as its input: its summary, when it
@@ -3047,6 +3062,42 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn a_chain_gives_the_second_run_the_firsts_answer_and_keeps_its_report() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        let follow = || crate::mcp::ExecuteArgs {
+            objective: "fill the form".into(),
+            allow_mutations: Some(true),
+            max_steps: Some(7),
+            timeout_ms: None,
+            max_tokens: Some(9000),
+            agent: Some("filler".into()),
+            resume_of: None,
+            input: None,
+            then_agent: None,
+        };
+        let first = json!({ "status": "completed", "code": "done", "summary": "{\"title\": \"Form\", \"fields\": 2}" });
+        // The run that stands for the second objective says what it was given.
+        let chained = runtime.block_on(super::then_run(first.clone(), Some(follow()), |next| async move {
+            json!({ "status": "completed", "agent": next.agent, "objective": next.objective, "input": next.input,
+                    "max_steps": next.max_steps, "max_tokens": next.max_tokens, "allow_mutations": next.allow_mutations, "then_agent": next.then_agent })
+        }));
+        assert_eq!(chained["then"], json!({ "status": "completed", "agent": "filler", "objective": "fill the form",
+            "input": { "title": "Form", "fields": 2 }, "max_steps": 7, "max_tokens": 9000, "allow_mutations": true, "then_agent": null }));
+        // The first report is whole beside it.
+        assert_eq!((&chained["status"], &chained["code"], &chained["summary"]), (&first["status"], &first["code"], &first["summary"]));
+        // No second run when the first did not complete or gave no object, and none without a second agent.
+        let failed = json!({ "status": "failed", "code": "step_limit", "summary": "{}" });
+        let never = |_: crate::mcp::ExecuteArgs| async { panic!("the second run was made") };
+        assert_eq!(runtime.block_on(super::then_run(failed, Some(follow()), never))["then"], json!({ "status": "skipped", "code": "then_not_reached" }));
+        let words = json!({ "status": "completed", "summary": "two fields" });
+        assert_eq!(runtime.block_on(super::then_run(words, Some(follow()), never))["then"], json!({ "status": "skipped", "code": "then_no_input" }));
+        assert_eq!(runtime.block_on(super::then_run(first.clone(), None, never)), first);
+        // What the second run refuses is its report: the first is not undone.
+        let refused = runtime.block_on(super::then_run(first, Some(follow()), |_| async { json!({ "status": "failed", "code": "input_contract" }) }));
+        assert_eq!((&refused["status"], &refused["then"]["code"]), (&json!("completed"), &json!("input_contract")));
+    }
 
     #[test]
     fn the_answer_handed_on_is_the_object_of_a_completed_run() {
