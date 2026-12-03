@@ -15,6 +15,7 @@ pub mod activity;
 pub mod autoitx;
 pub mod border;
 pub mod capture;
+pub mod ocr;
 pub mod clipboard;
 pub mod application;
 pub mod control;

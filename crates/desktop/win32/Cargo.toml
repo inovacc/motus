@@ -13,6 +13,11 @@ workspace = true
 libloading = "0.8"
 sha2 = "0.10"
 windows = { version = "0.61", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
