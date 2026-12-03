@@ -1,5 +1,5 @@
 # Motus
-<!-- rev:006 (RFC 3339) 2026-12-03T20:20:30Z -->
+<!-- rev:007 (RFC 3339) 2026-12-03T20:22:37Z -->
 
 Motus lets an AI agent use a Windows desktop the way a person does: it looks at the screen, finds
 windows and controls, moves the pointer, clicks and types. It runs on your machine as a local
@@ -68,7 +68,7 @@ Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What it cannot do yet:
 
 ## Status
 
-Version 0.1.0, early. It has been exercised by its authors in Windows 10 virtual machines; it has had no
+Version 0.1.0, early ([CHANGELOG.md](CHANGELOG.md) lists every version and how they are counted). It has been exercised by its authors in Windows 10 virtual machines; it has had no
 independent review. Expect rough edges, and read the limitations before you rely on it.
 
 ## Use it as a library
