@@ -813,6 +813,9 @@ pub struct WindowFacts {
     pub default_button: Option<String>,
     /// Width and height of the client area; `None` when Windows did not say.
     pub client_size: Option<[i32; 2]>,
+    /// Where the client area's top left corner is on the screen (x, y); `None` when Windows did not say.
+    /// A control's `position` is counted from here.
+    pub client_origin: Option<[i32; 2]>,
     pub minimized: bool,
     pub maximized: bool,
     /// What its frame allows now, in a fixed order: `minimize`, `maximize`, `restore`, `close`.
@@ -865,6 +868,10 @@ fn window_facts(
         let client_size = GetClientRect(hwnd, &mut rect)
             .is_ok()
             .then(|| [rect.right - rect.left, rect.bottom - rect.top]);
+        let mut corner = windows::Win32::Foundation::POINT::default();
+        let client_origin = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut corner)
+            .as_bool()
+            .then_some([corner.x, corner.y]);
         let (minimized, maximized) = (IsIconic(hwnd).as_bool(), IsZoomed(hwnd).as_bool());
         let mut name = [0u16; 256];
         let length = usize::try_from(GetClassNameW(hwnd, &mut name)).unwrap_or(0);
@@ -912,6 +919,7 @@ fn window_facts(
             dialog,
             default_button,
             client_size,
+            client_origin,
             minimized,
             maximized,
             frame_actions: frame_actions(style, minimized, maximized),
@@ -2235,6 +2243,7 @@ mod tests {
         let listed = window_controls(WindowId(dialog.window_id())).expect("list the controls");
         assert_eq!(listed.window.frame_actions, Vec::<&str>::new());
         assert_eq!(listed.window.client_size, Some([320, 220]));
+        assert!(listed.window.client_origin.is_some(), "{:?}", listed.window);
         // Whatever has the focus, it is named by a selector of the list or not at all.
         if let Some(focus) = &listed.window.focus {
             assert!(listed.controls.iter().any(|c| &c.selector == focus), "{focus}");

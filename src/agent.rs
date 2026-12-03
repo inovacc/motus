@@ -104,6 +104,19 @@ fn offered_by_definition() -> Vec<Value> {
     let plan = json!({ "type": "string", "description": "The plan_id files_plan answered." });
     vec![
         tool(
+            "control_click",
+            "Click the middle of one control of the map with the pointer. Use it only when the map \
+             offers no action for the control. The window must be in front. After a click, finish \
+             needs a check that shows its effect.",
+            json!({
+                "window_id": { "type": "integer", "description": "A window id." },
+                "selector": { "type": "string" },
+                "button": { "type": "string", "description": "left (default), right or middle" },
+                "double": { "type": "boolean" },
+            }),
+            &["window_id", "selector"],
+        ),
+        tool(
             "screen_ask",
             "A picture of one window, read by a model: ask one question about what the window shows \
              and get the answer as text. Use it only when the map of windows_inspect does not answer. \
@@ -216,7 +229,9 @@ struct Run<'a, W> {
     maps: BTreeMap<i64, BTreeMap<String, Value>>,
     /// The controls whose state was changed, to be covered by a check at the end.
     changed: Vec<(i64, String)>,
-    /// The keyboard was used: what it changed is not known by control, so the end needs a check.
+    /// Where each window's client area is on the screen, from its last map.
+    origins: BTreeMap<i64, (i64, i64)>,
+    /// The keyboard or the pointer was used: what it changed is not known by control, so the end needs a check.
     keyed: bool,
     acted: u32,
     steps: Vec<Value>,
@@ -256,8 +271,14 @@ impl<W: World> Run<'_, W> {
                 .filter_map(|row| Some((row["selector"].as_str()?.to_owned(), row.clone())))
                 .collect();
             self.maps.insert(window, by_selector);
+            let origin = &report["window"]["client_origin"];
+            match (origin["x"].as_i64(), origin["y"].as_i64()) {
+                (Some(x), Some(y)) => self.origins.insert(window, (x, y)),
+                _ => self.origins.remove(&window),
+            };
         } else {
             self.maps.remove(&window);
+            self.origins.remove(&window);
         }
         report
     }
@@ -320,6 +341,48 @@ impl<W: World> Run<'_, W> {
         report
     }
 
+    /// `control_click`, behind the gate: the middle of a control of a map Motus read, never a free point.
+    async fn click(&mut self, arguments: &Value) -> Value {
+        if !self.limits.allow_mutations {
+            return refused("mutation_not_allowed", "this objective may only read");
+        }
+        let (Some(window), Some(selector)) = (arguments["window_id"].as_i64(), arguments["selector"].as_str()) else {
+            return refused("invalid", "window_id and selector are required");
+        };
+        let button = arguments["button"].as_str().unwrap_or("left");
+        if !["left", "right", "middle"].contains(&button) {
+            return refused("invalid", "button is left, right or middle");
+        }
+        let Some(map) = self.maps.get(&window) else {
+            return refused("inspect_first", "call windows_inspect on this window before acting on it");
+        };
+        let Some(row) = map.get(selector) else {
+            return refused("control_not_in_map", "the map of this window has no control with that selector");
+        };
+        if row["visible"] == false || row["enabled"] == false {
+            return refused("control_not_usable", "the map says this control is hidden or disabled");
+        }
+        let side = |name: &str| row["position"][name].as_i64();
+        let (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom)) =
+            (self.origins.get(&window).copied(), side("left"), side("top"), side("right"), side("bottom"))
+        else {
+            return refused("position_unknown", "the map does not say where this control is on the screen");
+        };
+        if right <= left || bottom <= top {
+            return refused("position_unknown", "the map gives this control no area");
+        }
+        let tool = if arguments["double"] == true { "mouse_double_click" } else { "mouse_click" };
+        let point = json!({ "x": x + (left + right) / 2, "y": y + (top + bottom) / 2, "button": button });
+        let report = self.world.call(tool, point).await;
+        if report["status"] == "completed" {
+            self.acted += 1;
+            self.keyed = true;
+            // The window is read again by Motus itself, so the next act meets a current map.
+            self.inspect(window).await;
+        }
+        report
+    }
+
     /// A keyboard tool, behind the gate: only where changes are allowed. What it did is read at the end.
     async fn keyboard(&mut self, tool: &'static str, field: &str, arguments: &Value) -> Value {
         if !self.limits.allow_mutations {
@@ -371,7 +434,7 @@ impl<W: World> Run<'_, W> {
         if self.keyed && asked.is_empty() {
             return Err(refused(
                 "checks_missing",
-                "the keyboard was used: give at least one check that shows what it changed",
+                "the keyboard or the pointer was used: give at least one check that shows what it changed",
             ));
         }
         if !uncovered.is_empty() {
@@ -502,6 +565,7 @@ pub async fn run_as<M: Model, W: World>(
         limits,
         maps: BTreeMap::new(),
         changed: Vec::new(),
+        origins: BTreeMap::new(),
         keyed: false,
         acted: 0,
         steps: Vec::new(),
@@ -595,6 +659,7 @@ pub async fn run_as<M: Model, W: World>(
                     None => refused("invalid", "window is required"),
                 },
                 "windows_control_act" => state.act(&call.arguments).await,
+                "control_click" => state.click(&call.arguments).await,
                 "screen_ask" => match (call.arguments["window"].as_i64(), call.arguments["question"].as_str()) {
                     (Some(window), Some(question)) if !question.trim().is_empty() => {
                         let report = world.call("screen_capture", json!({ "window": window, "ask": question })).await;
@@ -987,6 +1052,59 @@ mod tests {
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
+    }
+
+    #[tokio::test]
+    async fn control_click_clicks_the_middle_of_a_control_of_the_map_and_never_a_free_point() {
+        struct Screen(Mutex<Vec<(&'static str, Value)>>);
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool != "windows_inspect" {
+                    self.0.lock().unwrap().push((tool, arguments));
+                    return json!({ "status": "completed", "code": "ok" });
+                }
+                json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 100, "y": 200 } }, "controls": [
+                    { "selector": "[CLASS:Canvas; INSTANCE:1]", "text": "seen", "position": { "left": 10, "top": 20, "right": 110, "bottom": 60 } },
+                    { "selector": "[CLASS:Button; INSTANCE:2]", "enabled": false, "position": { "left": 0, "top": 0, "right": 10, "bottom": 10 } },
+                    { "selector": "[CLASS:Static; INSTANCE:1]" },
+                ] })
+            }
+        }
+        const CANVAS: &str = "[CLASS:Canvas; INSTANCE:1]";
+        let click = |selector: &str, more: Value| {
+            let mut a = json!({ "window_id": 7, "selector": selector });
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            ("control_click", a)
+        };
+        let brief = Brief { mission: String::new(), tools: Some(vec!["windows_inspect".into(), "control_click".into()]) };
+        let script = Script::of(vec![
+            Ok(vec![click(CANVAS, json!({}))]),
+            Ok(vec![inspect()]),
+            Ok(vec![click(CANVAS, json!({})), click(CANVAS, json!({ "button": "right", "double": true }))]),
+            Ok(vec![click("[CLASS:Button; INSTANCE:2]", json!({})), click("[CLASS:Static; INSTANCE:1]", json!({})),
+                    click("[CLASS:Gone; INSTANCE:1]", json!({})), click(CANVAS, json!({ "button": "fourth" }))]),
+            Ok(vec![finish(json!([]))]),
+            Ok(vec![finish(json!([{ "window_id": 7, "selector": CANVAS, "field": "text", "equals": "seen" }]))]),
+        ]);
+        let screen = Screen(Mutex::new(Vec::new()));
+        let report = run_as(&brief, "click", limits(), "motus-exec-test", &script, &screen, &|_, _| {}, &AtomicBool::new(false)).await;
+        assert_eq!(report["code"], "done", "{report}");
+        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        assert_eq!(codes, ["inspect_first", "ok", "ok", "ok", "control_not_usable", "position_unknown", "control_not_in_map",
+                           "invalid", "checks_missing", "done"]);
+        // The origin of the client area plus the middle of the control: 100 + 60, 200 + 40.
+        assert_eq!(*screen.0.lock().unwrap(), [
+            ("mouse_click", json!({ "x": 160, "y": 240, "button": "left" })),
+            ("mouse_double_click", json!({ "x": 160, "y": 240, "button": "right" })),
+        ]);
+
+        // An objective that may only read does not reach the pointer.
+        let script = Script::of(vec![Ok(vec![inspect(), click(CANVAS, json!({}))]), Ok(vec![("give_up", json!({ "reason": "read only" }))])]);
+        let screen = Screen(Mutex::new(Vec::new()));
+        let reading = Limits { allow_mutations: false, ..limits() };
+        let report = run_as(&brief, "click", reading, "motus-exec-test", &script, &screen, &|_, _| {}, &AtomicBool::new(false)).await;
+        assert_eq!(report["steps"][1]["code"], "mutation_not_allowed", "{report}");
+        assert!(screen.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

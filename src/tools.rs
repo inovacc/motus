@@ -811,6 +811,8 @@ pub(crate) fn inspect_outcome(
     let facts = &listed.window;
     answer["window"]["client_size"] =
         json!(facts.client_size.map(|[width, height]| json!({ "width": width, "height": height })));
+    // Where a control's `position` is counted from, in screen pixels.
+    answer["window"]["client_origin"] = json!(facts.client_origin.map(|[x, y]| json!({ "x": x, "y": y })));
     // What the frame allows; `windows_set_state`, `windows_minimize` and `windows_close` do them.
     answer["window"]["frame_actions"] = json!(facts.frame_actions);
     answer["window"]["focus"] = json!(facts.focus);
@@ -1057,6 +1059,10 @@ impl crate::agent::World for LiveTools {
             },
             "files_apply" => match parse::<crate::mcp::FilesPlanIdArgs>(tool, arguments) {
                 Ok(a) => files_apply(a).await,
+                Err(refused) => refused,
+            },
+            "mouse_click" | "mouse_double_click" => match parse::<ClickArgs>(tool, arguments) {
+                Ok(a) => mouse_click(&self.desktop, &self.caller, a, if tool == "mouse_click" { 1 } else { 2 }).await,
                 Err(refused) => refused,
             },
             "screen_capture" => match parse::<CaptureArgs>(tool, arguments) {
