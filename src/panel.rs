@@ -38,6 +38,8 @@ pub(crate) fn snapshot(store: &Store, dir: &Path, now: i64) -> Value {
             "plans": plans.iter().filter(|p| p["approval"] == crate::files::NOT_APPROVED).collect::<Vec<_>>(),
         },
         "operations": rows(store.recent(PERSON, 20)),
+        // What the engine posted that the person may want to know: a warning or worse, the latest.
+        "notices": crate::notices::Notices::kept_in(&dir.join("notices.json")).list(PERSON, "warning", 20),
         "usage_24h": store.usage(PERSON, now - 86_400_000).unwrap_or(Value::Null),
         "schedule": rows(store.jobs(PERSON)),
         "learning": learnings,
@@ -127,6 +129,8 @@ pub(crate) fn html(s: &Value) -> String {
     page.push_str(&table(list(&waiting["plans"]), &["plan_id", "folder", "moves"], Some(&|r| format!("motus files show {0}  then  motus files approve {0}", text(r, "plan_id")))));
     page.push_str("<h2>Your last operations</h2>");
     page.push_str(&table(list(&s["operations"]), &["operation_id", "state", "code", "objective", "created_ms"], None));
+    page.push_str("<h2>Notices</h2>");
+    page.push_str(&table(list(&s["notices"]), &["severity", "text", "count", "last_ms"], None));
     page.push_str("<h2>Used in the last 24 hours</h2>");
     page.push_str(&table(std::slice::from_ref(usage), &["operations", "completed", "model_calls", "input_tokens", "output_tokens", "tool_calls", "recovered", "model_ms", "elapsed_ms"], None));
     page.push_str("<h2>Schedule</h2>");
@@ -152,6 +156,23 @@ pub(crate) fn html(s: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_shows_the_persons_notices_at_warning_or_above() {
+        let dir = std::env::temp_dir().join(format!("motus-panel-notices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_file(dir.join("notices.json"));
+        let mut notices = crate::notices::Notices::kept_in(&dir.join("notices.json"));
+        notices.post(PERSON, "info", "operation", "operation a ended completed (done)", 1);
+        notices.post(PERSON, "warning", "operation", "operation b ended failed (step_limit)", 2);
+        notices.post("peer:x", "critical", "operation", "operation c ended failed (needs_operator)", 3);
+        let taken = snapshot(&Store::in_memory(), &dir, 10);
+        assert_eq!(taken["notices"].as_array().unwrap().len(), 1, "{}", taken["notices"]);
+        let page = html(&taken);
+        assert!(page.contains("<h2>Notices</h2>") && page.contains("operation b ended failed (step_limit)"));
+        assert!(!page.contains("operation a ended") && !page.contains("operation c ended"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_page_shows_what_waits_with_its_command_and_never_runs_a_text_it_was_given() {
