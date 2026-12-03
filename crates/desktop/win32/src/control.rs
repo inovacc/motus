@@ -225,6 +225,12 @@ pub fn window_controls(window: WindowId) -> Result<(Vec<crate::autoitx::Control>
 /// Reads the text of the control `selector` names in `window`. `None`: the selector is not of a
 /// form this reader knows. The checks are AutoItX's reader's, in the same order.
 pub fn control_text(window: WindowId, selector: &str) -> Option<Result<ControlText, ControlTextError>> {
+    Some(found(window, selector)?.and_then(|(_, control, _)| read_text(control)))
+}
+
+/// The window and the control `selector` names in it, with the control's class. `None`: the
+/// selector is not of a form this reader knows. The checks of a read come first.
+fn found(window: WindowId, selector: &str) -> Option<Result<(HWND, HWND, String), ControlTextError>> {
     let (ways, id, text, place) = (class_instance(selector).unwrap_or_default(), by_id(selector), by_text(selector), by_place(selector));
     if ways.is_empty() && id.is_none() && text.is_none() && place.is_none() {
         return None;
@@ -241,9 +247,8 @@ pub fn control_text(window: WindowId, selector: &str) -> Option<Result<ControlTe
                         && placed_at(hwnd, *control).is_some_and(|at| wanted.iter().zip(at).all(|(asked, is)| asked.is_none_or(|asked| asked == is)))
                 })
                 .nth(instance - 1)
-                .map(|(control, _)| *control)
                 .ok_or(ControlTextError::ControlNotFound)?;
-            return read_text(found);
+            return Ok((hwnd, found.0, found.1.clone()));
         }
         let control = match (&text, id) {
             // By text: of the controls of the class, when one is given, whose text is the text
@@ -271,10 +276,75 @@ pub fn control_text(window: WindowId, selector: &str) -> Option<Result<ControlTe
                     controls.iter().filter(|(_, name)| name.eq_ignore_ascii_case(class)).nth(instance - 1)
                 }),
         }
-        .map(|(control, _)| *control)
         .ok_or(ControlTextError::ControlNotFound)?;
-        read_text(control)
+        Ok((hwnd, control.0, control.1.clone()))
     }))
+}
+
+/// Makes one act on the control `selector` names in `window`, without AutoItX: check, uncheck or
+/// set the text. `None`: the selector is not of a form this reader knows, or the act is one
+/// only AutoItX makes (press, select). The checks are those of the AutoItX act, in its order,
+/// and the control is read back: what was asked for is what it holds, or the act did not reach.
+pub fn control_act(window: WindowId, selector: &str, act: crate::autoitx::Act, value: Option<&str>) -> Option<Result<crate::autoitx::Acted, crate::autoitx::ActError>> {
+    use crate::autoitx::{Act, ActError, Acted, Check, Kind, actions_of, control_state};
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    const BM_CLICK: u32 = 0x00F5;
+    const WM_SETTEXT: u32 = 0x000C;
+    if !matches!(act, Act::Check | Act::Uncheck | Act::SetText) {
+        return None;
+    }
+    if selector.is_empty() || selector.contains('\0') || selector.encode_utf16().count() > crate::autoitx::MAX_SELECTOR_UNITS {
+        return Some(Err(ActError::Window(ControlTextError::SelectorInvalid)));
+    }
+    let (hwnd, control, class) = match found(window, selector)? {
+        Ok(found) => found,
+        Err(why) => return Some(Err(ActError::Window(why))),
+    };
+    let state = control_state(control, &class);
+    match actions_of(&state) {
+        Err("hidden") => return Some(Err(ActError::Hidden)),
+        Err("disabled") => return Some(Err(ActError::Disabled)),
+        Ok(actions) if actions.contains(&act.name()) => {}
+        Ok(_) | Err(_) => return Some(Err(ActError::NotAvailable { kind: state.kind.name(), act: act.name() })),
+    }
+    let wanted = value.unwrap_or("");
+    let wide: Vec<u16> = wanted.encode_utf16().chain(Some(0)).collect();
+    // One message to the control, bounded: a control that does not answer is not waited for.
+    let send = |message: u32, lparam: isize| {
+        let mut result = 0usize;
+        // SAFETY: the pointer in `lparam`, when there is one, is to `wide`, which outlives the
+        // call; the handle may be gone, and the call then fails.
+        unsafe { SendMessageTimeoutW(control, message, WPARAM(0), LPARAM(lparam), SMTO_ABORTIFHUNG, 2000, Some(&raw mut result)) }.0 != 0
+    };
+    let mark = |on: bool| {
+        let now = control_state(control, &class).check;
+        if now == Some(if on { Check::Checked } else { Check::Unchecked }) {
+            return true;
+        }
+        // An owner-drawn mark goes through UI Automation, as in the AutoItX act (BUG-031);
+        // another takes a click, which tells its window as a person's click does.
+        if crate::autoitx::owner_drawn_control(control) { crate::uia::mark(control.0 as isize, on) } else { send(BM_CLICK, 0) }
+    };
+    let sent = match act {
+        Act::Check => mark(true),
+        Act::Uncheck => mark(false),
+        _ => send(WM_SETTEXT, wide.as_ptr() as isize),
+    };
+    if !sent {
+        return Some(Err(ActError::NotDone));
+    }
+    // SAFETY: IsWindow only checks whether this handle currently names a window.
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return Some(Ok(Acted { window_open: false, change_seen: true, second_way: false }));
+    }
+    let reached = match act {
+        Act::Check => control_state(control, &class).check == Some(Check::Checked),
+        Act::Uncheck => control_state(control, &class).check == Some(Check::Unchecked),
+        // A password field's text is never read, also not to check it.
+        _ if state.kind == Kind::Password => true,
+        _ => read_text(control).is_ok_and(|read| read.text == wanted || (read.truncated && wanted.starts_with(&read.text))),
+    };
+    Some(if reached { Ok(Acted { window_open: true, change_seen: true, second_way: false }) } else { Err(ActError::NotReached) })
 }
 
 /// The text of one control, as one read of at most 32 767 UTF-16 units.
@@ -535,6 +605,59 @@ mod tests {
             assert!(differ.is_empty() && rust.len() == theirs.len(), "the maps differ ({} and {} rows): {}", rust.len(), theirs.len(), differ.join(" | "));
             assert_eq!(more, autoitx.truncated);
         }
+    }
+
+    /// The acts both sides make in the tests: a selector, the act and its value.
+    fn acts() -> Vec<(&'static str, crate::autoitx::Act, Option<&'static str>)> {
+        use crate::autoitx::Act;
+        vec![
+            ("[ID:101]", Act::Uncheck, None), ("[ID:101]", Act::Check, None), ("[ID:101]", Act::Check, None), ("[ID:101]", Act::Uncheck, None),
+            ("[ID:100]", Act::SetText, Some("written by an act")), ("[ID:100]", Act::SetText, Some("")), ("[CLASS:Edit; INSTANCE:1]", Act::SetText, Some("á 你 ✓")),
+            // What a control does not take, and what is not there.
+            ("[ID:100]", Act::Check, None), ("[ID:101]", Act::SetText, Some("no")), ("[ID:999]", Act::Check, None),
+        ]
+    }
+
+    #[test]
+    fn the_rust_acts_check_uncheck_and_write_and_read_the_control_back() {
+        use crate::autoitx::{Act, ActError, Acted, Check};
+        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let window = WindowId(form.window_id());
+        let done = Ok(Acted { window_open: true, change_seen: true, second_way: false });
+        let mark = || window_controls(window).unwrap().0[1].state.unwrap().check;
+        assert_eq!(control_act(window, "[ID:101]", Act::Check, None), Some(done.clone()));
+        assert_eq!(mark(), Some(Check::Checked));
+        assert_eq!(control_act(window, "[ID:101]", Act::Uncheck, None), Some(done.clone()));
+        assert_eq!(mark(), Some(Check::Unchecked));
+        assert_eq!(control_act(window, "[ID:100]", Act::SetText, Some("written by an act")), Some(done));
+        assert_eq!(control_text(window, "[ID:100]").unwrap().unwrap().text, "written by an act");
+        assert!(matches!(control_act(window, "[ID:100]", Act::Check, None), Some(Err(ActError::NotAvailable { .. }))));
+        assert_eq!(control_act(window, "[ID:999]", Act::Check, None), Some(Err(ActError::Window(ControlTextError::ControlNotFound))));
+        assert_eq!(control_act(WindowId(1), "[ID:101]", Act::Check, None), Some(Err(ActError::Window(ControlTextError::WindowGone))));
+        // Press and select are AutoItX's; an unknown selector form is too.
+        assert_eq!(control_act(window, "[ID:101]", Act::Press, None), None);
+        assert_eq!(control_act(window, "[REGEXPCLASS:Ed.*]", Act::Check, None), None);
+    }
+
+    #[test]
+    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    fn the_rust_acts_and_the_autoitx_acts_answer_the_same_and_leave_the_same_form() {
+        let ours = crate::autoitx::test_support::Window::form().expect("a form for the Rust acts");
+        let theirs = crate::autoitx::test_support::Window::form().expect("a form for the AutoItX acts");
+        let (ours, theirs) = (WindowId(ours.window_id()), WindowId(theirs.window_id()));
+        let mut differ: Vec<String> = Vec::new();
+        for (selector, act, value) in acts() {
+            let rust = control_act(ours, selector, act, value).expect("an act the Rust side makes");
+            let autoitx = crate::autoitx::control_act_with(theirs, selector, act, value);
+            if rust != autoitx {
+                differ.push(format!("{selector} {}: rust {rust:?}, autoitx {autoitx:?}", act.name()));
+            }
+            let (left, right) = (window_controls(ours).unwrap().0, window_controls(theirs).unwrap().0);
+            if left != right {
+                differ.push(format!("after {selector} {}: the forms differ", act.name()));
+            }
+        }
+        assert!(differ.is_empty(), "the acts differ on: {}", differ.join(" | "));
     }
 
     #[test]

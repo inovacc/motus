@@ -22,7 +22,7 @@ use windows::core::{PCWSTR, PWSTR};
 use crate::window::WindowId;
 
 static LIBRARY: OnceLock<Mutex<Option<Library>>> = OnceLock::new();
-const MAX_SELECTOR_UNITS: usize = 1024;
+pub(crate) const MAX_SELECTOR_UNITS: usize = 1024;
 const TEXT_BUFFER_UNITS: usize = 32_768;
 const X86_DLL_SHA256: &str = "f6eaf5f179759a42b330af96b822de259437a8dfe7a241576d8f70b558ed8627";
 const X64_DLL_SHA256: &str = "5330debd46771f496f32d951dc933edda75498d7a929d3ca57494d8646e8db8e";
@@ -307,7 +307,7 @@ pub fn kind_of(class: &str, style: u32) -> (Kind, bool, bool) {
 }
 
 /// Whether the control behind a handle is a button drawn by its owner.
-fn owner_drawn_control(control: HWND) -> bool {
+pub(crate) fn owner_drawn_control(control: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClassNameW, GetWindowLongW};
     let mut name = [0u16; 128];
     // SAFETY: two reads of a window handle; the buffer is valid for the call.
