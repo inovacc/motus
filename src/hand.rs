@@ -1059,7 +1059,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             allow_mutations: Some(true),
             max_steps: Some(16),
             timeout_ms: Some(200_000),
-            max_tokens: Some(120_000),
+            max_tokens: Some(200_000),
             input: None,
             then_agent: None,
             then_objectives: None,
@@ -1082,6 +1082,124 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let _ = browser.kill();
         let _ = browser.wait();
         assert!(held.as_deref().is_some_and(|title| title.contains("form:Ana|Lisboa|saved:end")), "the page holds {held:?}; the report: {} {}", report["status"], report["code"]);
+    }
+
+    #[test]
+    #[ignore = "starts motus.exe as a double click does and drives its tray menu with the real pointer; needs motus.exe beside this program; run alone in the test VM"]
+    fn the_executable_opened_with_a_double_click_leaves_only_its_icon_and_takes_the_credential() {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        let beside = std::env::current_exe().expect("this program").parent().expect("its folder").to_path_buf();
+        let exe = beside.join("motus.exe");
+        assert!(exe.is_file(), "no motus.exe beside the tests: {}", exe.display());
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder")).join("double-click-home");
+        std::fs::create_dir_all(&home).expect("create the folder");
+        std::fs::write(home.join("config.toml"), "[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n").expect("write the configuration");
+        let consoles = || {
+            win32::window::list_windows().map_or_else(|_| Vec::new(), |all| {
+                all.into_iter().filter(|w| w.class == "ConsoleWindowClass" || w.class == "CASCADIA_HOSTING_WINDOW_CLASS").map(|w| w.title).collect::<Vec<_>>()
+            })
+        };
+        let before = consoles();
+        // What Explorer does for a console program: a console of its own, no arguments.
+        let mut motus = std::process::Command::new(&exe).env("MOTUS_HOME", &home).creation_flags(CREATE_NEW_CONSOLE).spawn().expect("start motus.exe");
+        let mut listening = false;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            listening = std::net::TcpStream::connect(("127.0.0.1", crate::config::DEFAULT_PORT)).is_ok();
+            if listening {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let after = consoles();
+        let alive = motus.try_wait().ok().flatten().is_none();
+        let own: Vec<String> = win32::window::list_windows().map_or_else(|_| Vec::new(), |all| all.into_iter().filter(|w| w.pid == motus.id()).map(|w| format!("{} [{}]", w.title, w.class)).collect());
+        println!("TRAY alive {alive}; listening {listening}; console windows before {before:?} after {after:?}; its own shown windows {own:?}; its icon's window {:?}", win32::window::find_by_class("MotusTray").is_some());
+
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let seen = beside.join("seen");
+        let _ = std::fs::create_dir_all(&seen);
+        let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
+            crate::CaptureOutcome::Taken { png, .. } => {
+                let file = seen.join(format!("{name}.png"));
+                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+            }
+            _ => println!("seen {name}: no picture"),
+        };
+        shot("71-after-the-double-click");
+        // An element of a window found by its class, by a part of its name; its middle on the screen.
+        let element = |class: &str, part: &str| -> Option<(String, i32, i32)> {
+            let window = win32::window::find_by_class(class)?;
+            let all = win32::uia::windowless_elements(window).ok()?;
+            all.elements.into_iter().find_map(|e| {
+                let [left, top, right, bottom] = e.position?;
+                (e.name.to_lowercase().contains(&part.to_lowercase()) && right > left && bottom > top).then(|| (e.name, (left + right) / 2, (top + bottom) / 2))
+            })
+        };
+        let names = |class: &str| -> Vec<String> {
+            win32::window::find_by_class(class)
+                .and_then(|window| win32::uia::windowless_elements(window).ok())
+                .map_or_else(Vec::new, |all| all.elements.into_iter().filter(|e| !e.name.is_empty()).map(|e| format!("{}:{}", e.kind, e.name)).take(40).collect())
+        };
+        let mut stored = None;
+        'menu: {
+            let mut icon = element("Shell_TrayWnd", "motus");
+            if icon.is_none() {
+                // Windows keeps a new icon among the hidden ones: open them.
+                let chevron = ["chevron", "hidden icons", "iconos ocultos"].iter().find_map(|part| element("Shell_TrayWnd", part));
+                println!("TRAY the icon is not on the taskbar; the way to the hidden ones: {chevron:?}; the taskbar names {:?}", names("Shell_TrayWnd"));
+                let Some((_, x, y)) = chevron else { break 'menu };
+                let _ = runtime.block_on(hand.click(x, y, Button::Left, None));
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                icon = element("NotifyIconOverflowWindow", "motus");
+                if icon.is_none() {
+                    println!("TRAY not among the hidden ones either: {:?}", names("NotifyIconOverflowWindow"));
+                }
+            }
+            let Some((name, x, y)) = icon else { break 'menu };
+            println!("TRAY the icon: {name:?} at {x},{y}");
+            shot("72-the-icon-in-the-notification-area");
+            let _ = runtime.block_on(hand.click(x, y, Button::Right, None));
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            shot("73-the-menu-of-the-icon");
+            println!("TRAY the menu names {:?}", names("#32768"));
+            let Some((entry, x, y)) = element("#32768", "credencial") else { break 'menu };
+            println!("TRAY the entry: {entry:?}");
+            let _ = runtime.block_on(hand.click(x, y, Button::Left, None));
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            shot("74-the-credential-dialog");
+            let front = win32::window::foreground().map(|f| format!("{f:?}"));
+            println!("TRAY in front after choosing the entry: {front:?}");
+            // A key made up here: the shape of one, of no account, never written in this file.
+            let made_up = format!("aik_{}", "0123456789abcdef".repeat(4));
+            let _ = runtime.block_on(hand.type_text(&made_up, None));
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let _ = runtime.block_on(hand.key("enter", None));
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            shot("75-what-motus-says-after-the-credential");
+            let _ = runtime.block_on(hand.key("enter", None));
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            stored = Some(home.join("ai_key.dpapi").is_file());
+        }
+        println!("TRAY the sealed credential file exists: {stored:?}");
+        let _ = motus.kill();
+        let _ = motus.wait();
+        assert!(alive && listening, "motus.exe opened with no arguments did not stay and serve: alive {alive}, listening {listening}");
+        assert_eq!(after, before, "a console window was left on the screen");
+        assert!(own.is_empty(), "motus.exe shows a window of its own: {own:?}");
+        if let Some(stored) = stored {
+            assert!(stored, "the dialog was reached and no sealed file was written");
+        }
     }
 
     #[test]

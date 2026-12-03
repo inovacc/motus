@@ -197,7 +197,9 @@ fn offered_by_definition() -> Vec<Value> {
             "control_click",
             "Click the middle of one control of the map with the pointer. Use it only when the map \
              offers no action for the control. The window must be in front. After a click, finish \
-             needs a check that shows its effect.",
+             needs a check that shows its effect. An element of the map (a field, a button or a \
+             link of a page) has a selector too, [ELEMENT:kind; NAME:name], and its value is its \
+             text in a check; when it offers set_text or press, use windows_control_act.",
             json!({
                 "window_id": { "type": "integer", "description": "A window id." },
                 "selector": { "type": "string" },
@@ -367,15 +369,27 @@ impl<W: World> Run<'_, W> {
 
     /// Reads the map of `window` and keeps its controls by selector.
     async fn inspect(&mut self, window: i64) -> Value {
-        let report = self
+        let mut report = self
             .world
             .call("windows_inspect", json!({ "window": window }))
             .await;
         if let Some(controls) = report["controls"].as_array() {
-            let by_selector = controls
+            let mut by_selector: BTreeMap<String, Value> = controls
                 .iter()
                 .filter_map(|row| Some((row["selector"].as_str()?.to_owned(), row.clone())))
                 .collect();
+            // The elements accessibility shows (a page's fields and buttons) enter the map under a
+            // selector of their own, and the model is told it in the same row.
+            for element in report["elements"].as_array_mut().into_iter().flatten() {
+                if let Some(selector) = element_selector(element, &by_selector) {
+                    element["selector"] = json!(selector);
+                    element["actions"] = json!(element_actions(element["kind"].as_str().unwrap_or("other")));
+                    if let Some(row) = element.as_object_mut() {
+                        row.remove("no_action_reason");
+                    }
+                    by_selector.insert(selector, element_as_control(element));
+                }
+            }
             self.maps.insert(window, by_selector);
             let origin = &report["window"]["client_origin"];
             match (origin["x"].as_i64(), origin["y"].as_i64()) {
@@ -428,6 +442,9 @@ impl<W: World> Run<'_, W> {
                 ),
             );
         }
+        if row["reader"] == "uia" {
+            return self.act_on_element(window, selector, action, arguments["value"].as_str()).await;
+        }
         let mut call = json!({ "window_id": window, "selector": selector, "action": action, "idempotency_key": self.key() });
         if let Some(value) = arguments["value"].as_str() {
             call["value"] = json!(value);
@@ -447,6 +464,44 @@ impl<W: World> Run<'_, W> {
         report
     }
 
+    /// An action on an accessibility element, carried out with the pointer and the keyboard:
+    /// `press` clicks its middle; `set_text` clicks it, selects what it holds and types the value.
+    /// The first step that does not complete is the answer.
+    async fn act_on_element(&mut self, window: i64, selector: &str, action: &str, value: Option<&str>) -> Value {
+        let (x, y) = match self.middle(window, selector) {
+            Ok(point) => point,
+            Err(why) => return why,
+        };
+        if action == "set_text" && value.is_none() {
+            return refused("invalid", "set_text needs a value");
+        }
+        let mut steps: Vec<(&'static str, Value)> = vec![("mouse_click", json!({ "x": x, "y": y, "button": "left", "idempotency_key": self.key() }))];
+        if action == "set_text" {
+            steps.push(("keyboard_press_keys", json!({ "keys": "ctrl+a", "idempotency_key": self.key() })));
+            steps.push(match value.filter(|value| !value.is_empty()) {
+                Some(value) => ("keyboard_type_text", json!({ "text": value, "idempotency_key": self.key() })),
+                None => ("keyboard_press_keys", json!({ "keys": "delete", "idempotency_key": self.key() })),
+            });
+        }
+        for (tool, call) in steps {
+            let report = self.world.call(tool, call).await;
+            if report["status"] != "completed" {
+                return report;
+            }
+        }
+        self.acted += 1;
+        self.keyed = true;
+        if action == "set_text" {
+            let key = (window, selector.to_owned());
+            if !self.changed.contains(&key) {
+                self.changed.push(key);
+            }
+        }
+        // The window is read again by Motus itself, so the next act meets a current map.
+        self.inspect(window).await;
+        json!({ "status": "completed", "code": "ok", "action": action, "selector": selector, "by": "pointer_and_keyboard" })
+    }
+
     /// The middle of a control of a map Motus read, as a screen point; or the refusal.
     fn middle(&self, window: i64, selector: &str) -> Result<(i64, i64), Value> {
         let Some(map) = self.maps.get(&window) else {
@@ -459,7 +514,7 @@ impl<W: World> Run<'_, W> {
             return Err(refused("control_not_usable", "the map says this control is hidden or disabled"));
         }
         let side = |name: &str| row["position"][name].as_i64();
-        match (self.origins.get(&window).copied(), side("left"), side("top"), side("right"), side("bottom")) {
+        match (origin_of(row, self.origins.get(&window).copied()), side("left"), side("top"), side("right"), side("bottom")) {
             (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom)) if right > left && bottom > top => {
                 Ok((x + (left + right) / 2, y + (top + bottom) / 2))
             }
@@ -537,7 +592,7 @@ impl<W: World> Run<'_, W> {
         }
         let side = |name: &str| row["position"][name].as_i64();
         let (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom)) =
-            (self.origins.get(&window).copied(), side("left"), side("top"), side("right"), side("bottom"))
+            (origin_of(row, self.origins.get(&window).copied()), side("left"), side("top"), side("right"), side("bottom"))
         else {
             return refused("position_unknown", "the map does not say where this control is on the screen");
         };
@@ -654,6 +709,46 @@ impl<W: World> Run<'_, W> {
             Err(json!({ "status": "refused", "code": "checks_failed", "failed": failed }))
         }
     }
+}
+
+/// The selector an accessibility element is given in the map: its kind and its name. None for an
+/// element nobody could point at (no name, off the screen, no place) or when nine others already
+/// have that kind and name.
+fn element_selector(element: &Value, taken: &BTreeMap<String, Value>) -> Option<String> {
+    let name = element["name"].as_str().map(str::trim).filter(|name| !name.is_empty() && name.chars().count() <= 80 && !name.contains(']'))?;
+    let kind = element["kind"].as_str().unwrap_or("other");
+    let side = |name: &str| element["position"][name].as_i64();
+    let placed = matches!((side("left"), side("top"), side("right"), side("bottom")), (Some(l), Some(t), Some(r), Some(b)) if r > l && b > t);
+    if !placed || element["offscreen"] == true {
+        return None;
+    }
+    let first = format!("[ELEMENT:{kind}; NAME:{name}]");
+    std::iter::once(first).chain((2..=9).map(|n| format!("[ELEMENT:{kind}; NAME:{name}; N:{n}]"))).find(|selector| !taken.contains_key(selector))
+}
+
+/// What the loop can do to an accessibility element of this kind with the pointer and the keyboard.
+fn element_actions(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "edit" => &["set_text"],
+        "button" | "split_button" | "hyperlink" | "check_box" | "radio_button" | "menu_item" | "tab_item" | "list_item" | "tree_item" => &["press"],
+        _ => &[],
+    }
+}
+
+/// An accessibility element as a row of the map: where it is on the screen, its value as its
+/// text, and the actions the loop carries out on it with the pointer and the keyboard.
+fn element_as_control(element: &Value) -> Value {
+    json!({
+        "selector": element["selector"], "reader": "uia", "kind": element["kind"], "on_screen": true,
+        "position": element["position"], "enabled": element["enabled"], "visible": true, "actions": element["actions"],
+        "text": element["value"], "text_withheld": element["value_withheld"] == true,
+    })
+}
+
+/// What a row's position is counted from: the screen for an accessibility element, the window's
+/// client area for a classic control.
+fn origin_of(row: &Value, client: Option<(i64, i64)>) -> Option<(i64, i64)> {
+    if row["on_screen"] == true { Some((0, 0)) } else { client }
 }
 
 /// The arguments of a step as kept in the report: a `value` is replaced by its length.
@@ -1399,6 +1494,54 @@ mod tests {
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
+    }
+
+    #[tokio::test]
+    async fn an_element_of_a_page_is_clicked_and_checked_by_a_selector_of_its_own() {
+        struct Page(Mutex<Vec<(&'static str, Value)>>);
+        impl World for Page {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool != "windows_inspect" {
+                    self.0.lock().unwrap().push((tool, arguments));
+                    return json!({ "status": "completed", "code": "ok" });
+                }
+                let field = |name: &str, value: &str, top: i64| json!({ "reader": "uia", "kind": "edit", "name": name, "value": value,
+                    "position": { "left": 140, "top": top, "right": 360, "bottom": top + 30 }, "enabled": true, "offscreen": false, "actions": [] });
+                json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 100, "y": 200 } },
+                    "controls": [{ "selector": "[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]", "position": { "left": 0, "top": 0, "right": 800, "bottom": 600 } }],
+                    "elements": [
+                        field("Nombre", "Ana", 270), field("Nombre", "", 400),
+                        { "reader": "uia", "kind": "button", "name": "Guardar", "offscreen": true, "position": { "left": 1, "top": 1, "right": 9, "bottom": 9 } },
+                        { "reader": "uia", "kind": "text", "name": "", "position": { "left": 1, "top": 1, "right": 9, "bottom": 9 } },
+                        { "reader": "uia", "kind": "link", "name": "Ayuda" },
+                    ] })
+            }
+        }
+        const NOMBRE: &str = "[ELEMENT:edit; NAME:Nombre]";
+        let click = |selector: &str| ("control_click", json!({ "window_id": 7, "selector": selector }));
+        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["windows_inspect".into(), "control_click".into(), "windows_control_act".into()]) };
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![click(NOMBRE), click("[ELEMENT:edit; NAME:Nombre; N:2]"), click("[ELEMENT:button; NAME:Guardar]"), click("[ELEMENT:link; NAME:Ayuda]"),
+                    ("windows_control_act", json!({ "window_id": 7, "selector": NOMBRE, "action": "set_text", "value": "Ana" })),
+                    ("windows_control_act", json!({ "window_id": 7, "selector": NOMBRE, "action": "press" }))]),
+            Ok(vec![finish(json!([{ "window_id": 7, "selector": NOMBRE, "field": "text", "equals": "Ana" }]))]),
+        ]);
+        let page = Page(Mutex::new(Vec::new()));
+        let report = run_as(&brief, "fill the page", limits(), "motus-exec-test", &script, &page, &|_, _| {}, &AtomicBool::new(false)).await;
+        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        // Off the screen and without a place: not in the map. An edit offers set_text and not press.
+        assert_eq!(codes, ["ok", "ok", "ok", "control_not_in_map", "control_not_in_map", "ok", "action_not_offered", "done"], "{report}");
+        // set_text was a click on the field, select all, and the value typed.
+        let after: Vec<(&str, Value)> = page.0.lock().unwrap().iter().skip(2).map(|(tool, a)| (*tool, if *tool == "mouse_click" { json!([a["x"], a["y"]]) } else { a.get("keys").or(a.get("text")).cloned().unwrap_or_default() })).collect();
+        assert_eq!(after, [("mouse_click", json!([250, 285])), ("keyboard_press_keys", json!("ctrl+a")), ("keyboard_type_text", json!("Ana"))]);
+        assert_eq!((&report["status"], &report["verification"]["checks_held"][0]["found"]), (&json!("completed"), &json!("Ana")), "{report}");
+        // The middle of the element on the screen: the window's client origin is not added to it.
+        let clicks: Vec<(i64, i64)> = page.0.lock().unwrap().iter().filter(|(tool, _)| *tool == "mouse_click").map(|(_, a)| (a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap())).collect();
+        assert_eq!(clicks, [(250, 285), (250, 415), (250, 285)]);
+        // The model was told each element's selector in the row it read.
+        let told = script.seen.lock().unwrap()[1].last().unwrap()["content"].as_str().unwrap().to_owned();
+        assert!(told.contains(NOMBRE) && told.contains("NAME:Nombre; N:2") && !told.contains("NAME:Guardar"), "{told}");
     }
 
     #[tokio::test]

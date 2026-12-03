@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:049 (RFC 3339) 2026-12-03T17:32:04Z -->
+<!-- rev:050 (RFC 3339) 2026-12-03T17:59:37Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -574,5 +574,16 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
   has one classic control: itself.
 - **Not the cause:** the pointer and the keyboard (the same form is filled by `hand_moves_the_pointer_to_fields_found_by_name_in_a_page_in_edge`,
   which reads the elements' places itself).
-- **State:** open.
+- **Fix (2026-12-03):** an element with a name, a place and on the screen gets the selector `[ELEMENT:<kind>; NAME:<name>]`
+  (a second one with the same kind and name: `; N:2`) and enters the loop's map of the window, so `control_click`,
+  `control_scroll`, `control_drag` and the checks at `finish` (field `text` = its value) take it. An edit offers `set_text`
+  (click, select all, type) and a button, link, check box, radio button, menu, tab, list or tree item offers `press`
+  (click), both through `windows_control_act`.
+- **Seen (self-verified, same-model, not reviewed):** run `s137`, selectors only: Ana in the right field, then
+  `token_limit`. Run `s138`, with the actions and 200 000 tokens: `completed`/`done`, the page's title
+  `form:Ana|Lisboa|saved:end`, 12 model calls, 154 951 input tokens. The model clicked and typed; it did not ask `set_text`,
+  so that action is seen only in a unit test.
+- **Left:** an element with no name cannot be pointed at; 155 000 tokens for a three-field form is a cost to bring down
+  (the whole map is sent again after every act).
+- **State:** fixed, not reviewed.
 
