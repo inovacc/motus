@@ -2,8 +2,9 @@
 //!
 //! It answers the same question as [`crate::autoitx::control_text`] with the same types, for the
 //! two selector forms that name a control by its class and its place among the controls of that
-//! class: `Edit1` and `[CLASS:Edit; INSTANCE:1]`. Any other form (an id, a text, a position) is
-//! not read here, and the caller is told so by `None`.
+//! class (`Edit1` and `[CLASS:Edit; INSTANCE:1]`) and for the one that names it by its control id
+//! (`[ID:100]`). Any other form (a text, a position, an id with a class) is not read here, and
+//! the caller is told so by `None`.
 //!
 //! Known differences from AutoItX, kept in the register of capabilities: the other selector
 //! forms; and the order of the instances is the order `EnumChildWindows` gives, which is what
@@ -11,7 +12,7 @@
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXT,
+    EnumChildWindows, GetClassNameW, GetDlgCtrlID, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXT,
 };
 use windows::core::BOOL;
 
@@ -53,6 +54,17 @@ pub fn class_instance(selector: &str) -> Option<Vec<(String, usize)>> {
     (!ways.is_empty()).then_some(ways)
 }
 
+/// The control id a selector names, when it is `[ID:n]` and nothing else, n from 1.
+pub fn control_id(selector: &str) -> Option<i32> {
+    let inner = selector.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let (key, value) = inner.split_once(':')?;
+    let value = value.trim();
+    (key.trim().eq_ignore_ascii_case("ID") && !value.is_empty() && value.len() <= 9 && value.chars().all(|c| c.is_ascii_digit()))
+        .then(|| value.parse().ok())
+        .flatten()
+        .filter(|id| *id >= 1)
+}
+
 /// Every control of the window, in the order Windows enumerates them, with its class.
 fn children(window: HWND) -> Vec<(HWND, String)> {
     unsafe extern "system" fn each(child: HWND, found: LPARAM) -> BOOL {
@@ -74,18 +86,26 @@ fn children(window: HWND) -> Vec<(HWND, String)> {
 /// Reads the text of the control `selector` names in `window`. `None`: the selector is not of a
 /// form this reader knows. The checks are AutoItX's reader's, in the same order.
 pub fn control_text(window: WindowId, selector: &str) -> Option<Result<ControlText, ControlTextError>> {
-    let ways = class_instance(selector)?;
+    let (ways, id) = (class_instance(selector).unwrap_or_default(), control_id(selector));
+    if ways.is_empty() && id.is_none() {
+        return None;
+    }
     Some(crate::autoitx::readable_window(window).and_then(|hwnd| {
         let controls = children(hwnd);
-        // The first way whose class the window has decides, found or not.
-        let control = ways
-            .iter()
-            .find(|(class, _)| controls.iter().any(|(_, name)| name.eq_ignore_ascii_case(class)))
-            .and_then(|(class, instance)| {
-                controls.iter().filter(|(_, name)| name.eq_ignore_ascii_case(class)).nth(instance - 1)
-            })
-            .map(|(control, _)| *control)
-            .ok_or(ControlTextError::ControlNotFound)?;
+        let control = match id {
+            // By id: the first control, in the order of the enumeration, that has it.
+            // SAFETY: a plain read on a handle that may be gone; 0 is the answer then.
+            Some(id) => controls.iter().find(|(control, _)| unsafe { GetDlgCtrlID(*control) } == id),
+            // By class: the first way whose class the window has decides, found or not.
+            None => ways
+                .iter()
+                .find(|(class, _)| controls.iter().any(|(_, name)| name.eq_ignore_ascii_case(class)))
+                .and_then(|(class, instance)| {
+                    controls.iter().filter(|(_, name)| name.eq_ignore_ascii_case(class)).nth(instance - 1)
+                }),
+        }
+        .map(|(control, _)| *control)
+        .ok_or(ControlTextError::ControlNotFound)?;
         let mut buffer = vec![0u16; TEXT_BUFFER_UNITS];
         let mut copied = 0usize;
         // SAFETY: WM_GETTEXT writes at most `wparam` units into the buffer, which outlives the
@@ -139,8 +159,24 @@ mod tests {
         );
         assert_eq!(control_text(window, "[CLASS:Edit; INSTANCE:1]").unwrap().unwrap().text, "text read by Rust: á 你 ✓");
         assert_eq!(control_text(window, "Edit2"), Some(Err(ControlTextError::ControlNotFound)));
-        assert_eq!(control_text(window, "[ID:1]"), None);
+        assert_eq!(control_text(window, "[TEXT:ok]"), None);
         assert_eq!(control_text(WindowId(1), "Edit1"), Some(Err(ControlTextError::WindowGone)));
+    }
+
+    #[test]
+    fn the_rust_reader_finds_a_control_by_its_id() {
+        assert_eq!(control_id("[ID:100]"), Some(100));
+        assert_eq!(control_id(" [id: 7] "), Some(7));
+        for other in ["[ID:0]", "[ID:-1]", "[ID:x]", "[ID:]", "[ID:100; CLASS:Edit]", "ID:100", "100", "[ID:1234567890]"] {
+            assert_eq!(control_id(other), None, "{other}");
+        }
+        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let window = WindowId(form.window_id());
+        // The form's edit is id 100 and its check box is id 101.
+        assert_eq!(control_text(window, "[ID:100]").unwrap().unwrap().text, "old");
+        assert_eq!(control_text(window, "[ID:101]").unwrap().unwrap().text, "Agree");
+        assert_eq!(control_text(window, "[ID:999]"), Some(Err(ControlTextError::ControlNotFound)));
+        assert_eq!(control_text(window, "[ID:100]"), control_text(window, "Edit1"));
     }
 
     #[test]
@@ -159,5 +195,15 @@ mod tests {
             }
         }
         assert_eq!(control_text(WindowId(1), "Edit1").unwrap(), crate::autoitx::control_text(WindowId(1), "Edit1"));
+        // By id, on the form: the edit, the check box, the list, and an id no control has.
+        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let window = WindowId(form.window_id());
+        for selector in ["[ID:100]", "[ID:101]", "[ID:102]", "[ID:999]"] {
+            assert_eq!(
+                control_text(window, selector).expect("a form the Rust reader knows"),
+                crate::autoitx::control_text(window, selector),
+                "{selector}"
+            );
+        }
     }
 }
