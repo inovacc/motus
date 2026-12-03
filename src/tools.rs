@@ -699,16 +699,17 @@ pub(crate) async fn windows_list(args: WindowsListArgs) -> ToolOutcome {
 
 pub(crate) async fn windows_control_text(args: ControlTextArgs) -> ToolOutcome {
     let (window, selector) = (args.window, args.selector.clone());
+    // A configuration that cannot be read routes as before there was a choice.
+    let order = crate::engine::load().map(|(_, config)| config.providers.control_text).unwrap_or_default();
     let result = tokio::task::spawn_blocking(move || {
         let id = win32::window::WindowId(args.window);
-        let legacy = win32::autoitx::control_text(id, &args.selector);
-        // The AutoItX DLL is not usable on this machine: Rust reads the control when the selector
-        // is of a form it knows (BACKLOG M-25, capability control.text).
-        let no_dll = legacy.as_ref().err().is_some_and(|error| error.code().starts_with("autoitx_"));
-        match no_dll.then(|| win32::control::control_text(id, &args.selector)).flatten() {
-            Some(native) => (native, "rust"),
-            None => (legacy, "autoitx"),
-        }
+        routed(
+            order,
+            || win32::autoitx::control_text(id, &args.selector),
+            || win32::control::control_text(id, &args.selector),
+            // The AutoItX DLL is not usable on this machine (BACKLOG M-25, capability control.text).
+            |legacy| legacy.as_ref().err().is_some_and(|error| error.code().starts_with("autoitx_")),
+        )
     })
     .await;
     match result {
@@ -1471,6 +1472,29 @@ fn picture_stays(ai: Option<&crate::config::Ai>) -> Option<Value> {
         Some(ai) if ai.pictures_to_model => None,
         Some(_) => Some(code::refusal("screen_capture", "picture_may_not_leave", "the setting [ai] pictures_to_model is false: no picture is given to the model".into())),
         None => Some(code::refusal("screen_capture", "picture_may_not_leave", "the configuration could not be read, so no picture is given to the model".into())),
+    }
+}
+
+/// One read by the provider the configuration puts first, and who read. `native` answers none
+/// for a selector whose form Rust does not know; `no_dll` says the legacy answer is the DLL missing.
+fn routed<T>(
+    order: crate::config::Order,
+    legacy: impl FnOnce() -> T,
+    native: impl FnOnce() -> Option<T>,
+    no_dll: impl FnOnce(&T) -> bool,
+) -> (T, &'static str) {
+    match order {
+        crate::config::Order::RustFirst => match native() {
+            Some(read) => (read, "rust"),
+            None => (legacy(), "autoitx"),
+        },
+        crate::config::Order::LegacyFirst => {
+            let read = legacy();
+            match no_dll(&read).then(native).flatten() {
+                Some(native) => (native, "rust"),
+                None => (read, "autoitx"),
+            }
+        }
     }
 }
 
@@ -2885,6 +2909,26 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn the_configuration_says_which_provider_reads_first() {
+        use crate::config::Order::{LegacyFirst, RustFirst};
+        let called = std::cell::Cell::new(0);
+        let legacy = |answer: &'static str| { let called = &called; move || { called.set(called.get() + 1); answer } };
+        // Legacy first: Rust only when the DLL is missing, and only for a selector it knows.
+        assert_eq!(super::routed(LegacyFirst, legacy("a"), || Some("r"), |_| false), ("a", "autoitx"));
+        assert_eq!(super::routed(LegacyFirst, legacy("dll"), || Some("r"), |read| *read == "dll"), ("r", "rust"));
+        assert_eq!(super::routed(LegacyFirst, legacy("dll"), || None, |read| *read == "dll"), ("dll", "autoitx"));
+        assert_eq!(called.get(), 3);
+        // Rust first: AutoItX is not called when Rust read.
+        assert_eq!(super::routed(RustFirst, legacy("a"), || Some("r"), |_| false), ("r", "rust"));
+        assert_eq!(called.get(), 3);
+        assert_eq!(super::routed(RustFirst, legacy("a"), || None, |_| false), ("a", "autoitx"));
+        let parsed: crate::config::Providers = toml::from_str("control_text = \"rust_first\"").unwrap();
+        assert_eq!(parsed.control_text, RustFirst);
+        assert!(toml::from_str::<crate::config::Providers>("control_text = \"fastest\"").is_err());
+        assert_eq!(crate::config::Providers::default().control_text, LegacyFirst);
+    }
 
     #[test]
     fn a_picture_is_given_to_the_model_only_where_the_setting_allows_it() {

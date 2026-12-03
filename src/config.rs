@@ -23,6 +23,26 @@ pub struct Config {
     pub ai: Ai,
     /// What each caller may do: an autonomy level, 0 to 4, by default and per caller.
     pub policy: crate::policy::Policy,
+    /// Which provider answers a capability that has two (BACKLOG M-25).
+    pub providers: Providers,
+}
+
+/// The provider tried first for each capability that Rust and AutoItX both provide.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Providers {
+    /// Reading a control's text (`windows_control_text`).
+    pub control_text: Order,
+}
+
+/// `legacy_first`: AutoItX, and Rust only when the DLL is not usable. `rust_first`: Rust when
+/// it knows the selector's form, AutoItX otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    #[default]
+    LegacyFirst,
+    RustFirst,
 }
 
 /// Motus's own model calls on the InovaCC Platform AI API. The key is not here: it is sealed in
