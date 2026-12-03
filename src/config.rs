@@ -38,6 +38,9 @@ pub struct Ai {
     /// The most tokens the objectives of one caller may use in 24 hours; 0 is no limit. Reached:
     /// a new objective of that caller is refused with `budget_limit`.
     pub daily_tokens_per_caller: u64,
+    /// Whether a picture of the screen may be given to Motus's model (`screen_capture` with
+    /// `ask`, `screen_ask` in an objective). False: such a call is refused and no picture is taken.
+    pub pictures_to_model: bool,
     /// The person's own limit: tools no objective is offered, whatever its agent's definition
     /// lists (`command_run`, `control_click`, `files_apply`, ...).
     pub objective_tools_denied: Vec<String>,
@@ -71,6 +74,7 @@ impl Default for Ai {
             base_url: "https://ai.inovacc.dev".into(),
             model: "anthropic/fast".into(),
             daily_tokens_per_caller: 0,
+            pictures_to_model: true,
             objective_tools_denied: Vec::new(),
             currency: String::new(),
             prices: std::collections::BTreeMap::new(),

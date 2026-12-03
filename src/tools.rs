@@ -1460,6 +1460,16 @@ fn evidence_of(stored: &Value, id: &str, which: &str, local: bool) -> Result<Val
     }))
 }
 
+/// The refusal of a picture for the model when the setting says pictures stay, or when the
+/// configuration that holds the setting cannot be read.
+fn picture_stays(ai: Option<&crate::config::Ai>) -> Option<Value> {
+    match ai {
+        Some(ai) if ai.pictures_to_model => None,
+        Some(_) => Some(code::refusal("screen_capture", "picture_may_not_leave", "the setting [ai] pictures_to_model is false: no picture is given to the model".into())),
+        None => Some(code::refusal("screen_capture", "picture_may_not_leave", "the configuration could not be read, so no picture is given to the model".into())),
+    }
+}
+
 /// What an objective's tokens cost, when the person wrote a price for the route it used.
 fn cost_of(ai: &crate::config::Ai, route: Option<&str>, usage: &Value) -> Option<Value> {
     let route = route.unwrap_or(&ai.model);
@@ -2654,6 +2664,12 @@ pub(crate) async fn screen_capture(
         }
         Some(question) => Some(question.to_owned()),
     };
+    // A picture leaves the machine only where the person's setting allows it; asked first, so none is taken.
+    if ask.is_some()
+        && let Some(refused) = picture_stays(crate::engine::load().ok().map(|(_, config)| config.ai).as_ref())
+    {
+        return ToolOutcome::of(refused);
+    }
     // Three modes: the image in the answer (neither asked), a file, the model's reading of it.
     let return_image = args
         .return_image
@@ -2865,6 +2881,19 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn a_picture_is_given_to_the_model_only_where_the_setting_allows_it() {
+        let mut ai = crate::config::Ai::default();
+        assert_eq!(super::picture_stays(Some(&ai)), None);
+        ai.pictures_to_model = false;
+        let refused = super::picture_stays(Some(&ai)).unwrap();
+        assert_eq!((&refused["status"], &refused["code"]), (&json!("refused"), &json!("picture_may_not_leave")));
+        // A setting that cannot be read is not a permission.
+        assert_eq!(super::picture_stays(None).unwrap()["code"], "picture_may_not_leave");
+        let parsed: crate::config::Ai = toml::from_str("pictures_to_model = false").unwrap();
+        assert!(!parsed.pictures_to_model);
+    }
 
     #[test]
     fn an_objective_costs_money_only_where_the_person_wrote_a_price() {
