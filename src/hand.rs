@@ -644,6 +644,102 @@ enabled = false
     }
 
     #[test]
+    #[ignore = "drags with the real pointer and turns the real wheel in Edge; run alone in the test VM, never on a person's desktop"]
+    fn hand_moves_the_pointer_drags_and_scrolls_in_a_page_in_edge() {
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        std::fs::create_dir_all(&home).expect("create the scratch folder");
+        std::fs::write(home.join("config.toml"), "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n")
+            .expect("write the test configuration");
+        // A tall page: a box goes where the button is pressed and follows the pointer until the release.
+        let page = home.join("motus-drag-page.html");
+        std::fs::write(&page, r#"<!doctype html><title>motus drag page empty</title>
+<body style='margin:0;height:5000px;user-select:none;background:linear-gradient(#fff,#9cf)'>
+<div id='a' style='position:fixed;width:16px;height:16px;background:#c00;display:none'></div>
+<div id='b' style='position:fixed;width:60px;height:60px;background:#06c;display:none'></div>
+<script>
+let from = null, moves = 0;
+const put = (el, e) => { el.style.display = 'block'; el.style.left = e.clientX + 'px'; el.style.top = e.clientY + 'px'; };
+onmousedown = e => { from = e; moves = 0; put(a, e); put(b, e); };
+onmousemove = e => { if (from) { moves++; put(b, e); } };
+onmouseup = e => { if (from) { document.title = 'dragged:' + (e.clientX - from.clientX) + ',' + (e.clientY - from.clientY) + ',' + moves + ':end'; from = null; } };
+onscroll = () => { document.title = 'scrolled:' + Math.round(scrollY) + ':end'; };
+</script>"#).expect("write the page");
+        let edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).exists())
+            .expect("Edge on this machine");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        let _ = std::fs::create_dir_all(&seen);
+        let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
+            crate::CaptureOutcome::Taken { png, .. } => {
+                let file = seen.join(format!("{name}.png"));
+                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+            }
+            _ => println!("seen {name}: no picture"),
+        };
+        let completed = |what: &str, report: &Value| assert_eq!(report["status"].as_str().map(str::to_ascii_lowercase).as_deref(), Some("completed"), "{what}: {report}");
+        // The window whose title holds a text, waited for; and the numbers the page wrote after it.
+        let titled = |text: &str| {
+            for _ in 0..60 {
+                let found = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
+                if found.is_some() {
+                    return found;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            None
+        };
+        let numbers = |title: &str, mark: &str| -> Vec<i32> {
+            let rest = title.split(mark).nth(1).unwrap_or("");
+            rest.split(":end").next().unwrap_or("").split(',').filter_map(|n| n.trim().parse().ok()).collect()
+        };
+
+        let mut browser = std::process::Command::new(edge)
+            .arg(format!("--user-data-dir={}", home.join("edge-profile-drag").display()))
+            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
+            .arg(format!("file:///{}", page.display().to_string().replace(r"\", "/")))
+            .spawn()
+            .expect("start Edge");
+        let Some(window) = titled("motus drag page empty") else {
+            shot("21-edge-not-found");
+            let _ = browser.kill();
+            let _ = browser.wait();
+            panic!("the page's window was not found");
+        };
+        shot("21-page-open");
+
+        // A drag of 200 pixels to the right, in the lower half of the window (inside the page).
+        let (x, y) = (window.bounds.x + window.bounds.width / 4, window.bounds.y + window.bounds.height * 2 / 3);
+        completed("drag", &runtime.block_on(hand.drag((x, y), (x + 200, y), Button::Left, None)));
+        let dragged = titled("dragged:").map(|w| numbers(&w.title, "dragged:"));
+        shot("22-dragged");
+        // The wheel, three notches down, over the page.
+        completed("scroll", &runtime.block_on(hand.scroll(x, y, 0, -3, None)));
+        let scrolled = titled("scrolled:").map(|w| numbers(&w.title, "scrolled:"));
+        shot("23-scrolled");
+        let _ = win32::window::post_close(window.id);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let _ = browser.kill();
+        let _ = browser.wait();
+        println!("PAGE SAW dragged {dragged:?} (dx, dy, moves) scrolled {scrolled:?}; from {x},{y}");
+        let dragged = dragged.expect("the page saw a press and a release");
+        assert!(dragged.len() == 3 && (150..=250).contains(&dragged[0]) && dragged[1].abs() <= 10 && dragged[2] > 0, "the drag the page saw: {dragged:?}");
+        let scrolled = scrolled.expect("the page scrolled");
+        assert!(scrolled.first().is_some_and(|y| *y > 0), "how far the page scrolled: {scrolled:?}");
+    }
+
+    #[test]
     #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone in the test VM"]
     fn hand_presses_a_button_without_the_pointer_and_leaves_its_evidence() {
         let home = std::path::PathBuf::from(
