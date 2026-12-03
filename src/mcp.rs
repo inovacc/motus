@@ -395,6 +395,11 @@ pub struct ExecuteArgs {
     /// so on for each agent after it. Not reached or no object: `then` says skipped, with a
     /// code, and the chain ends there.
     pub then_agent: Option<String>,
+    /// With then_agent: an objective for each agent it names, in the same order (each at most
+    /// 4000 characters). An agent with no text here, or an empty one, is given the objective of
+    /// the run before it.
+    #[serde(default)]
+    pub then_objectives: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

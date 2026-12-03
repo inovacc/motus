@@ -467,6 +467,7 @@ mod tests {
             max_tokens: Some(60_000),
             input: None,
             then_agent: None,
+            then_objectives: None,
             agent: None,
             resume_of: None,
         };
@@ -898,6 +899,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             max_tokens: Some(60_000),
             input: None,
             then_agent: None,
+            then_objectives: None,
             agent: None,
             resume_of: None,
         };

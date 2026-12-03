@@ -1720,7 +1720,7 @@ pub(crate) async fn motus_execute(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
-    if let Some(why) = chain_invalid(a.then_agent.as_deref()) {
+    if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref())) {
         return ToolOutcome::of(code::refusal("motus_execute", code::INVALID, why.to_owned()));
     }
     let follow = follow_of(&a);
@@ -1749,6 +1749,14 @@ fn chain_invalid(then_agent: Option<&str>) -> Option<&'static str> {
         .then_some("then_agent names 1 to 3 agents, separated by commas, each 1 to 64 characters")
 }
 
+/// Why the objectives given for the hops of a chain are refused; none when they are in order.
+fn hops_invalid(then_agent: Option<&str>, then_objectives: Option<&[String]>) -> Option<&'static str> {
+    let objectives = then_objectives?;
+    let names = then_agent.map_or(0, |named| named.split(',').count());
+    (objectives.len() > names || objectives.iter().any(|text| text.chars().count() > 4000))
+        .then_some("then_objectives has at most one text for each agent then_agent names, each at most 4000 characters")
+}
+
 /// How many approval requests wait for the person now; 0 when the store cannot be read.
 pub(crate) fn approvals_waiting() -> usize {
     let now = day_ago_ms() + 86_400_000;
@@ -1759,17 +1767,23 @@ pub(crate) fn approvals_waiting() -> usize {
         .map_or(0, |rows| rows.iter().filter(|row| row["state"] == "pending").count())
 }
 
-/// The next run of a chain, read from the arguments before the run takes them: the same
-/// objective and limits, the first agent `then_agent` names, and the agents after it as its own
-/// `then_agent`.
+/// The next run of a chain, read from the arguments before the run takes them: the same limits,
+/// the first agent `then_agent` names, and the agents after it as its own `then_agent`. Its
+/// objective is the first text of `then_objectives` when there is one that is not empty, else the
+/// objective of this run; the texts after it go on with the agents after it.
 fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
     let named = a.then_agent.as_deref()?;
     let (agent, rest) = match named.split_once(',') {
         Some((agent, rest)) => (agent.trim(), Some(rest.trim().to_owned())),
         None => (named.trim(), None),
     };
+    let (own, later) = match a.then_objectives.as_deref() {
+        Some([own, later @ ..]) => (Some(own.trim()).filter(|text| !text.is_empty()), (!later.is_empty()).then(|| later.to_vec())),
+        _ => (None, None),
+    };
     Some(crate::mcp::ExecuteArgs {
-        objective: a.objective.clone(),
+        objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
+        then_objectives: later.filter(|_| rest.is_some()),
         allow_mutations: a.allow_mutations,
         max_steps: a.max_steps,
         timeout_ms: a.timeout_ms,
@@ -1857,7 +1871,7 @@ pub(crate) async fn motus_submit(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
-    if let Some(why) = chain_invalid(a.then_agent.as_deref()) {
+    if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref())) {
         return ToolOutcome::of(code::refusal("motus_submit", code::INVALID, why.to_owned()));
     }
     let follow = follow_of(&a);
@@ -3313,6 +3327,7 @@ mod episode_tests {
             max_tokens: Some(9000),
             agent: Some("filler".into()),
             resume_of: None,
+            then_objectives: None,
             input: None,
             then_agent: None,
         };
@@ -3336,6 +3351,29 @@ mod episode_tests {
         // What the second run refuses is its report: the first is not undone.
         let refused = runtime.block_on(super::then_run(first, Some(follow()), |_| async { json!({ "status": "failed", "code": "input_contract" }) }));
         assert_eq!((&refused["status"], &refused["then"]["code"]), (&json!("completed"), &json!("input_contract")));
+    }
+
+    #[test]
+    fn each_hop_of_a_chain_is_given_its_own_objective_or_the_one_before_it() {
+        let first: crate::mcp::ExecuteArgs = serde_json::from_value(json!({ "objective": "read the form", "then_agent": "filler, checker, closer",
+            "then_objectives": ["fill the form with the input", "  ", "close the window"] })).unwrap();
+        let second = super::follow_of(&first).expect("a second run");
+        assert_eq!((second.objective.as_str(), second.agent.as_deref()), ("fill the form with the input", Some("filler")));
+        // An empty text: the objective of the run before it.
+        let third = super::follow_of(&second).expect("a third run");
+        assert_eq!((third.objective.as_str(), third.agent.as_deref()), ("fill the form with the input", Some("checker")));
+        let fourth = super::follow_of(&third).expect("a fourth run");
+        assert_eq!((fourth.objective.as_str(), fourth.agent.as_deref(), &fourth.then_objectives), ("close the window", Some("closer"), &None));
+        // A list shorter than the names: the hops after it keep the last objective. No list: as before.
+        let short: crate::mcp::ExecuteArgs = serde_json::from_value(json!({ "objective": "a", "then_agent": "x,y", "then_objectives": ["b"] })).unwrap();
+        let hop = super::follow_of(&short).expect("a second run");
+        assert_eq!((hop.objective.as_str(), super::follow_of(&hop).expect("a third run").objective.as_str()), ("b", "b"));
+        let texts = |n: usize| vec!["t".to_owned(); n];
+        assert_eq!(super::hops_invalid(Some("x,y"), Some(&texts(2))), None);
+        assert_eq!(super::hops_invalid(Some("x,y"), None), None);
+        assert!(super::hops_invalid(Some("x,y"), Some(&texts(3))).is_some());
+        assert!(super::hops_invalid(None, Some(&texts(1))).is_some());
+        assert!(super::hops_invalid(Some("x"), Some(&["t".repeat(4001)])).is_some());
     }
 
     #[test]
