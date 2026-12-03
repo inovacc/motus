@@ -1822,6 +1822,9 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     if a.until_seconds.is_some_and(|until| !(60..=2_678_400).contains(&until) || until <= wait) {
         return invalid("until_seconds is 60 to 2678400 and after in_seconds");
     }
+    if a.when_file.as_ref().is_some_and(|file| file.chars().count() > 1000 || !std::path::Path::new(file).is_absolute()) {
+        return invalid("when_file is the full path of a file, at most 1000 characters");
+    }
     let store = match store_for("motus_schedule") {
         Ok(store) => store,
         Err(refused) => return refused,
@@ -1832,7 +1835,7 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     let arguments = json!({
         "allow_mutations": a.allow_mutations, "max_steps": a.max_steps,
         "timeout_ms": a.timeout_ms, "max_tokens": a.max_tokens, "agent": a.agent,
-        "program": program, "args": a.args,
+        "program": program, "args": a.args, "when_file": a.when_file,
     });
     let first = now.saturating_add(ms(wait));
     let deadline = a.until_seconds.map(|until| now.saturating_add(ms(until)));
@@ -2236,6 +2239,11 @@ pub(crate) async fn motus_jobs(caller: &Caller, a: crate::mcp::JobsArgs) -> Tool
     }
 }
 
+/// The file a job still waits for: the one its arguments name, while it does not exist.
+fn awaited(arguments: &Value) -> Option<&str> {
+    arguments["when_file"].as_str().filter(|file| !std::path::Path::new(file).exists())
+}
+
 /// Starts the job that is due, if one is and none is running. Called by the engine every few
 /// seconds. The run is an objective of the job's owner: the owner's level is checked again now
 /// (it may have been lowered since the job was made), and the owner's budget applies in `prepare`.
@@ -2245,6 +2253,11 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     let Ok(store) = operations(&paths.operations) else { return };
     let now = day_ago_ms() + 86_400_000;
     let Ok(Some(due)) = store.job_due_beside(now, i64::from(config.schedule.concurrent_programs)) else { return };
+    // A job on an event: while what it waits for has not happened it is looked at again later.
+    if awaited(&due.arguments).is_some() {
+        let _ = store.job_wait(&due.id, now + 5_000);
+        return;
+    }
     if store.job_began(&due.id, now).is_err() {
         return;
     }
@@ -2284,6 +2297,10 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     let mut arguments = due.arguments.clone();
     if !arguments.is_object() {
         arguments = json!({});
+    }
+    // What the job waited for is the scheduler's, not the objective's.
+    if let Some(map) = arguments.as_object_mut() {
+        map.remove("when_file");
     }
     arguments["objective"] = json!(due.objective);
     let prepared = serde_json::from_value::<crate::mcp::ExecuteArgs>(arguments)
@@ -2923,6 +2940,21 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn a_job_waits_for_its_file_until_the_file_exists() {
+        let file = std::env::temp_dir().join(format!("motus-when-file-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let arguments = json!({ "when_file": file.to_string_lossy() });
+        assert_eq!(super::awaited(&arguments), arguments["when_file"].as_str());
+        std::fs::write(&file, b"ready").unwrap();
+        let there = super::awaited(&arguments).is_none();
+        let _ = std::fs::remove_file(&file);
+        assert!(there, "the file is there: the job runs");
+        // A job that names no file waits for nothing.
+        assert_eq!(super::awaited(&json!({ "when_file": null })), None);
+        assert_eq!(super::awaited(&json!({})), None);
+    }
 
     #[test]
     fn the_configuration_says_which_provider_reads_first() {

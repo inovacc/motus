@@ -972,6 +972,13 @@ impl Store {
             }))
     }
 
+    /// The job is not run now and is looked at again at `at`: what it waits for has not happened.
+    /// No run is used.
+    pub fn job_wait(&self, id: &str, at: i64) -> Result<(), StoreError> {
+        self.db().execute("UPDATE jobs SET next_ms = ?2, last_code = 'waiting' WHERE id = ?1 AND running = 0", params![id, at])?;
+        Ok(())
+    }
+
     /// A run of the job begins at `now`. One run is used. The next is `every_ms` after `now`, not
     /// after the time it was due: runs missed while Motus was not running are not made up. With no
     /// run left the job is `done`.
@@ -1377,6 +1384,22 @@ mod tests {
         store.learning_given(&[id, 999], true).unwrap();
         let row = &store.learnings(Some("local")).unwrap()[0];
         assert_eq!((&row["given"], &row["given_completed"], &row["state"]), (&json!(3), &json!(2), &json!("active")));
+    }
+
+    #[test]
+    fn a_job_that_waits_is_looked_at_again_later_and_uses_no_run() {
+        let store = Store::in_memory();
+        store.job_add("w1", "local", "x", &json!({ "when_file": "C:/nowhere/ready.txt" }), 1_000, None, 1, 0).unwrap();
+        store.job_add("j2", "local", "y", &json!({}), 2_000, None, 1, 0).unwrap();
+        assert_eq!(store.job_due(5_000).unwrap().unwrap().id, "w1");
+        store.job_wait("w1", 10_000).unwrap();
+        // The job that waits lets the next one through, and is due again at its new time with its run.
+        assert_eq!(store.job_due(5_000).unwrap().unwrap().id, "j2");
+        store.job_began("j2", 5_000).unwrap();
+        store.job_ended("j2", None, "done").unwrap();
+        assert_eq!(store.job_due(9_999).unwrap(), None);
+        let again = store.job_due(10_000).unwrap().unwrap();
+        assert_eq!((again.id.as_str(), &again.arguments["when_file"]), ("w1", &json!("C:/nowhere/ready.txt")));
     }
 
     #[test]

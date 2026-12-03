@@ -411,6 +411,9 @@ pub struct ScheduleArgs {
     pub max_tokens: Option<u64>,
     /// As for motus_execute.
     pub agent: Option<String>,
+    /// The full path of a file: the job runs only once that file exists. Until then it waits
+    /// (looked at every five seconds) and uses no run; `until_seconds` ends the wait.
+    pub when_file: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
