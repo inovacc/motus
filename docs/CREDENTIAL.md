@@ -1,5 +1,5 @@
 # The platform credential
-<!-- rev:002 (RFC 3339) 2026-12-03T20:20:30Z -->
+<!-- rev:003 (RFC 3339) 2026-12-03T22:20:38Z -->
 
 **The credential is optional.** Without it Motus is a complete MCP server: every desktop tool works, and the agent
 you already use decides each step. The credential turns on one more thing, Motus's **own agent**: `motus do`, and the tools `motus_execute` and
@@ -61,7 +61,9 @@ desktop tools keep working.
 | Setting | What it does |
 |---|---|
 | `[ai] base_url` in the configuration | The platform's address. Only an `https://` address is accepted. |
-| `MOTUS_AI_PROXY` (environment) | `http://host:port`. Every model call goes through that proxy. A value that is not such an address fails every call: a proxy that was asked for is never gone around. |
+| Certificates | A server is trusted when the Windows certificate store trusts it or when it chains to a built-in Mozilla root. A company product that re-signs TLS with a root installed in Windows therefore works. A failed check is reported as `tls: unknown issuer` (or `expired`, `name mismatch`) and is never retried or accepted anyway. |
+| `MOTUS_AI_PROXY` (environment) | `http://host:port`. Every model call goes through that proxy and nothing else: `HTTPS_PROXY`, `NO_PROXY` and the system proxy are ignored. A value that is not such an address fails every call: a proxy that was asked for is never gone around. |
+| `HTTPS_PROXY`, `NO_PROXY` (environment), then the Windows system proxy | Used when `MOTUS_AI_PROXY` is not set. Loopback addresses are never proxied. A proxy that refuses the call is reported as `proxy: 407` or `proxy: ...`. |
 
 ## What is sent
 

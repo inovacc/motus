@@ -15,6 +15,8 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- Motus's model calls trust the Windows certificate store in addition to the built-in roots, and honour HTTPS_PROXY/NO_PROXY and the Windows system proxy when MOTUS_AI_PROXY is not set; a failed certificate or proxy is reported as 	ls: or proxy:.
+
 ## 0.1.0 - 2026-12-03
 
 The first public version.
