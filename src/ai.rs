@@ -178,10 +178,41 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 /// One agent for the process, so a second call reuses the connection of the first. The host's
 /// IPv4 addresses are tried before its IPv6 ones: on a machine with no IPv6 route a connect to
 /// an IPv6 address waits 21 s before it fails (BUG-023), and the library tries them in order.
-fn agent() -> &'static ureq::Agent {
-    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
+///
+/// With `MOTUS_AI_PROXY` (`http://host:port`) every call goes through that proxy. A value that is
+/// not such an address fails every call: a proxy that was asked for is never gone around.
+fn agent() -> Result<&'static ureq::Agent, String> {
+    static AGENT: std::sync::OnceLock<Result<ureq::Agent, String>> = std::sync::OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            let builder = match proxy_of(std::env::var("MOTUS_AI_PROXY").ok().as_deref())? {
+                Some(proxy) => ureq::AgentBuilder::new().proxy(proxy),
+                None => ureq::AgentBuilder::new(),
+            };
+            Ok(build_agent(builder))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// The proxy `MOTUS_AI_PROXY` names: none when it is not set or empty, an error when it is not
+/// `http://host:port`.
+fn proxy_of(value: Option<&str>) -> Result<Option<ureq::Proxy>, String> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let wrong = || "MOTUS_AI_PROXY must be http://host:port; no call is made without it".to_owned();
+    let rest = value.strip_prefix("http://").ok_or_else(wrong)?;
+    let (host, port) = rest.trim_end_matches('/').rsplit_once(':').ok_or_else(wrong)?;
+    if host.is_empty() || host.contains(['/', '@']) || port.parse::<u16>().is_err() {
+        return Err(wrong());
+    }
+    ureq::Proxy::new(format!("http://{host}:{port}")).map(Some).map_err(|_| wrong())
+}
+
+fn build_agent(builder: ureq::AgentBuilder) -> ureq::Agent {
+    {
+        builder
             .timeout(TIMEOUT)
             .timeout_connect(Duration::from_secs(5))
             .resolver(|host: &str| {
@@ -191,12 +222,12 @@ fn agent() -> &'static ureq::Agent {
                 Ok(found)
             })
             .build()
-    })
+    }
 }
 
 impl Transport for Https {
     fn post(&self, url: &str, key: &str, operation_id: &str, body: &str) -> Result<Reply, String> {
-        let sent = agent()
+        let sent = agent()?
             .post(url)
             .set("Authorization", &format!("Bearer {key}"))
             .set("X-Operation-Id", operation_id)
@@ -363,6 +394,17 @@ pub fn read(reply: &Reply) -> Result<Answer, AiError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_proxy_for_the_model_is_an_http_address_or_every_call_fails() {
+        assert!(super::proxy_of(None).unwrap().is_none());
+        assert!(super::proxy_of(Some("  ")).unwrap().is_none());
+        assert!(super::proxy_of(Some("http://192.168.35.1:8877")).unwrap().is_some());
+        assert!(super::proxy_of(Some("http://192.168.35.1:8877/")).unwrap().is_some());
+        for wrong in ["192.168.35.1:8877", "https://h:1", "socks5://h:1", "http://h", "http://h:port", "http://u:p@h:1", "http://:1"] {
+            assert!(super::proxy_of(Some(wrong)).is_err(), "{wrong}");
+        }
+    }
+
     use std::sync::Mutex;
 
     use super::*;

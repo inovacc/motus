@@ -377,7 +377,7 @@ fn open_token(sealed: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// Bound into the DPAPI blob of the platform key, apart from the token's.
-const AI_KEY_ENTROPY: &[u8] = b"motus inovacc ai key v1";
+pub(crate) const AI_KEY_ENTROPY: &[u8] = b"motus inovacc ai key v1";
 
 fn seal_ai_key(plain: &[u8]) -> Result<Vec<u8>, String> {
     win32::dpapi::protect(plain, AI_KEY_ENTROPY).map_err(|e| e.to_string())
