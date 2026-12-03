@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:047 (RFC 3339) 2026-12-02T23:26:17Z -->
+<!-- rev:048 (RFC 3339) 2026-12-03T00:12:59Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -551,3 +551,12 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
   `check` / `uncheck` on one go through UI Automation's Toggle or Select (`win32::uia::mark`).
 - **State:** fixed in the tree; no test of its own in the suite (the fixture windows are not owner-drawn), seen
   only with the proof script on a real Windows Forms window.
+
+## BUG-032: the VM tests made a new linked clone for every run
+
+- **Found:** 2026-12-02, by the operator: the number of linked-clone instances was out of control; work on one
+  instance is one instance until it ends, not one per run.
+- **Cause:** the test runner calls `planchet run` with a new `--name` each time; Planchet clones per run and
+  destroys at the end, and the runs that failed (`s25`, `s41`, the earlier route and logon probes) left theirs.
+- **Fix:** Planchet `run --instance` (its BUG-024); the runner names the one instance `motus-vmtest`, which is put
+  back to its clean snapshot before each run. The leftover folders are removed only on the operator's word.
