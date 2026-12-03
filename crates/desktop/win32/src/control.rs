@@ -164,6 +164,32 @@ fn children(window: HWND) -> Vec<(HWND, String)> {
     found
 }
 
+/// One control in [`window_map`]: its class, its number among the controls of that class (from
+/// 1), and its rectangle in the window's client area (left, top, right, bottom: the four numbers
+/// of the AutoItX map, measured in VM run s109); `None` when Windows did not give the place.
+pub type Mapped = (String, u32, Option<[i32; 4]>);
+
+/// The controls of `window` in the order Windows lists them, at most
+/// [`crate::autoitx::MAX_CONTROLS`], and whether there were more. Read-only, without AutoItX;
+/// the checks of the AutoItX map come first and end the same way. Texts, states and items are
+/// not read here.
+pub fn window_map(window: WindowId) -> Result<(Vec<Mapped>, bool), ControlTextError> {
+    let hwnd = crate::autoitx::readable_window(window)?;
+    let all = children(hwnd);
+    let more = all.len() > crate::autoitx::MAX_CONTROLS;
+    let mut seen: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    let mapped = all
+        .into_iter()
+        .take(crate::autoitx::MAX_CONTROLS)
+        .map(|(control, class)| {
+            let instance = seen.entry(class.to_ascii_lowercase()).or_insert(0);
+            *instance += 1;
+            (class, *instance, placed_at(hwnd, control).map(|[x, y, w, h]| [x, y, x + w, y + h]))
+        })
+        .collect();
+    Ok((mapped, more))
+}
+
 /// Reads the text of the control `selector` names in `window`. `None`: the selector is not of a
 /// form this reader knows. The checks are AutoItX's reader's, in the same order.
 pub fn control_text(window: WindowId, selector: &str) -> Option<Result<ControlText, ControlTextError>> {
@@ -417,6 +443,35 @@ mod tests {
             }
         }
         assert!(differ.is_empty(), "across processes the readers differ on: {}", differ.join(" | "));
+    }
+
+    #[test]
+    fn the_rust_map_lists_the_controls_of_the_form_with_their_places() {
+        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let (map, more) = window_map(WindowId(form.window_id())).expect("the map");
+        assert!(!more);
+        assert_eq!(map[0], ("Edit".to_owned(), 1, Some([10, 10, 210, 34])));
+        assert_eq!(map[1], ("Button".to_owned(), 1, Some([10, 40, 210, 64])));
+        // Instances count per class, from 1, in the order listed.
+        for (index, (class, instance, _)) in map.iter().enumerate() {
+            let before = map[..index].iter().filter(|(other, _, _)| other.eq_ignore_ascii_case(class)).count();
+            assert_eq!(*instance as usize, before + 1, "{class}");
+        }
+        assert_eq!(window_map(WindowId(1)), Err(ControlTextError::WindowGone));
+    }
+
+    #[test]
+    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    fn the_rust_map_and_the_autoitx_map_list_the_same_controls_at_the_same_places() {
+        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let hosted = Hosted::form();
+        for window in [WindowId(form.window_id()), hosted.window] {
+            let (rust, more) = window_map(window).expect("the Rust map");
+            let autoitx = crate::autoitx::window_controls(window).expect("the AutoItX map");
+            let theirs: Vec<Mapped> = autoitx.controls.iter().map(|c| (c.class.clone(), c.instance, c.position)).collect();
+            assert_eq!(rust, theirs);
+            assert_eq!(more, autoitx.truncated);
+        }
     }
 
     #[test]
