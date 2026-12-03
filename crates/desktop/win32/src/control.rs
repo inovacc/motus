@@ -205,6 +205,92 @@ mod tests {
         assert_eq!(control_text(window, "[ID:100; INSTANCE:2]").unwrap().unwrap().text, "old");
     }
 
+    const HOST: &str = "MOTUS_TEST_FORM_HOST";
+
+    /// Not a check: when [`HOST`] is set, this process owns the form for another test process,
+    /// says its window id on one line and lives until its input closes. Else it does nothing.
+    #[test]
+    fn zz_hosts_the_form_for_another_process() {
+        use std::io::Write as _;
+        if std::env::var_os(HOST).is_none() {
+            return;
+        }
+        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        println!("FORM {}", form.window_id());
+        let _ = std::io::stdout().flush();
+        // Until the input closes, and never more than a minute: a reader that went away without
+        // closing it must not leave this process behind.
+        let (closed, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            let _ = closed.send(());
+        });
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(60));
+    }
+
+    /// The form fixture owned by a second copy of this test program. Dropped: its input closes
+    /// and it ends.
+    struct Hosted {
+        child: std::process::Child,
+        window: WindowId,
+    }
+
+    impl Hosted {
+        fn form() -> Self {
+            use std::io::BufRead as _;
+            let mut child = std::process::Command::new(std::env::current_exe().expect("this program"))
+                .args(["control::tests::zz_hosts_the_form_for_another_process", "--exact", "--nocapture", "--test-threads=1"])
+                .env(HOST, "1")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("start the host of the form");
+            let lines = std::io::BufReader::new(child.stdout.take().expect("the host's output"));
+            let window = lines
+                .lines()
+                .map_while(Result::ok)
+                // The harness writes `test <name> ... ` before it on the same line.
+                .find_map(|line| line.split("FORM ").nth(1).and_then(|id| id.trim().parse::<i64>().ok()))
+                .expect("the host said its window id");
+            Self { child, window: WindowId(window) }
+        }
+    }
+
+    impl Drop for Hosted {
+        fn drop(&mut self) {
+            drop(self.child.stdin.take());
+            let _ = self.child.wait();
+        }
+    }
+
+    #[test]
+    fn the_rust_reader_reads_a_form_of_another_process() {
+        let hosted = Hosted::form();
+        assert_ne!(crate::window::owner_pid(hosted.window), Some(std::process::id()), "the form is another process's");
+        assert_eq!(control_text(hosted.window, "[ID:100]").unwrap().unwrap().text, "old");
+        assert_eq!(control_text(hosted.window, "Edit1").unwrap().unwrap().text, "old");
+        assert_eq!(control_text(hosted.window, "Button1").unwrap().unwrap().text, "Agree");
+        assert_eq!(control_text(hosted.window, "[ID:999]"), Some(Err(ControlTextError::ControlNotFound)));
+    }
+
+    #[test]
+    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    fn the_rust_reader_and_autoitx_answer_the_same_on_a_form_of_another_process() {
+        let hosted = Hosted::form();
+        let mut differ: Vec<String> = Vec::new();
+        // The password edit (Edit2, id 103) is not read.
+        for selector in ["Edit1", "Button1", "Button2", "[CLASS:Edit; INSTANCE:1]", "[CLASS:Button; INSTANCE:1]", "[ID:100]", "[ID:101]",
+            "[ID:102]", "[ID:999]", "[CLASS:Button; ID:100]", "[ID:100; INSTANCE:2]"] {
+            let (rust, autoitx) = (control_text(hosted.window, selector).expect("a form the Rust reader knows"), crate::autoitx::control_text(hosted.window, selector));
+            if rust != autoitx {
+                differ.push(format!("{selector}: rust {rust:?}, autoitx {autoitx:?}"));
+            }
+        }
+        assert!(differ.is_empty(), "across processes the readers differ on: {}", differ.join(" | "));
+    }
+
     #[test]
     #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
     fn the_rust_reader_and_autoitx_answer_the_same_on_the_fixtures() {
