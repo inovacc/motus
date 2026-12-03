@@ -1018,6 +1018,10 @@ impl crate::agent::Model for LiveModel {
         messages: Vec<Value>,
         tools: Vec<Value>,
     ) -> Result<crate::ai::Answer, crate::ai::AiError> {
+        #[cfg(test)]
+        if let Some(stand_in) = stand_in_model().clone() {
+            return Ok(stand_in(&operation_id, &messages));
+        }
         let client = Arc::clone(&self.0);
         tokio::task::spawn_blocking(move || client.chat(&operation_id, &messages, &tools, 1024))
             .await
@@ -1027,6 +1031,17 @@ impl crate::agent::Model for LiveModel {
                 )))
             })
     }
+}
+
+/// What answers in the place of the platform's model, for a test of this process: the operation id
+/// and the conversation give the answer. Not in a build that is not a test.
+#[cfg(test)]
+pub(crate) type StandIn = Arc<dyn Fn(&str, &[Value]) -> crate::ai::Answer + Send + Sync>;
+
+#[cfg(test)]
+pub(crate) fn stand_in_model() -> std::sync::MutexGuard<'static, Option<StandIn>> {
+    static STAND_IN: Mutex<Option<StandIn>> = Mutex::new(None);
+    STAND_IN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The tools an objective runs, for a test that drives them with a stand-in for the model: the

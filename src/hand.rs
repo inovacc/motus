@@ -1084,6 +1084,133 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         assert!(held.as_deref().is_some_and(|title| title.contains("form:Ana|Lisboa|saved:end")), "the page holds {held:?}; the report: {} {}", report["status"], report["code"]);
     }
 
+    #[test]
+    #[ignore = "Motus types on the real keyboard into Notepad through a chain of agents; run alone in the test VM, never on a person's desktop"]
+    fn a_chain_of_agents_and_an_agent_run_type_in_notepad_with_a_stand_in_model() {
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        std::fs::create_dir_all(home.join("agents")).expect("create the scratch folder");
+        std::fs::write(home.join("config.toml"), "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n")
+            .expect("write the test configuration");
+        // An agent a person defined: the desktop's tools and the one that starts another agent.
+        std::fs::write(home.join("agents").join("lead.toml"), "name = \"lead\"\nversion = 1\nmission = \"Write, and hand a part to another agent.\"\ntools = [\"windows_list\", \"windows_inspect\", \"control_click\", \"keyboard_press_keys\", \"keyboard_type_text\", \"agent_run\"]\n")
+            .expect("write the agent");
+        // A key of the right shape, made here: no call leaves this process (the stand-in answers).
+        let quiet: crate::Lines = Arc::new(|_: &str| {});
+        let made = format!("aik_{}", "0123456789abcdef".repeat(4));
+        assert_eq!(crate::app::ai_key_set(&quiet, &mut made.as_bytes()).ok(), Some(0), "the made-up key was not stored");
+
+        // The stand-in: which objective a conversation is for is the marker in what it was asked;
+        // the step is how many tool reports it holds. Each objective adds its own piece to Notepad.
+        let done: Arc<std::sync::Mutex<Vec<&'static str>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (done_in, asked_in) = (Arc::clone(&done), Arc::clone(&asked));
+        *crate::tools::stand_in_model() = Some(Arc::new(move |id: &str, messages: &[Value]| {
+            let said: String = messages.iter().filter(|m| m["role"] == "user" || m["role"] == "system").filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
+            let mut done = done_in.lock().expect("done");
+            let marker = ["PIECE-THREE", "PIECE-TWO", "PIECE-ONE"].into_iter().find(|m| said.contains(m) && !done.contains(m)).unwrap_or("none");
+            let reports: Vec<Value> = messages.iter().filter(|m| m["role"] == "tool").filter_map(|m| serde_json::from_str(m["content"].as_str()?).ok()).collect();
+            let last = reports.last().cloned().unwrap_or(Value::Null);
+            let window = reports.iter().find_map(|r| r["windows"].as_array()?.iter().find(|w| w["class"] == "Notepad")?["id"].as_i64()).unwrap_or(0);
+            let edit = "[CLASS:Edit; INSTANCE:1]";
+            let (piece, whole, summary) = match marker {
+                "PIECE-ONE" => ("uno", "uno-tres", r#"{"typed":"uno-tres"}"#),
+                "PIECE-THREE" => ("-tres", "uno-tres", "the second piece is added"),
+                _ => ("-dos", "uno-tres-dos", "the last piece is added"),
+            };
+            let finish = json!({ "summary": summary, "checks": [{ "window_id": window, "selector": edit, "field": "text", "equals": whole }] });
+            let ok = last["status"] != "refused" && last["status"] != "failed";
+            let (name, arguments) = match (marker, reports.len()) {
+                ("none", _) => ("give_up", json!({ "reason": "no piece is asked in this conversation" })),
+                (_, _) if !ok => ("give_up", json!({ "reason": format!("the step before did not complete: {}", last.to_string().chars().take(300).collect::<String>()) })),
+                (_, 0) => ("windows_list", json!({ "title_contains": "Notepad" })),
+                (_, 1) => ("windows_inspect", json!({ "window": window })),
+                (_, 2) => ("control_click", json!({ "window_id": window, "selector": edit })),
+                (_, 3) => ("keyboard_press_keys", json!({ "keys": "ctrl+end" })),
+                (_, 4) => ("keyboard_type_text", json!({ "text": piece })),
+                ("PIECE-ONE", 5) => ("agent_run", json!({ "agent": "desktop", "objective": "PIECE-THREE: add the second piece to Notepad." })),
+                _ => {
+                    done.push(marker);
+                    ("finish", finish)
+                }
+            };
+            asked_in.lock().expect("asked").push(format!("{marker} {name}"));
+            crate::ai::Answer {
+                text: None,
+                message: json!({ "role": "assistant", "content": null }),
+                tool_calls: vec![crate::ai::ToolCall { id: format!("{id}-{}", reports.len()), name: name.to_owned(), arguments }],
+                finish_reason: "tool_calls".into(),
+                input_tokens: 0,
+                output_tokens: 0,
+                model: Some("stand-in (no model)".into()),
+                route: None,
+            }
+        }));
+
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        let _ = std::fs::create_dir_all(&seen);
+        let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
+            crate::CaptureOutcome::Taken { png, .. } => {
+                let file = seen.join(format!("{name}.png"));
+                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+            }
+            _ => println!("seen {name}: no picture"),
+        };
+        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("start Notepad");
+        let pid = notepad.id();
+        let mut window = None;
+        for _ in 0..40 {
+            window = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.pid == pid && w.class == "Notepad"));
+            if window.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let window = window.expect("Notepad's window");
+        shot("81-before-the-chain");
+        let arguments = crate::mcp::ExecuteArgs {
+            objective: "PIECE-ONE: write the first piece in Notepad and hand the second to another agent.".to_owned(),
+            allow_mutations: Some(true),
+            max_steps: Some(12),
+            timeout_ms: Some(200_000),
+            max_tokens: Some(50_000),
+            input: None,
+            then_agent: Some("desktop".to_owned()),
+            then_objectives: Some(vec!["PIECE-TWO: add the last piece to Notepad.".to_owned()]),
+            then_inputs: None,
+            agent: Some("lead".to_owned()),
+            resume_of: None,
+        };
+        let caller = crate::Caller::local("chain-test", None);
+        let report = runtime.block_on(crate::tools::motus_execute(&hand.desktop, &caller, arguments)).report;
+        shot("82-after-the-chain");
+        *crate::tools::stand_in_model() = None;
+        let line = |report: &Value| format!("{} {} agent {} summary {}", report["status"], report["code"], report["agent"]["agent"], report["summary"]);
+        println!("CHAIN first: {}", line(&report));
+        for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
+            println!("  CHAIN first step {n}: {} -> {}", step["tool"], step["code"]);
+        }
+        println!("CHAIN then: {}", line(&report["then"]));
+        println!("CHAIN asked of the stand-in: {:?}", asked.lock().expect("asked"));
+        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows").map(|t| t.text);
+        println!("CHAIN NOTEPAD HOLDS {read:?}");
+        let _ = notepad.kill();
+        let _ = notepad.wait();
+        assert_eq!((&report["status"], &report["code"]), (&json!("completed"), &json!("done")), "{report}");
+        assert_eq!((&report["then"]["status"], &report["then"]["code"]), (&json!("completed"), &json!("done")), "{}", report["then"]);
+        assert_eq!(read, Ok("uno-tres-dos".to_owned()));
+    }
+
     /// A stand-in for the model for a form in a page: it asks `set_text` on the two fields by
     /// their selectors, `press` on the button, and finishes with a check on each field.
     struct FillsForm {
