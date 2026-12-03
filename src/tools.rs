@@ -1357,6 +1357,11 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     .await;
     report["operation_id"] = json!(id);
     report["agent"] = json!({ "name": agent.name, "version": agent.version, "route": agent.route });
+    if let Ok((_, config)) = crate::engine::load()
+        && let Some(cost) = cost_of(&config.ai, agent.route.as_deref(), &report["usage"])
+    {
+        report["usage"]["cost"] = cost;
+    }
     report["memory_used"] = json!(memory.0);
     if let Some(of) = &resumed.0 {
         report["resumes"] = json!(of);
@@ -1444,6 +1449,14 @@ fn evidence_of(stored: &Value, id: &str, which: &str, local: bool) -> Result<Val
         "tool": row.map(|row| row["step"]["tool"].clone()),
         "record": record, "before": before, "after": after,
     }))
+}
+
+/// What an objective's tokens cost, when the person wrote a price for the route it used.
+fn cost_of(ai: &crate::config::Ai, route: Option<&str>, usage: &Value) -> Option<Value> {
+    let route = route.unwrap_or(&ai.model);
+    let price = ai.prices.get(route)?;
+    let micros = price.cost_micros(usage["input_tokens"].as_u64().unwrap_or(0), usage["output_tokens"].as_u64().unwrap_or(0));
+    Some(json!({ "micros": micros, "currency": ai.currency, "route": route, "from": "the prices in the configuration" }))
 }
 
 /// One picture (`before` or `after`) of the evidence a step left, as the PNG that was kept.
@@ -2829,6 +2842,27 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn an_objective_costs_money_only_where_the_person_wrote_a_price() {
+        let mut ai = crate::config::Ai::default();
+        let usage = json!({ "input_tokens": 5888, "output_tokens": 841 });
+        assert_eq!(super::cost_of(&ai, None, &usage), None);
+        ai.currency = "USD".into();
+        ai.prices.insert("anthropic/fast".into(), crate::config::Price { input_micros_per_million: 1_000_000, output_micros_per_million: 5_000_000 });
+        // 5888 * 1 + 841 * 5 millionths, the route being the configured one when the agent names none.
+        let cost = super::cost_of(&ai, None, &usage).unwrap();
+        assert_eq!((&cost["micros"], &cost["currency"], &cost["route"]), (&json!(10093), &json!("USD"), &json!("anthropic/fast")));
+        assert_eq!(super::cost_of(&ai, Some("anthropic/smart"), &usage), None);
+        // A part of a millionth is a whole one: never less than what was spent.
+        let one = crate::config::Price { input_micros_per_million: 1, output_micros_per_million: 0 };
+        assert_eq!((one.cost_micros(1, 9), one.cost_micros(0, 9), one.cost_micros(1_000_001, 0)), (1, 0, 2));
+        let parsed: crate::config::Ai = toml::from_str("currency = \"BRL\"
+[prices.\"anthropic/fast\"]
+input_micros_per_million = 7
+").unwrap();
+        assert_eq!(parsed.prices["anthropic/fast"], crate::config::Price { input_micros_per_million: 7, output_micros_per_million: 0 });
+    }
 
     #[test]
     fn a_jobs_program_run_is_completed_only_on_exit_code_zero() {

@@ -38,6 +38,28 @@ pub struct Ai {
     /// The most tokens the objectives of one caller may use in 24 hours; 0 is no limit. Reached:
     /// a new objective of that caller is refused with `budget_limit`.
     pub daily_tokens_per_caller: u64,
+    /// The currency the prices are in, as the person writes it (`USD`, `BRL`). Only repeated in reports.
+    pub currency: String,
+    /// What a route costs, written by the person from their own bill: no price is built in.
+    /// With a price for the route an objective used, its report carries `usage.cost`.
+    pub prices: std::collections::BTreeMap<String, Price>,
+}
+
+/// The price of one route, in millionths of the currency per million tokens (whole numbers, so
+/// no amount of money is ever a floating-point number): 3 of the currency per million is 3000000.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Price {
+    pub input_micros_per_million: u64,
+    pub output_micros_per_million: u64,
+}
+
+impl Price {
+    /// What these tokens cost, in millionths of the currency, rounded up.
+    pub fn cost_micros(&self, input_tokens: u64, output_tokens: u64) -> u64 {
+        let part = |tokens: u64, price: u64| (u128::from(tokens) * u128::from(price)).div_ceil(1_000_000);
+        u64::try_from(part(input_tokens, self.input_micros_per_million) + part(output_tokens, self.output_micros_per_million)).unwrap_or(u64::MAX)
+    }
 }
 
 impl Default for Ai {
@@ -46,6 +68,8 @@ impl Default for Ai {
             base_url: "https://ai.inovacc.dev".into(),
             model: "anthropic/fast".into(),
             daily_tokens_per_caller: 0,
+            currency: String::new(),
+            prices: std::collections::BTreeMap::new(),
         }
     }
 }
