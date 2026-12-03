@@ -1339,7 +1339,10 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         }
     };
     let operation = format!("motus-exec-{id}");
-    let brief = crate::agent::Brief { mission: format!("{}{}{}{}{}", agent.mission, skills.1, memory.1, learned.1, resumed.1), tools: agent.tools.clone() };
+    // The person's limit comes last and only narrows: tools no objective is offered (BACKLOG M-26).
+    let denied = crate::engine::load().map(|(_, config)| config.ai.objective_tools_denied).unwrap_or_default();
+    let (tools, taken) = crate::agents::within(agent.tools.as_deref(), &denied);
+    let brief = crate::agent::Brief { mission: format!("{}{}{}{}{}", agent.mission, skills.1, memory.1, learned.1, resumed.1), tools };
     if let Ok(store) = &store {
         for (name, _) in &skills.0 {
             let _ = store.skill_used(name);
@@ -1358,6 +1361,9 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     .await;
     report["operation_id"] = json!(id);
     report["agent"] = json!({ "name": agent.name, "version": agent.version, "route": agent.route });
+    if !taken.is_empty() {
+        report["agent"]["tools_denied_by_person"] = json!(taken);
+    }
     if let Ok((_, config)) = crate::engine::load()
         && let Some(cost) = cost_of(&config.ai, agent.route.as_deref(), &report["usage"])
     {

@@ -166,9 +166,36 @@ pub(crate) fn pick<'a>(agents: &'a [Definition], asked: Option<&str>, objective:
     Ok(best.map_or(&agents[0], |(_, agent)| agent))
 }
 
+/// What an agent is offered once the person's denied tools are taken out: the list, and the ones
+/// taken from it. Without a denial the agent's own list is kept as it is (none: the default tools).
+pub(crate) fn within(tools: Option<&[String]>, denied: &[String]) -> (Option<Vec<String>>, Vec<String>) {
+    if denied.is_empty() {
+        return (tools.map(<[String]>::to_vec), Vec::new());
+    }
+    let own: Vec<String> = match tools {
+        Some(tools) => tools.to_vec(),
+        None => DEFAULT_TOOLS.iter().map(|t| (*t).to_owned()).collect(),
+    };
+    let (taken, kept): (Vec<String>, Vec<String>) = own.into_iter().partition(|tool| denied.contains(tool));
+    (Some(kept), taken)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_persons_denied_tools_are_taken_from_every_agent() {
+        let list = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<String>>();
+        assert_eq!(within(None, &[]), (None, vec![]));
+        assert_eq!(within(Some(&list(&["command_run"])), &[]), (Some(list(&["command_run"])), vec![]));
+        let (kept, taken) = within(Some(&list(&["windows_list", "command_run", "control_click"])), &list(&["command_run", "control_click", "no_such_tool"]));
+        assert_eq!((kept, taken), (Some(list(&["windows_list"])), list(&["command_run", "control_click"])));
+        // The default agent has a list of its own to take from.
+        let (kept, taken) = within(None, &list(&[DEFAULT_TOOLS[0]]));
+        assert_eq!(taken, list(&[DEFAULT_TOOLS[0]]));
+        assert_eq!(kept.unwrap().len(), DEFAULT_TOOLS.len() - 1);
+    }
 
     fn agent(name: &str, keywords: &[&str]) -> Definition {
         Definition { name: name.into(), keywords: keywords.iter().map(|k| (*k).to_owned()).collect(), ..Definition::built_in() }
