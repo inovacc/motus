@@ -1,5 +1,5 @@
 # Motus
-<!-- rev:005 (RFC 3339) 2026-12-03T20:17:44Z -->
+<!-- rev:006 (RFC 3339) 2026-12-03T20:20:30Z -->
 
 Motus lets an AI agent use a Windows desktop the way a person does: it looks at the screen, finds
 windows and controls, moves the pointer, clicks and types. It runs on your machine as a local
@@ -15,6 +15,19 @@ windows and controls, moves the pointer, clicks and types. It runs on your machi
   model calls of Motus's own agent, when you use it.
 
 Windows 10 and 11, 64-bit. Other systems are not supported.
+
+## Two ways to use it
+
+| | Without a credential | With the platform credential |
+|---|---|---|
+| Who decides the next step | Your own agent (Claude Code or any MCP client) | Motus's built-in agent |
+| How you use it | The MCP tools: capture, windows, controls, pointer, keyboard | `motus do "..."`, or the tools `motus_execute` and `motus_submit`: one objective, Motus does the rest |
+| What it needs | Nothing beyond Motus | A key of the platform and HTTPS to it |
+| Cost | None from Motus | Model calls, billed to the key's account |
+
+The credential is optional. Without one, Motus works as an MCP server exactly as it does with one; only the
+built-in agent is off, and a call that needs it answers `ai_key_missing` and does nothing. Both ways can be used
+on the same machine at the same time.
 
 ## Install
 

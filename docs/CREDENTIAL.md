@@ -1,7 +1,8 @@
 # The platform credential
-<!-- rev:001 (RFC 3339) 2026-12-03T20:17:44Z -->
+<!-- rev:002 (RFC 3339) 2026-12-03T20:20:30Z -->
 
-Motus's desktop tools need no credential. Its **own agent** does: `motus do`, and the tools `motus_execute` and
+**The credential is optional.** Without it Motus is a complete MCP server: every desktop tool works, and the agent
+you already use decides each step. The credential turns on one more thing, Motus's **own agent**: `motus do`, and the tools `motus_execute` and
 `motus_submit`, ask a language model what to do next, and that model is served by the Inovacc AI platform at
 `https://ai.inovacc.dev`. The credential is the key that lets your copy of Motus make those calls.
 
@@ -37,6 +38,11 @@ motus ai check
 ```
 
 Exit code 0 means the platform answered. Otherwise the output carries a code that says why not.
+
+## Without a key
+
+Nothing has to be done. `motus run`, `motus mcp setup` and every desktop tool work. `motus do`, `motus_execute`
+and `motus_submit` answer `ai_key_missing` and change nothing on the desktop.
 
 ## Where the key is kept
 
