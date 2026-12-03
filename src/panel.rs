@@ -38,6 +38,8 @@ pub(crate) fn snapshot(store: &Store, dir: &Path, now: i64) -> Value {
             "plans": plans.iter().filter(|p| p["approval"] == crate::files::NOT_APPROVED).collect::<Vec<_>>(),
         },
         "operations": rows(store.recent(PERSON, 20)),
+        // Who the tool gate saw, as the engine last wrote it (at most every five seconds).
+        "callers": crate::users::Register::kept_in(&dir.join("callers.json")).list(),
         // What the engine posted that the person may want to know: a warning or worse, the latest.
         "notices": crate::notices::Notices::kept_in(&dir.join("notices.json")).list(PERSON, "warning", 20),
         "usage_24h": store.usage(PERSON, now - 86_400_000).unwrap_or(Value::Null),
@@ -129,6 +131,8 @@ pub(crate) fn html(s: &Value) -> String {
     page.push_str(&table(list(&waiting["plans"]), &["plan_id", "folder", "moves"], Some(&|r| format!("motus files show {0}  then  motus files approve {0}", text(r, "plan_id")))));
     page.push_str("<h2>Your last operations</h2>");
     page.push_str(&table(list(&s["operations"]), &["operation_id", "state", "code", "objective", "created_ms"], None));
+    page.push_str("<h2>Who has used Motus</h2><p class=\"when\">Seen by the engine, the last one first; not who is connected at this moment.</p>");
+    page.push_str(&table(list(&s["callers"]), &["caller", "kind", "last_seen_ms", "calls", "refused", "last_tool"], None));
     page.push_str("<h2>Notices</h2>");
     page.push_str(&table(list(&s["notices"]), &["severity", "text", "count", "last_ms"], None));
     page.push_str("<h2>Used in the last 24 hours</h2>");
@@ -156,6 +160,25 @@ pub(crate) fn html(s: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_shows_who_has_used_motus_from_the_register_file() {
+        let dir = std::env::temp_dir().join(format!("motus-panel-callers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("callers.json"), json!([
+            { "key": "local:a", "caller": "claude-code", "kind": "local", "scope": "local", "first_seen_ms": 1, "last_seen_ms": 5, "calls": 4, "refused": 1, "last_tool": "status" },
+            { "key": "peer:b", "caller": "<b>peer</b>", "kind": "peer", "scope": "peer:b", "first_seen_ms": 2, "last_seen_ms": 9, "calls": 2, "refused": 0, "last_tool": "windows_list" },
+        ]).to_string()).unwrap();
+        let taken = snapshot(&Store::in_memory(), &dir, 10);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(taken["callers"][0]["last_tool"], "windows_list", "{}", taken["callers"]);
+        let page = html(&taken);
+        assert!(page.contains("<h2>Who has used Motus</h2>") && page.contains("claude-code"));
+        // A caller's name is text, never markup.
+        assert!(page.contains("&lt;b&gt;peer&lt;/b&gt;") && !page.contains("<b>peer</b>"));
+        // No register file: an empty view, not an error.
+        assert_eq!(snapshot(&Store::in_memory(), &dir, 10)["callers"], json!([]));
+    }
 
     #[test]
     fn the_page_shows_the_persons_notices_at_warning_or_above() {
