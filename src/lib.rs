@@ -262,6 +262,27 @@ pub fn status(lines: Lines) -> Outcome {
     }
 }
 
+/// Started by a double click, Motus has a console of its own and nobody reads it: lets go of it.
+/// True when it did. A console shared with a shell is kept.
+pub fn leave_own_console() -> bool {
+    #[cfg(windows)]
+    {
+        win32::person::leave_own_console()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Tells the person something in a message box: for a Motus that has no console to write to.
+pub fn tell_person(text: &str) {
+    #[cfg(windows)]
+    win32::person::tell("Motus", text, true);
+    #[cfg(not(windows))]
+    let _ = text;
+}
+
 #[cfg(feature = "server")]
 /// Stores the key of Motus's application on the InovaCC Platform, read from `input`, sealed for
 /// this Windows user. `Ok(0)` stored, `Ok(2)` not a key.

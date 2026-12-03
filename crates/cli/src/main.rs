@@ -20,7 +20,10 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let out: motus::Lines = Arc::new(|line| println!("{line}"));
     let err: motus::Lines = Arc::new(|line| eprintln!("{line}"));
-    let outcome = match cli.command {
+    // No command is a double click (or `motus` alone): the icon in the notification area and
+    // nothing else. A console opened only for this process is let go of.
+    let alone = cli.command.is_none() && motus::leave_own_console();
+    let outcome = match cli.command.unwrap_or(Command::Run { no_tray: false }) {
         Command::Run { no_tray } => run(out, no_tray),
         Command::Status => motus::status(out),
         Command::Doctor => motus::doctor(out),
@@ -104,7 +107,12 @@ fn main() -> ExitCode {
     match outcome {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("motus: {error}");
+            if alone {
+                // Nobody reads a line: the reason Motus did not stay is said in a box.
+                motus::tell_person(&format!("Motus no pudo quedarse en marcha: {error}"));
+            } else {
+                eprintln!("motus: {error}");
+            }
             ExitCode::from(1)
         }
     }

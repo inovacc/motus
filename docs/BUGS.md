@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:048 (RFC 3339) 2026-12-03T00:12:59Z -->
+<!-- rev:049 (RFC 3339) 2026-12-03T17:32:04Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -560,3 +560,19 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
   destroys at the end, and the runs that failed (`s25`, `s41`, the earlier route and logon probes) left theirs.
 - **Fix:** Planchet `run --instance` (its BUG-024); the runner names the one instance `motus-vmtest`, which is put
   back to its clean snapshot before each run. The leftover folders are removed only on the operator's word.
+
+## BUG-033: an objective cannot act on a field of a page: the loop clicks only classic controls
+
+- **Found:** 2026-12-03, VM run `s136`, `a_real_objective_fills_a_form_in_a_page_in_edge`, Motus's own model (paid).
+- **Seen:** the objective was to type Ana in the field Nombre, Lisboa in the field Ciudad and press Guardar in a page shown
+  by Edge. The model asked `control_click` on `[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]` (the whole page: its middle),
+  then `windows_control_act set_text` with the selectors `Nombre` and `Ciudad`, both answered `control_not_in_map`. The page
+  ended as `form:|Ana|open:end` (Ana typed into Ciudad, the field under the page's middle) and the objective ended `failed`,
+  `token_limit` (120 000).
+- **Cause (read from the steps, not yet from the code):** `windows_inspect` shows the page's fields as accessibility elements
+  with a name and a place, but `control_click` and `windows_control_act` take only the selector of a classic control. A page
+  has one classic control: itself.
+- **Not the cause:** the pointer and the keyboard (the same form is filled by `hand_moves_the_pointer_to_fields_found_by_name_in_a_page_in_edge`,
+  which reads the elements' places itself).
+- **State:** open.
+

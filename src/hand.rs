@@ -991,6 +991,100 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
     }
 
     #[test]
+    #[ignore = "a PAID call to Motus's model that moves the real pointer in Edge: needs a way to the model and a key (asked from the host when MOTUS_HOME holds none); run alone in the test VM"]
+    fn a_real_objective_fills_a_form_in_a_page_in_edge() {
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a folder for this test"));
+        std::fs::create_dir_all(&home).expect("create the folder");
+        if !home.join("ai_key.dpapi").is_file() {
+            key_from_the_host(&home);
+        }
+        assert!(home.join("ai_key.dpapi").is_file(), "no sealed key in {}", home.display());
+        let page = home.join("motus-real-form-page.html");
+        std::fs::write(&page, r#"<!doctype html><title>motus form page empty</title>
+<body style='margin:0;font:20px sans-serif'>
+<input id='c' aria-label='Ciudad' style='position:absolute;left:260px;top:330px;width:220px;font-size:20px'>
+<input id='n' aria-label='Nombre' style='position:absolute;left:40px;top:70px;width:220px;font-size:20px'>
+<button id='g' style='position:absolute;left:150px;top:470px;font-size:20px'>Guardar</button>
+<script>
+let saved = 'open';
+const say = () => { document.title = 'form:' + n.value + '|' + c.value + '|' + saved + ':end'; };
+n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
+</script>"#).expect("write the page");
+        let edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).exists())
+            .expect("Edge on this machine");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        let _ = std::fs::create_dir_all(&seen);
+        let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
+            crate::CaptureOutcome::Taken { png, .. } => {
+                let file = seen.join(format!("{name}.png"));
+                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+            }
+            _ => println!("seen {name}: no picture"),
+        };
+        let titled = |text: &str, tries: u32| {
+            for _ in 0..tries {
+                let found = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
+                if found.is_some() {
+                    return found;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            None
+        };
+        let mut browser = std::process::Command::new(edge)
+            .arg(format!("--user-data-dir={}", home.join("edge-profile-real-form").display()))
+            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
+            .arg(format!("file:///{}", page.display().to_string().replace(r"\", "/")))
+            .spawn()
+            .expect("start Edge");
+        titled("motus form page empty", 60).expect("Edge's window with the page");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let _ = runtime.block_on(hand.move_to(5, 5, None));
+        shot("61-before-the-objective-form");
+        let arguments = crate::mcp::ExecuteArgs {
+            objective: "Microsoft Edge shows a page with a small form. Type Ana in the field named Nombre and Lisboa in the field named Ciudad, then press the button Guardar. Use the pointer and the keyboard.".to_owned(),
+            allow_mutations: Some(true),
+            max_steps: Some(16),
+            timeout_ms: Some(200_000),
+            max_tokens: Some(120_000),
+            input: None,
+            then_agent: None,
+            then_objectives: None,
+            then_inputs: None,
+            agent: None,
+            resume_of: None,
+        };
+        let caller = crate::Caller::local("real-objective-form-test", None);
+        let report = runtime.block_on(crate::tools::motus_execute(&hand.desktop, &caller, arguments)).report;
+        shot("62-after-the-objective-form");
+        println!("REAL status {} code {} summary {}", report["status"], report["code"], report["summary"]);
+        println!("REAL usage {}", report["usage"]);
+        for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
+            let arguments: String = step["arguments"].to_string().chars().take(160).collect();
+            println!("  REAL step {n}: {} {arguments} -> {}", step["tool"], step["code"]);
+        }
+        let used: Vec<&str> = report["steps"].as_array().into_iter().flatten().filter_map(|step| step["tool"].as_str()).collect();
+        let held = titled("form:", 6).map(|w| w.title);
+        println!("REAL PAGE TITLE {held:?}; tools the model chose: {used:?}");
+        let _ = browser.kill();
+        let _ = browser.wait();
+        assert!(held.as_deref().is_some_and(|title| title.contains("form:Ana|Lisboa|saved:end")), "the page holds {held:?}; the report: {} {}", report["status"], report["code"]);
+    }
+
+    #[test]
     #[ignore = "a job of Motus's scheduler types on the real keyboard into Notepad; run alone in the test VM, never on a person's desktop"]
     fn hand_moves_the_pointer_and_a_job_of_the_scheduler_types_in_notepad() {
         const LINE: &str = "typed by a job of the scheduler 4217";

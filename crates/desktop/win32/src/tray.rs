@@ -64,6 +64,8 @@ pub enum TrayEvent {
     Quit,
     /// Show the panel: what waits for the person, and the rest of what Motus keeps.
     Panel,
+    /// Give the credential of the platform Motus's own model is called through.
+    Credential,
 }
 
 /// Thread message: apply the state in wparam (0, 1, 2) with the paused flag in lparam.
@@ -87,6 +89,7 @@ const CMD_PAUSE: usize = 1;
 const CMD_RESUME: usize = 2;
 const CMD_QUIT: usize = 3;
 const CMD_PANEL: usize = 4;
+const CMD_CREDENTIAL: usize = 5;
 /// Posted to the icon's thread: how many approval requests (wParam) and notices (lParam) wait.
 const WM_TRAY_WAITING: u32 = WM_APP + 13;
 
@@ -321,6 +324,7 @@ fn menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(waits.as_ptr()));
         }
         let _ = AppendMenuW(menu, MF_STRING, CMD_PANEL, w!("Abrir el panel de Motus"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_CREDENTIAL, w!("Credencial de la plataforma…"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if paused {
             let _ = AppendMenuW(menu, MF_STRING, CMD_RESUME, w!("Reanudar agentes"));
@@ -351,6 +355,7 @@ fn menu(hwnd: HWND) {
         CMD_RESUME => TrayEvent::Resume,
         CMD_QUIT => TrayEvent::Quit,
         CMD_PANEL => TrayEvent::Panel,
+        CMD_CREDENTIAL => TrayEvent::Credential,
         _ => return,
     };
     CTX.with(|c| {

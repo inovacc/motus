@@ -9,8 +9,9 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(name = "motus", version, disable_help_subcommand = true)]
 pub struct Cli {
+    /// Without a command: `run`, as a double click on the executable starts it.
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -454,6 +455,14 @@ fn section(page: &mut String, command: &clap::Command, path: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn motus_alone_is_a_command_line_and_names_no_command() {
+        use clap::Parser as _;
+        // A double click gives no word: the program then runs with its icon (main.rs).
+        assert!(super::Cli::try_parse_from(["motus"]).unwrap().command.is_none());
+        assert!(matches!(super::Cli::try_parse_from(["motus", "run"]).unwrap().command, Some(super::Command::Run { no_tray: false })));
+    }
+
     use super::*;
 
     #[test]
@@ -541,7 +550,7 @@ mod tests {
     #[test]
     fn the_governors_commands_and_the_passthrough_do_not_mix() {
         let kind = |line: &str| -> String {
-            match Cli::try_parse_from(line.split(' ')).unwrap().command {
+            match Cli::try_parse_from(line.split(' ')).unwrap().command.expect("a command") {
                 Command::Build(b) => match b.action {
                     Some(BuildAction::Doctor) => "doctor".into(),
                     Some(BuildAction::Target(TargetAction::List)) => "target list".into(),
@@ -641,7 +650,7 @@ mod tests {
     /// Everything after the first Cargo word belongs to Cargo, motus's own flags included.
     #[test]
     fn the_cargo_arguments_are_taken_whole() {
-        let args = |line: &str| match Cli::try_parse_from(line.split(' ')).unwrap().command {
+        let args = |line: &str| match Cli::try_parse_from(line.split(' ')).unwrap().command.expect("a command") {
             Command::Build(b) => (
                 b.jobs,
                 b.cargo_args

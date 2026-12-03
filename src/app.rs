@@ -110,6 +110,37 @@ pub(crate) fn run(
     Ok(0)
 }
 
+/// The menu's "Credencial de la plataforma": the person types the key into Windows' credential
+/// dialog and it is stored as `motus ai key set` stores it. The key is never shown, logged or
+/// kept in a line; the person is told only whether it was stored.
+fn ask_ai_key() {
+    const TITLE: &str = "Motus";
+    let typed = win32::person::ask_secret(
+        "Motus: credencial de la plataforma",
+        "Pega la clave de Motus en la plataforma (aik_ y 64 caracteres). Se guarda sellada para este usuario de Windows.",
+        "Motus",
+    );
+    let mut typed = match typed {
+        Ok(Some(typed)) => typed,
+        Ok(None) => return,
+        Err(error) => return win32::person::tell(TITLE, &format!("No se pudo abrir el diálogo de la credencial: {error}"), true),
+    };
+    let quiet: Lines = Arc::new(|_: &str| {});
+    let stored = ai_key_set(&quiet, &mut typed.as_slice());
+    typed.fill(0);
+    let (text, warning) = ai_key_told(&stored);
+    win32::person::tell(TITLE, &text, warning);
+}
+
+/// What the person is told after giving the credential, and whether it is a warning.
+fn ai_key_told(stored: &Outcome) -> (String, bool) {
+    match stored {
+        Ok(0) => ("La credencial quedó guardada, sellada para este usuario de Windows. Vale desde el próximo objetivo.".to_owned(), false),
+        Ok(_) => ("Eso no tiene la forma de la clave (aik_ y 64 caracteres hexadecimales). No se guardó nada.".to_owned(), true),
+        Err(error) => (format!("La credencial no se pudo guardar: {error}"), true),
+    }
+}
+
 /// The icon and its menu: Pause and Resume drive the emergency stop, Quit stops the server.
 fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tray>, Error> {
     use win32::tray::{Tray, TrayEvent};
@@ -124,6 +155,10 @@ fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tr
             std::thread::spawn(|| {
                 let _ = crate::panel(Arc::new(|_: &str| {}), true);
             });
+        }
+        // Off the icon's thread: the dialog waits for the person.
+        TrayEvent::Credential => {
+            std::thread::spawn(ask_ai_key);
         }
     }))?;
     Ok(Arc::new(tray))
