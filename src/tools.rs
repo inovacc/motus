@@ -452,6 +452,9 @@ impl Tools {
                     });
                     let mut detail = denied.detail(name);
                     if let Some(id) = &asked {
+                        // The person is told, apart from the ordinary notices.
+                        let text = crate::notices::of_approval(id, &scope.to_string(), name, denied.impact.name());
+                        crate::notices::notices().post(crate::notices::PERSON, "critical", crate::notices::APPROVAL, &text, unix);
                         detail.push_str(&format!(". The person can allow it once with: motus approvals approve {id}"));
                     }
                     let mut refused = ToolOutcome::refused(name, code::POLICY_DENIED, detail);
@@ -2175,10 +2178,14 @@ pub(crate) async fn motus_notices(caller: &Caller, a: crate::mcp::NoticesArgs) -
     if !crate::notices::SEVERITIES.contains(&least) || !(1..=200).contains(&most) {
         return ToolOutcome::of(code::refusal("motus_notices", code::INVALID, "severity is info, warning or critical; most is 1 to 200".into()));
     }
-    let list = crate::notices::notices().list(&caller.scope().to_string(), least, most as usize);
+    let scope = caller.scope().to_string();
+    let (list, requests) = {
+        let notices = crate::notices::notices();
+        (notices.list(&scope, least, most as usize), notices.requests(&scope, most as usize))
+    };
     ToolOutcome::of(json!({
         "action": "motus_notices", "status": "completed", "code": code::OK,
-        "since": "this Motus process started", "notices": list,
+        "since": "this Motus process started", "notices": list, "approval_requests": requests,
     }))
 }
 

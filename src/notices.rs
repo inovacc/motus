@@ -101,7 +101,7 @@ impl Notices {
         self.0
             .iter()
             .rev()
-            .filter(|n| n.scope == scope && n.severity >= least)
+            .filter(|n| n.scope == scope && n.severity >= least && n.group != APPROVAL)
             .take(most)
             .map(|n| {
                 json!({ "severity": SEVERITIES[n.severity], "group": n.group, "text": n.text, "first_ms": n.first_ms,
@@ -124,6 +124,30 @@ fn kept() -> Notices {
         return Notices::kept_in(&home.join("notices.json"));
     }
     Notices::default()
+}
+
+/// The group of the requests for the person's approval: listed apart from the ordinary notices.
+pub const APPROVAL: &str = "approval";
+/// Whom an approval is asked of: the person at this computer.
+pub const PERSON: &str = "local";
+
+impl Notices {
+    /// The approval requests posted to `scope`, newest first, at most `most`.
+    pub fn requests(&self, scope: &str, most: usize) -> Vec<Value> {
+        self.0
+            .iter()
+            .rev()
+            .filter(|n| n.scope == scope && n.group == APPROVAL)
+            .take(most)
+            .map(|n| json!({ "text": n.text, "first_ms": n.first_ms, "last_ms": n.last_ms, "count": n.count }))
+            .collect()
+    }
+}
+
+/// What the person is told when the policy asks an approval: who, which tool, of what impact,
+/// and the id to decide it with. Never the arguments of the call.
+pub fn of_approval(id: &str, caller: &str, tool: &str, impact: &str) -> String {
+    format!("approval {id} asked: {caller} wants {tool} ({impact}); decide with motus approvals approve|deny {id}")
 }
 
 /// The notice the end of an objective leaves: its severity and its text, from the state and the code.
@@ -188,6 +212,24 @@ mod tests {
         empty.post("a", "info", "g", "t", 1);
         assert_eq!(Notices::kept_in(&file).list("a", "info", 10).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_approval_request_is_listed_apart_from_the_ordinary_notices() {
+        let mut notices = Notices(std::collections::VecDeque::new(), None);
+        notices.post(PERSON, "warning", "operation", "operation b ended failed (step_limit)", 1);
+        let text = of_approval("ab12cd34", "peer:x", "windows_close", "irreversible");
+        assert!(notices.post(PERSON, "critical", APPROVAL, &text, 2));
+        // The same request asked again within a minute is one entry, counted.
+        notices.post(PERSON, "critical", APPROVAL, &text, 3);
+        let ordinary = notices.list(PERSON, "info", 50);
+        assert_eq!(ordinary.len(), 1, "{ordinary:?}");
+        assert_eq!(ordinary[0]["group"], "operation");
+        let requests = notices.requests(PERSON, 50);
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!((&requests[0]["count"], requests[0]["text"].as_str().unwrap().contains("ab12cd34")), (&json!(2), true));
+        // Another scope is asked nothing.
+        assert!(notices.requests("peer:x", 50).is_empty());
     }
 
     #[test]
