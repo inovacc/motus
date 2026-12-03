@@ -10,6 +10,9 @@
 //! the caller's.
 
 use std::fmt;
+use std::sync::Arc;
+
+use rustls::pki_types::CertificateDer;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -168,36 +171,125 @@ pub trait Transport: Send + Sync {
     fn post(&self, url: &str, key: &str, operation_id: &str, body: &str) -> Result<Reply, String>;
 }
 
-/// HTTPS with the root certificates the client library carries.
+/// HTTPS: the Windows certificate store plus the Mozilla roots, and the proxies of the machine.
 #[derive(Debug, Clone, Copy)]
 pub struct Https;
 
 /// The platform gives a model 60 s to start answering; a little more for the whole answer.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// One agent for the process, so a second call reuses the connection of the first. The host's
-/// IPv4 addresses are tried before its IPv6 ones: on a machine with no IPv6 route a connect to
-/// an IPv6 address waits 21 s before it fails (BUG-023), and the library tries them in order.
+/// The two clients of a process. `proxied` follows the proxy rules; `direct` is for loopback hosts, which are
+/// never proxied. Both are blocking clients: `reqwest::blocking` panics when used or dropped on an async
+/// runtime thread, so `Transport::post` is only ever reached from a plain thread (the CLI's `main`) or from
+/// `spawn_blocking` (src/tools.rs), and these two live in a `static` that is never dropped.
+struct Clients {
+    proxied: reqwest::blocking::Client,
+    direct: reqwest::blocking::Client,
+    /// `MOTUS_AI_PROXY` was set: a connect failure is a failure to reach that proxy.
+    explicit_proxy: bool,
+}
+
+/// One set of clients for the process, so a second call reuses the connection of the first.
 ///
-/// With `MOTUS_AI_PROXY` (`http://host:port`) every call goes through that proxy. A value that is
-/// not such an address fails every call: a proxy that was asked for is never gone around.
-fn agent() -> Result<&'static ureq::Agent, String> {
-    static AGENT: std::sync::OnceLock<Result<ureq::Agent, String>> = std::sync::OnceLock::new();
-    AGENT
+/// With `MOTUS_AI_PROXY` (`http://host:port`) every call goes through that proxy and nothing else: the
+/// environment and the system proxy are ignored, and a value that is not such an address fails every call: a
+/// proxy that was asked for is never gone around. Without it reqwest's default applies: `HTTPS_PROXY` and
+/// `NO_PROXY`, then the Windows system proxy.
+fn clients() -> Result<&'static Clients, String> {
+    static CLIENTS: std::sync::OnceLock<Result<Clients, String>> = std::sync::OnceLock::new();
+    CLIENTS
         .get_or_init(|| {
-            let builder = match proxy_of(std::env::var("MOTUS_AI_PROXY").ok().as_deref())? {
-                Some(proxy) => ureq::AgentBuilder::new().proxy(proxy),
-                None => ureq::AgentBuilder::new(),
-            };
-            Ok(build_agent(builder))
+            let mozilla = webpki_root_certs::TLS_SERVER_ROOT_CERTS.to_vec();
+            make_clients(std::env::var("MOTUS_AI_PROXY").ok().as_deref(), mozilla)
         })
         .as_ref()
         .map_err(Clone::clone)
 }
 
+/// `extra_roots` are trusted in addition to the Windows store: production passes the Mozilla roots.
+fn make_clients(proxy_value: Option<&str>, extra_roots: Vec<CertificateDer<'static>>) -> Result<Clients, String> {
+    let proxy = proxy_of(proxy_value)?;
+    let explicit_proxy = proxy.is_some();
+    let proxied = match proxy {
+        // `no_proxy()` first: nothing but the named proxy is ever used.
+        Some(proxy) => build_client(Some(reqwest::blocking::Client::builder().no_proxy().proxy(proxy)), extra_roots.clone())?,
+        None => build_client(None, extra_roots.clone())?,
+    };
+    let direct = build_client(Some(reqwest::blocking::Client::builder().no_proxy()), extra_roots)?;
+    Ok(Clients {
+        proxied,
+        direct,
+        explicit_proxy,
+    })
+}
+
+/// The rustls configuration: the Windows store and the Mozilla roots, `ring` passed explicitly.
+fn tls_config(extra_roots: Vec<CertificateDer<'static>>) -> Result<rustls::ClientConfig, String> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
+        extra_roots,
+        Arc::clone(&provider),
+    )
+    .map_err(|e| format!("tls: the certificate verifier could not be built: {e}"))?;
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("tls: {e}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    // TLS 1.2 and 1.3 (the safe defaults). reqwest does not set ALPN on a preconfigured configuration
+    // (reqwest 0.13.5 src/async_impl/client.rs:824-844 does it only for its own): the protocols are named here.
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+fn build_client(
+    builder: Option<reqwest::blocking::ClientBuilder>,
+    extra_roots: Vec<CertificateDer<'static>>,
+) -> Result<reqwest::blocking::Client, String> {
+    builder
+        .unwrap_or_else(reqwest::blocking::Client::builder)
+        .timeout(TIMEOUT)
+        .connect_timeout(Duration::from_secs(5))
+        // A POST carrying the key never follows a redirect: the 3xx comes back as a `Reply`.
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(Ipv4First))
+        .user_agent(concat!("motus/", env!("CARGO_PKG_VERSION")))
+        .tls_backend_preconfigured(tls_config(extra_roots)?)
+        .build()
+        .map_err(|e| format!("the HTTP client could not be built: {}", chain(&e.without_url())))
+}
+
+/// The host's IPv4 addresses are tried before its IPv6 ones: on a machine with no IPv6 route a connect to an
+/// IPv6 address waits 21 s before it fails (BUG-023), and the connector tries them in order.
+struct Ipv4First;
+
+impl Ipv4First {
+    fn lookup(host: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        use std::net::ToSocketAddrs as _;
+        let mut found: Vec<std::net::SocketAddr> = (host, 0).to_socket_addrs()?.collect();
+        found.sort_by_key(|address| !address.is_ipv4());
+        Ok(found)
+    }
+}
+
+impl reqwest::dns::Resolve for Ipv4First {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let found = tokio::task::spawn_blocking(move || {
+                Self::lookup(&host).map_err(|e| format!("dns lookup failed for {host}: {e}"))
+            })
+            .await
+            .map_err(|e| format!("dns lookup failed: {e}"))??;
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 /// The proxy `MOTUS_AI_PROXY` names: none when it is not set or empty, an error when it is not
 /// `http://host:port`.
-fn proxy_of(value: Option<&str>) -> Result<Option<ureq::Proxy>, String> {
+fn proxy_of(value: Option<&str>) -> Result<Option<reqwest::Proxy>, String> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -207,49 +299,128 @@ fn proxy_of(value: Option<&str>) -> Result<Option<ureq::Proxy>, String> {
     if host.is_empty() || host.contains(['/', '@']) || port.parse::<u16>().is_err() {
         return Err(wrong());
     }
-    ureq::Proxy::new(format!("http://{host}:{port}")).map(Some).map_err(|_| wrong())
+    reqwest::Proxy::all(format!("http://{host}:{port}")).map(Some).map_err(|_| wrong())
 }
 
-fn build_agent(builder: ureq::AgentBuilder) -> ureq::Agent {
-    {
-        builder
-            .timeout(TIMEOUT)
-            .timeout_connect(Duration::from_secs(5))
-            .resolver(|host: &str| {
-                use std::net::ToSocketAddrs as _;
-                let mut found: Vec<std::net::SocketAddr> = host.to_socket_addrs()?.collect();
-                found.sort_by_key(|address| !address.is_ipv4());
-                Ok(found)
-            })
-            .build()
+/// An error and its causes as one line.
+fn chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut next = error.source();
+    while let Some(cause) = next {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        next = cause.source();
     }
+    text
+}
+
+/// Names the class of a failure before any HTTP status as a prefix; anything else keeps the library's text.
+/// The URL is stripped from the text (it could carry userinfo or a query); no header is ever in it.
+fn classify(error: reqwest::Error, explicit_proxy: bool) -> String {
+    let error = error.without_url();
+    let text = chain(&error);
+    let lower = text.to_lowercase();
+    let mut tls: Option<Option<&'static str>> = None;
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+    while let Some(cause) = next {
+        let found = cause.downcast_ref::<rustls::Error>().or_else(|| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::get_ref)
+                .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        });
+        if let Some(found) = found {
+            use rustls::CertificateError as C;
+            tls = Some(match found {
+                rustls::Error::InvalidCertificate(C::UnknownIssuer) => Some("unknown issuer"),
+                rustls::Error::InvalidCertificate(C::Expired | C::ExpiredContext { .. }) => Some("expired"),
+                rustls::Error::InvalidCertificate(C::NotValidForName | C::NotValidForNameContext { .. }) => {
+                    Some("name mismatch")
+                }
+                _ => None,
+            });
+        }
+        next = cause.source();
+    }
+    if error.is_timeout() || lower.contains("timed out") {
+        return format!("timeout: {text}");
+    }
+    if let Some(sub) = tls {
+        return match sub {
+            Some(sub) => format!("tls: {sub}: {text}"),
+            None => format!("tls: {text}"),
+        };
+    }
+    if lower.contains("invalid peer certificate") {
+        // The connector may hand the rustls error on as text: its variant names are the stable part.
+        let sub = if lower.contains("unknownissuer") {
+            Some("unknown issuer")
+        } else if lower.contains("expired") {
+            Some("expired")
+        } else if lower.contains("notvalidforname") {
+            Some("name mismatch")
+        } else {
+            None
+        };
+        return match sub {
+            Some(sub) => format!("tls: {sub}: {text}"),
+            None => format!("tls: {text}"),
+        };
+    }
+    let class = if lower.contains("proxy authentication required") || lower.contains("proxy authorization required") {
+        return format!("proxy: 407 {text}");
+    } else if lower.contains("unsuccessful tunnel") || lower.contains("proxy") {
+        "proxy"
+    } else if lower.contains("dns") {
+        "dns"
+    } else if error.is_connect() {
+        if explicit_proxy { "proxy" } else { "connect" }
+    } else {
+        return text;
+    };
+    format!("{class}: {text}")
+}
+
+/// A loopback host is never proxied.
+fn is_loopback(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or("").trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host.to_ascii_lowercase().ends_with(".localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback())
+}
+
+fn post_via(clients: &Clients, url: &str, key: &str, operation_id: &str, body: &str) -> Result<Reply, String> {
+    let client = if is_loopback(url) { &clients.direct } else { &clients.proxied };
+    let class = |e: reqwest::Error| classify(e, clients.explicit_proxy && !is_loopback(url));
+    // Any HTTP status is a reply, as it always was; only a failure before one is an `Err`. The message names
+    // the host and the cause, never a header.
+    let response = client
+        .post(url)
+        .header("Authorization", format!("Bearer {key}"))
+        .header("X-Operation-Id", operation_id)
+        .header("Content-Type", "application/json")
+        .body(body.to_owned())
+        .send()
+        .map_err(class)?;
+    let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let (model, route, retry_after) = (header("x-model"), header("x-route-id"), header("retry-after"));
+    let status = response.status().as_u16();
+    let body = response.text().map_err(class)?;
+    Ok(Reply {
+        status,
+        body,
+        model,
+        route,
+        retry_after,
+    })
 }
 
 impl Transport for Https {
     fn post(&self, url: &str, key: &str, operation_id: &str, body: &str) -> Result<Reply, String> {
-        let sent = agent()?
-            .post(url)
-            .set("Authorization", &format!("Bearer {key}"))
-            .set("X-Operation-Id", operation_id)
-            .set("Content-Type", "application/json")
-            .send_string(body);
-        let response = match sent {
-            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
-            // The library's message names the host and the cause, never a header.
-            Err(ureq::Error::Transport(why)) => return Err(why.to_string()),
-        };
-        let header = |name: &str| response.header(name).map(str::to_owned);
-        let (model, route, retry_after) =
-            (header("x-model"), header("x-route-id"), header("retry-after"));
-        let status = response.status();
-        let body = response.into_string().map_err(|e| e.to_string())?;
-        Ok(Reply {
-            status,
-            body,
-            model,
-            route,
-            retry_after,
-        })
+        post_via(clients()?, url, key, operation_id, body)
     }
 }
 
@@ -403,6 +574,169 @@ mod tests {
         for wrong in ["192.168.35.1:8877", "https://h:1", "socks5://h:1", "http://h", "http://h:port", "http://u:p@h:1", "http://:1"] {
             assert!(super::proxy_of(Some(wrong)).is_err(), "{wrong}");
         }
+    }
+
+    use rustls::pki_types::CertificateDer;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    #[test]
+    fn the_addresses_of_a_host_come_ipv4_first() {
+        let v6: std::net::SocketAddr = "[::1]:0".parse().unwrap();
+        let v4: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let mut found = vec![v6, v4, v6, v4];
+        found.sort_by_key(|address| !address.is_ipv4());
+        assert_eq!(found, vec![v4, v4, v6, v6]);
+        // The resolver's own lookup: localhost has both families on most machines; whichever it has, no IPv6
+        // address precedes an IPv4 one.
+        let looked_up = super::Ipv4First::lookup("localhost").unwrap();
+        assert!(!looked_up.is_empty());
+        let first_v6 = looked_up.iter().position(|a| a.is_ipv6()).unwrap_or(looked_up.len());
+        assert!(looked_up[first_v6..].iter().all(|a| a.is_ipv6()));
+    }
+
+    #[test]
+    fn loopback_hosts_are_never_proxied() {
+        for url in ["https://localhost/x", "https://127.0.0.1:8443/", "https://[::1]:1/", "https://a.localhost/"] {
+            assert!(super::is_loopback(url), "{url}");
+        }
+        for url in ["https://ai.example.invalid/", "https://10.0.0.1/", "not a url"] {
+            assert!(!super::is_loopback(url), "{url}");
+        }
+    }
+
+    /// An HTTPS server on 127.0.0.1 whose certificate is signed by a root made now, in neither trust list.
+    /// Answers every request `200 {}`. Returns the port and that root.
+    fn serve_tls() -> (u16, CertificateDer<'static>) {
+        let root_key = rcgen::KeyPair::generate().unwrap();
+        let mut root_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        root_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        root_params.distinguished_name.push(rcgen::DnType::CommonName, "motus test root");
+        let root = root_params.self_signed(&root_key).unwrap();
+        let root_der = root.der().clone();
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf_params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+        let leaf = leaf_params.signed_by(&leaf_key, &rcgen::Issuer::new(root_params, root_key)).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf.der().clone()],
+                rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap(),
+            )
+            .unwrap();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let config = Arc::new(config);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            while let Ok((mut socket, _)) = listener.accept() {
+                let mut connection = rustls::ServerConnection::new(Arc::clone(&config)).unwrap();
+                let mut tls = rustls::Stream::new(&mut connection, &mut socket);
+                let mut seen = Vec::new();
+                let mut buffer = [0u8; 2048];
+                // A refused handshake ends in an error on the first read: nothing to answer.
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match tls.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => seen.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                if !seen.is_empty() {
+                    let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                    let _ = tls.flush();
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            }
+        });
+        (port, root_der)
+    }
+
+    #[test]
+    fn a_certificate_from_an_unknown_root_is_a_tls_error_until_that_root_is_given() {
+        let (port, root) = serve_tls();
+        let url = format!("https://localhost:{port}/v1/chat/completions");
+        // The normal roots: the Windows store and Mozilla's. The test root is in neither.
+        let normal = super::make_clients(None, webpki_root_certs::TLS_SERVER_ROOT_CERTS.to_vec()).unwrap();
+        let error = super::post_via(&normal, &url, "k", "op", "{}").unwrap_err();
+        assert!(error.starts_with("tls: unknown issuer"), "{error}");
+        // The same builder with that root as an extra root passes.
+        let trusting = super::make_clients(None, vec![root]).unwrap();
+        let reply = super::post_via(&trusting, &url, "k", "op", "{}").unwrap();
+        assert_eq!((reply.status, reply.body.as_str()), (200, "{}"));
+    }
+
+    /// The case of a company product that re-signs TLS: its root is in the Windows store and nowhere else.
+    /// Puts a root made now into the machine's store with `certutil` (needs an elevated process), so it runs only
+    /// where it is asked for by name, in a disposable machine; the root is taken out again at the end.
+    #[test]
+    #[ignore = "changes the machine's root store: disposable VM only, elevated"]
+    fn a_root_that_is_only_in_the_windows_store_is_trusted() {
+        let (port, root) = serve_tls();
+        let url = format!("https://localhost:{port}/v1/chat/completions");
+        let normal = || super::make_clients(None, webpki_root_certs::TLS_SERVER_ROOT_CERTS.to_vec()).unwrap();
+        let before = super::post_via(&normal(), &url, "k", "op", "{}").unwrap_err();
+        assert!(before.starts_with("tls: unknown issuer"), "{before}");
+        let file = std::env::temp_dir().join(format!("motus-test-root-{port}.cer"));
+        std::fs::write(&file, root.as_ref()).unwrap();
+        let certutil = |args: &[&str]| std::process::Command::new("certutil").args(args).output().unwrap();
+        let added = certutil(&["-addstore", "-f", "Root", file.to_str().unwrap()]);
+        assert!(added.status.success(), "certutil -addstore: {}", String::from_utf8_lossy(&added.stdout));
+        let after = super::post_via(&normal(), &url, "k", "op", "{}");
+        let removed = certutil(&["-delstore", "Root", "motus test root"]);
+        let _ = std::fs::remove_file(&file);
+        let reply = after.unwrap();
+        assert_eq!((reply.status, reply.body.as_str()), (200, "{}"));
+        assert!(removed.status.success(), "certutil -delstore: {}", String::from_utf8_lossy(&removed.stdout));
+        println!("store-only root: refused before ({before}), 200 after it was in the Windows store");
+    }
+
+    /// A proxy that answers every request with `407`.
+    fn serve_proxy_407() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            while let Ok((mut socket, _)) = listener.accept() {
+                let mut seen = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match socket.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => seen.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                let _ = socket.write_all(
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_proxy_that_answers_407_is_a_proxy_error() {
+        let port = serve_proxy_407();
+        let clients = super::make_clients(Some(&format!("http://127.0.0.1:{port}")), Vec::new()).unwrap();
+        let error = super::post_via(&clients, "https://ai.example.invalid/v1/chat/completions", "k", "op", "{}")
+            .unwrap_err();
+        assert!(error.starts_with("proxy: 407"), "{error}");
+    }
+
+    /// `Transport::post` is called from `spawn_blocking` on the multi-thread runtime, as src/tools.rs does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_blocking_client_runs_under_spawn_blocking() {
+        let port = serve_proxy_407();
+        let error = tokio::task::spawn_blocking(move || {
+            let clients = super::make_clients(Some(&format!("http://127.0.0.1:{port}")), Vec::new()).unwrap();
+            super::post_via(&clients, "https://ai.example.invalid/", "k", "op", "{}")
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(error.starts_with("proxy: 407"), "{error}");
     }
 
     use std::sync::Mutex;
