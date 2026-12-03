@@ -128,6 +128,12 @@ fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tr
         TrayEvent::Pause => desktop.set_emergency(true),
         TrayEvent::Resume => desktop.set_emergency(false),
         TrayEvent::Quit => stop.stop(),
+        // Off the icon's thread: the page is written and handed to Windows, as `motus panel --open`.
+        TrayEvent::Panel => {
+            std::thread::spawn(|| {
+                let _ = crate::panel(Arc::new(|_: &str| {}), true);
+            });
+        }
     }))?;
     Ok(Arc::new(tray))
 }
@@ -185,12 +191,15 @@ async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     // The person's notices are shown on the icon: those posted from now on (BACKLOG M-21).
     let mut shown_ms = crate::notices::notices().newest_ms();
+    let started_ms = shown_ms;
     let mut ticks = 0u32;
     loop {
         tick.tick().await;
         ticks = ticks.wrapping_add(1);
         // Every two seconds. One notification replaces the one before it, so the newest is shown.
         if ticks.is_multiple_of(10) {
+            // What the menu says waits: the requests still pending, the notices since the start.
+            tray.waiting(crate::tools::approvals_waiting(), crate::notices::notices().to_show(crate::notices::PERSON, started_ms).len());
             let newest = crate::notices::notices().to_show(crate::notices::PERSON, shown_ms).pop();
             if let Some((at, text)) = newest {
                 shown_ms = at;

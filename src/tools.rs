@@ -1720,6 +1720,16 @@ fn chain_invalid(then_agent: Option<&str>) -> Option<&'static str> {
         .then_some("then_agent names 1 to 3 agents, separated by commas, each 1 to 64 characters")
 }
 
+/// How many approval requests wait for the person now; 0 when the store cannot be read.
+pub(crate) fn approvals_waiting() -> usize {
+    let now = day_ago_ms() + 86_400_000;
+    crate::engine::load()
+        .ok()
+        .and_then(|(paths, _)| operations(&paths.operations).ok())
+        .and_then(|store| store.approvals(now).ok())
+        .map_or(0, |rows| rows.iter().filter(|row| row["state"] == "pending").count())
+}
+
 /// The next run of a chain, read from the arguments before the run takes them: the same
 /// objective and limits, the first agent `then_agent` names, and the agents after it as its own
 /// `then_agent`.

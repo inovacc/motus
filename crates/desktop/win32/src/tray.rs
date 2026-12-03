@@ -62,6 +62,8 @@ pub enum TrayEvent {
     Resume,
     /// Stop Motus.
     Quit,
+    /// Show the panel: what waits for the person, and the rest of what Motus keeps.
+    Panel,
 }
 
 /// Thread message: apply the state in wparam (0, 1, 2) with the paused flag in lparam.
@@ -84,6 +86,19 @@ const ICON_ID: u32 = 1;
 const CMD_PAUSE: usize = 1;
 const CMD_RESUME: usize = 2;
 const CMD_QUIT: usize = 3;
+const CMD_PANEL: usize = 4;
+/// Posted to the icon's thread: how many approval requests (wParam) and notices (lParam) wait.
+const WM_TRAY_WAITING: u32 = WM_APP + 13;
+
+/// The menu's line about what waits for the person; `None` when nothing does.
+pub fn waiting_line(approvals: usize, notices: usize) -> Option<String> {
+    let said = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
+    let parts: Vec<String> = [said(approvals, "solicitud de aprobación", "solicitudes de aprobación"), said(notices, "aviso", "avisos")]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
 
 /// The running icon. Dropping it removes the icon and ends its thread.
 pub struct Tray {
@@ -143,6 +158,14 @@ impl Tray {
                 WPARAM(code),
                 LPARAM(isize::from(paused)),
             )
+        };
+    }
+
+    /// Tells the menu how many approval requests and notices wait for the person.
+    pub fn waiting(&self, approvals: usize, notices: usize) {
+        // SAFETY: a thread message carrying two integers; failure means the thread is gone.
+        let _ = unsafe {
+            PostThreadMessageW(self.thread_id, WM_TRAY_WAITING, WPARAM(approvals), LPARAM(isize::try_from(notices).unwrap_or(isize::MAX)))
         };
     }
 
@@ -221,6 +244,8 @@ struct Ctx {
     on_event: Callback,
     state: TrayState,
     paused: bool,
+    /// Approval requests and notices that wait for the person.
+    waiting: (usize, usize),
     icons: [HICON; 3],
     taskbar_created: u32,
 }
@@ -278,10 +303,10 @@ fn show(hwnd: HWND) {
 }
 
 fn menu(hwnd: HWND) {
-    let (paused, state) = CTX.with(|c| {
+    let (paused, state, waiting) = CTX.with(|c| {
         c.borrow()
             .as_ref()
-            .map_or((false, TrayState::Available), |x| (x.paused, x.state))
+            .map_or((false, TrayState::Available, (0, 0)), |x| (x.paused, x.state, x.waiting))
     });
     // SAFETY: a popup menu created, shown and destroyed on this thread; strings are static.
     let chosen = unsafe {
@@ -290,6 +315,12 @@ fn menu(hwnd: HWND) {
         };
         let status: Vec<u16> = tooltip(state, paused).encode_utf16().chain([0]).collect();
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status.as_ptr()));
+        // What waits for the person, when something does, and the way to see it.
+        let waits: Option<Vec<u16>> = waiting_line(waiting.0, waiting.1).map(|line| line.encode_utf16().chain([0]).collect());
+        if let Some(waits) = &waits {
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(waits.as_ptr()));
+        }
+        let _ = AppendMenuW(menu, MF_STRING, CMD_PANEL, w!("Abrir el panel de Motus"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if paused {
             let _ = AppendMenuW(menu, MF_STRING, CMD_RESUME, w!("Reanudar agentes"));
@@ -319,6 +350,7 @@ fn menu(hwnd: HWND) {
         CMD_PAUSE => TrayEvent::Pause,
         CMD_RESUME => TrayEvent::Resume,
         CMD_QUIT => TrayEvent::Quit,
+        CMD_PANEL => TrayEvent::Panel,
         _ => return,
     };
     CTX.with(|c| {
@@ -418,6 +450,7 @@ fn tray_thread(
             on_event,
             state: TrayState::Available,
             paused: false,
+            waiting: (0, 0),
             icons,
             taskbar_created,
         });
@@ -440,6 +473,15 @@ fn tray_thread(
     let mut msg = MSG::default();
     // SAFETY: `msg` is a valid MSG; GetMessageW returns 0 on WM_QUIT and -1 on error.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        if msg.hwnd.is_invalid() && msg.message == WM_TRAY_WAITING {
+            let waiting = (msg.wParam.0, usize::try_from(msg.lParam.0).unwrap_or(0));
+            CTX.with(|c| {
+                if let Some(x) = c.borrow_mut().as_mut() {
+                    x.waiting = waiting;
+                }
+            });
+            continue;
+        }
         if msg.hwnd.is_invalid() && msg.message == WM_TRAY_SET {
             let state = match msg.wParam.0 {
                 1 => TrayState::Acting,
@@ -574,6 +616,14 @@ mod tests {
 
     fn text_of(units: &[u16]) -> String {
         String::from_utf16(units).expect("valid UTF-16")
+    }
+
+    #[test]
+    fn the_menu_says_what_waits_and_nothing_when_nothing_does() {
+        assert_eq!(waiting_line(0, 0), None);
+        assert_eq!(waiting_line(1, 0).as_deref(), Some("1 solicitud de aprobación"));
+        assert_eq!(waiting_line(0, 1).as_deref(), Some("1 aviso"));
+        assert_eq!(waiting_line(2, 3).as_deref(), Some("2 solicitudes de aprobación · 3 avisos"));
     }
 
     #[test]
