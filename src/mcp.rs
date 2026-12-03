@@ -418,6 +418,10 @@ pub struct ScheduleArgs {
     /// The full path of a file: the job runs only once that file exists. Until then it waits
     /// (looked at every five seconds) and uses no run; `until_seconds` ends the wait.
     pub when_file: Option<String>,
+    /// A text (1-200 characters): the job runs only once a window with that text in its title is
+    /// on the desktop, letter case not compared. It waits as for `when_file`; given both, both
+    /// must hold.
+    pub when_window: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

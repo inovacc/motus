@@ -1829,6 +1829,9 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     if a.when_file.as_ref().is_some_and(|file| file.chars().count() > 1000 || !std::path::Path::new(file).is_absolute()) {
         return invalid("when_file is the full path of a file, at most 1000 characters");
     }
+    if a.when_window.as_ref().is_some_and(|text| text.trim().is_empty() || text.chars().count() > 200) {
+        return invalid("when_window is 1 to 200 characters");
+    }
     let store = match store_for("motus_schedule") {
         Ok(store) => store,
         Err(refused) => return refused,
@@ -1840,6 +1843,7 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
         "allow_mutations": a.allow_mutations, "max_steps": a.max_steps,
         "timeout_ms": a.timeout_ms, "max_tokens": a.max_tokens, "agent": a.agent,
         "program": program, "args": a.args, "when_file": a.when_file,
+        "when_window": a.when_window.as_deref().map(str::trim),
     });
     let first = now.saturating_add(ms(wait));
     let deadline = a.until_seconds.map(|until| now.saturating_add(ms(until)));
@@ -2243,9 +2247,15 @@ pub(crate) async fn motus_jobs(caller: &Caller, a: crate::mcp::JobsArgs) -> Tool
     }
 }
 
-/// The file a job still waits for: the one its arguments name, while it does not exist.
-fn awaited(arguments: &Value) -> Option<&str> {
-    arguments["when_file"].as_str().filter(|file| !std::path::Path::new(file).exists())
+/// What a job still waits for, if anything: the file its arguments name while it does not exist,
+/// or the window while no title on the desktop holds its text. `titles` gives the titles of the
+/// windows now, and is asked only when the job names a window.
+fn awaited(arguments: &Value, titles: impl FnOnce() -> Vec<String>) -> Option<String> {
+    if let Some(file) = arguments["when_file"].as_str().filter(|file| !std::path::Path::new(file).exists()) {
+        return Some(format!("file {file}"));
+    }
+    let text = arguments["when_window"].as_str()?.to_lowercase();
+    (!titles().iter().any(|title| title.to_lowercase().contains(&text))).then(|| format!("window {text}"))
 }
 
 /// Starts the job that is due, if one is and none is running. Called by the engine every few
@@ -2258,7 +2268,9 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     let now = day_ago_ms() + 86_400_000;
     let Ok(Some(due)) = store.job_due_beside(now, i64::from(config.schedule.concurrent_programs)) else { return };
     // A job on an event: while what it waits for has not happened it is looked at again later.
-    if awaited(&due.arguments).is_some() {
+    // A list of windows that cannot be read gives no titles: the job waits.
+    let titles = || win32::window::list_windows().map(|windows| windows.into_iter().map(|w| w.title).collect()).unwrap_or_default();
+    if awaited(&due.arguments, titles).is_some() {
         let _ = store.job_wait(&due.id, now + 5_000);
         return;
     }
@@ -2305,6 +2317,7 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     // What the job waited for is the scheduler's, not the objective's.
     if let Some(map) = arguments.as_object_mut() {
         map.remove("when_file");
+        map.remove("when_window");
     }
     arguments["objective"] = json!(due.objective);
     let prepared = serde_json::from_value::<crate::mcp::ExecuteArgs>(arguments)
@@ -2950,14 +2963,28 @@ mod episode_tests {
         let file = std::env::temp_dir().join(format!("motus-when-file-{}.txt", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let arguments = json!({ "when_file": file.to_string_lossy() });
-        assert_eq!(super::awaited(&arguments), arguments["when_file"].as_str());
+        let none = Vec::<String>::new;
+        assert_eq!(super::awaited(&arguments, none), Some(format!("file {}", file.to_string_lossy())));
         std::fs::write(&file, b"ready").unwrap();
-        let there = super::awaited(&arguments).is_none();
+        let there = super::awaited(&arguments, none).is_none();
+        // With a window too, both must hold.
+        let both = json!({ "when_file": file.to_string_lossy(), "when_window": "Setup" });
+        let still = super::awaited(&both, none);
         let _ = std::fs::remove_file(&file);
         assert!(there, "the file is there: the job runs");
-        // A job that names no file waits for nothing.
-        assert_eq!(super::awaited(&json!({ "when_file": null })), None);
-        assert_eq!(super::awaited(&json!({})), None);
+        assert_eq!(still.as_deref(), Some("window setup"));
+        // A job that names nothing waits for nothing, and the windows are not asked.
+        assert_eq!(super::awaited(&json!({ "when_file": null }), || panic!("not asked")), None);
+        assert_eq!(super::awaited(&json!({}), || panic!("not asked")), None);
+    }
+
+    #[test]
+    fn a_job_waits_for_a_window_whose_title_holds_its_text() {
+        let job = json!({ "when_window": "Installer" });
+        let titles = |names: &[&str]| { let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect(); move || names };
+        assert_eq!(super::awaited(&job, titles(&["Notepad", "Calculator"])).as_deref(), Some("window installer"));
+        assert_eq!(super::awaited(&job, titles(&[])).as_deref(), Some("window installer"), "no list is a wait");
+        assert_eq!(super::awaited(&job, titles(&["Notepad", "Acme INSTALLER 2.1"])), None);
     }
 
     #[test]
