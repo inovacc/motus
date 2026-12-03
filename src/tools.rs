@@ -1037,6 +1037,7 @@ pub(crate) fn live_tools_for_test(desktop: &Arc<Desktop>, caller: &Caller) -> im
         desktop: Arc::clone(desktop),
         caller: caller.clone(),
         guard: crate::policy::Guard { policy: crate::policy::Policy::default(), trail: None, approvals: None },
+        depth: 0,
     }
 }
 
@@ -1046,10 +1047,68 @@ struct LiveTools {
     caller: Caller,
     /// The objective's caller is held to its own level for every tool the objective uses.
     guard: crate::policy::Guard,
+    /// 0 for an objective a caller gave; 1 for a run an agent started, which starts none.
+    depth: u8,
+}
+
+impl LiveTools {
+    /// The run of another agent an objective's agent asked for (`agent_run`): an objective of its
+    /// own for the same caller, prepared and carried out as any other, and waited for. Boxed: it
+    /// is the loop inside the loop.
+    fn start_agent(&self, arguments: Value) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + '_>> {
+        Box::pin(async move {
+            if self.depth >= 1 {
+                return code::refusal("agent_run", "agent_depth", "an agent started by an agent starts none".into());
+            }
+            // It amounts to giving an objective: that tool's gate, for the same caller.
+            let now = crate::coordination::Now::real().unix_ms;
+            if let Err(denied) = self.guard.decide_call(&self.caller.scope(), "motus_execute", &Value::Null, now) {
+                return code::refusal("agent_run", code::POLICY_DENIED, denied.detail("agent_run"));
+            }
+            let (Some(agent), Some(objective)) = (arguments["agent"].as_str(), arguments["objective"].as_str()) else {
+                return code::refusal("agent_run", code::INVALID, "agent and objective are required".into());
+            };
+            let asked = crate::mcp::ExecuteArgs {
+                objective: objective.to_owned(),
+                agent: Some(agent.to_owned()),
+                allow_mutations: Some(arguments["allow_mutations"].as_bool().unwrap_or(false)),
+                max_steps: None,
+                timeout_ms: None,
+                max_tokens: None,
+                input: None,
+                then_agent: None,
+                then_objectives: None,
+                resume_of: None,
+            };
+            match prepare("agent_run", &self.desktop, &self.caller, asked) {
+                Err(refused) => refused.report,
+                Ok(mut prepared) => {
+                    prepared.world.depth = self.depth + 1;
+                    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let id = prepared.id.clone();
+                    running().insert(id.clone(), Arc::clone(&cancel));
+                    let report = carry_out(prepared, cancel).await;
+                    running().remove(&id);
+                    started_run_report(&id, &report)
+                }
+            }
+        })
+    }
+}
+
+/// What the agent that started a run is told of it: how it ended, not its steps.
+fn started_run_report(id: &str, report: &Value) -> Value {
+    json!({
+        "action": "agent_run", "status": report["status"], "code": report["code"], "summary": report["summary"],
+        "operation_id": id, "agent": report["agent"], "usage": report["usage"],
+    })
 }
 
 impl crate::agent::World for LiveTools {
     async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+        if tool == "agent_run" {
+            return self.start_agent(arguments).await;
+        }
         let now = crate::coordination::Now::real().unix_ms;
         let window = arguments["window"].as_i64();
         if let Err(denied) = self.guard.decide_call(&self.caller.scope(), tool, &arguments, now) {
@@ -1332,6 +1391,7 @@ fn prepare(
             desktop: Arc::clone(d),
             caller: caller.clone(),
             guard: crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: None },
+            depth: 0,
         },
         limits,
         agent: crate::agents::Definition { route: Some(route), ..agent },
@@ -2585,7 +2645,7 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             let _ = store.job_ended(&due.id, None, "operations_store_failed");
             return;
         }
-        let world = LiveTools { desktop: Arc::clone(d), caller, guard };
+        let world = LiveTools { desktop: Arc::clone(d), caller, guard, depth: 0 };
         tokio::spawn(async move {
             let report = crate::agent::World::call(&world, tool, arguments).await;
             let (to, ended) = tool_run_end(&report);
@@ -3529,6 +3589,15 @@ mod episode_tests {
 input_micros_per_million = 7
 ").unwrap();
         assert_eq!(parsed.prices["anthropic/fast"], crate::config::Price { input_micros_per_million: 7, output_micros_per_million: 0 });
+    }
+
+    #[test]
+    fn the_agent_that_started_a_run_is_told_its_end_and_not_its_steps() {
+        let report = json!({ "status": "completed", "code": "done", "summary": "filled", "agent": { "name": "filler" },
+            "usage": { "model_calls": 3 }, "steps": [{ "tool": "windows_inspect" }], "verification": { "checks_held": [] } });
+        let told = super::started_run_report("op-9", &report);
+        assert_eq!(told, json!({ "action": "agent_run", "status": "completed", "code": "done", "summary": "filled",
+            "operation_id": "op-9", "agent": { "name": "filler" }, "usage": { "model_calls": 3 } }));
     }
 
     #[test]
