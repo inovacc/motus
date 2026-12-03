@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:054 (RFC 3339) 2026-12-03T19:45:27Z -->
+<!-- rev:055 (RFC 3339) 2026-12-03T19:54:50Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -606,6 +606,11 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
   `form:Ana|Lisboa|saved:end` (it failed in `s142` before the fix of BUG-035). Not seen with the real model: the
   platform answered `quota_exceeded` in `s141`.
 - **State:** fixed, not reviewed.
+- **Seen with the real model (self-verified, same-model):** VM run `s148`, 2026-12-03, the objective of
+  `a_real_objective_fills_a_form_in_a_page_in_edge`: the model chose `windows_list`, one `windows_inspect`, `set_text` on
+  Nombre and on Ciudad, `press` on Guardar, `windows_inspect`, `finish`; every step `ok`; the page's title
+  `form:Ana|Lisboa|saved:end`. Seven model calls (twelve in `s138`, by pointer and keyboard). The token numbers of the
+  run were not read: the test's output was cut in the run's log before its usage line.
 
 ## BUG-035 — the first reading of a browser's window has no fields of its page
 
@@ -622,3 +627,9 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
   `form:Ana|Lisboa|saved:end` (it failed in `s142` before the fix of BUG-035). Not seen with the real model: the
   platform answered `quota_exceeded` in `s141`.
 - **State:** fixed, not reviewed.
+- **Seen with the real model (self-verified, same-model):** VM run `s148`, 2026-12-03, the objective of
+  `a_real_objective_fills_a_form_in_a_page_in_edge`: the model chose `windows_list`, one `windows_inspect`, `set_text` on
+  Nombre and on Ciudad, `press` on Guardar, `windows_inspect`, `finish`; every step `ok`; the page's title
+  `form:Ana|Lisboa|saved:end`. Seven model calls (twelve in `s138`, by pointer and keyboard). The token numbers of the
+  run were not read: the test's output was cut in the run's log before its usage line.
+
