@@ -56,6 +56,34 @@ pub fn class_instance(selector: &str) -> Option<Vec<(String, usize)>> {
     (!ways.is_empty()).then_some(ways)
 }
 
+/// What a selector with a text names: the class (if it gives one), the text and the 1-based
+/// instance among the controls that match. Read from `[TEXT:t]` with or without `CLASS` and
+/// `INSTANCE`. `None`: no text, another property, or no brackets.
+pub fn by_text(selector: &str) -> Option<(Option<String>, String, usize)> {
+    let inner = selector.trim().strip_prefix('[').and_then(|s| s.strip_suffix(']'))?;
+    let (mut class, mut text, mut instance) = (None, None, 1usize);
+    for part in inner.split(';') {
+        let (key, value) = part.split_once(':')?;
+        match key.trim().to_ascii_uppercase().as_str() {
+            "CLASS" => class = Some(value.trim().to_owned()).filter(|c| !c.is_empty()),
+            "TEXT" => text = Some(value.to_owned()).filter(|t| !t.is_empty()),
+            "INSTANCE" => instance = value.trim().parse().ok().filter(|n| *n >= 1)?,
+            _ => return None,
+        }
+    }
+    text.map(|text| (class, text, instance))
+}
+
+/// Whether `control` is an edit that hides what is typed. Its text is never compared with a text
+/// a caller gives: found or not found would say whether a guess is right. AutoItX compares it;
+/// this reader does not, on purpose.
+fn hides_its_text(control: HWND, class: &str) -> bool {
+    const ES_PASSWORD: i32 = 0x0020;
+    // SAFETY: a plain read on a handle that may be gone; 0 is the answer then.
+    class.eq_ignore_ascii_case("Edit")
+        && unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowLongW(control, windows::Win32::UI::WindowsAndMessaging::GWL_STYLE) } & ES_PASSWORD != 0
+}
+
 /// What a selector with an id names: the class (if it gives one), the control id and the 1-based
 /// instance among the controls that match both. Read from `[ID:n]` with or without `CLASS` and
 /// `INSTANCE`. `None`: no id, a property not known, or no brackets.
@@ -100,22 +128,32 @@ fn children(window: HWND) -> Vec<(HWND, String)> {
 /// Reads the text of the control `selector` names in `window`. `None`: the selector is not of a
 /// form this reader knows. The checks are AutoItX's reader's, in the same order.
 pub fn control_text(window: WindowId, selector: &str) -> Option<Result<ControlText, ControlTextError>> {
-    let (ways, id) = (class_instance(selector).unwrap_or_default(), by_id(selector));
-    if ways.is_empty() && id.is_none() {
+    let (ways, id, text) = (class_instance(selector).unwrap_or_default(), by_id(selector), by_text(selector));
+    if ways.is_empty() && id.is_none() && text.is_none() {
         return None;
     }
     Some(crate::autoitx::readable_window(window).and_then(|hwnd| {
         let controls = children(hwnd);
-        let control = match id {
+        let control = match (&text, id) {
+            // By text: of the controls of the class, when one is given, whose text is the text
+            // asked, the one the instance names. An edit that hides its text is never one.
+            (Some((class, wanted, instance)), _) => controls
+                .iter()
+                .filter(|(control, name)| {
+                    class.as_ref().is_none_or(|class| name.eq_ignore_ascii_case(class))
+                        && !hides_its_text(*control, name)
+                        && read_text(*control).is_ok_and(|read| read.text == *wanted)
+                })
+                .nth(instance - 1),
             // By id: the first control with that id, in the order of the enumeration. A class and
             // an instance given with the id are not compared: AutoItX's DLL reads the control of
             // the id whatever they say (seen in the VM, runs s89 and s90).
-            Some((_class, id, _instance)) => controls
+            (None, Some((_class, id, _instance))) => controls
                 .iter()
                 // SAFETY: a plain read on a handle that may be gone; 0 is the answer then.
                 .find(|(control, _)| unsafe { GetDlgCtrlID(*control) } == id),
             // By class: the first way whose class the window has decides, found or not.
-            None => ways
+            (None, None) => ways
                 .iter()
                 .find(|(class, _)| controls.iter().any(|(_, name)| name.eq_ignore_ascii_case(class)))
                 .and_then(|(class, instance)| {
@@ -124,30 +162,35 @@ pub fn control_text(window: WindowId, selector: &str) -> Option<Result<ControlTe
         }
         .map(|(control, _)| *control)
         .ok_or(ControlTextError::ControlNotFound)?;
-        let mut buffer = vec![0u16; TEXT_BUFFER_UNITS];
-        let mut copied = 0usize;
-        // SAFETY: WM_GETTEXT writes at most `wparam` units into the buffer, which outlives the
-        // call; the call gives up after two seconds or at once when the thread does not answer.
-        let sent = unsafe {
-            SendMessageTimeoutW(
-                control,
-                WM_GETTEXT,
-                WPARAM(buffer.len()),
-                LPARAM(buffer.as_mut_ptr() as isize),
-                SMTO_ABORTIFHUNG,
-                2000,
-                Some(&mut copied),
-            )
-        };
-        if sent.0 == 0 {
-            return Err(ControlTextError::WindowNotResponding);
-        }
-        let copied = copied.min(buffer.len() - 1);
-        Ok(ControlText {
-            text: String::from_utf16_lossy(&buffer[..copied]),
-            truncated: copied >= TEXT_BUFFER_UNITS - 1,
-        })
+        read_text(control)
     }))
+}
+
+/// The text of one control, as one read of at most 32 767 UTF-16 units.
+fn read_text(control: HWND) -> Result<ControlText, ControlTextError> {
+    let mut buffer = vec![0u16; TEXT_BUFFER_UNITS];
+    let mut copied = 0usize;
+    // SAFETY: WM_GETTEXT writes at most `wparam` units into the buffer, which outlives the
+    // call; the call gives up after two seconds or at once when the thread does not answer.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            control,
+            WM_GETTEXT,
+            WPARAM(buffer.len()),
+            LPARAM(buffer.as_mut_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            2000,
+            Some(&mut copied),
+        )
+    };
+    if sent.0 == 0 {
+        return Err(ControlTextError::WindowNotResponding);
+    }
+    let copied = copied.min(buffer.len() - 1);
+    Ok(ControlText {
+        text: String::from_utf16_lossy(&buffer[..copied]),
+        truncated: copied >= TEXT_BUFFER_UNITS - 1,
+    })
 }
 
 #[cfg(test)]
@@ -177,7 +220,9 @@ mod tests {
         );
         assert_eq!(control_text(window, "[CLASS:Edit; INSTANCE:1]").unwrap().unwrap().text, "text read by Rust: á 你 ✓");
         assert_eq!(control_text(window, "Edit2"), Some(Err(ControlTextError::ControlNotFound)));
-        assert_eq!(control_text(window, "[TEXT:ok]"), None);
+        assert_eq!(control_text(window, "[TEXT:ok]"), Some(Err(ControlTextError::ControlNotFound)));
+        // A form this reader does not know goes to AutoItX.
+        assert_eq!(control_text(window, "[X:10; Y:10]"), None);
         assert_eq!(control_text(WindowId(1), "Edit1"), Some(Err(ControlTextError::WindowGone)));
     }
 
@@ -203,6 +248,20 @@ mod tests {
         // The id decides, as in AutoItX: a class that is not the control's changes nothing.
         assert_eq!(control_text(window, "[CLASS:Button; ID:100]").unwrap().unwrap().text, "old");
         assert_eq!(control_text(window, "[ID:100; INSTANCE:2]").unwrap().unwrap().text, "old");
+        // By text.
+        assert_eq!(by_text("[TEXT:Agree]"), Some((None, "Agree".into(), 1)));
+        assert_eq!(by_text("[class:Button; text:Save: now; instance:2]"), Some((Some("Button".into()), "Save: now".into(), 2)));
+        for other in ["Agree", "[TEXT:]", "[TEXT:a; ID:1]", "[CLASS:Button]", "[TEXT:a; INSTANCE:0]"] {
+            assert_eq!(by_text(other), None, "{other}");
+        }
+        assert_eq!(control_text(window, "[TEXT:Agree]").unwrap().unwrap().text, "Agree");
+        assert_eq!(control_text(window, "[CLASS:Button; TEXT:Agree]").unwrap().unwrap().text, "Agree");
+        assert_eq!(control_text(window, "[TEXT:old]"), control_text(window, "Edit1"));
+        for none in ["[CLASS:Edit; TEXT:Agree]", "[TEXT:nothing here]", "[TEXT:Agree; INSTANCE:2]"] {
+            assert_eq!(control_text(window, none), Some(Err(ControlTextError::ControlNotFound)), "{none}");
+        }
+        // The password edit holds "pw": it is not found by it.
+        assert_eq!(control_text(window, "[TEXT:pw]"), Some(Err(ControlTextError::ControlNotFound)));
     }
 
     const HOST: &str = "MOTUS_TEST_FORM_HOST";
@@ -282,7 +341,8 @@ mod tests {
         let mut differ: Vec<String> = Vec::new();
         // The password edit (Edit2, id 103) is not read.
         for selector in ["Edit1", "Button1", "Button2", "[CLASS:Edit; INSTANCE:1]", "[CLASS:Button; INSTANCE:1]", "[ID:100]", "[ID:101]",
-            "[ID:102]", "[ID:999]", "[CLASS:Button; ID:100]", "[ID:100; INSTANCE:2]"] {
+            "[ID:102]", "[ID:999]", "[CLASS:Button; ID:100]", "[ID:100; INSTANCE:2]",
+            "[TEXT:Agree]", "[CLASS:Button; TEXT:Agree]", "[CLASS:Edit; TEXT:Agree]", "[TEXT:old]", "[TEXT:agree]", "[TEXT:Agr]", "[TEXT:nothing here]", "[TEXT:Agree; INSTANCE:2]"] {
             let (rust, autoitx) = (control_text(hosted.window, selector).expect("a form the Rust reader knows"), crate::autoitx::control_text(hosted.window, selector));
             if rust != autoitx {
                 differ.push(format!("{selector}: rust {rust:?}, autoitx {autoitx:?}"));
@@ -312,7 +372,9 @@ mod tests {
         let window = WindowId(form.window_id());
         let mut differ: Vec<String> = Vec::new();
         for selector in ["[ID:100]", "[ID:101]", "[ID:102]", "[ID:999]", "[CLASS:Edit; ID:100]", "[CLASS:Button; ID:101]",
-            "[CLASS:Button; ID:100]", "[ID:100; INSTANCE:1]", "[ID:100; INSTANCE:2]", "[ID:101; INSTANCE:1]", "[CLASS:Edit; ID:100; INSTANCE:2]"] {
+            "[CLASS:Button; ID:100]", "[ID:100; INSTANCE:1]", "[ID:100; INSTANCE:2]", "[ID:101; INSTANCE:1]", "[CLASS:Edit; ID:100; INSTANCE:2]",
+            // By text. The password edit's text is not asked.
+            "[TEXT:Agree]", "[CLASS:Button; TEXT:Agree]", "[CLASS:Edit; TEXT:Agree]", "[TEXT:old]", "[TEXT:agree]", "[TEXT:Agr]", "[TEXT:nothing here]", "[TEXT:Agree; INSTANCE:2]"] {
             let (rust, autoitx) = (control_text(window, selector).expect("a form the Rust reader knows"), crate::autoitx::control_text(window, selector));
             if rust != autoitx {
                 differ.push(format!("{selector}: rust {rust:?}, autoitx {autoitx:?}"));
