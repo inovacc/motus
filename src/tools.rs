@@ -1078,6 +1078,7 @@ impl LiveTools {
                 input: None,
                 then_agent: None,
                 then_objectives: None,
+                then_inputs: None,
                 resume_of: None,
             };
             match prepare("agent_run", &self.desktop, &self.caller, asked) {
@@ -1780,7 +1781,7 @@ pub(crate) async fn motus_execute(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
-    if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref())) {
+    if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref(), a.then_inputs.as_deref())) {
         return ToolOutcome::of(code::refusal("motus_execute", code::INVALID, why.to_owned()));
     }
     let follow = follow_of(&a);
@@ -1810,11 +1811,14 @@ fn chain_invalid(then_agent: Option<&str>) -> Option<&'static str> {
 }
 
 /// Why the objectives given for the hops of a chain are refused; none when they are in order.
-fn hops_invalid(then_agent: Option<&str>, then_objectives: Option<&[String]>) -> Option<&'static str> {
-    let objectives = then_objectives?;
+fn hops_invalid(then_agent: Option<&str>, then_objectives: Option<&[String]>, then_inputs: Option<&[Value]>) -> Option<&'static str> {
     let names = then_agent.map_or(0, |named| named.split(',').count());
-    (objectives.len() > names || objectives.iter().any(|text| text.chars().count() > 4000))
-        .then_some("then_objectives has at most one text for each agent then_agent names, each at most 4000 characters")
+    if then_objectives.is_some_and(|objectives| objectives.len() > names || objectives.iter().any(|text| text.chars().count() > 4000)) {
+        return Some("then_objectives has at most one text for each agent then_agent names, each at most 4000 characters");
+    }
+    then_inputs
+        .is_some_and(|inputs| inputs.len() > names || inputs.iter().any(|input| !(input.is_null() || input.is_object()) || input.to_string().chars().count() > 4000))
+        .then_some("then_inputs has at most one JSON object or null for each agent then_agent names, each at most 4000 characters")
 }
 
 /// How many approval requests wait for the person now; 0 when the store cannot be read.
@@ -1841,16 +1845,22 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         Some([own, later @ ..]) => (Some(own.trim()).filter(|text| !text.is_empty()), (!later.is_empty()).then(|| later.to_vec())),
         _ => (None, None),
     };
+    // The values given for this hop wait in `input` until the answer before it is known.
+    let (own_input, later_inputs) = match a.then_inputs.as_deref() {
+        Some([own, later @ ..]) => (Some(own.clone()).filter(Value::is_object), (!later.is_empty()).then(|| later.to_vec())),
+        _ => (None, None),
+    };
     Some(crate::mcp::ExecuteArgs {
         objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
         then_objectives: later.filter(|_| rest.is_some()),
+        then_inputs: later_inputs.filter(|_| rest.is_some()),
         allow_mutations: a.allow_mutations,
         max_steps: a.max_steps,
         timeout_ms: a.timeout_ms,
         max_tokens: a.max_tokens,
         agent: Some(agent.to_owned()),
         resume_of: None,
-        input: None,
+        input: own_input,
         then_agent: rest,
     })
 }
@@ -1904,7 +1914,11 @@ where
     if let Some(mut next) = follow {
         report["then"] = match handed_on(&report) {
             Err(why) => json!({ "status": "skipped", "code": why }),
-            Ok(input) => {
+            Ok(mut input) => {
+                // What the caller gave for this hop is laid over the answer before it.
+                if let (Some(Value::Object(given)), Some(answer)) = (next.input.take(), input.as_object_mut()) {
+                    answer.extend(given);
+                }
                 next.input = Some(input);
                 run(next).await
             }
@@ -1931,7 +1945,7 @@ pub(crate) async fn motus_submit(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
-    if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref())) {
+    if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref(), a.then_inputs.as_deref())) {
         return ToolOutcome::of(code::refusal("motus_submit", code::INVALID, why.to_owned()));
     }
     let follow = follow_of(&a);
@@ -3388,6 +3402,7 @@ mod episode_tests {
             agent: Some("filler".into()),
             resume_of: None,
             then_objectives: None,
+            then_inputs: None,
             input: None,
             then_agent: None,
         };
@@ -3429,11 +3444,40 @@ mod episode_tests {
         let hop = super::follow_of(&short).expect("a second run");
         assert_eq!((hop.objective.as_str(), super::follow_of(&hop).expect("a third run").objective.as_str()), ("b", "b"));
         let texts = |n: usize| vec!["t".to_owned(); n];
-        assert_eq!(super::hops_invalid(Some("x,y"), Some(&texts(2))), None);
-        assert_eq!(super::hops_invalid(Some("x,y"), None), None);
-        assert!(super::hops_invalid(Some("x,y"), Some(&texts(3))).is_some());
-        assert!(super::hops_invalid(None, Some(&texts(1))).is_some());
-        assert!(super::hops_invalid(Some("x"), Some(&["t".repeat(4001)])).is_some());
+        assert_eq!(super::hops_invalid(Some("x,y"), Some(&texts(2)), None), None);
+        assert_eq!(super::hops_invalid(Some("x,y"), None, None), None);
+        assert!(super::hops_invalid(Some("x,y"), Some(&texts(3)), None).is_some());
+        assert!(super::hops_invalid(None, Some(&texts(1)), None).is_some());
+        assert!(super::hops_invalid(Some("x"), Some(&["t".repeat(4001)]), None).is_some());
+        // The values per hop: an object or null each, no more than the agents named.
+        assert_eq!(super::hops_invalid(Some("x,y"), None, Some(&[json!(null), json!({ "city": "Lisboa" })])), None);
+        assert!(super::hops_invalid(Some("x"), None, Some(&[json!({}), json!({})])).is_some());
+        assert!(super::hops_invalid(Some("x"), None, Some(&[json!("text")])).is_some());
+    }
+
+    #[test]
+    fn a_hop_of_a_chain_is_given_the_answer_before_it_with_its_own_values_laid_over() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        let first: crate::mcp::ExecuteArgs = serde_json::from_value(json!({ "objective": "read", "then_agent": "filler, checker",
+            "then_inputs": [{ "city": "Lisboa", "name": "given" }, null] })).unwrap();
+        let second = super::follow_of(&first).expect("a second run");
+        assert_eq!((&second.input, &second.then_inputs), (&Some(json!({ "city": "Lisboa", "name": "given" })), &Some(vec![json!(null)])));
+        // The answer before it gives name and age; the caller's name wins, the city is added.
+        let answered = json!({ "status": "completed", "summary": r#"{"name":"Ana","age":"30"}"# });
+        let seen = std::sync::Mutex::new(None);
+        let report = runtime.block_on(super::then_run(answered.clone(), Some(second), |next| {
+            *seen.lock().unwrap() = next.input.clone();
+            async { json!({ "status": "completed" }) }
+        }));
+        assert_eq!(report["then"]["status"], "completed");
+        assert_eq!(*seen.lock().unwrap(), Some(json!({ "name": "given", "age": "30", "city": "Lisboa" })));
+        // A hop given null: the answer before it alone, and nothing waits in its input.
+        let third = super::follow_of(&super::follow_of(&first).unwrap()).expect("a third run");
+        assert_eq!((&third.input, &third.then_inputs), (&None, &None));
+        // No object from the run before: the chain ends there, whatever was given for the hop.
+        let silent = json!({ "status": "completed", "summary": "done" });
+        let report = runtime.block_on(super::then_run(silent, super::follow_of(&first), |_| async { json!({}) }));
+        assert_eq!(report["then"], json!({ "status": "skipped", "code": "then_no_input" }));
     }
 
     #[test]

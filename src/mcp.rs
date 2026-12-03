@@ -400,6 +400,11 @@ pub struct ExecuteArgs {
     /// the run before it.
     #[serde(default)]
     pub then_objectives: Option<Vec<String>>,
+    /// With then_agent: values for each agent it names, in the same order, each one JSON object
+    /// or null. An agent's input is the answer of the run before it with these keys laid over
+    /// it (a key given here wins).
+    #[serde(default)]
+    pub then_inputs: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

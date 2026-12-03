@@ -468,6 +468,7 @@ mod tests {
             input: None,
             then_agent: None,
             then_objectives: None,
+            then_inputs: None,
             agent: None,
             resume_of: None,
         };
@@ -900,6 +901,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             input: None,
             then_agent: None,
             then_objectives: None,
+            then_inputs: None,
             agent: None,
             resume_of: None,
         };
