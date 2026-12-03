@@ -730,15 +730,23 @@ impl Store {
                     AND (expires_ms IS NULL OR expires_ms > CAST(strftime('%s', 'now') AS INTEGER) * 1000)))
              ORDER BY created_ms DESC, rowid DESC"
         ))?;
-        let rows = read
+        let mut rows: Vec<Value> = read
             .query_map(params![owner, kind, revoked_too], memory_row)?
             .filter_map(Result::ok)
             .filter(|row| {
                 let held = format!("{} {}", row["subject"].as_str().unwrap_or_default(), row["text"].as_str().unwrap_or_default()).to_lowercase();
                 words.iter().all(|word| held.contains(word.as_str()))
             })
-            .take(200)
             .collect();
+        // A record about the thing before one that only mentions it: by the words its subject holds,
+        // and among equals the newest first, as they were read.
+        if !words.is_empty() {
+            rows.sort_by_cached_key(|row| {
+                let subject = row["subject"].as_str().unwrap_or_default().to_lowercase();
+                std::cmp::Reverse(words.iter().filter(|word| subject.contains(word.as_str())).count())
+            });
+        }
+        rows.truncate(200);
         Ok(rows)
     }
 
@@ -1313,6 +1321,22 @@ mod tests {
         let usage = store.usage("local", 0).unwrap();
         assert_eq!((&usage["operations"], &usage["cost_micros"], &usage["priced_operations"]), (&json!(3), &json!(705), &json!(2)));
         assert!(store.usage("other", 0).unwrap().get("cost_micros").is_none());
+    }
+
+    #[test]
+    fn a_memory_search_puts_first_the_records_whose_subject_holds_the_words() {
+        let store = Store::in_memory();
+        let add = |id: &str, subject: &str, text: &str| store.memory_add(id, "local", "semantic", subject, text, "test", None, None, 1).unwrap();
+        add("m1", "notepad", "the save dialog of the editor opens with ctrl+s");
+        add("m2", "save dialog", "it has a file name field");
+        add("m3", "editor save dialog", "the default button is Save");
+        let ids = |query: &str| -> Vec<String> {
+            store.memory_list(Some("local"), None, Some(query), false).unwrap().iter().map(|r| r["memory_id"].as_str().unwrap().to_owned()).collect()
+        };
+        // Three words in the subject, then two, then none (it only mentions them).
+        assert_eq!(ids("save dialog"), ["m3", "m2", "m1"]);
+        assert_eq!(ids("editor save dialog"), ["m3", "m1"]);
+        assert_eq!(ids("notepad"), ["m1"]);
     }
 
     #[test]
