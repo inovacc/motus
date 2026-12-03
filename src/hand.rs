@@ -919,6 +919,72 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         println!("REAL NOTEPAD HOLDS {LINE:?}; tools the model chose: {used:?}");
     }
 
+    #[test]
+    #[ignore = "a job of Motus's scheduler types on the real keyboard into Notepad; run alone in the test VM, never on a person's desktop"]
+    fn hand_moves_the_pointer_and_a_job_of_the_scheduler_types_in_notepad() {
+        const LINE: &str = "typed by a job of the scheduler 4217";
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        std::fs::create_dir_all(&home).expect("create the scratch folder");
+        std::fs::write(home.join("config.toml"), "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n")
+            .expect("write the test configuration");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("start Notepad");
+        let pid = notepad.id();
+        let mut window = None;
+        for _ in 0..40 {
+            window = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.pid == pid && w.class == "Notepad"));
+            if window.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let window = window.expect("Notepad's window");
+        // Two jobs, one after the other: a click in the middle of Notepad, then the line.
+        let (x, y) = (window.bounds.x + window.bounds.width / 2, window.bounds.y + window.bounds.height / 2);
+        let caller = crate::Caller::local("job-tool-test", None);
+        let job = |tool: &str, arguments: Value| -> crate::mcp::ScheduleArgs {
+            serde_json::from_value(json!({ "tool": tool, "tool_arguments": arguments })).expect("the arguments of motus_schedule")
+        };
+        let mut ends = Vec::new();
+        for (tool, arguments) in [("mouse_click", json!({ "x": x, "y": y })), ("keyboard_type_text", json!({ "text": LINE }))] {
+            let made = runtime.block_on(crate::tools::motus_schedule(&caller, job(tool, arguments))).report;
+            assert_eq!(made["code"], "ok", "{made}");
+            let id = made["job_id"].as_str().expect("the job's id").to_owned();
+            // The engine's ticker, by hand, until the job's run has ended.
+            let end = runtime.block_on(async {
+                for _ in 0..80 {
+                    crate::tools::tick_jobs(&hand.desktop);
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    let jobs = crate::tools::motus_jobs(&caller, serde_json::from_value(json!({})).expect("no arguments")).await.report;
+                    let row = jobs["jobs"].as_array().and_then(|rows| rows.iter().find(|row| row["job_id"] == id || row["id"] == id)).cloned();
+                    if let Some(row) = row.filter(|row| !row["last_code"].is_null()) {
+                        return row;
+                    }
+                }
+                Value::Null
+            });
+            println!("JOB {tool}: state {} last_code {} operation {}", end["state"], end["last_code"], end["last_operation"]);
+            ends.push(end);
+        }
+        let at = win32::input::cursor_pos().ok();
+        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows");
+        let _ = notepad.kill();
+        let _ = notepad.wait();
+        assert!(ends.iter().all(|end| end["last_code"] == "ok"), "{ends:?}");
+        assert_eq!(read.map(|t| t.text), Ok(LINE.to_owned()));
+        println!("JOB NOTEPAD HOLDS {LINE:?}; pointer at {at:?}, asked {x},{y}");
+    }
+
     /// A stand-in for the model that holds no place and no window: each turn it reads the report
     /// of the tool it asked for last and asks for the next one from what the report says.
     struct ReadsReports {

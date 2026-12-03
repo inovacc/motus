@@ -409,6 +409,13 @@ pub struct ScheduleArgs {
     pub program: Option<String>,
     /// The program's arguments, one per item (at most 128).
     pub args: Option<Vec<String>>,
+    /// Instead of an objective or a program: one tool each run calls, with no model: mouse_click,
+    /// mouse_double_click, mouse_scroll, mouse_drag, keyboard_press_keys, keyboard_type_text or
+    /// windows_control_act. The run is an operation of yours, passes that tool's own rules for
+    /// you when it starts, and ends completed only when the tool's report does.
+    pub tool: Option<String>,
+    /// The tool's arguments, as that tool takes them (one JSON object, at most 4000 characters).
+    pub tool_arguments: Option<serde_json::Value>,
     /// Seconds from now to the first run (0-2592000). Default 0.
     pub in_seconds: Option<u64>,
     /// Seconds between the start of one run and the next (60-604800). Not given: one run.

@@ -1641,6 +1641,24 @@ The journal has no act for the step that had begun then: none ran to an end.".to
     }
 }
 
+/// The tools a job may call with no model: the pointer, the keyboard, an act on a control.
+const JOB_TOOLS: [&str; 7] = ["mouse_click", "mouse_double_click", "mouse_scroll", "mouse_drag", "keyboard_press_keys", "keyboard_type_text", "windows_control_act"];
+
+/// The tool of [`JOB_TOOLS`] with this name.
+fn job_tool(name: &str) -> Option<&'static str> {
+    JOB_TOOLS.iter().copied().find(|tool| *tool == name)
+}
+
+/// How a job's call of a tool is recorded, from the tool's report: completed only when the report is.
+fn tool_run_end(report: &Value) -> (&'static str, String) {
+    let code = report["code"].as_str().unwrap_or("failed");
+    if report["status"].as_str().is_some_and(|status| status.eq_ignore_ascii_case("completed")) {
+        (crate::operations::COMPLETED, code.to_owned())
+    } else {
+        (crate::operations::FAILED, if code == "ok" { "failed".to_owned() } else { code.to_owned() })
+    }
+}
+
 /// How a job's run of a program is recorded, from the command's report: completed only when it exited with 0.
 fn program_run_end(report: &Value) -> (&'static str, String) {
     let code = report["code"].as_str().unwrap_or("failed");
@@ -1956,13 +1974,31 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     if program.is_none() && a.args.is_some() {
         return invalid("args go with program");
     }
+    let tool = match a.tool.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(name) => match job_tool(name) {
+            Some(tool) => Some(tool),
+            None => return invalid("tool is one of mouse_click, mouse_double_click, mouse_scroll, mouse_drag, keyboard_press_keys, keyboard_type_text, windows_control_act"),
+        },
+        None => None,
+    };
+    if tool.is_some() && (program.is_some() || !a.objective.trim().is_empty()) {
+        return invalid("give an objective, a program or a tool: one of them");
+    }
+    match (&tool, &a.tool_arguments) {
+        (None, Some(_)) => return invalid("tool_arguments go with tool"),
+        (Some(_), Some(arguments)) if !arguments.is_object() || arguments.to_string().chars().count() > 4000 => {
+            return invalid("tool_arguments is one JSON object, at most 4000 characters");
+        }
+        _ => {}
+    }
     if a.args.as_ref().is_some_and(|args| args.len() > 128) {
         return invalid("args are at most 128");
     }
     // A job that runs a program is named by it where an objective's text would be.
-    let objective = match &program {
-        Some(program) => format!("run the program {program}"),
-        None => a.objective.trim().to_owned(),
+    let objective = match (&program, tool) {
+        (Some(program), _) => format!("run the program {program}"),
+        (None, Some(tool)) => format!("call the tool {tool}"),
+        (None, None) => a.objective.trim().to_owned(),
     };
     if objective.is_empty() || objective.chars().count() > 4000 {
         return invalid("objective is 1 to 4000 characters");
@@ -2004,8 +2040,8 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
         Ok(store) => store,
         Err(refused) => return refused,
     };
-    if a.then_agent.is_some() && !json!(&program).is_null() {
-        return invalid("then_agent is for an objective's job, not a program's");
+    if a.then_agent.is_some() && (program.is_some() || tool.is_some()) {
+        return invalid("then_agent is for an objective's job, not a program's or a tool's");
     }
     if let Some(why) = chain_invalid(a.then_agent.as_deref()) {
         return invalid(why);
@@ -2018,6 +2054,7 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
         "allow_mutations": a.allow_mutations, "max_steps": a.max_steps,
         "timeout_ms": a.timeout_ms, "max_tokens": a.max_tokens, "agent": a.agent,
         "program": program, "args": a.args, "when_file": a.when_file,
+        "tool": tool, "tool_arguments": a.tool_arguments,
         "when_window": a.when_window.as_deref().map(str::trim),
         "when_process": a.when_process.as_deref().map(str::trim),
     });
@@ -2501,6 +2538,33 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             let run = crate::mcp::CommandRunArgs { program, args, cwd: None, timeout_ms: None, full: None, stdin: None, env: None };
             let report = command_run(&caller, run).await.report;
             let (to, ended) = program_run_end(&report);
+            let _ = store.finish(&operation, to, &ended, &report);
+            let _ = store.job_ended(&due.id, Some(&operation), &ended);
+            if to == crate::operations::FAILED {
+                let _ = store.job_retry(&due.id, day_ago_ms() + 86_400_000);
+            }
+        });
+        return;
+    }
+    // A job that calls a tool: the tool's own gate for the owner, an operation of the owner, no model.
+    if let Some(tool) = due.arguments["tool"].as_str().and_then(job_tool) {
+        let arguments = match &due.arguments["tool_arguments"] {
+            Value::Null => json!({}),
+            given => given.clone(),
+        };
+        if guard.decide_call(&due.owner, tool, &arguments, unix_ms).is_err() {
+            let _ = store.job_ended(&due.id, None, code::POLICY_DENIED);
+            return;
+        }
+        let operation = crate::desktop::new_id();
+        if store.begin(&operation, &due.owner, &due.objective).is_err() {
+            let _ = store.job_ended(&due.id, None, "operations_store_failed");
+            return;
+        }
+        let world = LiveTools { desktop: Arc::clone(d), caller, guard };
+        tokio::spawn(async move {
+            let report = crate::agent::World::call(&world, tool, arguments).await;
+            let (to, ended) = tool_run_end(&report);
             let _ = store.finish(&operation, to, &ended, &report);
             let _ = store.job_ended(&due.id, Some(&operation), &ended);
             if to == crate::operations::FAILED {
@@ -3417,6 +3481,18 @@ mod episode_tests {
 input_micros_per_million = 7
 ").unwrap();
         assert_eq!(parsed.prices["anthropic/fast"], crate::config::Price { input_micros_per_million: 7, output_micros_per_million: 0 });
+    }
+
+    #[test]
+    fn a_jobs_tool_call_is_completed_only_when_the_tools_report_is() {
+        use crate::operations::{COMPLETED, FAILED};
+        assert_eq!(super::tool_run_end(&json!({ "status": "Completed", "code": "ok" })), (COMPLETED, "ok".to_owned()));
+        assert_eq!(super::tool_run_end(&json!({ "status": "refused", "code": "control_disabled" })), (FAILED, "control_disabled".to_owned()));
+        assert_eq!(super::tool_run_end(&json!({ "status": "failed", "code": "ok" })), (FAILED, "failed".to_owned()));
+        assert_eq!(super::tool_run_end(&json!({})), (FAILED, "failed".to_owned()));
+        // What a job may call: the pointer, the keyboard, an act on a control; nothing that starts a program or reads.
+        assert_eq!(super::job_tool("keyboard_type_text"), Some("keyboard_type_text"));
+        assert!(["command_run", "screen_capture", "motus_execute", "files_apply", ""].iter().all(|t| super::job_tool(t).is_none()));
     }
 
     #[test]
