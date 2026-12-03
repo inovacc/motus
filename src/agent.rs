@@ -672,7 +672,7 @@ impl Brief {
         let Ok(Value::Object(object)) = serde_json::from_str::<Value>(summary.trim()) else {
             return Some(format!("the summary must be one JSON object with the keys {keys}"));
         };
-        let missing: Vec<&str> = self.output_keys.iter().filter(|k| !object.contains_key(k.as_str())).map(String::as_str).collect();
+        let missing = crate::contract::lacking(&self.output_keys, Some(&object));
         (!missing.is_empty()).then(|| format!("the summary lacks the keys {}", missing.join(", ")))
     }
 

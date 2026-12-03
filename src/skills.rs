@@ -95,12 +95,12 @@ fn read(folder: &Path) -> Result<Skill, String> {
     if manifest.min_checks.is_some_and(|n| n == 0 || n > 8) {
         return Err("min_checks is 1 to 8".into());
     }
-    let key = |k: &String| !k.is_empty() && k.len() <= 40 && k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    let key = |k: &String| crate::contract::valid(k);
     if manifest.output_keys.len() > 16 || !manifest.output_keys.iter().all(key) {
-        return Err("output_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _".into());
+        return Err("output_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _, each alone or with :string, :number, :boolean, :array or :object".into());
     }
     if manifest.input_keys.len() > 16 || !manifest.input_keys.iter().all(key) {
-        return Err("input_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _".into());
+        return Err("input_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _, each alone or with :string, :number, :boolean, :array or :object".into());
     }
     if text.trim().is_empty() || text.chars().count() > 8000 {
         return Err(format!("{TEXT} is 1 to 8000 characters"));
@@ -166,8 +166,7 @@ pub(crate) fn pick<'a>(skills: &'a [(Skill, String)], objective: &str) -> Vec<&'
 pub(crate) fn input_missing(skills: &[&Skill], input: Option<&Value>) -> Option<String> {
     let object = input.and_then(Value::as_object);
     skills.iter().find_map(|skill| {
-        let missing: Vec<&str> =
-            skill.input_keys.iter().filter(|k| !object.is_some_and(|o| o.contains_key(k.as_str()))).map(String::as_str).collect();
+        let missing = crate::contract::lacking(&skill.input_keys, object);
         (!missing.is_empty())
             .then(|| format!("the skill {} needs input with the keys {}; missing: {}", skill.name, skill.input_keys.join(", "), missing.join(", ")))
     })

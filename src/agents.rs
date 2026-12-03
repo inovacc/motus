@@ -78,8 +78,7 @@ impl Definition {
             Some(Value::Object(object)) => Some(object),
             Some(_) => return Err("input is one JSON object".into()),
         };
-        let missing: Vec<&str> =
-            self.input_keys.iter().filter(|k| !object.is_some_and(|o| o.contains_key(k.as_str()))).map(String::as_str).collect();
+        let missing = crate::contract::lacking(&self.input_keys, object);
         if !missing.is_empty() {
             return Err(format!("the agent {} needs input with the keys {}; missing: {}", self.name, self.input_keys.join(", "), missing.join(", ")));
         }
@@ -137,12 +136,12 @@ impl Definition {
         if self.max_steps.is_some_and(|n| !(1..=40).contains(&n)) || self.max_tokens.is_some_and(|n| !(1000..=2_000_000).contains(&n)) {
             return Some("max_steps is 1 to 40 and max_tokens is 1000 to 2000000".into());
         }
-        let key = |k: &String| !k.is_empty() && k.len() <= 40 && k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        let key = |k: &String| crate::contract::valid(k);
         if self.output_keys.len() > 16 || !self.output_keys.iter().all(key) {
-            return Some("output_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _".into());
+            return Some("output_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _, each alone or with :string, :number, :boolean, :array or :object".into());
         }
         if self.input_keys.len() > 16 || !self.input_keys.iter().all(key) {
-            return Some("input_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _".into());
+            return Some("input_keys are at most 16 names of 1 to 40 of a-z, 0-9 and _, each alone or with :string, :number, :boolean, :array or :object".into());
         }
         None
     }
@@ -234,6 +233,13 @@ mod tests {
         assert_eq!(filler.input_given(None).unwrap_err(), "the agent filler needs input with the keys title, fields; missing: title, fields");
         assert!(filler.input_given(Some(&json!({ "title": "Form" }))).unwrap_err().ends_with("missing: fields"));
         assert!(filler.input_given(Some(&json!({ "title": "Form", "fields": 2 }))).is_ok());
+        // A key may ask a type: a value of another type is refused as a missing key is.
+        let typed = Definition { name: "typed".into(), input_keys: vec!["title:string".into(), "fields:number".into()], ..Definition::built_in() };
+        assert_eq!(typed.invalid(), None);
+        assert!(typed.input_given(Some(&json!({ "title": "Form", "fields": 2 }))).is_ok());
+        assert!(typed.input_given(Some(&json!({ "title": "Form", "fields": "two" }))).unwrap_err().ends_with("missing: fields (not number)"));
+        let unknown = Definition { output_keys: vec!["fields:int".into()], ..Definition::built_in() };
+        assert!(unknown.invalid().unwrap().starts_with("output_keys"));
         assert_eq!(filler.row()["input_keys"], json!(["title", "fields"]));
         let bad = Definition { input_keys: vec!["Not A Key".into()], ..Definition::built_in() };
         assert!(bad.invalid().unwrap().starts_with("input_keys"));

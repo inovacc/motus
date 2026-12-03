@@ -14,6 +14,7 @@ mod clipboard;
 mod code;
 mod config;
 #[cfg(windows)]
+mod contract;
 mod coordination;
 #[cfg(windows)]
 mod evidence;
