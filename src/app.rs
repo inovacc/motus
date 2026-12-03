@@ -71,16 +71,7 @@ pub(crate) fn run(
             Arc::clone(&lines),
             Some(state_tx),
         ));
-        let jobs = tokio::spawn({
-            let desktop = Arc::clone(&desktop);
-            async move {
-                let mut every = tokio::time::interval(std::time::Duration::from_secs(5));
-                loop {
-                    every.tick().await;
-                    crate::tools::tick_jobs(&desktop);
-                }
-            }
-        });
+        let jobs = tokio::spawn(crate::tools::job_ticker(Arc::clone(&desktop)));
         let tray_updater = tray
             .as_ref()
             .map(|t| tokio::spawn(follow_tray(Arc::clone(&desktop), Arc::clone(t))));
@@ -239,16 +230,7 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
             lines(&format!("action border unavailable: {e}"));
         }
         let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines), None));
-        let jobs = tokio::spawn({
-            let desktop = Arc::clone(&desktop);
-            async move {
-                let mut every = tokio::time::interval(std::time::Duration::from_secs(5));
-                loop {
-                    every.tick().await;
-                    crate::tools::tick_jobs(&desktop);
-                }
-            }
-        });
+        let jobs = tokio::spawn(crate::tools::job_ticker(Arc::clone(&desktop)));
         let tools = Arc::new(Tools::new(Arc::clone(&desktop)).with_guard(crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: Some(paths.operations.clone()) }));
         let served = serve_stdio(crate::mcp::MotusMcp::new(tools, "stdio".into()), &stop).await;
         watcher.abort();

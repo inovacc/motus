@@ -956,14 +956,14 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             serde_json::from_value(json!({ "tool": tool, "tool_arguments": arguments })).expect("the arguments of motus_schedule")
         };
         let mut ends = Vec::new();
+        let ticker = runtime.spawn(crate::tools::job_ticker(Arc::clone(&hand.desktop)));
         for (tool, arguments) in [("mouse_click", json!({ "x": x, "y": y })), ("keyboard_type_text", json!({ "text": LINE }))] {
             let made = runtime.block_on(crate::tools::motus_schedule(&caller, job(tool, arguments))).report;
             assert_eq!(made["code"], "ok", "{made}");
             let id = made["job_id"].as_str().expect("the job's id").to_owned();
-            // The engine's ticker, by hand, until the job's run has ended.
+            // The engine's own ticker runs the job: nothing here calls the scheduler.
             let end = runtime.block_on(async {
-                for _ in 0..80 {
-                    crate::tools::tick_jobs(&hand.desktop);
+                for _ in 0..120 {
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                     let jobs = crate::tools::motus_jobs(&caller, serde_json::from_value(json!({})).expect("no arguments")).await.report;
                     let row = jobs["jobs"].as_array().and_then(|rows| rows.iter().find(|row| row["job_id"] == id || row["id"] == id)).cloned();
@@ -976,6 +976,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             println!("JOB {tool}: state {} last_code {} operation {}", end["state"], end["last_code"], end["last_operation"]);
             ends.push(end);
         }
+        ticker.abort();
         let at = win32::input::cursor_pos().ok();
         let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows");
         let _ = notepad.kill();

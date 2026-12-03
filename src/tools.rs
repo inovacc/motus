@@ -2493,6 +2493,16 @@ fn awaited(arguments: &Value, titles: impl FnOnce() -> Vec<String>) -> Option<St
     (!titles().iter().any(|title| title.to_lowercase().contains(&text))).then(|| format!("window {text}"))
 }
 
+/// The engine's ticker of the scheduler: every five seconds, for as long as the engine runs, the
+/// job that is due begins. `motus run` and `motus mcp stdio` both spawn this.
+pub(crate) async fn job_ticker(desktop: Arc<Desktop>) {
+    let mut every = tokio::time::interval(std::time::Duration::from_secs(5));
+    loop {
+        every.tick().await;
+        tick_jobs(&desktop);
+    }
+}
+
 /// Starts the job that is due, if one is and none is running. Called by the engine every few
 /// seconds. The run is an objective of the job's owner: the owner's level is checked again now
 /// (it may have been lowered since the job was made), and the owner's budget applies in `prepare`.
