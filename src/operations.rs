@@ -988,21 +988,29 @@ impl Store {
                      COALESCE(SUM(json_extract(report, '$.numbers.recovered')), 0),
                      COALESCE(SUM(json_extract(report, '$.usage.model_ms')), 0),
                      COALESCE(SUM(json_extract(report, '$.elapsed_ms')), 0),
-                     COALESCE(SUM(state = 'completed'), 0)
+                     COALESCE(SUM(state = 'completed'), 0),
+                     COALESCE(SUM(json_extract(report, '$.usage.cost.micros')), 0),
+                     COUNT(json_extract(report, '$.usage.cost.micros'))
                  FROM operations WHERE owner = ?1 AND created_ms >= ?2",
                 sum("model_calls"),
                 sum("input_tokens"),
                 sum("output_tokens")
             ),
             params![owner, since_ms],
-            |r| (0..9).map(|at| r.get::<_, i64>(at)).collect::<Result<Vec<i64>, _>>(),
+            |r| (0..11).map(|at| r.get::<_, i64>(at)).collect::<Result<Vec<i64>, _>>(),
         )?;
         // An operation recorded before the numbers existed counts 0 tool calls.
-        Ok(json!({
+        let mut usage = json!({
             "operations": row[0], "model_calls": row[1], "input_tokens": row[2], "output_tokens": row[3],
             "tool_calls": row[4], "recovered": row[5], "model_ms": row[6], "elapsed_ms": row[7],
             "completed": row[8],
-        }))
+        });
+        // Money only where a price was written when the operation ran; the count says how many the sum covers.
+        if row[10] > 0 {
+            usage["cost_micros"] = json!(row[9]);
+            usage["priced_operations"] = json!(row[10]);
+        }
+        Ok(usage)
     }
 }
 
@@ -1289,6 +1297,22 @@ mod tests {
         assert_eq!(store.usage("peer:x", 0).unwrap()["input_tokens"], 900);
         assert_eq!(store.usage("local", i64::MAX).unwrap()["operations"], 0);
         assert_eq!(store.usage("local", i64::MAX).unwrap()["tool_calls"], 0);
+    }
+
+    #[test]
+    fn usage_sums_the_cost_of_the_operations_that_recorded_one() {
+        let store = Store::in_memory();
+        for (id, cost) in [("a", Some(700)), ("b", None), ("c", Some(5))] {
+            store.begin(id, "local", "an objective").unwrap();
+            let mut report = json!({ "usage": { "model_calls": 1 } });
+            if let Some(micros) = cost {
+                report["usage"]["cost"] = json!({ "micros": micros, "currency": "USD" });
+            }
+            store.finish(id, "completed", "done", &report).unwrap();
+        }
+        let usage = store.usage("local", 0).unwrap();
+        assert_eq!((&usage["operations"], &usage["cost_micros"], &usage["priced_operations"]), (&json!(3), &json!(705), &json!(2)));
+        assert!(store.usage("other", 0).unwrap().get("cost_micros").is_none());
     }
 
     #[test]
