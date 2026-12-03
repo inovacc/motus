@@ -1,0 +1,92 @@
+# Installing Motus
+<!-- rev:001 (RFC 3339) 2026-12-03T20:17:44Z -->
+
+Motus is one program, `motus.exe`, for 64-bit Windows 10 and 11. It needs no administrator rights and no
+installer. Pick one of the three ways below.
+
+## 1. PowerShell (the released program)
+
+```powershell
+irm https://raw.githubusercontent.com/inovacc/motus/main/scripts/install.ps1 | iex
+```
+
+The script:
+
+1. asks GitHub for the latest release of `inovacc/motus`;
+2. downloads `motus.exe` and `motus.exe.sha256` from it;
+3. compares the SHA-256 of what it downloaded with the published one, and stops if they differ;
+4. puts `motus.exe` in `%LOCALAPPDATA%\Programs\Motus` and adds that folder to your user `PATH`.
+
+Open a new terminal afterwards so `PATH` is read again. To read the script before running it, or to choose a
+version or a folder:
+
+```powershell
+irm https://raw.githubusercontent.com/inovacc/motus/main/scripts/install.ps1 -OutFile install.ps1
+.\install.ps1 -Version v0.1.0 -InstallDir C:\Tools\Motus
+```
+
+The program is not code-signed. Windows SmartScreen may warn the first time you open it by double click;
+"More info", then "Run anyway", starts it. Check the SHA-256 first if you downloaded it by hand:
+
+```powershell
+(Get-FileHash .\motus.exe -Algorithm SHA256).Hash
+```
+
+## 2. Cargo (built on your machine)
+
+You need a current stable Rust toolchain with the MSVC target (<https://rustup.rs>) and the Visual Studio
+C++ build tools.
+
+```powershell
+cargo install --git https://github.com/inovacc/motus --locked cli
+```
+
+The package is named `cli`; the program it installs is `motus.exe`, in `%USERPROFILE%\.cargo\bin`.
+Motus is not on crates.io.
+
+## 3. From a clone
+
+```powershell
+git clone https://github.com/inovacc/motus
+cd motus
+cargo build --release -p cli
+.\target\release\motus.exe doctor
+```
+
+## After installing
+
+```powershell
+motus doctor      # checks the Windows session: desktop, input, capture, recording
+motus run         # serves the tools on 127.0.0.1 and shows the tray icon
+motus mcp setup   # registers the server with Claude Code
+motus config      # the configuration in effect and where its file lives
+```
+
+Double-clicking `motus.exe` is `motus run` without a console window: only the tray icon appears. Its menu, in
+Spanish for now, opens the panel (*Abrir el panel de Motus*), takes the platform credential (*Credencial de la
+plataforma…*), pauses the agents (*Pausar agentes*) and quits (*Salir de Motus*).
+
+Motus's own agent (`motus do`, and the `motus_execute` tool) needs a credential:
+[CREDENTIAL.md](CREDENTIAL.md). The desktop tools work without one.
+
+Optional: `ffmpeg` on `PATH` lets Motus keep an MP4 of each action.
+
+## Where Motus keeps things
+
+| What | Where |
+|---|---|
+| Configuration, the sealed credential, the local database | `%APPDATA%\motus` |
+| The AutoItX library a lone `motus.exe` unpacks | `%LOCALAPPDATA%\motus\autoitx` |
+| The program, when installed by the script | `%LOCALAPPDATA%\Programs\Motus` |
+
+`motus config` prints the exact paths on your machine.
+
+## Updating
+
+Run the install script again, or `cargo install --git https://github.com/inovacc/motus --locked --force cli`.
+Stop Motus first (tray menu, *Salir de Motus*): Windows does not replace a running program.
+
+## Removing
+
+Quit Motus (*Salir de Motus*), delete `motus.exe` (or `cargo uninstall cli`), remove its folder from your user `PATH`, and delete
+`%APPDATA%\motus` and `%LOCALAPPDATA%\motus` if you also want its data and the stored credential gone.

@@ -1,2 +1,11 @@
 /target
-
+# Working documents of the maintainers; not part of the public tree.
+/AGENTS.md
+/CLAUDE.md
+/docs/BUGS.md
+/docs/BACKLOG.md
+/docs/WAVE_STATUS.md
+/docs/AUTOITX-MOTUS-INVENTORY.md
+/docs/designs/motus-one-product.review.md
+/docs/designs/window-map-and-control-actions.md
+/docs/specs

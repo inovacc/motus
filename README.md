@@ -1,14 +1,66 @@
-# motus
-<!-- rev:004 (RFC 3339) 2026-11-26T13:02:43Z -->
+# Motus
+<!-- rev:005 (RFC 3339) 2026-12-03T20:17:44Z -->
 
-Windows desktop automation for AI agents, as a Rust library: a local MCP server (Streamable HTTP
-on `127.0.0.1`, or stdio for one parent process) whose tools capture the screen, list windows,
-move and click with a human-like pointer path and type at a human rhythm, and which stops the
-moment the person touches the keyboard or mouse. Windows only.
+Motus lets an AI agent use a Windows desktop the way a person does: it looks at the screen, finds
+windows and controls, moves the pointer, clicks and types. It runs on your machine as a local
+[MCP](https://modelcontextprotocol.io) server, and it stops the moment you touch the keyboard or the mouse.
 
-The program `motus` is the package `crates/cli` of this repository (`cargo run -p cli -- status`);
-its commands are listed in [docs/COMMANDS.md](docs/COMMANDS.md). Another application embeds the
-same engine:
+- **Tools for an agent you already use.** Screen capture, window list, a map of a window's controls, pointer,
+  keyboard, and actions on a control without the pointer (press, set text, select).
+- **An agent of its own.** Give Motus an objective in your words (`motus do "..."`) and it carries it out,
+  checking each step. This needs a credential of the model platform: see [docs/CREDENTIAL.md](docs/CREDENTIAL.md).
+- **The person comes first.** Your input pauses the agent. A red border marks the screen while it acts, and a
+  tray icon says who is using it.
+- **Local by default.** The server listens on `127.0.0.1` behind a token. Nothing leaves the machine except the
+  model calls of Motus's own agent, when you use it.
+
+Windows 10 and 11, 64-bit. Other systems are not supported.
+
+## Install
+
+In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/inovacc/motus/main/scripts/install.ps1 | iex
+```
+
+or with Cargo:
+
+```powershell
+cargo install --git https://github.com/inovacc/motus --locked cli
+```
+
+Both give you `motus.exe`. Details, checksums, updating and removing: [docs/INSTALL.md](docs/INSTALL.md).
+
+## First steps
+
+```powershell
+motus doctor      # what Motus needs from this Windows session
+motus run         # serve the tools; an icon appears in the notification area
+motus mcp setup   # register the server with Claude Code
+```
+
+Double-clicking `motus.exe` does the same as `motus run`, with no console window.
+
+To use Motus's own agent, store the credential once and try it:
+
+```powershell
+Get-Clipboard | motus ai key set
+motus ai check
+motus do "Open Notepad and write hello"
+```
+
+Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What it cannot do yet:
+[docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
+
+## Status
+
+Version 0.1.0, early. It has been exercised by its authors in Windows 10 virtual machines; it has had no
+independent review. Expect rough edges, and read the limitations before you rely on it.
+
+## Use it as a library
+
+Motus is also a Rust crate. Another program embeds the same engine:
 
 ```rust
 use std::sync::Arc;
@@ -28,22 +80,32 @@ let code = motus::run(lines, stop, motus::RunOptions { ctrl_c: false, tray: true
 | `mcp_setup` | registers the endpoint with Claude Code; the token never reaches the line sink |
 
 `motus::Hand` calls the same actions in process, with no server; a program that only needs it takes
-`default-features = false` (the `server` feature carries the MCP and HTTP dependencies; `features = ["capture"]`
-adds `Hand::capture` and the PNG encoder, nothing of the server). A program that runs beside the server in its
-process passes `motus::Extension`s to `motus::run_with` and calls the tools through the `EngineHandle` it is given,
-naming the `motus::Caller`. Example:
+`default-features = false` (`features = ["capture"]` adds `Hand::capture` and the PNG encoder). Example:
 [examples/host.rs](examples/host.rs).
 
-Nothing here prints or installs a log subscriber: output goes to the caller's `Lines`, events to
-`tracing`. All `unsafe` is confined to `crates/desktop/win32`; the library root is
-`#![forbid(unsafe_code)]`.
+Nothing here prints or installs a log subscriber: output goes to the caller's `Lines`, events to `tracing`.
+All `unsafe` is confined to `crates/desktop/win32`; the library root is `#![forbid(unsafe_code)]`.
 
-Each accepted agent action is recorded as a local MP4 under the Motus data directory
-(`[recording]`, on by default at 5 fps). Recording runs `ffmpeg`, which must be on `PATH`.
+## Recording
 
-Build and test: `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`.
+Each accepted action is recorded as a local MP4 under the Motus data directory (`[recording]` in the
+configuration, on by default at 5 fps). Recording runs `ffmpeg`, which must be on `PATH`; without it Motus works
+and records nothing.
 
-What runs and what was seen: [docs/WAVE_STATUS.md](docs/WAVE_STATUS.md). What it cannot do:
-[docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
+## Build and check
 
-Licence: BSD 3-Clause ([LICENSE](LICENSE)).
+```powershell
+cargo build
+cargo clippy --all-targets -- -D warnings
+```
+
+The tests run with Cargo's usual test command.
+
+## Third-party software
+
+Motus reads and acts on native controls through AutoItX 3.3.18.0, the work of the AutoIt Team
+(<https://www.autoitscript.com>), carried unchanged in `vendor/autoitx` under its own licence.
+
+## Licence
+
+BSD 3-Clause ([LICENSE](LICENSE)).

@@ -36,7 +36,7 @@ capture = []
 
 [dependencies]
 # MCP over Streamable HTTP; `server` + `macros` for the tool router. Same SDK the monorepo's
-# other MCP servers use (amber, hubblr, prumo).
+# other MCP servers use.
 rmcp = { version = "3.5.1", default-features = false, features = ["server", "macros", "schemars", "transport-streamable-http-server", "transport-io"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net"] }
 # The HTTP listener in front of rmcp's tower service: bearer-token gate, then rmcp.
