@@ -1449,6 +1449,17 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     report
 }
 
+/// The addresses of the evidence one stored operation has, each with the operation and what it
+/// was for: what `resources/list` gives.
+fn resources_of(operation: &Value) -> Vec<Value> {
+    at_level(operation, "summary")["evidence"]
+        .as_array()
+        .map(|list| {
+            list.iter().map(|uri| json!({ "uri": uri, "operation_id": operation["operation_id"], "objective": operation["objective"] })).collect()
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) const DETAIL_LEVELS: [&str; 5] = ["minimal", "summary", "standard", "detailed", "diagnostic"];
 
 /// The reference of the evidence of step `n` of operation `id`.
@@ -2541,6 +2552,15 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
     }
     let read = match &a.operation_id {
         Some(id) => store.get(&owner, id).map(|operation| json!({ "operation": at_level(&operation, level), "detail": level })),
+        None if a.resources.unwrap_or(false) => store.recent(&owner, 20).and_then(|list| {
+            let mut resources = Vec::new();
+            for row in &list {
+                if let Some(id) = row["operation_id"].as_str() {
+                    resources.extend(resources_of(&store.get(&owner, id)?));
+                }
+            }
+            Ok(json!({ "resources": resources }))
+        }),
         None => store.recent(&owner, 20).and_then(|list| {
             Ok(json!({
                 "operations": list,
@@ -3254,6 +3274,12 @@ input_micros_per_million = 7
                 "evidence": { "before": path(&dir.join("a.png")), "after": path(&dir.join("b.png")), "record": path(&dir.join("c.json")) } } },
         ] });
         assert_eq!(super::at_level(&stored, "summary")["evidence"], json!(["motus://operations/op/evidence/1", "motus://operations/op/evidence/2"]));
+        // The same addresses, as what `resources/list` gives.
+        assert_eq!(super::resources_of(&stored), [
+            json!({ "uri": "motus://operations/op/evidence/1", "operation_id": "op", "objective": null }),
+            json!({ "uri": "motus://operations/op/evidence/2", "operation_id": "op", "objective": null }),
+        ]);
+        assert!(super::resources_of(&json!({ "operation_id": "none", "steps": [] })).is_empty());
         assert!(super::at_level(&stored, "minimal").get("evidence").is_none());
         let one = super::evidence_of(&stored, "op", "motus://operations/op/evidence/1", true).unwrap();
         assert_eq!((&one["record"]["action"], &one["tool"], &one["n"]), (&json!("control_act"), &json!("windows_control_act"), &json!(1)));

@@ -16,7 +16,7 @@ use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListResourceTemplatesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams,
+    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, Resource, PaginatedRequestParams, ReadResourceRequestParams,
     ReadResourceResponse, ReadResourceResult, ResourceContents, ResourceTemplate, ServerCapabilities,
     ServerConfig, Tool,
 };
@@ -597,6 +597,9 @@ pub struct StoredOperationArgs {
     /// With `evidence`: `before` or `after` returns that picture of the step as an image in the
     /// answer. A picture that is no longer kept answers `evidence_gone`.
     pub picture: Option<String>,
+    /// true, with no id: the addresses of the evidence of your latest 20 operations, as
+    /// `resources` (uri, operation_id, objective). Each is read with `evidence`.
+    pub resources: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -720,6 +723,29 @@ fn evidence_templates() -> ListResourceTemplatesResult {
     ])
 }
 
+/// What `motus_operation` answered to `resources`, as the list of MCP resources: one for each
+/// address of evidence, said with its operation and what the operation was for.
+fn evidence_resources(outcome: ToolOutcome) -> Result<ListResourcesResult, McpError> {
+    if outcome.is_error {
+        return Err(McpError::internal_error("the operations were not read", Some(outcome.report)));
+    }
+    let resources = outcome.report["resources"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|row| {
+                    let objective: String = row["objective"].as_str().unwrap_or_default().chars().take(80).collect();
+                    Some(Resource::new(row["uri"].as_str()?, "evidence").with_description(format!(
+                        "The record of one action of the operation {}: {objective}",
+                        row["operation_id"].as_str().unwrap_or_default()
+                    )))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ListResourcesResult::with_all_items(resources))
+}
+
 /// The arguments `motus_operation` takes to answer the evidence at `uri`; an MCP error for an
 /// address that is not one of evidence.
 fn evidence_arguments(uri: &str) -> Result<serde_json::Value, McpError> {
@@ -828,6 +854,18 @@ impl ServerHandler for ForwardMcp {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, McpError> {
         Ok(evidence_templates())
+    }
+
+    /// The evidence of the caller's latest operations, asked of the running engine.
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        match self.forward.call("motus_operation", serde_json::json!({ "resources": true }), declared_client(&context)).await {
+            Ok(outcome) => evidence_resources(outcome),
+            Err(why) => Err(McpError::internal_error(why, None)),
+        }
     }
 
     /// Evidence is read in the running engine, as `motus_operation` is: its gate, its owner.
@@ -1611,6 +1649,23 @@ impl ServerHandler for MotusMcp {
         Ok(evidence_templates())
     }
 
+    /// The evidence of the caller's latest operations: `motus_operation` with `resources`, the
+    /// same gate and the same owner.
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        let args: StoredOperationArgs =
+            serde_json::from_value(serde_json::json!({ "resources": true })).map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let caller = Caller::local(self.session.clone(), declared_client(&context).as_deref());
+        let outcome = self
+            .tools
+            .gated("motus_operation", &caller, |_d, c| async move { tools::motus_operation(&c, args).await })
+            .await;
+        evidence_resources(outcome)
+    }
+
     /// Evidence read as a resource is `motus_operation` with `evidence`: the same gate, the same
     /// owner, the same codes. What that call refuses is not found here, with its report as data.
     async fn read_resource(
@@ -1648,6 +1703,23 @@ impl ServerHandler for MotusMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_resources_listed_are_the_evidence_addresses_motus_operation_gave() {
+        let listed = evidence_resources(ToolOutcome::of(json!({ "action": "motus_operation", "status": "completed", "resources": [
+            { "uri": "motus://operations/op/evidence/1", "operation_id": "op", "objective": "fill the form" },
+            { "uri": "motus://operations/op/evidence/2", "operation_id": "op", "objective": "fill the form" },
+            { "operation_id": "no address" },
+        ] }))).expect("a list");
+        assert_eq!(listed.resources.iter().map(|r| r.uri.as_str()).collect::<Vec<_>>(), ["motus://operations/op/evidence/1", "motus://operations/op/evidence/2"]);
+        assert!(listed.resources[0].description.as_deref().unwrap_or_default().contains("fill the form"));
+        // Every address listed is one `resources/read` takes.
+        assert!(listed.resources.iter().all(|r| evidence_address(&r.uri).is_some()));
+        assert!(evidence_resources(ToolOutcome::of(json!({ "status": "completed" }))).expect("a list").resources.is_empty());
+        let refused = ToolOutcome::of(crate::code::refusal("motus_operation", "policy_denied", "no".to_owned()));
+        assert!(refused.is_error, "a refusal is an error outcome");
+        assert!(evidence_resources(refused).is_err());
+    }
 
     #[test]
     fn an_address_of_evidence_names_the_operation_the_step_and_the_picture() {
