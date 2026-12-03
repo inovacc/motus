@@ -2,9 +2,11 @@
 //!
 //! It answers the same question as [`crate::autoitx::control_text`] with the same types, for the
 //! two selector forms that name a control by its class and its place among the controls of that
-//! class (`Edit1` and `[CLASS:Edit; INSTANCE:1]`) and for the one that names it by its control id
-//! (`[ID:100]`). Any other form (a text, a position, an id with a class) is not read here, and
-//! the caller is told so by `None`.
+//! class (`Edit1` and `[CLASS:Edit; INSTANCE:1]`) and for the ones that name it by its control id
+//! (`[ID:100]`, and an id with a class or an instance: `[CLASS:Edit; ID:100]`). Any other form (a
+//! text, a position, a class by pattern) is not read here, and the caller is told so by `None`.
+//! A number alone is not an id: AutoItX's DLL does not find a control by `100` (seen in the VM),
+//! so this reader does not either.
 //!
 //! Known differences from AutoItX, kept in the register of capabilities: the other selector
 //! forms; and the order of the instances is the order `EnumChildWindows` gives, which is what
@@ -54,15 +56,27 @@ pub fn class_instance(selector: &str) -> Option<Vec<(String, usize)>> {
     (!ways.is_empty()).then_some(ways)
 }
 
-/// The control id a selector names, when it is `[ID:n]` and nothing else, n from 1.
-pub fn control_id(selector: &str) -> Option<i32> {
-    let inner = selector.trim().strip_prefix('[')?.strip_suffix(']')?;
-    let (key, value) = inner.split_once(':')?;
-    let value = value.trim();
-    (key.trim().eq_ignore_ascii_case("ID") && !value.is_empty() && value.len() <= 9 && value.chars().all(|c| c.is_ascii_digit()))
-        .then(|| value.parse().ok())
-        .flatten()
-        .filter(|id| *id >= 1)
+/// What a selector with an id names: the class (if it gives one), the control id and the 1-based
+/// instance among the controls that match both. Read from `[ID:n]` with or without `CLASS` and
+/// `INSTANCE`. `None`: no id, a property not known, or no brackets.
+pub fn by_id(selector: &str) -> Option<(Option<String>, i32, usize)> {
+    let selector = selector.trim();
+    let number = |text: &str| -> Option<i32> {
+        let text = text.trim();
+        (!text.is_empty() && text.len() <= 9 && text.chars().all(|c| c.is_ascii_digit())).then(|| text.parse().ok()).flatten().filter(|n| *n >= 1)
+    };
+    let inner = selector.strip_prefix('[').and_then(|s| s.strip_suffix(']'))?;
+    let (mut class, mut id, mut instance) = (None, None, 1usize);
+    for part in inner.split(';') {
+        let (key, value) = part.split_once(':')?;
+        match key.trim().to_ascii_uppercase().as_str() {
+            "CLASS" => class = Some(value.trim().to_owned()).filter(|c| !c.is_empty()),
+            "ID" => id = Some(number(value)?),
+            "INSTANCE" => instance = usize::try_from(number(value)?).ok()?,
+            _ => return None,
+        }
+    }
+    id.map(|id| (class, id, instance))
 }
 
 /// Every control of the window, in the order Windows enumerates them, with its class.
@@ -86,16 +100,20 @@ fn children(window: HWND) -> Vec<(HWND, String)> {
 /// Reads the text of the control `selector` names in `window`. `None`: the selector is not of a
 /// form this reader knows. The checks are AutoItX's reader's, in the same order.
 pub fn control_text(window: WindowId, selector: &str) -> Option<Result<ControlText, ControlTextError>> {
-    let (ways, id) = (class_instance(selector).unwrap_or_default(), control_id(selector));
+    let (ways, id) = (class_instance(selector).unwrap_or_default(), by_id(selector));
     if ways.is_empty() && id.is_none() {
         return None;
     }
     Some(crate::autoitx::readable_window(window).and_then(|hwnd| {
         let controls = children(hwnd);
         let control = match id {
-            // By id: the first control, in the order of the enumeration, that has it.
-            // SAFETY: a plain read on a handle that may be gone; 0 is the answer then.
-            Some(id) => controls.iter().find(|(control, _)| unsafe { GetDlgCtrlID(*control) } == id),
+            // By id: the first control with that id, in the order of the enumeration. A class and
+            // an instance given with the id are not compared: AutoItX's DLL reads the control of
+            // the id whatever they say (seen in the VM, runs s89 and s90).
+            Some((_class, id, _instance)) => controls
+                .iter()
+                // SAFETY: a plain read on a handle that may be gone; 0 is the answer then.
+                .find(|(control, _)| unsafe { GetDlgCtrlID(*control) } == id),
             // By class: the first way whose class the window has decides, found or not.
             None => ways
                 .iter()
@@ -165,10 +183,12 @@ mod tests {
 
     #[test]
     fn the_rust_reader_finds_a_control_by_its_id() {
-        assert_eq!(control_id("[ID:100]"), Some(100));
-        assert_eq!(control_id(" [id: 7] "), Some(7));
-        for other in ["[ID:0]", "[ID:-1]", "[ID:x]", "[ID:]", "[ID:100; CLASS:Edit]", "ID:100", "100", "[ID:1234567890]"] {
-            assert_eq!(control_id(other), None, "{other}");
+        assert_eq!(by_id("[ID:100]"), Some((None, 100, 1)));
+        assert_eq!(by_id(" [id: 7] "), Some((None, 7, 1)));
+        assert_eq!(by_id("[ID:100; CLASS:Edit]"), Some((Some("Edit".into()), 100, 1)));
+        assert_eq!(by_id("[CLASS:Edit; ID:100; INSTANCE:2]"), Some((Some("Edit".into()), 100, 2)));
+        for other in ["[ID:0]", "[ID:-1]", "[ID:x]", "[ID:]", "ID:100", "0", "[ID:1234567890]", "[CLASS:Edit]", "[ID:100; TEXT:ok]", "[ID:100; INSTANCE:0]", "Edit1", "100"] {
+            assert_eq!(by_id(other), None, "{other}");
         }
         let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
         let window = WindowId(form.window_id());
@@ -177,6 +197,12 @@ mod tests {
         assert_eq!(control_text(window, "[ID:101]").unwrap().unwrap().text, "Agree");
         assert_eq!(control_text(window, "[ID:999]"), Some(Err(ControlTextError::ControlNotFound)));
         assert_eq!(control_text(window, "[ID:100]"), control_text(window, "Edit1"));
+        // With a class and with an instance; a number alone is left to AutoItX.
+        assert_eq!(control_text(window, "100"), None);
+        assert_eq!(control_text(window, "[CLASS:Edit; ID:100]").unwrap().unwrap().text, "old");
+        // The id decides, as in AutoItX: a class that is not the control's changes nothing.
+        assert_eq!(control_text(window, "[CLASS:Button; ID:100]").unwrap().unwrap().text, "old");
+        assert_eq!(control_text(window, "[ID:100; INSTANCE:2]").unwrap().unwrap().text, "old");
     }
 
     #[test]
@@ -198,12 +224,14 @@ mod tests {
         // By id, on the form: the edit, the check box, the list, and an id no control has.
         let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
         let window = WindowId(form.window_id());
-        for selector in ["[ID:100]", "[ID:101]", "[ID:102]", "[ID:999]"] {
-            assert_eq!(
-                control_text(window, selector).expect("a form the Rust reader knows"),
-                crate::autoitx::control_text(window, selector),
-                "{selector}"
-            );
+        let mut differ: Vec<String> = Vec::new();
+        for selector in ["[ID:100]", "[ID:101]", "[ID:102]", "[ID:999]", "[CLASS:Edit; ID:100]", "[CLASS:Button; ID:101]",
+            "[CLASS:Button; ID:100]", "[ID:100; INSTANCE:1]", "[ID:100; INSTANCE:2]", "[ID:101; INSTANCE:1]", "[CLASS:Edit; ID:100; INSTANCE:2]"] {
+            let (rust, autoitx) = (control_text(window, selector).expect("a form the Rust reader knows"), crate::autoitx::control_text(window, selector));
+            if rust != autoitx {
+                differ.push(format!("{selector}: rust {rust:?}, autoitx {autoitx:?}"));
+            }
         }
+        assert!(differ.is_empty(), "the readers differ on: {}", differ.join(" | "));
     }
 }
