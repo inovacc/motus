@@ -29,7 +29,7 @@ workspace = true
 # `motus` CLI is unchanged; a program that only embeds the engine through `motus::Hand` takes
 # `default-features = false` and pulls none of the server's dependencies.
 default = ["server"]
-server = ["dep:rmcp", "dep:hyper", "dep:hyper-util", "dep:http", "dep:http-body-util", "dep:bytes", "dep:base64", "dep:ureq", "dep:rusqlite", "capture"]
+server = ["dep:rmcp", "dep:hyper", "dep:hyper-util", "dep:http", "dep:http-body-util", "dep:bytes", "dep:base64", "dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:webpki-root-certs", "dep:rusqlite", "capture"]
 # Screen capture as an engine operation (`Desktop::capture`, `Hand::capture`): the PNG encoder and
 # nothing of the server, so a program that embeds only the engine can capture too.
 capture = []
@@ -56,15 +56,22 @@ png = "0.18"
 base64 = { version = "0.22", optional = true }
 # Bearer token and operation ids.
 getrandom = "0.3"
-# Motus's own model calls (src/ai.rs): one blocking HTTPS POST, rustls with the `ring` provider (no aws-lc,
-# which needs cmake and nasm), no async runtime of its own.
-ureq = { version = "2", default-features = false, features = ["tls"], optional = true }
+# Motus's own model calls (src/ai.rs): one blocking HTTPS POST. Trust is the Windows certificate store plus the
+# Mozilla roots (`rustls-platform-verifier` with `webpki-root-certs` as extra roots), built by hand with the `ring`
+# provider passed explicitly (no aws-lc, which needs cmake and nasm; no process-default provider). reqwest is only
+# the HTTP client and the proxy reader (`HTTPS_PROXY`/`NO_PROXY`, then the Windows system proxy).
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider", "system-proxy", "http2"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-platform-verifier = { version = "0.7", optional = true }
+webpki-root-certs = { version = "1", optional = true }
 # The operations Motus carries out (src/operations.rs). `bundled` compiles SQLite in: no DLL to ship or find.
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 
 [dev-dependencies]
 # A paused clock, so the `wait` tests measure exact times and depend on no machine speed.
 tokio = { version = "1", features = ["test-util"] }
+# Test certificates, made at run time for the model client's TLS tests.
+rcgen = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 win32 = { path = "crates/desktop/win32" }
