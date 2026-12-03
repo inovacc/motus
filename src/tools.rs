@@ -1370,16 +1370,15 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     }
     report["skills"] = json!(skills.0.iter().map(|(name, version)| json!({ "name": name, "version": version })).collect::<Vec<_>>());
     let lost = lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    // A stop its owner asked as a pause: the operation can be taken up again (`resume_of`).
+    let was_paused = paused().remove(&id);
+    let (to, code) = ended_as(report["status"].as_str().unwrap_or("failed"), report["code"].as_str().unwrap_or("failed"), was_paused);
+    if code == "paused" {
+        report["code"] = json!(code);
+        report["summary"] = json!("paused by its owner; resume_of takes it up");
+    }
     let ended = match &store {
         Ok(store) => {
-            let code = report["code"].as_str().unwrap_or("failed").to_owned();
-            let to = if report["status"] == "completed" {
-                crate::operations::COMPLETED
-            } else if code == "cancelled" {
-                crate::operations::CANCELLED
-            } else {
-                crate::operations::FAILED
-            };
             // An operation that could not be recorded still answers, and says so.
             let mut stored = report.clone();
             stored["record"] = json!({ "stored": true });
@@ -1392,6 +1391,25 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         Some(why) => json!({ "stored": false, "code": "operations_store_failed", "detail": why }),
     };
     report
+}
+
+/// The state and the code an operation is recorded with, from its report and whether its owner asked a pause.
+fn ended_as(status: &str, code: &str, paused: bool) -> (&'static str, String) {
+    match (status, code) {
+        ("completed", _) => (crate::operations::COMPLETED, code.to_owned()),
+        (_, "cancelled") if paused => (crate::operations::INTERRUPTED, "paused".to_owned()),
+        (_, "cancelled") => (crate::operations::CANCELLED, code.to_owned()),
+        _ => (crate::operations::FAILED, code.to_owned()),
+    }
+}
+
+/// The operations of this process whose owner asked a pause, by operation id.
+fn paused() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
+    static PAUSED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    PAUSED
+        .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// How long the record of an objective is given back by `motus_memory`.
@@ -1497,13 +1515,18 @@ pub(crate) async fn motus_cancel(caller: &Caller, a: crate::mcp::CancelArgs) -> 
     let flag = running().get(&a.operation_id).cloned();
     match flag {
         Some(flag) if stored["state"] == crate::operations::RUNNING => {
+            let pause = a.pause.unwrap_or(false);
+            if pause {
+                paused().insert(a.operation_id.clone());
+            }
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
             ToolOutcome::of(json!({
                 "action": "motus_cancel",
                 "status": "completed",
                 "code": code::OK,
                 "operation_id": a.operation_id,
-                "detail": "the stop was asked; read the operation for its end",
+                "detail": if pause { "the pause was asked; when the operation is interrupted, resume_of takes it up" }
+                    else { "the stop was asked; read the operation for its end" },
             }))
         }
         _ => refuse(
@@ -2578,6 +2601,19 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn a_pause_ends_an_operation_interrupted_and_a_cancel_cancelled() {
+        use crate::operations::{CANCELLED, COMPLETED, FAILED, INTERRUPTED};
+        assert_eq!(super::ended_as("failed", "cancelled", true), (INTERRUPTED, "paused".to_owned()));
+        assert_eq!(super::ended_as("failed", "cancelled", false), (CANCELLED, "cancelled".to_owned()));
+        // A pause asked too late changes nothing: what ended on its own keeps its end.
+        assert_eq!(super::ended_as("completed", "done", true), (COMPLETED, "done".to_owned()));
+        assert_eq!(super::ended_as("failed", "step_limit", true), (FAILED, "step_limit".to_owned()));
+        // What a pause leaves is what resume_of takes up.
+        let stored = json!({ "state": INTERRUPTED, "objective": "x", "steps": [] });
+        assert!(super::taken_up(&stored, "").is_ok());
+    }
 
     #[test]
     fn only_an_interrupted_operation_is_taken_up_with_its_objective_and_the_steps_that_had_ended() {

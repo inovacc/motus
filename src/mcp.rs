@@ -547,6 +547,9 @@ pub struct StoredOperationArgs {
 pub struct CancelArgs {
     /// The `operation_id` motus_submit or motus_execute gave.
     pub operation_id: String,
+    /// true: a pause, not a cancel. The operation stops between two steps and ends `interrupted`
+    /// with code `paused`; give its id as `resume_of` to motus_execute or motus_submit to go on.
+    pub pause: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
