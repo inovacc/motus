@@ -2952,9 +2952,10 @@ pub(crate) async fn screen_capture(
         return ToolOutcome::of(refused);
     }
     // Three modes: the image in the answer (neither asked), a file, the model's reading of it.
+    let read_text = args.read_text.unwrap_or(false);
     let return_image = args
         .return_image
-        .unwrap_or(save_to.is_none() && ask.is_none());
+        .unwrap_or(save_to.is_none() && ask.is_none() && !read_text);
     let request = CaptureRequest {
         window: args.window,
         region: args.region.map(|r| (r.x, r.y, r.width, r.height)),
@@ -2995,6 +2996,13 @@ pub(crate) async fn screen_capture(
         meta["saved_to"] = json!(path.display().to_string());
         meta["bytes"] = json!(png.len());
     }
+    // The picture's text, read on this machine: no model, nothing leaves.
+    if read_text {
+        let bytes = png.clone();
+        meta["text"] = tokio::task::spawn_blocking(move || text_of_picture(&bytes))
+            .await
+            .unwrap_or_else(|e| json!({ "code": "ocr_failed", "detail": e.to_string() }));
+    }
     if let Some(question) = ask {
         match look(&png, &question).await {
             Ok(answer) => {
@@ -3018,6 +3026,34 @@ pub(crate) async fn screen_capture(
         png: return_image.then_some(png),
         response_text: None,
         is_error,
+    }
+}
+
+/// The text of a PNG picture as the answer's `text`: the lines the OCR of Windows read, or the
+/// code that says why there are none.
+pub(crate) fn text_of_picture(png: &[u8]) -> Value {
+    let rgb = match crate::image::decode(png) {
+        Ok(rgb) => rgb,
+        Err(why) => return json!({ "code": "ocr_failed", "detail": why }),
+    };
+    let mut pixels = Vec::with_capacity(rgb.pixels.len() / 3 * 4);
+    for p in rgb.pixels.as_chunks::<3>().0 {
+        pixels.extend_from_slice(&[p[2], p[1], p[0], 255]);
+    }
+    text_report(win32::ocr::read(&win32::capture::Bgra { width: rgb.width, height: rgb.height, pixels }))
+}
+
+/// What a reading is in an answer.
+fn text_report(read: Result<(Vec<win32::ocr::Line>, bool), win32::ocr::OcrError>) -> Value {
+    use win32::ocr::OcrError;
+    match read {
+        Ok((lines, truncated)) => json!({
+            "lines": lines.iter().map(|line| json!({ "text": line.text, "place": line.place })).collect::<Vec<_>>(),
+            "truncated": truncated,
+        }),
+        Err(OcrError::NoLanguage) => json!({ "code": "ocr_no_language", "detail": "Windows has no OCR language for this person" }),
+        Err(OcrError::Size(limit)) => json!({ "code": "ocr_picture_size", "detail": format!("the picture is empty or a side is over {limit} pixels") }),
+        Err(OcrError::Os(call, said)) => json!({ "code": "ocr_failed", "detail": format!("{call}: {said}") }),
     }
 }
 
@@ -3162,6 +3198,23 @@ pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOu
 #[cfg(test)]
 mod episode_tests {
     use serde_json::json;
+
+    #[test]
+    fn a_capture_read_as_text_answers_lines_or_a_known_code() {
+        use win32::ocr::{Line, OcrError};
+        let read = super::text_report(Ok((vec![Line { text: "Invoice 4217".into(), place: [20, 24, 310, 70] }], false)));
+        assert_eq!(read, json!({ "lines": [{ "text": "Invoice 4217", "place": [20, 24, 310, 70] }], "truncated": false }));
+        assert_eq!(super::text_report(Err(OcrError::NoLanguage))["code"], "ocr_no_language");
+        assert_eq!(super::text_report(Err(OcrError::Size(10_000)))["code"], "ocr_picture_size");
+        assert_eq!(super::text_report(Err(OcrError::Os("RecognizeAsync", "no".into())))["detail"], "RecognizeAsync: no");
+        // Bytes that are not a picture are an answer, not a panic.
+        assert_eq!(super::text_of_picture(b"not a png")["code"], "ocr_failed");
+        // A blank picture goes the whole way (PNG, pixels, the OCR of Windows) and has no lines;
+        // where Windows has no OCR language the code says so.
+        let blank = crate::image::png(&crate::image::Rgb { width: 120, height: 60, pixels: vec![255; 120 * 60 * 3] }).unwrap();
+        let read = super::text_of_picture(&blank);
+        assert!(read == json!({ "lines": [], "truncated": false }) || read["code"] == "ocr_no_language", "{read}");
+    }
 
     #[test]
     fn a_chain_gives_the_second_run_the_firsts_answer_and_keeps_its_report() {
