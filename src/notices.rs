@@ -95,6 +95,25 @@ impl Notices {
         passed
     }
 
+    /// When the newest notice was first posted; 0 when there is none.
+    pub fn newest_ms(&self) -> i64 {
+        self.0.iter().map(|n| n.first_ms).max().unwrap_or(0)
+    }
+
+    /// What a display shows of `scope` since `after_ms`: the notices at warning or above that
+    /// passed the rate limit and were first posted later, oldest first, as when and the words
+    /// to show. An approval request is one of them.
+    pub fn to_show(&self, scope: &str, after_ms: i64) -> Vec<(i64, String)> {
+        let mut found: Vec<(i64, String)> = self
+            .0
+            .iter()
+            .filter(|n| n.scope == scope && n.severity >= 1 && n.passed && n.first_ms > after_ms)
+            .map(|n| (n.first_ms, if n.group == APPROVAL { format!("Approval asked: {}", n.text) } else { n.text.clone() }))
+            .collect();
+        found.sort_by_key(|(at, _)| *at);
+        found
+    }
+
     /// The notices of `scope` at `least` severity or above, newest first, at most `most`.
     pub fn list(&self, scope: &str, least: &str, most: usize) -> Vec<Value> {
         let least = SEVERITIES.iter().position(|s| *s == least).unwrap_or(0);
@@ -212,6 +231,27 @@ mod tests {
         empty.post("a", "info", "g", "t", 1);
         assert_eq!(Notices::kept_in(&file).list("a", "info", 10).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_display_shows_the_persons_later_notices_at_warning_or_above_that_passed() {
+        let mut notices = Notices::default();
+        assert_eq!((notices.newest_ms(), notices.to_show(PERSON, 0)), (0, vec![]));
+        notices.post(PERSON, "info", "operation", "an operation ended", 1_000);
+        notices.post(PERSON, "warning", "operation", "an operation failed", 2_000);
+        notices.post("peer:other", "critical", "operation", "a peer's operation failed", 2_500);
+        notices.post(PERSON, "critical", APPROVAL, "claude asks command_run", 3_000);
+        assert_eq!(notices.newest_ms(), 3_000);
+        assert_eq!(notices.to_show(PERSON, 0), [(2_000, "an operation failed".to_owned()), (3_000, "Approval asked: claude asks command_run".to_owned())]);
+        // Only what came after what was shown, and nothing twice.
+        assert_eq!(notices.to_show(PERSON, 2_000).len(), 1);
+        assert!(notices.to_show(PERSON, 3_000).is_empty());
+        // A notice the rate limit held back is not shown: five passed in the minute, the sixth did not.
+        let mut many = Notices::default();
+        for n in 0..7 {
+            many.post(PERSON, "warning", "operation", &format!("failure {n}"), 10_000 + n);
+        }
+        assert_eq!(many.to_show(PERSON, 0).len(), PASS);
     }
 
     #[test]

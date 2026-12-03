@@ -183,8 +183,20 @@ fn tray_state(state: &State, recording: bool) -> win32::tray::TrayState {
 async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
     let mut last = None;
     let mut tick = tokio::time::interval(Duration::from_millis(200));
+    // The person's notices are shown on the icon: those posted from now on (BACKLOG M-21).
+    let mut shown_ms = crate::notices::notices().newest_ms();
+    let mut ticks = 0u32;
     loop {
         tick.tick().await;
+        ticks = ticks.wrapping_add(1);
+        // Every two seconds. One notification replaces the one before it, so the newest is shown.
+        if ticks.is_multiple_of(10) {
+            let newest = crate::notices::notices().to_show(crate::notices::PERSON, shown_ms).pop();
+            if let Some((at, text)) = newest {
+                shown_ms = at;
+                tray.notify("Motus", &text);
+            }
+        }
         let state = desktop.state();
         let shown = (
             tray_state(&state, desktop.recording_active()),
