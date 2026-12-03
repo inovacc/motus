@@ -740,6 +740,118 @@ onscroll = () => { document.title = 'scrolled:' + Math.round(scrollY) + ':end'; 
     }
 
     #[test]
+    #[ignore = "moves the real pointer and types on the real keyboard into Edge; run alone in the test VM, never on a person's desktop"]
+    fn hand_moves_the_pointer_to_fields_found_by_name_in_a_page_in_edge() {
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        std::fs::create_dir_all(&home).expect("create the scratch folder");
+        std::fs::write(home.join("config.toml"), "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n")
+            .expect("write the test configuration");
+        let page = home.join("motus-form-page.html");
+        std::fs::write(&page, r#"<!doctype html><title>motus form page empty</title>
+<body style='margin:0;font:20px sans-serif'>
+<input id='c' aria-label='Ciudad' style='position:absolute;left:260px;top:330px;width:220px;font-size:20px'>
+<input id='n' aria-label='Nombre' style='position:absolute;left:40px;top:70px;width:220px;font-size:20px'>
+<button id='g' style='position:absolute;left:150px;top:470px;font-size:20px'>Guardar</button>
+<script>
+let saved = 'open';
+const say = () => { document.title = 'form:' + n.value + '|' + c.value + '|' + saved + ':end'; };
+n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
+</script>"#).expect("write the page");
+        let edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).exists())
+            .expect("Edge on this machine");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        let _ = std::fs::create_dir_all(&seen);
+        let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
+            crate::CaptureOutcome::Taken { png, .. } => {
+                let file = seen.join(format!("{name}.png"));
+                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+            }
+            _ => println!("seen {name}: no picture"),
+        };
+        let completed = |what: &str, report: &Value| assert_eq!(report["status"].as_str().map(str::to_ascii_lowercase).as_deref(), Some("completed"), "{what}: {report}");
+        let titled = |text: &str| {
+            for _ in 0..60 {
+                let found = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
+                if found.is_some() {
+                    return found;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            None
+        };
+
+        let mut browser = std::process::Command::new(edge)
+            .arg(format!("--user-data-dir={}", home.join("edge-profile-form").display()))
+            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
+            .arg(format!("file:///{}", page.display().to_string().replace(r"\", "/")))
+            .spawn()
+            .expect("start Edge");
+        let Some(window) = titled("motus form page empty") else {
+            shot("31-edge-not-found");
+            let _ = browser.kill();
+            let _ = browser.wait();
+            panic!("the page's window was not found");
+        };
+        shot("31-form-open");
+
+        // The middle of the element of a kind with a name, as the window's reader gives it; waited
+        // for, since a browser gives its page's elements only after the first reader asked.
+        let mut listed = Vec::new();
+        let mut middle_of = |kind: &str, name: &str| -> Option<(i32, i32)> {
+            for _ in 0..30 {
+                let elements = win32::uia::windowless_elements(window.id).map(|e| e.elements).unwrap_or_default();
+                let found = elements.iter().find(|e| e.kind == kind && e.name == name && !e.offscreen).and_then(|e| e.position);
+                listed = elements.iter().filter(|e| !e.name.is_empty()).map(|e| format!("{}:{}", e.kind, e.name)).collect();
+                if let Some([l, t, r, b]) = found {
+                    return Some(((l + r) / 2, (t + b) / 2));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            None
+        };
+        let places = [("edit", "Ciudad"), ("edit", "Nombre"), ("button", "Guardar")].map(|(kind, name)| (name, middle_of(kind, name)));
+        println!("FOUND BY NAME {places:?}");
+        if places.iter().any(|(_, at)| at.is_none()) {
+            let _ = browser.kill();
+            let _ = browser.wait();
+            panic!("an element was not found by its name; the reader listed {listed:?}");
+        }
+        let at = |name: &str| places.iter().find(|(n, _)| *n == name).and_then(|(_, at)| *at).expect("found above");
+
+        let (x, y) = at("Ciudad");
+        completed("click Ciudad", &runtime.block_on(hand.click(x, y, Button::Left, None)));
+        completed("type", &runtime.block_on(hand.type_text("Lisboa", None)));
+        let (x, y) = at("Nombre");
+        completed("click Nombre", &runtime.block_on(hand.click(x, y, Button::Left, None)));
+        completed("type", &runtime.block_on(hand.type_text("Ana", None)));
+        shot("32-fields-typed");
+        let (x, y) = at("Guardar");
+        completed("click Guardar", &runtime.block_on(hand.click(x, y, Button::Left, None)));
+        let held = titled("form:Ana|Lisboa|saved:end").is_some();
+        shot("33-saved");
+        let title = win32::window::window_info(window.id).map(|w| w.title).unwrap_or_default();
+        let _ = win32::window::post_close(window.id);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let _ = browser.kill();
+        let _ = browser.wait();
+        assert!(held, "the form holds {title:?}");
+        println!("FORM HELD {title:?}");
+    }
+
+    #[test]
     #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone in the test VM"]
     fn hand_presses_a_button_without_the_pointer_and_leaves_its_evidence() {
         let home = std::path::PathBuf::from(
