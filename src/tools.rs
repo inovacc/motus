@@ -1446,6 +1446,26 @@ fn evidence_of(stored: &Value, id: &str, which: &str, local: bool) -> Result<Val
     }))
 }
 
+/// One picture (`before` or `after`) of the evidence a step left, as the PNG that was kept.
+fn evidence_picture(stored: &Value, n: i64, side: &str) -> Result<Vec<u8>, (&'static str, String)> {
+    if !["before", "after"].contains(&side) {
+        return Err((code::INVALID, "picture is before or after".to_owned()));
+    }
+    let gone = || ("evidence_gone", format!("the {side} picture of step {n} is no longer kept: the folder holds the latest pictures only"));
+    let path = stored["steps"].as_array().into_iter().flatten().find(|row| row["n"] == n)
+        .and_then(|row| row["step"]["evidence"][side]["path"].as_str())
+        .ok_or_else(gone)?;
+    let size = std::fs::metadata(path).map_err(|_| gone())?.len();
+    if size > 16 * 1024 * 1024 {
+        return Err((code::FAILED, format!("the {side} picture of step {n} is {size} bytes, over what an answer carries")));
+    }
+    let bytes = std::fs::read(path).map_err(|_| gone())?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err((code::FAILED, format!("the {side} picture of step {n} is not a PNG")));
+    }
+    Ok(bytes)
+}
+
 /// A stored operation at one of [`DETAIL_LEVELS`]. What says something went wrong or is not over is
 /// at every level: the state, the code, how many steps were not ok, a record that was not stored.
 fn at_level(operation: &Value, level: &str) -> Value {
@@ -2276,7 +2296,18 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
                 answer["action"] = json!("motus_operation");
                 answer["status"] = json!("completed");
                 answer["code"] = json!(code::OK);
-                ToolOutcome::of(answer)
+                let Some(side) = a.picture.as_deref() else {
+                    return ToolOutcome::of(answer);
+                };
+                match evidence_picture(&stored, answer["n"].as_i64().unwrap_or(-1), side) {
+                    Ok(png) => {
+                        answer["picture"] = json!({ "side": side, "bytes": png.len() });
+                        let mut outcome = ToolOutcome::of(answer);
+                        outcome.png = Some(png);
+                        outcome
+                    }
+                    Err((code, why)) => refuse(code, why),
+                }
             }
             Err((code, why)) => refuse(code, why),
         };
@@ -2840,6 +2871,16 @@ mod episode_tests {
         // By number too; a caller that is not on this machine gets no path.
         let far = super::evidence_of(&stored, "op", "1", false).unwrap();
         assert!(far["before"].get("path").is_none() && far["before"]["kept"] == true);
+        // The picture itself: the PNG that was kept, and nothing else.
+        let after = dir.join("1-op-2-after.png");
+        std::fs::write(&after, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let with = json!({ "steps": [{ "n": 1, "step": { "evidence": { "before": path(&before), "after": path(&after) } } },
+            { "n": 2, "step": { "evidence": { "before": path(&dir.join("a.png")) } } }] });
+        assert_eq!(super::evidence_picture(&with, 1, "after").unwrap(), b"\x89PNG\r\n\x1a\nrest");
+        assert_eq!(super::evidence_picture(&with, 1, "before").unwrap_err().0, crate::code::FAILED);
+        assert_eq!(super::evidence_picture(&with, 2, "before").unwrap_err().0, "evidence_gone");
+        assert_eq!(super::evidence_picture(&with, 2, "after").unwrap_err().0, "evidence_gone");
+        assert_eq!(super::evidence_picture(&with, 1, "middle").unwrap_err().0, crate::code::INVALID);
         assert_eq!(super::evidence_of(&stored, "op", "0", true).unwrap_err().0, "evidence_unknown");
         assert_eq!(super::evidence_of(&stored, "op", "9", true).unwrap_err().0, "evidence_unknown");
         assert_eq!(super::evidence_of(&stored, "op", "2", true).unwrap_err().0, "evidence_gone");

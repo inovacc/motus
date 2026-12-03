@@ -559,6 +559,9 @@ pub struct StoredOperationArgs {
     /// (`motus://operations/<id>/evidence/<n>`, as the answer lists them) or by the step number.
     /// Answers the record of that step's action and whether its two pictures are still kept.
     pub evidence: Option<String>,
+    /// With `evidence`: `before` or `after` returns that picture of the step as an image in the
+    /// answer. A picture that is no longer kept answers `evidence_gone`.
+    pub picture: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
