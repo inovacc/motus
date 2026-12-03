@@ -1,0 +1,31 @@
+# Changelog
+
+Every released version of Motus is listed here, newest first.
+
+**How versions are counted.** Motus follows [Semantic Versioning](https://semver.org). The five packages of this
+repository carry one version, changed together in their `Cargo.toml` files. While the version is `0.y.z`:
+
+- `z` goes up for fixes and for changes that break nothing;
+- `y` goes up for a new capability, or for any change that breaks a tool, a command, a configuration key or the
+  stored data.
+
+A change that a user can notice goes under **Unreleased** in the pull request that makes it. A release moves
+those lines under its number and date, sets the version in the `Cargo.toml` files, and is tagged `vX.Y.Z`; the
+program attached to the release is built from that tag. `motus --version` prints the number.
+
+## Unreleased
+
+## 0.1.0 - 2026-12-03
+
+The first public version.
+
+- The MCP server on `127.0.0.1` (Streamable HTTP behind a token) and over stdio: screen capture, the window list,
+  the map of a window's controls, pointer, keyboard, and actions on a control without the pointer.
+- The person comes first: keyboard or mouse input pauses the agent; a red border marks the screen from half a
+  second before an action to half a second after it; a tray icon says who is using Motus.
+- Motus's own agent, optional, with a credential of the model platform: `motus do`, `motus_execute`,
+  `motus_submit`; operations that can be paused, resumed and cancelled; scheduled jobs; approval by the person of
+  what the policy refuses.
+- The credential is stored from the tray menu or with `motus ai key set`, sealed with Windows DPAPI.
+- Double-clicking `motus.exe` starts the server with the tray icon and no console window.
+- Installation by a PowerShell script from the GitHub release, or with `cargo install --git`.
