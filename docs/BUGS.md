@@ -1,5 +1,5 @@
 # Motus library: defects
-<!-- rev:050 (RFC 3339) 2026-12-03T17:59:37Z -->
+<!-- rev:053 (RFC 3339) 2026-12-03T18:50:50Z -->
 
 Defects to fix in `inovacc/motus`. Limitations accepted on purpose do not go here.
 
@@ -585,5 +585,38 @@ Seen once, 2026-12-02. Not a defect of Motus or of its tests; kept because it co
   so that action is seen only in a unit test.
 - **Left:** an element with no name cannot be pointed at; 155 000 tokens for a three-field form is a cost to bring down
   (the whole map is sent again after every act).
+  2026-12-03: a later reading of a window now replaces the earlier ones of the same window in the history sent to the
+  model (unit test only); what it saves is not measured, the platform's quota ended before a run could tell.
 - **State:** fixed, not reviewed.
 
+## BUG-034 — `set_text` on a page's element answered ok and typed nothing
+
+- **Found:** 2026-12-03, VM run `s140` (real objective, form in Edge). The model asked `windows_control_act set_text` on
+  `[ELEMENT:edit; NAME:Nombre]` and `…Ciudad]`, both answered `ok`, pressed Guardar, and the page's title was
+  `form:||saved:end`: the fields were empty. The checks at `finish` did not hold and the run ended `needs_operator`,
+  so the failure was not reported as a success.
+- **Cause:** the action is three acts (click, select all, type) and all three carried the step's idempotency key;
+  Motus's journal answers a repeated key with the record of the first act, so only the click ran. The unit test of
+  the action used a stand-in world with no journal, so it could not see it.
+- **Fix:** each part has a key of its own (`<step key>.1`, `.2`, `.3`); the unit test asserts the keys differ.
+- **Seen (self-verified, same-model):** VM run `s143`, a stand-in model, no network: one `windows_inspect`, `set_text` on
+  Nombre and Ciudad, `press` on Guardar, `finish` with a check on each field: `done`, the page's title
+  `form:Ana|Lisboa|saved:end` (it failed in `s142` before the fix of BUG-035). Not seen with the real model: the
+  platform answered `quota_exceeded` in `s141`.
+- **State:** fixed, not reviewed.
+
+## BUG-035 — the first reading of a browser's window has no fields of its page
+
+- **Found:** 2026-12-03, VM run `s142` (stand-in model): after one `windows_inspect` of Edge's window,
+  `windows_control_act` on `[ELEMENT:edit; NAME:Nombre]` answered `control_not_in_map`. The real model met the same in
+  `s138` and `s140` (its first click refused, a second `windows_inspect`, then the fields were there) and paid a
+  model call for it.
+- **Cause (read from the runs, not from the browser's code):** the browser builds the accessibility tree of its page
+  only after it is first asked.
+- **Fix:** the loop reads a window that has a `Chrome_RenderWidgetHostHWND` control a second time, 800 ms later, the
+  first time it reads it in a run. `windows_inspect` called from outside the loop is unchanged: its caller reads twice.
+- **Seen (self-verified, same-model):** VM run `s143`, a stand-in model, no network: one `windows_inspect`, `set_text` on
+  Nombre and Ciudad, `press` on Guardar, `finish` with a check on each field: `done`, the page's title
+  `form:Ana|Lisboa|saved:end` (it failed in `s142` before the fix of BUG-035). Not seen with the real model: the
+  platform answered `quota_exceeded` in `s141`.
+- **State:** fixed, not reviewed.

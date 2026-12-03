@@ -55,6 +55,8 @@ const AGENT_RUNS_MOST: u32 = 2;
 
 /// A report handed to the model is cut at this many characters, with a note that it was cut.
 const MAX_REPORT_CHARS: usize = 12_000;
+/// How long a browser is given to build the accessibility tree of its page after the first reading.
+const BROWSER_WAKES: std::time::Duration = std::time::Duration::from_millis(800);
 
 /// The model, as the loop sees it.
 pub trait Model {
@@ -325,6 +327,8 @@ struct Run<'a, W> {
     origins: BTreeMap<i64, (i64, i64)>,
     /// The keyboard or the pointer was used: what it changed is not known by control, so the end needs a check.
     keyed: bool,
+    /// The browser windows already read once in this run: their page's elements are there.
+    woken: Vec<i64>,
     acted: u32,
     /// The hash of the last picture `screen_changed` took of each window in this run.
     looks: BTreeMap<i64, String>,
@@ -346,6 +350,24 @@ fn refused(code: &str, detail: impl Into<String>) -> Value {
 }
 
 /// The text of a report for the model, cut when it is too long.
+/// What stands in the history for a reading of a window that a later one replaced.
+const OLD_READING: &str = r#"{"status":"completed","code":"ok","note":"an older reading of this window; a later one in this conversation replaced it"}"#;
+
+/// Called before the report of an ok `tool` on `window` is added to `messages`: the earlier
+/// readings of that window by that tool become one line, so each model call carries the newest
+/// reading only. Tools that read no window are left alone.
+fn drop_older_readings(messages: &mut [Value], readings: &mut Vec<(String, String, usize)>, tool: &str, window: &Value) {
+    if !["windows_inspect", "screen_text"].contains(&tool) || window.is_null() {
+        return;
+    }
+    let window = window.to_string();
+    for (_, _, at) in readings.iter().filter(|(t, w, _)| t == tool && *w == window) {
+        messages[*at]["content"] = json!(OLD_READING);
+    }
+    readings.retain(|(t, w, _)| !(t == tool && *w == window));
+    readings.push((tool.to_owned(), window, messages.len()));
+}
+
 fn for_model(report: &Value) -> String {
     let text = report.to_string();
     if text.chars().count() <= MAX_REPORT_CHARS {
@@ -373,6 +395,16 @@ impl<W: World> Run<'_, W> {
             .world
             .call("windows_inspect", json!({ "window": window }))
             .await;
+        // A browser builds the accessibility tree of its page only after it is first asked: the
+        // first reading of its window has no fields. It is read once more, a moment later (BUG-035).
+        let browser = report["controls"].as_array().is_some_and(|controls| {
+            controls.iter().any(|row| row["selector"].as_str().is_some_and(|s| s.contains("Chrome_RenderWidgetHostHWND")))
+        });
+        if browser && !self.woken.contains(&window) {
+            self.woken.push(window);
+            tokio::time::sleep(BROWSER_WAKES).await;
+            report = self.world.call("windows_inspect", json!({ "window": window })).await;
+        }
         if let Some(controls) = report["controls"].as_array() {
             let mut by_selector: BTreeMap<String, Value> = controls
                 .iter()
@@ -475,12 +507,15 @@ impl<W: World> Run<'_, W> {
         if action == "set_text" && value.is_none() {
             return refused("invalid", "set_text needs a value");
         }
-        let mut steps: Vec<(&'static str, Value)> = vec![("mouse_click", json!({ "x": x, "y": y, "button": "left", "idempotency_key": self.key() }))];
+        // One step of the loop, several acts: each has a key of its own, or Motus's journal
+        // answers the later ones with the record of the first and they never run (BUG-034).
+        let part = |n: u8| format!("{}.{n}", self.key());
+        let mut steps: Vec<(&'static str, Value)> = vec![("mouse_click", json!({ "x": x, "y": y, "button": "left", "idempotency_key": part(1) }))];
         if action == "set_text" {
-            steps.push(("keyboard_press_keys", json!({ "keys": "ctrl+a", "idempotency_key": self.key() })));
+            steps.push(("keyboard_press_keys", json!({ "keys": "ctrl+a", "idempotency_key": part(2) })));
             steps.push(match value.filter(|value| !value.is_empty()) {
-                Some(value) => ("keyboard_type_text", json!({ "text": value, "idempotency_key": self.key() })),
-                None => ("keyboard_press_keys", json!({ "keys": "delete", "idempotency_key": self.key() })),
+                Some(value) => ("keyboard_type_text", json!({ "text": value, "idempotency_key": part(3) })),
+                None => ("keyboard_press_keys", json!({ "keys": "delete", "idempotency_key": part(3) })),
             });
         }
         for (tool, call) in steps {
@@ -861,6 +896,7 @@ pub async fn run_as<M: Model, W: World>(
         changed: Vec::new(),
         origins: BTreeMap::new(),
         keyed: false,
+        woken: Vec::new(),
         acted: 0,
         looks: BTreeMap::new(),
         started: 0,
@@ -877,6 +913,8 @@ pub async fn run_as<M: Model, W: World>(
     let mut model_ms = 0u128;
     // (tool, arguments, code) of every step that was not ok: the same one twice ends the run.
     let mut refusals: Vec<(String, String, String)> = Vec::new();
+    // Where the readings of windows are in `messages`: (tool, window, index).
+    let mut readings: Vec<(String, String, usize)> = Vec::new();
     // (status, code, summary, checks that held)
     let cancelled = || {
         (
@@ -1091,6 +1129,9 @@ pub async fn run_as<M: Model, W: World>(
                     );
                 }
                 refusals.push(seen);
+            }
+            if code == "ok" {
+                drop_older_readings(&mut messages, &mut readings, &call.name, &call.arguments["window"]);
             }
             messages.push(json!({ "role": "tool", "tool_call_id": call.id,
                 "content": for_model(&report) }));
@@ -1496,6 +1537,29 @@ mod tests {
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
     }
 
+    #[test]
+    fn a_later_reading_of_a_window_replaces_the_earlier_ones_in_the_history() {
+        let tool = |text: &str| json!({ "role": "tool", "content": text });
+        let mut messages = vec![json!({ "role": "user", "content": "objective" })];
+        let mut readings = Vec::new();
+        let mut read = |messages: &mut Vec<Value>, name: &str, window: Value, text: &str| {
+            super::drop_older_readings(messages, &mut readings, name, &window);
+            messages.push(tool(text));
+        };
+        read(&mut messages, "windows_inspect", json!(7), "map one of 7");
+        read(&mut messages, "screen_text", json!(7), "text one of 7");
+        read(&mut messages, "windows_inspect", json!(8), "map one of 8");
+        read(&mut messages, "windows_list", Value::Null, "the windows");
+        read(&mut messages, "windows_inspect", json!(7), "map two of 7");
+        let now: Vec<&str> = messages.iter().map(|m| m["content"].as_str().unwrap()).collect();
+        // Only the first map of 7 went: another tool, another window and a tool with no window stay.
+        assert_eq!(now, ["objective", super::OLD_READING, "text one of 7", "map one of 8", "the windows", "map two of 7"]);
+        read(&mut messages, "windows_inspect", json!(7), "map three of 7");
+        assert_eq!(messages[5]["content"], super::OLD_READING);
+        assert_eq!(messages[1]["content"], super::OLD_READING);
+        assert_eq!(messages[6]["content"], "map three of 7");
+    }
+
     #[tokio::test]
     async fn an_element_of_a_page_is_clicked_and_checked_by_a_selector_of_its_own() {
         struct Page(Mutex<Vec<(&'static str, Value)>>);
@@ -1535,6 +1599,9 @@ mod tests {
         // set_text was a click on the field, select all, and the value typed.
         let after: Vec<(&str, Value)> = page.0.lock().unwrap().iter().skip(2).map(|(tool, a)| (*tool, if *tool == "mouse_click" { json!([a["x"], a["y"]]) } else { a.get("keys").or(a.get("text")).cloned().unwrap_or_default() })).collect();
         assert_eq!(after, [("mouse_click", json!([250, 285])), ("keyboard_press_keys", json!("ctrl+a")), ("keyboard_type_text", json!("Ana"))]);
+        // Three acts, three keys: with one key Motus's journal would answer two of them without running them.
+        let keys: std::collections::BTreeSet<String> = page.0.lock().unwrap().iter().skip(2).map(|(_, a)| a["idempotency_key"].as_str().unwrap_or("").to_owned()).collect();
+        assert!(keys.len() == 3 && !keys.contains(""), "{keys:?}");
         assert_eq!((&report["status"], &report["verification"]["checks_held"][0]["found"]), (&json!("completed"), &json!("Ana")), "{report}");
         // The middle of the element on the screen: the window's client origin is not added to it.
         let clicks: Vec<(i64, i64)> = page.0.lock().unwrap().iter().filter(|(tool, _)| *tool == "mouse_click").map(|(_, a)| (a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap())).collect();

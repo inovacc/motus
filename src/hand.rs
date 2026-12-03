@@ -1084,6 +1084,161 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         assert!(held.as_deref().is_some_and(|title| title.contains("form:Ana|Lisboa|saved:end")), "the page holds {held:?}; the report: {} {}", report["status"], report["code"]);
     }
 
+    /// A stand-in for the model for a form in a page: it asks `set_text` on the two fields by
+    /// their selectors, `press` on the button, and finishes with a check on each field.
+    struct FillsForm {
+        turn: std::sync::Mutex<u32>,
+        window: std::sync::Mutex<i64>,
+    }
+
+    impl crate::agent::Model for FillsForm {
+        async fn ask(&self, id: String, messages: Vec<Value>, _: Vec<Value>) -> Result<crate::ai::Answer, crate::ai::AiError> {
+            let last: Value = messages
+                .iter()
+                .rev()
+                .find(|m| m["role"] == "tool")
+                .and_then(|m| m["content"].as_str())
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or(Value::Null);
+            let mut turn = self.turn.lock().expect("turn");
+            let mut window = self.window.lock().expect("window");
+            let give_up = |why: String| ("give_up", json!({ "reason": why }));
+            let act = |window: i64, selector: &str, action: &str, value: Option<&str>| {
+                let mut call = json!({ "window_id": window, "selector": selector, "action": action });
+                if let Some(value) = value {
+                    call["value"] = json!(value);
+                }
+                ("windows_control_act", call)
+            };
+            let (name, arguments) = match *turn {
+                0 => ("windows_list", json!({})),
+                1 => match last["windows"].as_array().and_then(|w| w.iter().find(|w| w["title"].as_str().is_some_and(|t| t.contains("motus form page")))).and_then(|w| w["id"].as_i64()) {
+                    Some(found) => {
+                        *window = found;
+                        ("windows_inspect", json!({ "window": found }))
+                    }
+                    None => give_up("no window with the page in the list".to_owned()),
+                },
+                2 if last["code"] == "ok" => act(*window, "[ELEMENT:edit; NAME:Nombre]", "set_text", Some("Ana")),
+                3 if last["code"] == "ok" => act(*window, "[ELEMENT:edit; NAME:Ciudad]", "set_text", Some("Lisboa")),
+                4 if last["code"] == "ok" => act(*window, "[ELEMENT:button; NAME:Guardar]", "press", None),
+                5 if last["code"] == "ok" => ("finish", json!({ "summary": "the form is filled and saved", "checks": [
+                    { "window_id": *window, "selector": "[ELEMENT:edit; NAME:Nombre]", "field": "text", "equals": "Ana" },
+                    { "window_id": *window, "selector": "[ELEMENT:edit; NAME:Ciudad]", "field": "text", "equals": "Lisboa" }] })),
+                _ => give_up(format!("the step before did not end ok: {}", last.to_string().chars().take(300).collect::<String>())),
+            };
+            *turn += 1;
+            Ok(crate::ai::Answer {
+                text: None,
+                message: json!({ "role": "assistant", "content": null }),
+                tool_calls: vec![crate::ai::ToolCall { id: format!("{id}-call"), name: name.to_owned(), arguments }],
+                finish_reason: "tool_calls".into(),
+                input_tokens: 0,
+                output_tokens: 0,
+                model: Some("stand-in (no model)".into()),
+                route: None,
+            })
+        }
+    }
+
+    #[test]
+    #[ignore = "Motus's loop moves the real pointer and types on the real keyboard into a page in Edge; run alone in the test VM, never on a person's desktop"]
+    fn the_loop_sets_the_text_of_fields_of_a_page_in_edge_and_presses_its_button() {
+        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a folder for this test"));
+        std::fs::create_dir_all(&home).expect("create the folder");
+        std::fs::write(home.join("config.toml"), "[activity]
+resume_after_seconds = 5
+[indicator]
+border_pixels = 0
+[recording]
+enabled = false
+")
+            .expect("write the test configuration");
+        let page = home.join("motus-loop-form-page.html");
+        std::fs::write(&page, r#"<!doctype html><title>motus form page empty</title>
+<body style='margin:0;font:20px sans-serif'>
+<input id='c' aria-label='Ciudad' style='position:absolute;left:260px;top:330px;width:220px;font-size:20px'>
+<input id='n' aria-label='Nombre' style='position:absolute;left:40px;top:70px;width:220px;font-size:20px'>
+<button id='g' style='position:absolute;left:150px;top:470px;font-size:20px'>Guardar</button>
+<script>
+let saved = 'open';
+const say = () => { document.title = 'form:' + n.value + '|' + c.value + '|' + saved + ':end'; };
+n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
+</script>"#).expect("write the page");
+        let edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).exists())
+            .expect("Edge on this machine");
+        let hand = Hand::start().expect("start the in-process Motus engine");
+        let mut state = hand.state();
+        for _ in 0..40 {
+            if state["state"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            state = hand.state();
+        }
+        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        let _ = std::fs::create_dir_all(&seen);
+        let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
+            crate::CaptureOutcome::Taken { png, .. } => {
+                let file = seen.join(format!("{name}.png"));
+                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+            }
+            _ => println!("seen {name}: no picture"),
+        };
+        let titled = |text: &str, tries: u32| {
+            for _ in 0..tries {
+                let found = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
+                if found.is_some() {
+                    return found;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            None
+        };
+        let mut browser = std::process::Command::new(edge)
+            .arg(format!("--user-data-dir={}", home.join("edge-profile-loop-form").display()))
+            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
+            .arg(format!("file:///{}", page.display().to_string().replace(r"\", "/")))
+            .spawn()
+            .expect("start Edge");
+        titled("motus form page empty", 60).expect("Edge's window with the page");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let _ = runtime.block_on(hand.move_to(5, 5, None));
+        shot("63-before-the-loop-sets-text");
+        let caller = crate::Caller::local("loop-form-test", None);
+        let world = crate::tools::live_tools_for_test(&hand.desktop, &caller);
+        let model = FillsForm { turn: std::sync::Mutex::new(0), window: std::sync::Mutex::new(0) };
+        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 10, max_time: std::time::Duration::from_secs(150), max_tokens: 10_000, min_checks: 0 };
+        let brief = crate::agent::Brief { tools: Some(crate::agents::DESKTOP_TOOLS.iter().map(|t| (*t).to_owned()).collect()), ..Default::default() };
+        let report = runtime.block_on(crate::agent::run_as(
+            &brief,
+            "Fill the form of the page in Edge and press Guardar.",
+            limits,
+            "loop-form-test",
+            &model,
+            &world,
+            &|_, _| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        ));
+        shot("64-after-the-loop-sets-text");
+        println!("FORM status {} code {} summary {}", report["status"], report["code"], report["summary"]);
+        println!("FORM usage {}", report["usage"]);
+        for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
+            let arguments: String = step["arguments"].to_string().chars().take(160).collect();
+            println!("  FORM step {n}: {} {arguments} -> {}", step["tool"], step["code"]);
+        }
+        let used: Vec<&str> = report["steps"].as_array().into_iter().flatten().filter_map(|step| step["tool"].as_str()).collect();
+        let held = titled("form:", 6).map(|w| w.title);
+        println!("FORM PAGE TITLE {held:?}; tools the stand-in asked: {used:?}");
+        let _ = browser.kill();
+        let _ = browser.wait();
+        assert!(held.as_deref().is_some_and(|title| title.contains("form:Ana|Lisboa|saved:end")), "the page holds {held:?}; the report: {} {}", report["status"], report["code"]);
+    }
+
     #[test]
     #[ignore = "starts motus.exe as a double click does and drives its tray menu with the real pointer; needs motus.exe beside this program; run alone in the test VM"]
     fn the_executable_opened_with_a_double_click_leaves_only_its_icon_and_takes_the_credential() {
