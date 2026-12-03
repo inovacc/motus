@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 10;
+const SCHEMA: i64 = 11;
 
 /// The kinds of a note about an application.
 pub const APP_KINDS: [&str; 5] = ["window", "control", "success", "error", "note"];
@@ -239,6 +239,16 @@ impl Store {
                  ALTER TABLE jobs ADD COLUMN retries_left INTEGER NOT NULL DEFAULT 0;
                  ALTER TABLE jobs ADD COLUMN retried INTEGER NOT NULL DEFAULT 0;
                  PRAGMA user_version = 10;
+                 COMMIT;",
+            )?;
+        }
+        if found < 11 {
+            // An active learning is counted against the objectives it was given to (BACKLOG M-29).
+            db.execute_batch(
+                "BEGIN;
+                 ALTER TABLE learnings ADD COLUMN given INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE learnings ADD COLUMN given_completed INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 11;
                  COMMIT;",
             )?;
         }
@@ -564,7 +574,7 @@ impl Store {
     pub fn learnings(&self, owner: Option<&str>) -> Result<Vec<Value>, StoreError> {
         let db = self.db();
         let mut read = db.prepare(
-            "SELECT id, owner, key, text, state, count, evidence, first_ms, last_ms, decided_ms FROM learnings
+            "SELECT id, owner, key, text, state, count, evidence, first_ms, last_ms, decided_ms, given, given_completed FROM learnings
              WHERE (?1 IS NULL OR owner = ?1) ORDER BY last_ms DESC, id DESC LIMIT 200",
         )?;
         let rows = read
@@ -574,6 +584,7 @@ impl Store {
                     "text": r.get::<_, String>(3)?, "state": r.get::<_, String>(4)?, "operations": r.get::<_, i64>(5)?,
                     "evidence": serde_json::from_str::<Value>(&r.get::<_, String>(6)?).unwrap_or(Value::Null),
                     "first_ms": r.get::<_, i64>(7)?, "last_ms": r.get::<_, i64>(8)?, "decided_ms": r.get::<_, Option<i64>>(9)?,
+                    "given": r.get::<_, i64>(10)?, "given_completed": r.get::<_, i64>(11)?,
                 }))
             })?
             .filter_map(Result::ok)
@@ -593,6 +604,15 @@ impl Store {
         }
         db.execute("UPDATE learnings SET state = ?2, decided_ms = ?3 WHERE id = ?1", params![id, to, now])?;
         Ok(json!({ "learning_id": id, "state": to }))
+    }
+
+    /// An objective that was given these learnings ended: each counts it, and counts it as completed when it was.
+    pub fn learning_given(&self, ids: &[i64], completed: bool) -> Result<(), StoreError> {
+        let db = self.db();
+        for id in ids {
+            db.execute("UPDATE learnings SET given = given + 1, given_completed = given_completed + ?2 WHERE id = ?1", params![id, i64::from(completed)])?;
+        }
+        Ok(())
     }
 
     /// What the person validated for `owner`, the most seen first, at most `most`.
@@ -1321,6 +1341,20 @@ mod tests {
         let usage = store.usage("local", 0).unwrap();
         assert_eq!((&usage["operations"], &usage["cost_micros"], &usage["priced_operations"]), (&json!(3), &json!(705), &json!(2)));
         assert!(store.usage("other", 0).unwrap().get("cost_micros").is_none());
+    }
+
+    #[test]
+    fn an_active_learning_counts_the_objectives_it_was_given_to_and_those_that_completed() {
+        let store = Store::in_memory();
+        store.learning_observe("local", "k", "press Save, then check the title", "op1", 2, 1).unwrap();
+        store.learning_observe("local", "k", "press Save, then check the title", "op2", 2, 2).unwrap();
+        let id = store.learnings(Some("local")).unwrap()[0]["learning_id"].as_i64().unwrap();
+        store.learning_set(id, "active", 3).unwrap();
+        store.learning_given(&[id], true).unwrap();
+        store.learning_given(&[id], false).unwrap();
+        store.learning_given(&[id, 999], true).unwrap();
+        let row = &store.learnings(Some("local")).unwrap()[0];
+        assert_eq!((&row["given"], &row["given_completed"], &row["state"]), (&json!(3), &json!(2), &json!("active")));
     }
 
     #[test]

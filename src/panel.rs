@@ -140,7 +140,7 @@ pub(crate) fn html(s: &Value) -> String {
     page.push_str("<h2>Schedule</h2>");
     page.push_str(&table(list(&s["schedule"]), &["job_id", "state", "objective", "next_ms", "runs_left"], None));
     page.push_str("<h2>Learning</h2>");
-    page.push_str(&table(list(&s["learning"]), &["learning_id", "state", "owner", "operations", "text"], None));
+    page.push_str(&table(list(&s["learning"]), &["learning_id", "state", "owner", "operations", "given", "given_completed", "text"], None));
     page.push_str("<h2>Agents</h2>");
     page.push_str(&table(list(&s["agents"]), &["agent", "version", "route", "allow_mutations", "tools", "keywords"], None));
     page.push_str("<h2>Skills</h2>");

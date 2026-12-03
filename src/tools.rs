@@ -1405,6 +1405,10 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         report["code"] = json!(code);
         report["summary"] = json!("paused by its owner; resume_of takes it up");
     }
+    // What the person validated is counted against how this objective ended (BACKLOG M-29).
+    if let Ok(store) = &store {
+        let _ = store.learning_given(&learned.0, to == crate::operations::COMPLETED);
+    }
     let (severity, text) = crate::notices::of_operation(&id, to, &code);
     crate::notices::notices().post(&world.caller.scope().to_string(), severity, "operation", &text, day_ago_ms() + 86_400_000);
     let ended = match &store {
