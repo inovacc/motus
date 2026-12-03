@@ -3051,7 +3051,8 @@ fn text_report(read: Result<(Vec<win32::ocr::Line>, bool), win32::ocr::OcrError>
             "lines": lines.iter().map(|line| json!({ "text": line.text, "place": line.place })).collect::<Vec<_>>(),
             "truncated": truncated,
         }),
-        Err(OcrError::NoLanguage) => json!({ "code": "ocr_no_language", "detail": "Windows has no OCR language for this person" }),
+        Err(OcrError::NoLanguage) => json!({ "code": "ocr_no_language",
+            "detail": format!("Windows gave no OCR engine; OCR languages installed: {:?}", win32::ocr::languages()) }),
         Err(OcrError::Size(limit)) => json!({ "code": "ocr_picture_size", "detail": format!("the picture is empty or a side is over {limit} pixels") }),
         Err(OcrError::Os(call, said)) => json!({ "code": "ocr_failed", "detail": format!("{call}: {said}") }),
     }

@@ -423,6 +423,23 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "reads the real screen; run explicitly in the test VM"]
+    fn a_real_picture_of_the_screen_is_read_as_text() {
+        let dir = folder("live-text");
+        let evidence = Evidence::new(dir.clone(), true);
+        let path = evidence
+            .before(&Evidence::stem(1, "live-text"), win32::virtual_screen())
+            .expect("a picture of the screen");
+        let read = crate::tools::text_of_picture(&std::fs::read(&path).expect("read the picture"));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A desktop always shows some text (the taskbar's clock at least).
+        let lines = read["lines"].as_array().unwrap_or_else(|| panic!("no reading: {read}"));
+        let words = lines.iter().filter(|line| line["text"].as_str().is_some_and(|t| t.chars().filter(|c| c.is_alphanumeric()).count() >= 3)).count();
+        assert!(words >= 1, "no text read from the screen: {} lines", lines.len());
+        println!("OCR READ {} lines, {words} with three letters or digits", lines.len());
+    }
+
+    #[test]
     #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
     fn debug_lists_the_controls_of_the_window_in_control() {
         let fixture = win32::autoitx::test_support::EditControl::new("seen in debug")

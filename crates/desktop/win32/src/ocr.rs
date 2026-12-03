@@ -39,14 +39,33 @@ pub fn read(image: &Bgra) -> Result<(Vec<Line>, bool), OcrError> {
         .unwrap_or(Err(OcrError::Os("thread", "the reading thread ended".to_owned())))
 }
 
+/// The tags of the OCR languages Windows has installed (`en-US`, ...); empty when there is none
+/// or they cannot be listed.
+pub fn languages() -> Vec<String> {
+    std::thread::spawn(|| {
+        OcrEngine::AvailableRecognizerLanguages()
+            .map(|all| all.into_iter().filter_map(|language| language.LanguageTag().ok()).map(|tag| tag.to_string()).collect())
+            .unwrap_or_default()
+    })
+    .join()
+    .unwrap_or_default()
+}
+
 fn read_here(width: u32, height: u32, pixels: &[u8]) -> Result<(Vec<Line>, bool), OcrError> {
     let os = |call: &'static str| move |e: windows::core::Error| OcrError::Os(call, e.message());
     let limit = OcrEngine::MaxImageDimension().map_err(os("MaxImageDimension"))?;
     if width == 0 || height == 0 || width > limit || height > limit || pixels.len() as u64 != u64::from(width) * u64::from(height) * 4 {
         return Err(OcrError::Size(limit));
     }
-    // No engine for the person's languages is an answer, not a failure of the call.
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| OcrError::NoLanguage)?;
+    // The person's languages first; then any OCR language Windows has. None is an answer, not a
+    // failure of the call.
+    let engine = match OcrEngine::TryCreateFromUserProfileLanguages() {
+        Ok(engine) => engine,
+        Err(_) => {
+            let first = OcrEngine::AvailableRecognizerLanguages().ok().and_then(|all| all.into_iter().next()).ok_or(OcrError::NoLanguage)?;
+            OcrEngine::TryCreateFromLanguage(&first).map_err(|_| OcrError::NoLanguage)?
+        }
+    };
     let writer = DataWriter::new().map_err(os("DataWriter"))?;
     writer.WriteBytes(pixels).map_err(os("WriteBytes"))?;
     let buffer = writer.DetachBuffer().map_err(os("DetachBuffer"))?;

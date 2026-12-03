@@ -15,6 +15,7 @@ sha2 = "0.10"
 windows = { version = "0.61", features = [
     "Foundation",
     "Foundation_Collections",
+    "Globalization",
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage_Streams",
