@@ -322,6 +322,16 @@ impl Store {
         Ok(())
     }
 
+    /// Adds `then` to the stored report of an operation that has ended: the report of the run
+    /// that followed it (BACKLOG M-26). Its state and code are not touched.
+    pub fn then(&self, id: &str, then: &Value) -> Result<(), StoreError> {
+        let changed = self.db().execute(
+            "UPDATE operations SET report = json_set(report, '$.then', json(?2)) WHERE id = ?1 AND report IS NOT NULL",
+            params![id, then.to_string()],
+        )?;
+        if changed == 0 { Err(StoreError::Unknown) } else { Ok(()) }
+    }
+
     /// One operation of `owner` with its steps. Another owner's operation is unknown.
     pub fn get(&self, owner: &str, id: &str) -> Result<Value, StoreError> {
         let db = self.db();
@@ -1447,6 +1457,21 @@ mod tests {
         assert_eq!(ids("save dialog"), ["m3", "m2", "m1"]);
         assert_eq!(ids("editor save dialog"), ["m3", "m1"]);
         assert_eq!(ids("notepad"), ["m1"]);
+    }
+
+    #[test]
+    fn the_run_that_followed_is_kept_in_the_first_operations_report() {
+        let store = Store::in_memory();
+        store.begin("first", "local", "an objective").unwrap();
+        // An operation that has not ended has no report to add to.
+        assert!(store.then("first", &json!({ "status": "completed" })).is_err());
+        store.finish("first", "completed", "done", &json!({ "summary": "{}", "usage": { "model_calls": 1 } })).unwrap();
+        store.then("first", &json!({ "status": "failed", "code": "input_contract", "operation_id": "second" })).unwrap();
+        let read = store.get("local", "first").unwrap();
+        assert_eq!((&read["state"], &read["code"]), (&json!("completed"), &json!("done")));
+        assert_eq!(read["report"]["then"], json!({ "status": "failed", "code": "input_contract", "operation_id": "second" }));
+        assert_eq!(read["report"]["usage"]["model_calls"], 1);
+        assert!(store.then("no such", &json!({})).is_err());
     }
 
     #[test]

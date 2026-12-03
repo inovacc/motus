@@ -1691,19 +1691,7 @@ pub(crate) async fn motus_execute(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
-    // The second run of a chain, made before the first takes the arguments: the same objective
-    // and limits, the agent named, and no further agent (one hop).
-    let follow = a.then_agent.clone().map(|agent| crate::mcp::ExecuteArgs {
-        objective: a.objective.clone(),
-        allow_mutations: a.allow_mutations,
-        max_steps: a.max_steps,
-        timeout_ms: a.timeout_ms,
-        max_tokens: a.max_tokens,
-        agent: Some(agent),
-        resume_of: None,
-        input: None,
-        then_agent: None,
-    });
+    let follow = follow_of(&a);
     let prepared = match prepare("motus_execute", d, caller, a) {
         Ok(prepared) => prepared,
         Err(refused) => return refused,
@@ -1713,22 +1701,52 @@ pub(crate) async fn motus_execute(
     running().insert(id.clone(), Arc::clone(&cancel));
     let report = carry_out(prepared, cancel).await;
     running().remove(&id);
-    // The second run is its own operation: the gate, the budget and the contracts apply again.
-    let report = then_run(report, follow, |next| async move {
-        match prepare("motus_execute", d, caller, next) {
-            Err(refused) => refused.report,
-            Ok(prepared) => {
-                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let id = prepared.id.clone();
-                running().insert(id.clone(), Arc::clone(&cancel));
-                let second = carry_out(prepared, cancel).await;
-                running().remove(&id);
-                second
-            }
-        }
-    })
-    .await;
+    let report = then_run(report, follow, |next| second_run("motus_execute", d, caller, next)).await;
+    keep_then(&id, &report);
     ToolOutcome::of(report)
+}
+
+/// The second run of a chain, read from the arguments before the first run takes them: the same
+/// objective and limits, the agent named, and no further agent (one hop).
+fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
+    a.then_agent.clone().map(|agent| crate::mcp::ExecuteArgs {
+        objective: a.objective.clone(),
+        allow_mutations: a.allow_mutations,
+        max_steps: a.max_steps,
+        timeout_ms: a.timeout_ms,
+        max_tokens: a.max_tokens,
+        agent: Some(agent),
+        resume_of: None,
+        input: None,
+        then_agent: None,
+    })
+}
+
+/// Makes the second run of a chain. It is its own operation: the gate, the budget and the
+/// contracts apply again, and what they refuse is its report.
+async fn second_run(action: &str, d: &Arc<Desktop>, caller: &Caller, next: crate::mcp::ExecuteArgs) -> Value {
+    match prepare(action, d, caller, next) {
+        Err(refused) => refused.report,
+        Ok(prepared) => {
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let id = prepared.id.clone();
+            running().insert(id.clone(), Arc::clone(&cancel));
+            let second = carry_out(prepared, cancel).await;
+            running().remove(&id);
+            second
+        }
+    }
+}
+
+/// Keeps `then` in the stored report of the first operation of a chain, so it is read later. A
+/// store that cannot be written loses the link, not the runs.
+fn keep_then(id: &str, report: &Value) {
+    let Some(then) = report.get("then") else { return };
+    if let Ok((paths, _)) = crate::engine::load()
+        && let Ok(store) = operations(&paths.operations)
+    {
+        let _ = store.then(id, then);
+    }
 }
 
 /// The chain of two runs: when there is a second (`follow`), `report` (the first run's) gets
@@ -1769,9 +1787,7 @@ pub(crate) async fn motus_submit(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
-    if a.then_agent.is_some() {
-        return ToolOutcome::of(code::refusal("motus_submit", code::INVALID, "then_agent is for motus_execute".to_owned()));
-    }
+    let follow = follow_of(&a);
     let prepared = match prepare("motus_submit", d, caller, a) {
         Ok(prepared) => prepared,
         Err(refused) => return refused,
@@ -1787,11 +1803,16 @@ pub(crate) async fn motus_submit(
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let id = prepared.id.clone();
     running().insert(id.clone(), Arc::clone(&cancel));
+    let chained = follow.as_ref().and_then(|next| next.agent.clone());
     tokio::spawn({
-        let id = id.clone();
+        let (id, d, caller) = (id.clone(), Arc::clone(d), caller.clone());
         async move {
-            let _report = carry_out(prepared, cancel).await;
+            let report = carry_out(prepared, cancel).await;
             running().remove(&id);
+            // The second run of a chain starts when the first has ended; its report is kept in
+            // the first operation's.
+            let report = then_run(report, follow, |next| second_run("motus_submit", &d, &caller, next)).await;
+            keep_then(&id, &report);
         }
     });
     ToolOutcome::of(json!({
@@ -1800,6 +1821,7 @@ pub(crate) async fn motus_submit(
         "code": code::OK,
         "operation_id": id,
         "state": crate::operations::RUNNING,
+        "then_agent": chained,
     }))
 }
 
