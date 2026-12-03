@@ -282,15 +282,18 @@ fn found(window: WindowId, selector: &str) -> Option<Result<(HWND, HWND, String)
 }
 
 /// Makes one act on the control `selector` names in `window`, without AutoItX: check, uncheck or
-/// set the text. `None`: the selector is not of a form this reader knows, or the act is one
-/// only AutoItX makes (press, select). The checks are those of the AutoItX act, in its order,
-/// and the control is read back: what was asked for is what it holds, or the act did not reach.
+/// set the text, or select an option. `None`: the selector is not of a form this reader knows,
+/// or the act is the one only AutoItX makes (press). The checks are those of the AutoItX act, in
+/// its order, and the control is read back: what was asked for is what it holds, or the act did
+/// not reach. A select tells the control's window that the selection changed; for a list box
+/// AutoItX also tells it of a double click, and this act does not (a deviation, on purpose: a
+/// double click may start what the caller did not ask for).
 pub fn control_act(window: WindowId, selector: &str, act: crate::autoitx::Act, value: Option<&str>) -> Option<Result<crate::autoitx::Acted, crate::autoitx::ActError>> {
     use crate::autoitx::{Act, ActError, Acted, Check, Kind, actions_of, control_state};
     use windows::Win32::UI::WindowsAndMessaging::IsWindow;
     const BM_CLICK: u32 = 0x00F5;
     const WM_SETTEXT: u32 = 0x000C;
-    if !matches!(act, Act::Check | Act::Uncheck | Act::SetText) {
+    if act == Act::Press {
         return None;
     }
     if selector.is_empty() || selector.contains('\0') || selector.encode_utf16().count() > crate::autoitx::MAX_SELECTOR_UNITS {
@@ -310,11 +313,24 @@ pub fn control_act(window: WindowId, selector: &str, act: crate::autoitx::Act, v
     let wanted = value.unwrap_or("");
     let wide: Vec<u16> = wanted.encode_utf16().chain(Some(0)).collect();
     // One message to the control, bounded: a control that does not answer is not waited for.
-    let send = |message: u32, lparam: isize| {
+    let ask = |message: u32, wparam: usize, lparam: isize| -> Option<isize> {
         let mut result = 0usize;
-        // SAFETY: the pointer in `lparam`, when there is one, is to `wide`, which outlives the
+        // SAFETY: the pointer in `lparam`, when there is one, is to a buffer that outlives the
         // call; the handle may be gone, and the call then fails.
-        unsafe { SendMessageTimeoutW(control, message, WPARAM(0), LPARAM(lparam), SMTO_ABORTIFHUNG, 2000, Some(&raw mut result)) }.0 != 0
+        let answered = unsafe { SendMessageTimeoutW(control, message, WPARAM(wparam), LPARAM(lparam), SMTO_ABORTIFHUNG, 2000, Some(&raw mut result)) }.0 != 0;
+        #[allow(clippy::cast_possible_wrap)]
+        answered.then_some(result as isize)
+    };
+    let send = |message: u32, lparam: isize| ask(message, 0, lparam).is_some();
+    // A combo box and a list box take the same messages under two sets of numbers: select the
+    // first option that begins with a text, the selected index, an option's length and text.
+    let list = if class.eq_ignore_ascii_case("ComboBox") { [0x014D, 0x0147, 0x0149, 0x0148] } else { [0x018C, 0x0188, 0x018A, 0x0189] };
+    let selected = || -> Option<String> {
+        let index = usize::try_from(ask(list[1], 0, 0)?).ok()?;
+        let length = usize::try_from(ask(list[2], index, 0)?).ok()?;
+        let mut text = vec![0u16; length.min(4096) + 1];
+        let copied = usize::try_from(ask(list[3], index, text.as_mut_ptr() as isize)?).ok()?;
+        Some(String::from_utf16_lossy(&text[..copied.min(length)]))
     };
     let mark = |on: bool| {
         let now = control_state(control, &class).check;
@@ -328,6 +344,26 @@ pub fn control_act(window: WindowId, selector: &str, act: crate::autoitx::Act, v
     let sent = match act {
         Act::Check => mark(true),
         Act::Uncheck => mark(false),
+        Act::Select => {
+            // -1 (every bit set) searches from the first option; a negative answer is no option.
+            match ask(list[0], usize::MAX, wide.as_ptr() as isize) {
+                None => false,
+                Some(index) if index < 0 => return Some(Err(ActError::OptionNotFound)),
+                Some(_) => {
+                    // The control's window is told the selection changed, as when a person picks.
+                    const SELECTION_CHANGED: usize = 1;
+                    #[allow(clippy::cast_sign_loss)]
+                    let id = (state.id as usize) & 0xFFFF;
+                    // SAFETY: a posted message carrying two integers; a parent that is gone fails the call.
+                    unsafe {
+                        if let Ok(parent) = windows::Win32::UI::WindowsAndMessaging::GetParent(control) {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(parent), 0x0111, WPARAM(id | (SELECTION_CHANGED << 16)), LPARAM(control.0 as isize));
+                        }
+                    }
+                    true
+                }
+            }
+        }
         _ => send(WM_SETTEXT, wide.as_ptr() as isize),
     };
     if !sent {
@@ -340,6 +376,8 @@ pub fn control_act(window: WindowId, selector: &str, act: crate::autoitx::Act, v
     let reached = match act {
         Act::Check => control_state(control, &class).check == Some(Check::Checked),
         Act::Uncheck => control_state(control, &class).check == Some(Check::Unchecked),
+        // The first option that begins with the text, whatever its case, as AutoItX selects.
+        Act::Select => selected().is_some_and(|now| now.to_lowercase().starts_with(&wanted.to_lowercase())),
         // A password field's text is never read, also not to check it.
         _ if state.kind == Kind::Password => true,
         _ => read_text(control).is_ok_and(|read| read.text == wanted || (read.truncated && wanted.starts_with(&read.text))),
@@ -615,6 +653,9 @@ mod tests {
             ("[ID:100]", Act::SetText, Some("written by an act")), ("[ID:100]", Act::SetText, Some("")), ("[CLASS:Edit; INSTANCE:1]", Act::SetText, Some("á 你 ✓")),
             // What a control does not take, and what is not there.
             ("[ID:100]", Act::Check, None), ("[ID:101]", Act::SetText, Some("no")), ("[ID:999]", Act::Check, None),
+            // The combo: an option, the beginning of one in another case, one it does not have, a control that is no list.
+            ("[ID:102]", Act::Select, Some("Green")), ("[ID:102]", Act::Select, Some("bl")), ("[ID:102]", Act::Select, Some("Yellow")),
+            ("[CLASS:ComboBox; INSTANCE:1]", Act::Select, Some("Red")), ("[ID:100]", Act::Select, Some("Red")),
         ]
     }
 
@@ -634,7 +675,12 @@ mod tests {
         assert!(matches!(control_act(window, "[ID:100]", Act::Check, None), Some(Err(ActError::NotAvailable { .. }))));
         assert_eq!(control_act(window, "[ID:999]", Act::Check, None), Some(Err(ActError::Window(ControlTextError::ControlNotFound))));
         assert_eq!(control_act(WindowId(1), "[ID:101]", Act::Check, None), Some(Err(ActError::Window(ControlTextError::WindowGone))));
-        // Press and select are AutoItX's; an unknown selector form is too.
+        // The combo: the first option that begins with the text; none is said, and nothing moves.
+        assert_eq!(control_act(window, "[ID:102]", Act::Select, Some("gre")), Some(Ok(Acted { window_open: true, change_seen: true, second_way: false })));
+        assert_eq!(control_text(window, "[ID:102]").unwrap().unwrap().text, "Green");
+        assert_eq!(control_act(window, "[ID:102]", Act::Select, Some("Yellow")), Some(Err(ActError::OptionNotFound)));
+        assert_eq!(control_text(window, "[ID:102]").unwrap().unwrap().text, "Green");
+        // Press is AutoItX's; an unknown selector form is too.
         assert_eq!(control_act(window, "[ID:101]", Act::Press, None), None);
         assert_eq!(control_act(window, "[REGEXPCLASS:Ed.*]", Act::Check, None), None);
     }
