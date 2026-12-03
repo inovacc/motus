@@ -329,6 +329,8 @@ struct Run<'a, W> {
     keyed: bool,
     /// The browser windows already read once in this run: their page's elements are there.
     woken: Vec<i64>,
+    /// The windows whose last reading was refused with `elevated_window`: no map can come from them (BUG-036).
+    elevated: Vec<i64>,
     acted: u32,
     /// The hash of the last picture `screen_changed` took of each window in this run.
     looks: BTreeMap<i64, String>,
@@ -427,6 +429,7 @@ impl<W: World> Run<'_, W> {
                 }
             }
             self.maps.insert(window, by_selector);
+            self.elevated.retain(|w| *w != window);
             let origin = &report["window"]["client_origin"];
             match (origin["x"].as_i64(), origin["y"].as_i64()) {
                 (Some(x), Some(y)) => self.origins.insert(window, (x, y)),
@@ -435,8 +438,21 @@ impl<W: World> Run<'_, W> {
         } else {
             self.maps.remove(&window);
             self.origins.remove(&window);
+            if report["code"] == "elevated_window" && !self.elevated.contains(&window) {
+                self.elevated.push(window);
+            }
         }
         report
+    }
+
+    /// The refusal for a window with no map: `elevated_window` when its reading was refused for that reason (asking
+    /// for a reading again cannot help), otherwise `inspect_first`.
+    fn no_map(&self, window: i64) -> Value {
+        if self.elevated.contains(&window) {
+            refused("elevated_window", "this window belongs to an elevated program: Windows lets Motus neither read its controls nor send it input")
+        } else {
+            refused("inspect_first", "call windows_inspect on this window before acting on it")
+        }
     }
 
     /// `windows_control_act`, behind the gate: from a map Motus read, an action that map offers.
@@ -455,10 +471,7 @@ impl<W: World> Run<'_, W> {
             return refused("invalid", "window_id, selector and action are required");
         };
         let Some(map) = self.maps.get(&window) else {
-            return refused(
-                "inspect_first",
-                "call windows_inspect on this window before acting on it",
-            );
+            return self.no_map(window);
         };
         let Some(row) = map.get(selector) else {
             return refused(
@@ -544,7 +557,7 @@ impl<W: World> Run<'_, W> {
     /// The middle of a control of a map Motus read, as a screen point; or the refusal.
     fn middle(&self, window: i64, selector: &str) -> Result<(i64, i64), Value> {
         let Some(map) = self.maps.get(&window) else {
-            return Err(refused("inspect_first", "call windows_inspect on this window before acting on it"));
+            return Err(self.no_map(window));
         };
         let Some(row) = map.get(selector) else {
             return Err(refused("control_not_in_map", "the map of this window has no control with that selector"));
@@ -621,7 +634,7 @@ impl<W: World> Run<'_, W> {
             return refused("invalid", "button is left, right or middle");
         }
         let Some(map) = self.maps.get(&window) else {
-            return refused("inspect_first", "call windows_inspect on this window before acting on it");
+            return self.no_map(window);
         };
         let Some(row) = map.get(selector) else {
             return refused("control_not_in_map", "the map of this window has no control with that selector");
@@ -901,6 +914,7 @@ pub async fn run_as<M: Model, W: World>(
         origins: BTreeMap::new(),
         keyed: false,
         woken: Vec::new(),
+        elevated: Vec::new(),
         acted: 0,
         looks: BTreeMap::new(),
         started: 0,
@@ -1291,6 +1305,7 @@ mod tests {
         check: Mutex<&'static str>,
         calls: Mutex<Vec<(&'static str, Value)>>,
         act_code: &'static str,
+        inspect_code: &'static str,
     }
 
     impl Desk {
@@ -1300,6 +1315,7 @@ mod tests {
                 check: Mutex::new("unchecked"),
                 calls: Mutex::new(Vec::new()),
                 act_code: "ok",
+                inspect_code: "ok",
             }
         }
         fn acts(&self) -> usize {
@@ -1312,6 +1328,9 @@ mod tests {
         async fn call(&self, tool: &'static str, arguments: Value) -> Value {
             self.calls.lock().expect("calls").push((tool, arguments.clone()));
             match tool {
+                "windows_inspect" if self.inspect_code != "ok" => {
+                    json!({ "status": "refused", "code": self.inspect_code })
+                }
                 "windows_inspect" => json!({ "status": "completed", "code": "ok", "controls": [
                     { "selector": "[CLASS:Edit; INSTANCE:1]", "kind": "edit",
                       "text": *self.text.lock().expect("text"), "actions": ["set_text"] },
@@ -1906,6 +1925,26 @@ a" })]);
         assert_eq!(report["steps"][2]["code"], "checks_failed");
         // A changed control with no check that covers it is refused too.
         assert_eq!(report["steps"][3]["code"], "checks_missing");
+    }
+
+    /// BUG-036: Device Manager runs elevated; after its reading is refused, an act on it says so, never
+    /// "inspect first", which cannot succeed.
+    #[tokio::test]
+    async fn a_window_whose_reading_was_refused_as_elevated_is_refused_as_elevated() {
+        let press = ("windows_control_act", json!({ "window_id": 7, "selector": BOX, "action": "press" }));
+        let script = Script::of(vec![
+            Ok(vec![press.clone()]),
+            Ok(vec![inspect(), press]),
+            Ok(vec![("give_up", json!({ "reason": "elevated" }))]),
+        ]);
+        let mut desk = Desk::new();
+        desk.inspect_code = "elevated_window";
+        let report = go(&script, &desk, limits()).await;
+        assert_eq!(report["steps"][0]["code"], "inspect_first", "{report}");
+        assert_eq!(report["steps"][1]["code"], "elevated_window", "{report}");
+        assert_eq!(report["steps"][2]["code"], "elevated_window", "{report}");
+        assert_eq!(report["code"], "needs_operator");
+        assert_eq!(desk.acts(), 0, "nothing reached the desktop");
     }
 
     #[tokio::test]
