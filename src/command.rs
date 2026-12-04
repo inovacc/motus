@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(crate) const NOT_FOUND: &str = "command_not_found";
 pub(crate) const NOT_STARTED: &str = "command_not_started";
@@ -22,8 +22,17 @@ pub(crate) const TIMEOUT: &str = "command_timeout";
 pub(crate) const SHELL: &str = "shell_not_allowed";
 pub(crate) const NOT_ALLOWED: &str = "program_not_allowed";
 
-const INTERPRETERS: [&str; 9] =
-    ["cmd", "powershell", "pwsh", "bash", "sh", "wsl", "wscript", "cscript", "mshta"];
+const INTERPRETERS: [&str; 9] = [
+    "cmd",
+    "powershell",
+    "pwsh",
+    "bash",
+    "sh",
+    "wsl",
+    "wscript",
+    "cscript",
+    "mshta",
+];
 /// What an answer carries of each stream unless all of it is asked for.
 const TAIL_LINES: usize = 40;
 const TAIL_CHARS: usize = 4_000;
@@ -44,17 +53,39 @@ pub(crate) struct Request {
 
 /// Why the request is not one to run, if it is not.
 pub(crate) fn invalid(request: &Request) -> Option<(&'static str, String)> {
-    let bad = |text: &str, most: usize| text.is_empty() || text.chars().count() > most || text.contains('\0');
+    let bad = |text: &str, most: usize| {
+        text.is_empty() || text.chars().count() > most || text.contains('\0')
+    };
     if bad(&request.program, 1024) {
-        return Some((crate::code::INVALID, "program is 1 to 1024 characters".into()));
+        return Some((
+            crate::code::INVALID,
+            "program is 1 to 1024 characters".into(),
+        ));
     }
-    if request.args.len() > 128 || request.args.iter().any(|a| a.chars().count() > 8192 || a.contains('\0')) {
-        return Some((crate::code::INVALID, "at most 128 arguments of at most 8192 characters".into()));
+    if request.args.len() > 128
+        || request
+            .args
+            .iter()
+            .any(|a| a.chars().count() > 8192 || a.contains('\0'))
+    {
+        return Some((
+            crate::code::INVALID,
+            "at most 128 arguments of at most 8192 characters".into(),
+        ));
     }
-    if request.stdin.as_ref().is_some_and(|text| text.chars().count() > FULL_CHARS) {
-        return Some((crate::code::INVALID, "stdin is at most 65536 characters".into()));
+    if request
+        .stdin
+        .as_ref()
+        .is_some_and(|text| text.chars().count() > FULL_CHARS)
+    {
+        return Some((
+            crate::code::INVALID,
+            "stdin is at most 65536 characters".into(),
+        ));
     }
-    let bad_variable = |(name, value): (&String, &String)| bad(name, 128) || name.contains('=') || value.chars().count() > 8192 || value.contains('\0');
+    let bad_variable = |(name, value): (&String, &String)| {
+        bad(name, 128) || name.contains('=') || value.chars().count() > 8192 || value.contains('\0')
+    };
     if request.env.len() > 32 || request.env.iter().any(bad_variable) {
         return Some((
             crate::code::INVALID,
@@ -68,21 +99,40 @@ pub(crate) fn invalid(request: &Request) -> Option<(&'static str, String)> {
     if INTERPRETERS.contains(&name.as_str()) {
         return Some((
             SHELL,
-            format!("{name} is a command interpreter; name the program itself and give its arguments as a list"),
+            format!(
+                "{name} is a command interpreter; name the program itself and give its arguments as a list"
+            ),
         ));
     }
-    let cwd = request.cwd.as_ref().filter(|cwd| !Path::new(cwd).is_dir())?;
+    let cwd = request
+        .cwd
+        .as_ref()
+        .filter(|cwd| !Path::new(cwd).is_dir())?;
     Some((crate::code::INVALID, format!("cwd {cwd} is not a folder")))
 }
 
 /// The end of `text`: its last lines, within a number of characters, and whether anything was
 /// left out.
 fn tail(text: &str, lines: usize, chars: usize) -> (String, bool) {
-    let kept: Vec<&str> = text.lines().rev().take(lines).collect::<Vec<_>>().into_iter().rev().collect();
+    let kept: Vec<&str> = text
+        .lines()
+        .rev()
+        .take(lines)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     let mut out = kept.join("\n");
     let mut cut = kept.len() < text.lines().count();
     if out.chars().count() > chars {
-        out = out.chars().rev().take(chars).collect::<Vec<_>>().into_iter().rev().collect();
+        out = out
+            .chars()
+            .rev()
+            .take(chars)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         cut = true;
     }
     (out, cut)
@@ -91,28 +141,52 @@ fn tail(text: &str, lines: usize, chars: usize) -> (String, bool) {
 fn stream(path: &Path, full: bool) -> Value {
     let bytes = std::fs::read(path).unwrap_or_default();
     let text = String::from_utf8_lossy(&bytes);
-    let (shown, cut) = if full { tail(&text, usize::MAX, FULL_CHARS) } else { tail(&text, TAIL_LINES, TAIL_CHARS) };
+    let (shown, cut) = if full {
+        tail(&text, usize::MAX, FULL_CHARS)
+    } else {
+        tail(&text, TAIL_LINES, TAIL_CHARS)
+    };
     json!({ "bytes": bytes.len(), "text": shown, "cut": cut, "file": path })
 }
 
 /// Runs the request and waits for its end. `folder` receives the two output files and the record,
 /// named after `id`. Blocks: call it off the async threads.
 pub(crate) fn run(request: &Request, folder: &Path, id: &str) -> Value {
-    let refusal = |code: &'static str, detail: String| crate::code::refusal("command_run", code, detail);
+    let refusal =
+        |code: &'static str, detail: String| crate::code::refusal("command_run", code, detail);
     if let Some((code, detail)) = invalid(request) {
         return refusal(code, detail);
     }
     let file = |what: &str| -> PathBuf { folder.join(format!("{id}-command-{what}")) };
-    let (out_path, err_path, record_path) = (file("stdout.txt"), file("stderr.txt"), file("record.json"));
-    let opened = std::fs::create_dir_all(folder)
-        .and_then(|()| Ok((std::fs::File::create(&out_path)?, std::fs::File::create(&err_path)?)));
+    let (out_path, err_path, record_path) =
+        (file("stdout.txt"), file("stderr.txt"), file("record.json"));
+    let opened = std::fs::create_dir_all(folder).and_then(|()| {
+        Ok((
+            std::fs::File::create(&out_path)?,
+            std::fs::File::create(&err_path)?,
+        ))
+    });
     let (out, err) = match opened {
         Ok(files) => files,
-        Err(e) => return failed(NOT_STARTED, format!("the output files in {}: {e}", folder.display())),
+        Err(e) => {
+            return failed(
+                NOT_STARTED,
+                format!("the output files in {}: {e}", folder.display()),
+            );
+        }
     };
     let mut command = Command::new(&request.program);
-    let input = if request.stdin.is_some() { Stdio::piped() } else { Stdio::null() };
-    command.args(&request.args).envs(&request.env).stdin(input).stdout(out).stderr(err);
+    let input = if request.stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    command
+        .args(&request.args)
+        .envs(&request.env)
+        .stdin(input)
+        .stdout(out)
+        .stderr(err);
     if let Some(cwd) = &request.cwd {
         command.current_dir(cwd);
     }
@@ -126,9 +200,15 @@ pub(crate) fn run(request: &Request, folder: &Path, id: &str) -> Value {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
-            let _ = (std::fs::remove_file(&out_path), std::fs::remove_file(&err_path));
+            let _ = (
+                std::fs::remove_file(&out_path),
+                std::fs::remove_file(&err_path),
+            );
             return if e.kind() == std::io::ErrorKind::NotFound {
-                refusal(NOT_FOUND, format!("there is no program {}", request.program))
+                refusal(
+                    NOT_FOUND,
+                    format!("there is no program {}", request.program),
+                )
             } else {
                 failed(NOT_STARTED, format!("{}: {e}", request.program))
             };
@@ -145,7 +225,9 @@ pub(crate) fn run(request: &Request, folder: &Path, id: &str) -> Value {
     let exit = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status.code()),
-            Ok(None) if began.elapsed() < request.timeout => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) if began.elapsed() < request.timeout => {
+                std::thread::sleep(Duration::from_millis(25))
+            }
             _ => {
                 kill_tree(child.id());
                 let _ = child.kill();
@@ -156,8 +238,16 @@ pub(crate) fn run(request: &Request, folder: &Path, id: &str) -> Value {
     };
     let elapsed_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut report = match exit {
-        Some(code) => json!({ "action": "command_run", "status": "completed", "code": crate::code::OK, "exit_code": code }),
-        None => failed(TIMEOUT, format!("ended by Motus after {} ms with its children", request.timeout.as_millis())),
+        Some(code) => {
+            json!({ "action": "command_run", "status": "completed", "code": crate::code::OK, "exit_code": code })
+        }
+        None => failed(
+            TIMEOUT,
+            format!(
+                "ended by Motus after {} ms with its children",
+                request.timeout.as_millis()
+            ),
+        ),
     };
     report["elapsed_ms"] = json!(elapsed_ms);
     report["stdout"] = stream(&out_path, request.full);
@@ -222,7 +312,8 @@ mod tests {
     }
 
     #[test]
-    fn a_program_reads_what_it_is_given_on_stdin_and_the_variables_added_and_the_record_keeps_neither() {
+    fn a_program_reads_what_it_is_given_on_stdin_and_the_variables_added_and_the_record_keeps_neither()
+     {
         let dir = folder("input");
         let mut sorted = request("sort.exe", &[]);
         sorted.stdin = Some("pear\r\napple\r\n".into());
@@ -232,14 +323,37 @@ mod tests {
         assert_eq!(lines, ["apple", "pear"], "{report}");
         // `where $NAME:file` looks in the folders the variable NAME holds.
         let mut found = request("where.exe", &["$MOTUS_TEST_DIR:win.ini"]);
-        assert_ne!(run(&found, &dir, "d2")["exit_code"], 0, "without the variable there is nothing to find");
-        found.env.insert("MOTUS_TEST_DIR".into(), "C:\\Windows".into());
+        assert_ne!(
+            run(&found, &dir, "d2")["exit_code"],
+            0,
+            "without the variable there is nothing to find"
+        );
+        found
+            .env
+            .insert("MOTUS_TEST_DIR".into(), "C:\\Windows".into());
         let report = run(&found, &dir, "d3");
         assert_eq!(report["exit_code"], 0, "{report}");
-        assert!(report["stdout"]["text"].as_str().unwrap().to_lowercase().contains("c:\\windows\\win.ini"), "{report}");
-        let kept = |id: &str| std::fs::read_to_string(dir.join(format!("{id}-command-record.json"))).unwrap();
-        assert!(kept("d1").contains("\"stdin_bytes\":13") && !kept("d1").contains("pear"), "{}", kept("d1"));
-        assert!(kept("d3").contains("MOTUS_TEST_DIR") && !kept("d3").to_lowercase().contains("windows"), "{}", kept("d3"));
+        assert!(
+            report["stdout"]["text"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("c:\\windows\\win.ini"),
+            "{report}"
+        );
+        let kept = |id: &str| {
+            std::fs::read_to_string(dir.join(format!("{id}-command-record.json"))).unwrap()
+        };
+        assert!(
+            kept("d1").contains("\"stdin_bytes\":13") && !kept("d1").contains("pear"),
+            "{}",
+            kept("d1")
+        );
+        assert!(
+            kept("d3").contains("MOTUS_TEST_DIR") && !kept("d3").to_lowercase().contains("windows"),
+            "{}",
+            kept("d3")
+        );
         let mut bad = request("whoami.exe", &[]);
         bad.env.insert("A=B".into(), "x".into());
         assert_eq!(run(&bad, &dir, "d4")["code"], "invalid");
@@ -253,7 +367,14 @@ mod tests {
     fn a_program_runs_with_its_arguments_as_given_and_its_output_and_exit_code_come_back() {
         let dir = folder("ok");
         // An argument with a space and an `&` reaches the program as one argument: no shell read it.
-        let report = run(&request("findstr.exe", &["/C:no such text & more", "C:\\Windows\\win.ini"]), &dir, "a1");
+        let report = run(
+            &request(
+                "findstr.exe",
+                &["/C:no such text & more", "C:\\Windows\\win.ini"],
+            ),
+            &dir,
+            "a1",
+        );
         assert_eq!(report["status"], "completed", "{report}");
         assert_eq!(report["code"], "ok");
         assert_eq!(report["exit_code"], 1, "findstr found nothing: {report}");
@@ -262,8 +383,14 @@ mod tests {
         assert!(report["stdout"]["bytes"].as_u64().unwrap() > 0);
         assert_eq!(report["stdout"]["cut"], false);
         let kept = std::fs::read_to_string(dir.join("a2-command-stdout.txt")).unwrap();
-        assert_eq!(kept.trim(), report["stdout"]["text"].as_str().unwrap().trim());
-        let record: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("a2-command-record.json")).unwrap()).unwrap();
+        assert_eq!(
+            kept.trim(),
+            report["stdout"]["text"].as_str().unwrap().trim()
+        );
+        let record: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("a2-command-record.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(record["program"], "whoami.exe");
         assert_eq!(record["exit_code"], 0);
         let _ = std::fs::remove_dir_all(&dir);
@@ -278,15 +405,28 @@ mod tests {
         let report = run(&slow, &dir, "b1");
         assert_eq!(report["status"], "failed", "{report}");
         assert_eq!(report["code"], TIMEOUT);
-        assert!(began.elapsed() < Duration::from_secs(15), "the wait ended with the limit");
-        assert!(report["stdout"]["bytes"].as_u64().unwrap() > 0, "what it wrote before is kept: {report}");
+        assert!(
+            began.elapsed() < Duration::from_secs(15),
+            "the wait ended with the limit"
+        );
+        assert!(
+            report["stdout"]["bytes"].as_u64().unwrap() > 0,
+            "what it wrote before is kept: {report}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_interpreter_a_missing_program_and_a_bad_request_are_refused_and_nothing_runs() {
         let dir = folder("refused");
-        for shell in ["cmd", "cmd.exe", "C:\\Windows\\System32\\CMD.EXE", "powershell", "pwsh.exe", "bash"] {
+        for shell in [
+            "cmd",
+            "cmd.exe",
+            "C:\\Windows\\System32\\CMD.EXE",
+            "powershell",
+            "pwsh.exe",
+            "bash",
+        ] {
             let report = run(&request(shell, &["/c", "echo hi"]), &dir, "c1");
             assert_eq!(report["status"], "refused", "{shell}: {report}");
             assert_eq!(report["code"], SHELL, "{shell}");
@@ -298,7 +438,10 @@ mod tests {
         let mut away = request("whoami.exe", &[]);
         away.cwd = Some("C:\\no\\such\\folder".into());
         assert_eq!(run(&away, &dir, "c4")["code"], "invalid");
-        assert!(!dir.join("c2-command-stdout.txt").exists(), "a refused command leaves no output file");
+        assert!(
+            !dir.join("c2-command-stdout.txt").exists(),
+            "a refused command leaves no output file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -307,7 +450,10 @@ mod tests {
         let text: String = (1..=100).map(|n| format!("line {n}\n")).collect();
         let (shown, cut) = tail(&text, 40, 4000);
         assert!(cut);
-        assert!(shown.starts_with("line 61") && shown.ends_with("line 100"), "{shown}");
+        assert!(
+            shown.starts_with("line 61") && shown.ends_with("line 100"),
+            "{shown}"
+        );
         assert_eq!(tail("one\ntwo", 40, 4000), ("one\ntwo".to_owned(), false));
         let (shown, cut) = tail(&"x".repeat(5000), 40, 4000);
         assert!(cut);

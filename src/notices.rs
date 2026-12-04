@@ -39,12 +39,17 @@ impl Notices {
     /// The notices kept in `file`: what it holds now, and where later posts are written. A file
     /// that is missing or is not a list of notices starts an empty history.
     pub fn kept_in(file: &Path) -> Self {
-        let rows = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok()).unwrap_or_default();
+        let rows = std::fs::read(file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
+            .unwrap_or_default();
         let kept = rows.iter().filter_map(|row| {
             let text = |name: &str| row[name].as_str().map(str::to_owned);
             Some(Notice {
                 scope: text("scope")?,
-                severity: SEVERITIES.iter().position(|s| Some(*s) == row["severity"].as_str())?,
+                severity: SEVERITIES
+                    .iter()
+                    .position(|s| Some(*s) == row["severity"].as_str())?,
                 group: text("group")?,
                 text: text("text")?,
                 first_ms: row["first_ms"].as_i64()?,
@@ -77,7 +82,9 @@ impl Notices {
     /// Posts one notice of `scope`. Answers whether it is new and passed the rate limit.
     pub fn post(&mut self, scope: &str, severity: &str, group: &str, text: &str, now: i64) -> bool {
         let severity = SEVERITIES.iter().position(|s| *s == severity).unwrap_or(0);
-        let same = |n: &&mut Notice| n.scope == scope && n.group == group && n.text == text && now - n.last_ms < GROUP_MS;
+        let same = |n: &&mut Notice| {
+            n.scope == scope && n.group == group && n.text == text && now - n.last_ms < GROUP_MS
+        };
         if let Some(seen) = self.0.iter_mut().rev().find(same) {
             seen.count += 1;
             seen.last_ms = now;
@@ -85,12 +92,25 @@ impl Notices {
             self.write();
             return false;
         }
-        let lately = self.0.iter().filter(|n| n.scope == scope && n.passed && now - n.first_ms < GROUP_MS).count();
+        let lately = self
+            .0
+            .iter()
+            .filter(|n| n.scope == scope && n.passed && now - n.first_ms < GROUP_MS)
+            .count();
         let passed = severity == SEVERITIES.len() - 1 || lately < PASS;
         if self.0.len() == KEPT {
             self.0.pop_front();
         }
-        self.0.push_back(Notice { scope: scope.into(), severity, group: group.into(), text: text.into(), first_ms: now, last_ms: now, count: 1, passed });
+        self.0.push_back(Notice {
+            scope: scope.into(),
+            severity,
+            group: group.into(),
+            text: text.into(),
+            first_ms: now,
+            last_ms: now,
+            count: 1,
+            passed,
+        });
         self.write();
         passed
     }
@@ -108,7 +128,16 @@ impl Notices {
             .0
             .iter()
             .filter(|n| n.scope == scope && n.severity >= 1 && n.passed && n.first_ms > after_ms)
-            .map(|n| (n.first_ms, if n.group == APPROVAL { format!("Approval asked: {}", n.text) } else { n.text.clone() }))
+            .map(|n| {
+                (
+                    n.first_ms,
+                    if n.group == APPROVAL {
+                        format!("Approval asked: {}", n.text)
+                    } else {
+                        n.text.clone()
+                    },
+                )
+            })
             .collect();
         found.sort_by_key(|(at, _)| *at);
         found
@@ -133,13 +162,18 @@ impl Notices {
 /// The notices of this process.
 pub fn notices() -> MutexGuard<'static, Notices> {
     static ALL: OnceLock<Mutex<Notices>> = OnceLock::new();
-    ALL.get_or_init(|| Mutex::new(kept())).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    ALL.get_or_init(|| Mutex::new(kept()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The notices of the home; in tests a history of memory only, so no test writes to the home.
 fn kept() -> Notices {
     #[cfg(not(test))]
-    if let Some(home) = crate::engine::load().ok().and_then(|(paths, _)| paths.operations.parent().map(Path::to_owned)) {
+    if let Some(home) = crate::engine::load()
+        .ok()
+        .and_then(|(paths, _)| paths.operations.parent().map(Path::to_owned))
+    {
         return Notices::kept_in(&home.join("notices.json"));
     }
     Notices::default()
@@ -166,13 +200,17 @@ impl Notices {
 /// What the person is told when the policy asks an approval: who, which tool, of what impact,
 /// and the id to decide it with. Never the arguments of the call.
 pub fn of_approval(id: &str, caller: &str, tool: &str, impact: &str) -> String {
-    format!("approval {id} asked: {caller} wants {tool} ({impact}); decide with motus approvals approve|deny {id}")
+    format!(
+        "approval {id} asked: {caller} wants {tool} ({impact}); decide with motus approvals approve|deny {id}"
+    )
 }
 
 /// What the person is told when an acquisition waits for them to sign in: the source and the command
 /// that resumes it. A fixed text, never what the window shows.
 pub fn of_sign_in(id: &str, source: &str) -> String {
-    format!("acquisition {id} waits for you to sign in to {source} in its window; then resume it with motus acquisitions resume {id} (it ends in 30 minutes otherwise)")
+    format!(
+        "acquisition {id} waits for you to sign in to {source} in its window; then resume it with motus acquisitions resume {id} (it ends in 30 minutes otherwise)"
+    )
 }
 
 /// The notice the end of an objective leaves: its severity and its text, from the state and the code.
@@ -195,13 +233,20 @@ mod tests {
         assert!(n.post("a", "warning", "operation", "x failed", 0));
         // The same within a minute is the same notice; a harsher repeat raises it.
         assert!(!n.post("a", "critical", "operation", "x failed", 30_000));
-        assert_eq!(n.list("a", "info", 10), [json!({ "severity": "critical", "group": "operation", "text": "x failed", "first_ms": 0,
-            "last_ms": 30_000, "count": 2, "rate_limited": false })]);
+        assert_eq!(
+            n.list("a", "info", 10),
+            [
+                json!({ "severity": "critical", "group": "operation", "text": "x failed", "first_ms": 0,
+            "last_ms": 30_000, "count": 2, "rate_limited": false })
+            ]
+        );
         // After a minute without it, it is a new one.
         assert!(n.post("a", "warning", "operation", "x failed", 95_000));
         // Five pass in a minute, the sixth is kept and marked; a critical one passes anyway; another scope is apart.
         let mut n = Notices::default();
-        let passed: Vec<bool> = (0..7).map(|i| n.post("a", "info", "operation", &format!("op {i}"), i)).collect();
+        let passed: Vec<bool> = (0..7)
+            .map(|i| n.post("a", "info", "operation", &format!("op {i}"), i))
+            .collect();
         assert_eq!(passed, [true, true, true, true, true, false, false]);
         assert!(n.post("a", "critical", "operation", "op 9", 9));
         assert!(n.post("b", "info", "operation", "op 0", 9));
@@ -223,9 +268,27 @@ mod tests {
         let file = dir.join("notices.json");
         let _ = std::fs::remove_file(&file);
         let mut first = Notices::kept_in(&file);
-        first.post("a", "warning", "operation", "op 1 ended failed (step_limit)", 10);
-        first.post("a", "warning", "operation", "op 1 ended failed (step_limit)", 20);
-        first.post("b", "critical", "operation", "op 2 ended failed (needs_operator)", 30);
+        first.post(
+            "a",
+            "warning",
+            "operation",
+            "op 1 ended failed (step_limit)",
+            10,
+        );
+        first.post(
+            "a",
+            "warning",
+            "operation",
+            "op 1 ended failed (step_limit)",
+            20,
+        );
+        first.post(
+            "b",
+            "critical",
+            "operation",
+            "op 2 ended failed (needs_operator)",
+            30,
+        );
         let again = Notices::kept_in(&file);
         assert_eq!(again.list("a", "info", 10), first.list("a", "info", 10));
         assert_eq!(again.list("a", "info", 10)[0]["count"], 2);
@@ -242,20 +305,47 @@ mod tests {
     #[test]
     fn a_display_shows_the_persons_later_notices_at_warning_or_above_that_passed() {
         let mut notices = Notices::default();
-        assert_eq!((notices.newest_ms(), notices.to_show(PERSON, 0)), (0, vec![]));
+        assert_eq!(
+            (notices.newest_ms(), notices.to_show(PERSON, 0)),
+            (0, vec![])
+        );
         notices.post(PERSON, "info", "operation", "an operation ended", 1_000);
         notices.post(PERSON, "warning", "operation", "an operation failed", 2_000);
-        notices.post("peer:other", "critical", "operation", "a peer's operation failed", 2_500);
-        notices.post(PERSON, "critical", APPROVAL, "claude asks command_run", 3_000);
+        notices.post(
+            "peer:other",
+            "critical",
+            "operation",
+            "a peer's operation failed",
+            2_500,
+        );
+        notices.post(
+            PERSON,
+            "critical",
+            APPROVAL,
+            "claude asks command_run",
+            3_000,
+        );
         assert_eq!(notices.newest_ms(), 3_000);
-        assert_eq!(notices.to_show(PERSON, 0), [(2_000, "an operation failed".to_owned()), (3_000, "Approval asked: claude asks command_run".to_owned())]);
+        assert_eq!(
+            notices.to_show(PERSON, 0),
+            [
+                (2_000, "an operation failed".to_owned()),
+                (3_000, "Approval asked: claude asks command_run".to_owned())
+            ]
+        );
         // Only what came after what was shown, and nothing twice.
         assert_eq!(notices.to_show(PERSON, 2_000).len(), 1);
         assert!(notices.to_show(PERSON, 3_000).is_empty());
         // A notice the rate limit held back is not shown: five passed in the minute, the sixth did not.
         let mut many = Notices::default();
         for n in 0..7 {
-            many.post(PERSON, "warning", "operation", &format!("failure {n}"), 10_000 + n);
+            many.post(
+                PERSON,
+                "warning",
+                "operation",
+                &format!("failure {n}"),
+                10_000 + n,
+            );
         }
         assert_eq!(many.to_show(PERSON, 0).len(), PASS);
     }
@@ -263,7 +353,13 @@ mod tests {
     #[test]
     fn an_approval_request_is_listed_apart_from_the_ordinary_notices() {
         let mut notices = Notices(std::collections::VecDeque::new(), None);
-        notices.post(PERSON, "warning", "operation", "operation b ended failed (step_limit)", 1);
+        notices.post(
+            PERSON,
+            "warning",
+            "operation",
+            "operation b ended failed (step_limit)",
+            1,
+        );
         let text = of_approval("ab12cd34", "peer:x", "windows_close", "irreversible");
         assert!(notices.post(PERSON, "critical", APPROVAL, &text, 2));
         // The same request asked again within a minute is one entry, counted.
@@ -273,14 +369,23 @@ mod tests {
         assert_eq!(ordinary[0]["group"], "operation");
         let requests = notices.requests(PERSON, 50);
         assert_eq!(requests.len(), 1, "{requests:?}");
-        assert_eq!((&requests[0]["count"], requests[0]["text"].as_str().unwrap().contains("ab12cd34")), (&json!(2), true));
+        assert_eq!(
+            (
+                &requests[0]["count"],
+                requests[0]["text"].as_str().unwrap().contains("ab12cd34")
+            ),
+            (&json!(2), true)
+        );
         // Another scope is asked nothing.
         assert!(notices.requests("peer:x", 50).is_empty());
     }
 
     #[test]
     fn the_end_of_an_objective_is_a_notice_by_its_state_and_code() {
-        assert_eq!(of_operation("op", "completed", "done"), ("info", "operation op ended completed (done)".to_owned()));
+        assert_eq!(
+            of_operation("op", "completed", "done"),
+            ("info", "operation op ended completed (done)".to_owned())
+        );
         assert_eq!(of_operation("op", "interrupted", "paused").0, "info");
         assert_eq!(of_operation("op", "failed", "step_limit").0, "warning");
         assert_eq!(of_operation("op", "failed", "needs_operator").0, "critical");

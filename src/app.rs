@@ -51,14 +51,20 @@ pub(crate) fn run(
         };
         // One `Tools` for the HTTP server and the handle, so a caller's rate limit is the same
         // whichever way it comes in.
-        let tools = Arc::new(Tools::with_announcer(
-            Arc::clone(&desktop),
-            announcer(
-                tray_notifier(tray.as_ref()),
-                config.indicator.announce_callers,
-            ),
-        )
-        .with_guard(crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: Some(paths.operations.clone()) }));
+        let tools = Arc::new(
+            Tools::with_announcer(
+                Arc::clone(&desktop),
+                announcer(
+                    tray_notifier(tray.as_ref()),
+                    config.indicator.announce_callers,
+                ),
+            )
+            .with_guard(crate::policy::Guard {
+                policy: config.policy.clone(),
+                trail: Some(paths.audit.clone()),
+                approvals: Some(paths.operations.clone()),
+            }),
+        );
         let server = tokio::spawn(crate::server::serve(
             listener,
             Arc::clone(&tools),
@@ -123,7 +129,13 @@ fn ask_ai_key() {
     let mut typed = match typed {
         Ok(Some(typed)) => typed,
         Ok(None) => return,
-        Err(error) => return win32::person::tell(TITLE, &format!("No se pudo abrir el diálogo de la credencial: {error}"), true),
+        Err(error) => {
+            return win32::person::tell(
+                TITLE,
+                &format!("No se pudo abrir el diálogo de la credencial: {error}"),
+                true,
+            );
+        }
     };
     let quiet: Lines = Arc::new(|_: &str| {});
     let stored = ai_key_set(&quiet, &mut typed.as_slice());
@@ -225,8 +237,15 @@ async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
         // Every two seconds. One notification replaces the one before it, so the newest is shown.
         if ticks.is_multiple_of(10) {
             // What the menu says waits: the requests still pending, the notices since the start.
-            tray.waiting(crate::tools::approvals_waiting(), crate::notices::notices().to_show(crate::notices::PERSON, started_ms).len());
-            let newest = crate::notices::notices().to_show(crate::notices::PERSON, shown_ms).pop();
+            tray.waiting(
+                crate::tools::approvals_waiting(),
+                crate::notices::notices()
+                    .to_show(crate::notices::PERSON, started_ms)
+                    .len(),
+            );
+            let newest = crate::notices::notices()
+                .to_show(crate::notices::PERSON, shown_ms)
+                .pop();
             if let Some((at, text)) = newest {
                 shown_ms = at;
                 tray.notify("Motus", &text);
@@ -266,7 +285,13 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
         }
         let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines), None));
         let jobs = tokio::spawn(crate::tools::job_ticker(Arc::clone(&desktop)));
-        let tools = Arc::new(Tools::new(Arc::clone(&desktop)).with_guard(crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: Some(paths.operations.clone()) }));
+        let tools = Arc::new(
+            Tools::new(Arc::clone(&desktop)).with_guard(crate::policy::Guard {
+                policy: config.policy.clone(),
+                trail: Some(paths.audit.clone()),
+                approvals: Some(paths.operations.clone()),
+            }),
+        );
         let served = serve_stdio(crate::mcp::MotusMcp::new(tools, "stdio".into()), &stop).await;
         watcher.abort();
         jobs.abort();
@@ -532,15 +557,21 @@ pub(crate) fn ai_key_type(lines: &Lines) -> Outcome {
 pub(crate) fn ai_models(lines: &Lines) -> Outcome {
     let (paths, config) = load()?;
     let (agents, _) = crate::agents::load(&paths.dir.join("agents"));
-    lines(&format!("platform {}   daily tokens per caller: {}", config.ai.base_url, match config.ai.daily_tokens_per_caller {
-        0 => "no limit".to_owned(),
-        most => most.to_string(),
-    }));
+    lines(&format!(
+        "platform {}   daily tokens per caller: {}",
+        config.ai.base_url,
+        match config.ai.daily_tokens_per_caller {
+            0 => "no limit".to_owned(),
+            most => most.to_string(),
+        }
+    ));
     let used = |since: i64| -> Vec<serde_json::Value> {
         if !paths.operations.exists() {
             return Vec::new();
         }
-        crate::operations::Store::open_beside(&paths.operations).and_then(|store| store.usage_by_route(since)).unwrap_or_default()
+        crate::operations::Store::open_beside(&paths.operations)
+            .and_then(|store| store.usage_by_route(since))
+            .unwrap_or_default()
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -549,24 +580,60 @@ pub(crate) fn ai_models(lines: &Lines) -> Outcome {
     let line = |route: &str, rows: &[serde_json::Value]| {
         rows.iter().find(|row| row["route"] == route).map_or_else(
             || "0 operations".to_owned(),
-            |row| format!("{} operations, {} model calls, {} + {} tokens", row["operations"], row["model_calls"], row["input_tokens"], row["output_tokens"]),
+            |row| {
+                format!(
+                    "{} operations, {} model calls, {} + {} tokens",
+                    row["operations"],
+                    row["model_calls"],
+                    row["input_tokens"],
+                    row["output_tokens"]
+                )
+            },
         )
     };
-    let mut routes: Vec<String> = crate::agents::TIERS.iter().map(|tier| format!("anthropic/{tier}")).collect();
+    let mut routes: Vec<String> = crate::agents::TIERS
+        .iter()
+        .map(|tier| format!("anthropic/{tier}"))
+        .collect();
     routes.push("not recorded".into());
     for route in &routes {
         if route == "not recorded" && !all.iter().any(|row| row["route"] == "not recorded") {
             continue;
         }
-        let by: Vec<&str> = agents.iter().filter(|agent| agent.route.as_deref() == Some(route.as_str())).map(|agent| agent.name.as_str()).collect();
-        let served = all.iter().find(|row| row["route"] == route.as_str()).and_then(|row| row["served_by"].as_str()).unwrap_or("").to_owned();
+        let by: Vec<&str> = agents
+            .iter()
+            .filter(|agent| agent.route.as_deref() == Some(route.as_str()))
+            .map(|agent| agent.name.as_str())
+            .collect();
+        let served = all
+            .iter()
+            .find(|row| row["route"] == route.as_str())
+            .and_then(|row| row["served_by"].as_str())
+            .unwrap_or("")
+            .to_owned();
         lines(&format!(
             "{route:<17}{}{}",
-            if *route == config.ai.model { " the configuration's route" } else { "" },
-            if by.is_empty() { String::new() } else { format!("  agents: {}", by.join(", ")) },
+            if *route == config.ai.model {
+                " the configuration's route"
+            } else {
+                ""
+            },
+            if by.is_empty() {
+                String::new()
+            } else {
+                format!("  agents: {}", by.join(", "))
+            },
         ));
         lines(&format!("    last 24 hours: {}", line(route, &day)));
-        lines(&format!("    all:           {}{}", line(route, &all), if served.is_empty() { String::new() } else { format!("  served by {served}") }));
+        lines(&format!(
+            "    all:           {}{}",
+            line(route, &all),
+            if served.is_empty() {
+                String::new()
+            } else {
+                format!("  served by {served}")
+            }
+        ));
     }
     Ok(0)
 }

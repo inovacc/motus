@@ -201,7 +201,12 @@ impl Action {
             }
             _ => {}
         }
-        Ok(Self::ControlAct { window, selector, act, value })
+        Ok(Self::ControlAct {
+            window,
+            selector,
+            act,
+            value,
+        })
     }
 
     /// The monitor this action lands on: where the pointer goes, for keys the monitor of the
@@ -327,7 +332,12 @@ impl Action {
             }),
             Self::Close { window } => serde_json::json!({"window_id": window}),
             // The value may be a password: only its length is kept.
-            Self::ControlAct { window, selector, act, value } => serde_json::json!({
+            Self::ControlAct {
+                window,
+                selector,
+                act,
+                value,
+            } => serde_json::json!({
                 "window_id": window,
                 "selector": selector,
                 "act": act.name(),
@@ -988,9 +998,10 @@ impl Desktop {
                 });
             }
             let me = Arc::clone(self);
-            report.evidence = tokio::task::spawn_blocking(move || me.evidence.record(&shots, record))
-                .await
-                .ok();
+            report.evidence =
+                tokio::task::spawn_blocking(move || me.evidence.record(&shots, record))
+                    .await
+                    .ok();
         }
         let clip = clip_path.as_ref().map(|p| p.to_string_lossy().into_owned());
         self.steps.append(&serde_json::json!({
@@ -1026,11 +1037,23 @@ impl Desktop {
         let epoch = self.activity.epoch();
         let rested = self.at_rest();
         let gesture = if rested && action.sends_input() {
-            self.start_gesture(&Guard { desktop: self, generation, epoch })
+            self.start_gesture(&Guard {
+                desktop: self,
+                generation,
+                epoch,
+            })
         } else {
             None
         };
-        let mut report = self.execute_under(operation_id, action, Guard { desktop: self, generation, epoch });
+        let mut report = self.execute_under(
+            operation_id,
+            action,
+            Guard {
+                desktop: self,
+                generation,
+                epoch,
+            },
+        );
         report.start_gesture = gesture.map(crate::gesture::Kind::name);
         self.last_act_ms.store(win32::tick_ms(), Ordering::Release);
         report
@@ -1111,7 +1134,12 @@ impl Desktop {
                     window_act::set_topmost(&window_act::Real, window, topmost)
                 });
             }
-            Action::ControlAct { window, selector, act, value } => {
+            Action::ControlAct {
+                window,
+                selector,
+                act,
+                value,
+            } => {
                 let act = (act, value.as_deref());
                 return self.do_control(&guard, &operation_id, kind, (window, &selector), act);
             }
@@ -1510,7 +1538,11 @@ impl Desktop {
                     Some(format!(
                         "{} sent to {selector}{} and the window is as it was: still open, same title, same controls, no new window",
                         act.name(),
-                        if done.second_way { " two ways (a click, then button messages)" } else { "" }
+                        if done.second_way {
+                            " two ways (a click, then button messages)"
+                        } else {
+                            ""
+                        }
                     )),
                 )
             },
@@ -1523,8 +1555,16 @@ impl Desktop {
                     Some(format!(
                         "{} done on {selector} without the pointer{} and read back; the window is {}",
                         act.name(),
-                        if done.second_way { ", the second way (button messages)" } else { "" },
-                        if done.window_open { "still open" } else { "gone" }
+                        if done.second_way {
+                            ", the second way (button messages)"
+                        } else {
+                            ""
+                        },
+                        if done.window_open {
+                            "still open"
+                        } else {
+                            "gone"
+                        }
                     )),
                 )
             },
@@ -1533,7 +1573,11 @@ impl Desktop {
                 ..blank(
                     operation_id,
                     kind,
-                    if error.before_the_act() { Status::Refused } else { Status::Failed },
+                    if error.before_the_act() {
+                        Status::Refused
+                    } else {
+                        Status::Failed
+                    },
                     Some(error.to_string()),
                 )
             },
@@ -1718,7 +1762,6 @@ struct Running<'a> {
     desktop: &'a Desktop,
 }
 
-
 /// Keeps the border up between the acts of one operation (operator, 2026-12-04: the border
 /// flashed off between the acts of one operation while the model chose the next one). While a
 /// hold lives, an act that ends leaves the border up; when the last hold ends, the border goes
@@ -1732,7 +1775,9 @@ impl Desktop {
     /// An operation that never acts shows no border.
     pub fn hold_border(self: &Arc<Self>) -> BorderHold {
         self.border_holds.fetch_add(1, Ordering::AcqRel);
-        BorderHold { desktop: Arc::clone(self) }
+        BorderHold {
+            desktop: Arc::clone(self),
+        }
     }
 
     /// Whether an act that just ended leaves the border up: an operation still holds it and the
@@ -2086,9 +2131,14 @@ mod tests {
         assert_eq!(pause_cause(None, 500), "engine_start");
         assert_eq!(pause_cause(Some(499), 500), "engine_start");
         assert_eq!(pause_cause(Some(500), 500), "physical_input");
-        let paused = State::PausedByHuman { resumes_in_ms: 59_001 };
+        let paused = State::PausedByHuman {
+            resumes_in_ms: 59_001,
+        };
         let at_start = describe_with(&paused, Some("engine_start"));
-        assert!(at_start.contains("before Motus started") && at_start.contains("60 s"), "{at_start}");
+        assert!(
+            at_start.contains("before Motus started") && at_start.contains("60 s"),
+            "{at_start}"
+        );
         assert!(!at_start.contains("the person is using"), "{at_start}");
         assert!(describe_with(&paused, Some("physical_input")).contains("the person is using"));
         assert_eq!(describe_with(&State::Available, None), "available");

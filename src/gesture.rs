@@ -338,9 +338,17 @@ mod tests {
 
     #[test]
     fn loops_come_with_one_turn_and_with_two() {
-        let turns: Vec<f64> = (0..200).map(|seed| Loops::draw(&mut Rng::seeded(seed)).turns).collect();
-        assert!(turns.iter().filter(|t| **t < 2.0).count() >= 60, "{turns:?}");
-        assert!(turns.iter().filter(|t| **t >= 2.0).count() >= 60, "{turns:?}");
+        let turns: Vec<f64> = (0..200)
+            .map(|seed| Loops::draw(&mut Rng::seeded(seed)).turns)
+            .collect();
+        assert!(
+            turns.iter().filter(|t| **t < 2.0).count() >= 60,
+            "{turns:?}"
+        );
+        assert!(
+            turns.iter().filter(|t| **t >= 2.0).count() >= 60,
+            "{turns:?}"
+        );
     }
 
     #[test]

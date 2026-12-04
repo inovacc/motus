@@ -5,10 +5,13 @@
 use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_SUCCESS};
 use windows::Win32::Security::Credentials::{
     CREDUI_FLAGS_ALWAYS_SHOW_UI, CREDUI_FLAGS_DO_NOT_PERSIST, CREDUI_FLAGS_EXCLUDE_CERTIFICATES,
-    CREDUI_FLAGS_GENERIC_CREDENTIALS, CREDUI_FLAGS_KEEP_USERNAME, CREDUI_INFOW, CredUIPromptForCredentialsW,
+    CREDUI_FLAGS_GENERIC_CREDENTIALS, CREDUI_FLAGS_KEEP_USERNAME, CREDUI_INFOW,
+    CredUIPromptForCredentialsW,
 };
 use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+};
 use windows::core::PCWSTR;
 
 use crate::Error;
@@ -40,14 +43,29 @@ pub fn ask_secret(caption: &str, message: &str, name: &str) -> Result<Option<Vec
         | CREDUI_FLAGS_EXCLUDE_CERTIFICATES;
     // SAFETY: every pointer is to a live buffer of this frame; the dialog writes at most the
     // lengths of the two slices.
-    let answer = unsafe { CredUIPromptForCredentialsW(Some(&raw const info), PCWSTR(caption.as_ptr()), None, 0, &mut user, &mut secret, None, flags) };
-    let typed: String = String::from_utf16_lossy(&secret[..secret.iter().position(|unit| *unit == 0).unwrap_or(0)]);
+    let answer = unsafe {
+        CredUIPromptForCredentialsW(
+            Some(&raw const info),
+            PCWSTR(caption.as_ptr()),
+            None,
+            0,
+            &mut user,
+            &mut secret,
+            None,
+            flags,
+        )
+    };
+    let typed: String =
+        String::from_utf16_lossy(&secret[..secret.iter().position(|unit| *unit == 0).unwrap_or(0)]);
     secret.fill(0);
     if answer == ERROR_CANCELLED {
         return Ok(None);
     }
     if answer != ERROR_SUCCESS {
-        return Err(Error::new("CredUIPromptForCredentialsW", format!("error {}", answer.0)));
+        return Err(Error::new(
+            "CredUIPromptForCredentialsW",
+            format!("error {}", answer.0),
+        ));
     }
     Ok(Some(typed.into_bytes()))
 }
@@ -55,10 +73,19 @@ pub fn ask_secret(caption: &str, message: &str, name: &str) -> Result<Option<Vec
 /// A message box with one button. `warning` picks the icon.
 pub fn tell(title: &str, text: &str, warning: bool) {
     let (title, text) = (wide(title), wide(text));
-    let icon = if warning { MB_ICONWARNING } else { MB_ICONINFORMATION };
+    let icon = if warning {
+        MB_ICONWARNING
+    } else {
+        MB_ICONINFORMATION
+    };
     // SAFETY: both strings live until the call returns.
     unsafe {
-        let _ = MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | icon | MB_SETFOREGROUND);
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | icon | MB_SETFOREGROUND,
+        );
     }
 }
 

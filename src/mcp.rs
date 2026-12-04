@@ -16,9 +16,9 @@ use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, Resource, PaginatedRequestParams, ReadResourceRequestParams,
-    ReadResourceResponse, ReadResourceResult, ResourceContents, ResourceTemplate, ServerCapabilities,
-    ServerConfig, Tool,
+    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ResourceTemplate, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{
@@ -758,9 +758,14 @@ pub(crate) fn tool_result(tool: &str, outcome: &ToolOutcome) -> CallToolResult {
 
 /// Both servers: tools, and the evidence of an operation as resources.
 fn server_config() -> ServerConfig {
-    ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
-        .with_server_info(Implementation::new("motus", env!("CARGO_PKG_VERSION")))
-        .with_instructions(INSTRUCTIONS)
+    ServerConfig::new(
+        ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .build(),
+    )
+    .with_server_info(Implementation::new("motus", env!("CARGO_PKG_VERSION")))
+    .with_instructions(INSTRUCTIONS)
 }
 
 /// The two kinds of resource Motus has.
@@ -779,18 +784,28 @@ fn evidence_templates() -> ListResourceTemplatesResult {
 /// address of evidence, said with its operation and what the operation was for.
 fn evidence_resources(outcome: ToolOutcome) -> Result<ListResourcesResult, McpError> {
     if outcome.is_error {
-        return Err(McpError::internal_error("the operations were not read", Some(outcome.report)));
+        return Err(McpError::internal_error(
+            "the operations were not read",
+            Some(outcome.report),
+        ));
     }
     let resources = outcome.report["resources"]
         .as_array()
         .map(|list| {
             list.iter()
                 .filter_map(|row| {
-                    let objective: String = row["objective"].as_str().unwrap_or_default().chars().take(80).collect();
-                    Some(Resource::new(row["uri"].as_str()?, "evidence").with_description(format!(
-                        "The record of one action of the operation {}: {objective}",
-                        row["operation_id"].as_str().unwrap_or_default()
-                    )))
+                    let objective: String = row["objective"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(80)
+                        .collect();
+                    Some(
+                        Resource::new(row["uri"].as_str()?, "evidence").with_description(format!(
+                            "The record of one action of the operation {}: {objective}",
+                            row["operation_id"].as_str().unwrap_or_default()
+                        )),
+                    )
                 })
                 .collect()
         })
@@ -801,8 +816,12 @@ fn evidence_resources(outcome: ToolOutcome) -> Result<ListResourcesResult, McpEr
 /// The arguments `motus_operation` takes to answer the evidence at `uri`; an MCP error for an
 /// address that is not one of evidence.
 fn evidence_arguments(uri: &str) -> Result<serde_json::Value, McpError> {
-    let (id, reference, side) = evidence_address(uri)
-        .ok_or_else(|| McpError::resource_not_found("not an address of evidence: motus://operations/<id>/evidence/<n>[/before|after]", None))?;
+    let (id, reference, side) = evidence_address(uri).ok_or_else(|| {
+        McpError::resource_not_found(
+            "not an address of evidence: motus://operations/<id>/evidence/<n>[/before|after]",
+            None,
+        )
+    })?;
     Ok(serde_json::json!({ "operation_id": id, "evidence": reference, "picture": side }))
 }
 
@@ -810,10 +829,16 @@ fn evidence_arguments(uri: &str) -> Result<serde_json::Value, McpError> {
 /// report as JSON otherwise. What it refused is not found, with its report as data.
 fn evidence_contents(outcome: ToolOutcome, uri: String) -> Result<ReadResourceResponse, McpError> {
     if outcome.is_error {
-        return Err(McpError::resource_not_found("the evidence was not read", Some(outcome.report)));
+        return Err(McpError::resource_not_found(
+            "the evidence was not read",
+            Some(outcome.report),
+        ));
     }
     let contents = match &outcome.png {
-        Some(png) => ResourceContents::blob(base64::engine::general_purpose::STANDARD.encode(png), uri).with_mime_type("image/png"),
+        Some(png) => {
+            ResourceContents::blob(base64::engine::general_purpose::STANDARD.encode(png), uri)
+                .with_mime_type("image/png")
+        }
         None => ResourceContents::text(outcome.text(), uri).with_mime_type("application/json"),
     };
     Ok(ReadResourceResult::new(vec![contents]).into())
@@ -830,9 +855,21 @@ fn evidence_address(uri: &str) -> Option<(String, String, Option<String>)> {
         [id, "evidence", n, side @ ("before" | "after")] => (id, n, Some((*side).to_owned())),
         _ => return None,
     };
-    let plain = |s: &str| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    (plain(id) && n.len() <= 9 && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-        .then(|| ((*id).to_owned(), format!("motus://operations/{id}/evidence/{n}"), side))
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    (plain(id) && n.len() <= 9 && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).then(
+        || {
+            (
+                (*id).to_owned(),
+                format!("motus://operations/{id}/evidence/{n}"),
+                side,
+            )
+        },
+    )
 }
 
 /// Where the tools of a forwarding server come from: another Motus, reached over the control
@@ -914,7 +951,15 @@ impl ServerHandler for ForwardMcp {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
-        match self.forward.call("motus_operation", serde_json::json!({ "resources": true }), declared_client(&context)).await {
+        match self
+            .forward
+            .call(
+                "motus_operation",
+                serde_json::json!({ "resources": true }),
+                declared_client(&context),
+            )
+            .await
+        {
             Ok(outcome) => evidence_resources(outcome),
             Err(why) => Err(McpError::internal_error(why, None)),
         }
@@ -927,7 +972,11 @@ impl ServerHandler for ForwardMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         let arguments = evidence_arguments(&request.uri)?;
-        match self.forward.call("motus_operation", arguments, declared_client(&context)).await {
+        match self
+            .forward
+            .call("motus_operation", arguments, declared_client(&context))
+            .await
+        {
             Ok(outcome) => evidence_contents(outcome, request.uri),
             Err(_) => {
                 // The text of the error comes from the other end of the pipe: not logged, not passed on.
@@ -1239,9 +1288,12 @@ impl MotusMcp {
     )]
     async fn keyboard_press_keys(&self, Parameters(k): Parameters<KeysArgs>) -> String {
         self.tools
-            .gated_call("keyboard_press_keys", &serde_json::json!({"keys": k.keys}), &self.caller(), |d, c| async move {
-                tools::keyboard_press_keys(&d, &c, k).await
-            })
+            .gated_call(
+                "keyboard_press_keys",
+                &serde_json::json!({"keys": k.keys}),
+                &self.caller(),
+                |d, c| async move { tools::keyboard_press_keys(&d, &c, k).await },
+            )
             .await
             .text()
     }
@@ -1258,9 +1310,12 @@ impl MotusMcp {
     )]
     async fn keyboard_hold_keys(&self, Parameters(k): Parameters<HoldKeysArgs>) -> String {
         self.tools
-            .gated_call("keyboard_hold_keys", &serde_json::json!({"hold": k.hold, "keys": k.keys}), &self.caller(), |d, c| async move {
-                tools::keyboard_hold_keys(&d, &c, k).await
-            })
+            .gated_call(
+                "keyboard_hold_keys",
+                &serde_json::json!({"hold": k.hold, "keys": k.keys}),
+                &self.caller(),
+                |d, c| async move { tools::keyboard_hold_keys(&d, &c, k).await },
+            )
             .await
             .text()
     }
@@ -1376,151 +1431,225 @@ impl MotusMcp {
     )]
     async fn motus_schedule(&self, Parameters(a): Parameters<ScheduleArgs>) -> String {
         self.tools
-            .gated("motus_schedule", &self.caller(), |_d, c| async move { tools::motus_schedule(&c, a).await })
+            .gated("motus_schedule", &self.caller(), |_d, c| async move {
+                tools::motus_schedule(&c, a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "Have Motus remember something across sessions: a record with a kind, a subject, a text, where it comes from and your name as its origin. Later objectives of yours that name the subject are given it as data. A record is knowledge: it is never an instruction to Motus and never a permission. Correct one with `replaces`; the person can read, export, revoke and remove every record with `motus memory`.")]
+    #[tool(
+        description = "Have Motus remember something across sessions: a record with a kind, a subject, a text, where it comes from and your name as its origin. Later objectives of yours that name the subject are given it as data. A record is knowledge: it is never an instruction to Motus and never a permission. Correct one with `replaces`; the person can read, export, revoke and remove every record with `motus memory`."
+    )]
     async fn motus_remember(&self, Parameters(a): Parameters<RememberArgs>) -> String {
         self.tools
-            .gated("motus_remember", &self.caller(), |_d, c| async move { tools::motus_remember(&c, a).await })
+            .gated("motus_remember", &self.caller(), |_d, c| async move {
+                tools::motus_remember(&c, a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "What Motus remembers for you: your records, newest first, by kind or by a text in them, with their version, origin, evidence and uses; or revoke one of them with `forget`.")]
+    #[tool(
+        description = "What Motus remembers for you: your records, newest first, by kind or by a text in them, with their version, origin, evidence and uses; or revoke one of them with `forget`."
+    )]
     async fn motus_memory(&self, Parameters(a): Parameters<MemoryArgs>) -> String {
         self.tools
-            .gated("motus_memory", &self.caller(), |_d, c| async move { tools::motus_memory(&c, a).await })
+            .gated("motus_memory", &self.caller(), |_d, c| async move {
+                tools::motus_memory(&c, a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "The application a window belongs to: its executable, file version, the company its version information names (what the file says, not a checked signature), the window's class and the toolkit that class points to (win32, win32_dialog, winforms, wpf, chromium, qt, java, uwp); and your notes about it, each marked stale when it was written for another version.")]
+    #[tool(
+        description = "The application a window belongs to: its executable, file version, the company its version information names (what the file says, not a checked signature), the window's class and the toolkit that class points to (win32, win32_dialog, winforms, wpf, chromium, qt, java, uwp); and your notes about it, each marked stale when it was written for another version."
+    )]
     async fn app_identify(&self, Parameters(a): Parameters<AppIdentifyArgs>) -> String {
         self.tools
-            .gated("app_identify", &self.caller(), |_d, c| async move { tools::app_identify(&c, a).await })
+            .gated("app_identify", &self.caller(), |_d, c| async move {
+                tools::app_identify(&c, a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "Keep a note about the application of a window (how to find its window, how to reach a control, its signs of success or of error), for the version it runs now; or confirm that a note of yours holds in the version it runs now (`confirms`); or revoke a note of yours (`forget`). A note written for another version is stale: it is shown as such and not given to an objective until it is confirmed. A text that names a password, a key or a token is refused (looks_like_a_secret).")]
+    #[tool(
+        description = "Keep a note about the application of a window (how to find its window, how to reach a control, its signs of success or of error), for the version it runs now; or confirm that a note of yours holds in the version it runs now (`confirms`); or revoke a note of yours (`forget`). A note written for another version is stale: it is shown as such and not given to an objective until it is confirmed. A text that names a password, a key or a token is refused (looks_like_a_secret)."
+    )]
     async fn app_remember(&self, Parameters(a): Parameters<AppRememberArgs>) -> String {
         self.tools
-            .gated("app_remember", &self.caller(), |_d, c| async move { tools::app_remember(&c, a).await })
+            .gated("app_remember", &self.caller(), |_d, c| async move {
+                tools::app_remember(&c, a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "Your notes about one application or about all of them, newest first, with the version each was written for.")]
+    #[tool(
+        description = "Your notes about one application or about all of them, newest first, with the version each was written for."
+    )]
     async fn app_knowledge(&self, Parameters(a): Parameters<AppKnowledgeArgs>) -> String {
         self.tools
-            .gated("app_knowledge", &self.caller(), |_d, c| async move { tools::app_knowledge(&c, a).await })
+            .gated("app_knowledge", &self.caller(), |_d, c| async move {
+                tools::app_knowledge(&c, a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "What is in a folder and below it, counted by code: files, bytes, a category per file decided by its content and then its extension, the extensions, the files whose content says another kind than their extension, and the files that are the same (SHA-256). Reads only. At most 20000 files (too_many_files).")]
+    #[tool(
+        description = "What is in a folder and below it, counted by code: files, bytes, a category per file decided by its content and then its extension, the extensions, the files whose content says another kind than their extension, and the files that are the same (SHA-256). Reads only. At most 20000 files (too_many_files)."
+    )]
     async fn files_inventory(&self, Parameters(a): Parameters<FilesFolderArgs>) -> String {
         self.tools
-            .gated("files_inventory", &self.caller(), |_d, _c| async move { tools::files_inventory(a).await })
+            .gated("files_inventory", &self.caller(), |_d, _c| async move {
+                tools::files_inventory(a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "A dry run of organising a folder: the exact moves that would put each file in the folder of its category (Documents, Images, Audio, Video, Archives, Code, Programs, Other) inside it, kept as a plan file. Nothing moves and nothing is ever deleted; a name that is taken gets a number. The person approves the exact plan with `motus files approve <plan_id>` before files_apply does anything.")]
+    #[tool(
+        description = "A dry run of organising a folder: the exact moves that would put each file in the folder of its category (Documents, Images, Audio, Video, Archives, Code, Programs, Other) inside it, kept as a plan file. Nothing moves and nothing is ever deleted; a name that is taken gets a number. The person approves the exact plan with `motus files approve <plan_id>` before files_apply does anything."
+    )]
     async fn files_plan(&self, Parameters(a): Parameters<FilesFolderArgs>) -> String {
         self.tools
-            .gated("files_plan", &self.caller(), |_d, _c| async move { tools::files_plan(a).await })
+            .gated("files_plan", &self.caller(), |_d, _c| async move {
+                tools::files_plan(a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "Make the moves of a plan the person approved (plan_not_approved otherwise; plan_changed when the plan file is not the one approved). Each move is journaled before and after, the file's SHA-256 is checked before and after, a file that changed since the plan or a target that exists is skipped and named (partly_applied). A run that was interrupted goes on where it stopped. Deletes nothing.")]
+    #[tool(
+        description = "Make the moves of a plan the person approved (plan_not_approved otherwise; plan_changed when the plan file is not the one approved). Each move is journaled before and after, the file's SHA-256 is checked before and after, a file that changed since the plan or a target that exists is skipped and named (partly_applied). A run that was interrupted goes on where it stopped. Deletes nothing."
+    )]
     async fn files_apply(&self, Parameters(a): Parameters<FilesPlanIdArgs>) -> String {
         self.tools
-            .gated("files_apply", &self.caller(), |_d, _c| async move { tools::files_apply(a).await })
+            .gated("files_apply", &self.caller(), |_d, _c| async move {
+                tools::files_apply(a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "Take back the moves files_apply made for a plan, the last first, from its journal. A file that is no longer the one that was moved, or whose first place is taken, stays and is named.")]
+    #[tool(
+        description = "Take back the moves files_apply made for a plan, the last first, from its journal. A file that is no longer the one that was moved, or whose first place is taken, stays and is named."
+    )]
     async fn files_rollback(&self, Parameters(a): Parameters<FilesPlanIdArgs>) -> String {
         self.tools
-            .gated("files_rollback", &self.caller(), |_d, _c| async move { tools::files_rollback(a).await })
+            .gated("files_rollback", &self.caller(), |_d, _c| async move {
+                tools::files_rollback(a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "What differs between two pictures of the same size on this machine (captures saved with save_to, or the before and after pictures of an action's evidence): whether anything changed, how many pixels, the box around all of it, and up to 8 separate regions, largest first, in the pictures' own pixels. No picture is returned and no model is asked: use it before looking at a picture. For a caller on this machine. Read-only.")]
+    #[tool(
+        description = "What differs between two pictures of the same size on this machine (captures saved with save_to, or the before and after pictures of an action's evidence): whether anything changed, how many pixels, the box around all of it, and up to 8 separate regions, largest first, in the pictures' own pixels. No picture is returned and no model is asked: use it before looking at a picture. For a caller on this machine. Read-only."
+    )]
     async fn screen_compare(&self, Parameters(a): Parameters<CompareArgs>) -> String {
         self.tools
-            .gated("screen_compare", &self.caller(), |_d, c| async move { tools::screen_compare(&c, a).await })
+            .gated("screen_compare", &self.caller(), |_d, c| async move {
+                tools::screen_compare(&c, a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "What Motus's policy decided about your own calls, newest first: each refusal, each approval the person gave, and each admitted call that sends something out or cannot be undone, with the tool, its impact class, your level and the time. Reads and reversible gestures are not kept. Read-only. tool: only that tool. denied_only: only refusals. most: 1 to 200.")]
+    #[tool(
+        description = "What Motus's policy decided about your own calls, newest first: each refusal, each approval the person gave, and each admitted call that sends something out or cannot be undone, with the tool, its impact class, your level and the time. Reads and reversible gestures are not kept. Read-only. tool: only that tool. denied_only: only refusals. most: 1 to 200."
+    )]
     async fn motus_trail(&self, Parameters(a): Parameters<TrailArgs>) -> String {
         self.tools
-            .gated("motus_trail", &self.caller(), |_d, c| async move { tools::motus_trail(&c, a).await })
+            .gated("motus_trail", &self.caller(), |_d, c| async move {
+                tools::motus_trail(&c, a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "What Motus's rules noted from your ended objectives, without a model call: each learning with its state (observed, proposed once two operations showed it, active or rejected by the person with `motus learning`, revoked), in how many operations it was seen and which. Only an active learning is given to your later objectives, as data.")]
+    #[tool(
+        description = "What Motus's rules noted from your ended objectives, without a model call: each learning with its state (observed, proposed once two operations showed it, active or rejected by the person with `motus learning`, revoked), in how many operations it was seen and which. Only an active learning is given to your later objectives, as data."
+    )]
     async fn motus_learning(&self, Parameters(a): Parameters<LearningArgs>) -> String {
         self.tools
-            .gated("motus_learning", &self.caller(), |_d, c| async move { tools::motus_learning(&c, a).await })
+            .gated("motus_learning", &self.caller(), |_d, c| async move {
+                tools::motus_learning(&c, a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "The skills Motus has: packages of two files (skill.toml, SKILL.md) in the skills folder of Motus's folder that say how to do a kind of task. Each with its version, keywords, SHA-256, uses and state: proposed until the person approves that exact content with `motus skills approve <name>`, then active; only an active skill is given to an objective, as guidance that allows nothing. Folders that are not skills are listed with why.")]
+    #[tool(
+        description = "The skills Motus has: packages of two files (skill.toml, SKILL.md) in the skills folder of Motus's folder that say how to do a kind of task. Each with its version, keywords, SHA-256, uses and state: proposed until the person approves that exact content with `motus skills approve <name>`, then active; only an active skill is given to an objective, as guidance that allows nothing. Folders that are not skills are listed with why."
+    )]
     async fn motus_skills(&self, Parameters(a): Parameters<SkillsArgs>) -> String {
         self.tools
-            .gated("motus_skills", &self.caller(), |_d, _c| async move { tools::motus_skills(a).await })
+            .gated("motus_skills", &self.caller(), |_d, _c| async move {
+                tools::motus_skills(a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "The agents Motus has for objectives: name, version, mission, keywords, route, tools and limits; the built-in one and those defined as TOML files in the agents folder of Motus's folder, read again at every objective. Files that are not definitions are listed with why.")]
+    #[tool(
+        description = "The agents Motus has for objectives: name, version, mission, keywords, route, tools and limits; the built-in one and those defined as TOML files in the agents folder of Motus's folder, read again at every objective. Files that are not definitions are listed with why."
+    )]
     async fn motus_agents(&self, Parameters(a): Parameters<AgentsArgs>) -> String {
         self.tools
-            .gated("motus_agents", &self.caller(), |_d, _c| async move { tools::motus_agents(a).await })
+            .gated("motus_agents", &self.caller(), |_d, _c| async move {
+                tools::motus_agents(a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "What Motus can do, capability by capability: its tools, who does the work (Rust, or the AutoItX DLL it is moving away from), the state of that move (legacy_only to legacy_removed) and what is known to differ; and whether the AutoItX DLL is set up on this machine.")]
+    #[tool(
+        description = "What Motus can do, capability by capability: its tools, who does the work (Rust, or the AutoItX DLL it is moving away from), the state of that move (legacy_only to legacy_removed) and what is known to differ; and whether the AutoItX DLL is set up on this machine."
+    )]
     async fn motus_capabilities(&self, Parameters(a): Parameters<CapabilitiesArgs>) -> String {
         self.tools
-            .gated("motus_capabilities", &self.caller(), |_d, _c| async move { tools::motus_capabilities(a).await })
+            .gated("motus_capabilities", &self.caller(), |_d, _c| async move {
+                tools::motus_capabilities(a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "Who has used Motus since it started: each caller with its kind (local, peer), first and last call, number of calls and refusals, the last tool, its autonomy level, and the operations and tokens of its scope in the last 24 hours. A local client chooses the name it declares; the name proves nothing.")]
+    #[tool(
+        description = "Who has used Motus since it started: each caller with its kind (local, peer), first and last call, number of calls and refusals, the last tool, its autonomy level, and the operations and tokens of its scope in the last 24 hours. A local client chooses the name it declares; the name proves nothing."
+    )]
     async fn motus_callers(&self, Parameters(a): Parameters<CallersArgs>) -> String {
         self.tools
-            .gated("motus_callers", &self.caller(), |_d, _c| async move { tools::motus_callers(a).await })
+            .gated("motus_callers", &self.caller(), |_d, _c| async move {
+                tools::motus_callers(a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "Your notices since Motus started, newest first: what happened that a person may want to know (the end of each of your objectives), each with a severity (info, warning, critical), a group, a text made of codes and ids, when it was first and last posted, how many times, and whether the rate limit held it back from display. Reads only.")]
+    #[tool(
+        description = "Your notices since Motus started, newest first: what happened that a person may want to know (the end of each of your objectives), each with a severity (info, warning, critical), a group, a text made of codes and ids, when it was first and last posted, how many times, and whether the rate limit held it back from display. Reads only."
+    )]
     async fn motus_notices(&self, Parameters(a): Parameters<NoticesArgs>) -> String {
         self.tools
-            .gated("motus_notices", &self.caller(), |_d, c| async move { tools::motus_notices(&c, a).await })
+            .gated("motus_notices", &self.caller(), |_d, c| async move {
+                tools::motus_notices(&c, a).await
+            })
             .await
             .text()
     }
 
-    #[tool(description = "List the jobs you scheduled with motus_schedule (state, next run, the last operation and its code), or cancel one.")]
+    #[tool(
+        description = "List the jobs you scheduled with motus_schedule (state, next run, the last operation and its code), or cancel one."
+    )]
     async fn motus_jobs(&self, Parameters(a): Parameters<JobsArgs>) -> String {
         self.tools
-            .gated("motus_jobs", &self.caller(), |_d, c| async move { tools::motus_jobs(&c, a).await })
+            .gated("motus_jobs", &self.caller(), |_d, c| async move {
+                tools::motus_jobs(&c, a).await
+            })
             .await
             .text()
     }
@@ -1530,7 +1659,9 @@ impl MotusMcp {
     )]
     async fn command_run(&self, Parameters(a): Parameters<CommandRunArgs>) -> String {
         self.tools
-            .gated("command_run", &self.caller(), |_d, c| async move { tools::command_run(&c, a).await })
+            .gated("command_run", &self.caller(), |_d, c| async move {
+                tools::command_run(&c, a).await
+            })
             .await
             .text()
     }
@@ -1710,11 +1841,14 @@ impl ServerHandler for MotusMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
         let args: StoredOperationArgs =
-            serde_json::from_value(serde_json::json!({ "resources": true })).map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            serde_json::from_value(serde_json::json!({ "resources": true }))
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let caller = Caller::local(self.session.clone(), declared_client(&context).as_deref());
         let outcome = self
             .tools
-            .gated("motus_operation", &caller, |d, c| async move { tools::motus_operation(&d, &c, args).await })
+            .gated("motus_operation", &caller, |d, c| async move {
+                tools::motus_operation(&d, &c, args).await
+            })
             .await;
         evidence_resources(outcome)
     }
@@ -1727,11 +1861,14 @@ impl ServerHandler for MotusMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         let uri = request.uri;
-        let args: StoredOperationArgs = serde_json::from_value(evidence_arguments(&uri)?).map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let args: StoredOperationArgs = serde_json::from_value(evidence_arguments(&uri)?)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let caller = Caller::local(self.session.clone(), declared_client(&context).as_deref());
         let outcome = self
             .tools
-            .gated("motus_operation", &caller, |d, c| async move { tools::motus_operation(&d, &c, args).await })
+            .gated("motus_operation", &caller, |d, c| async move {
+                tools::motus_operation(&d, &c, args).await
+            })
             .await;
         evidence_contents(outcome, uri)
     }
@@ -1764,12 +1901,42 @@ mod tests {
             { "uri": "motus://operations/op/evidence/2", "operation_id": "op", "objective": "fill the form" },
             { "operation_id": "no address" },
         ] }))).expect("a list");
-        assert_eq!(listed.resources.iter().map(|r| r.uri.as_str()).collect::<Vec<_>>(), ["motus://operations/op/evidence/1", "motus://operations/op/evidence/2"]);
-        assert!(listed.resources[0].description.as_deref().unwrap_or_default().contains("fill the form"));
+        assert_eq!(
+            listed
+                .resources
+                .iter()
+                .map(|r| r.uri.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "motus://operations/op/evidence/1",
+                "motus://operations/op/evidence/2"
+            ]
+        );
+        assert!(
+            listed.resources[0]
+                .description
+                .as_deref()
+                .unwrap_or_default()
+                .contains("fill the form")
+        );
         // Every address listed is one `resources/read` takes.
-        assert!(listed.resources.iter().all(|r| evidence_address(&r.uri).is_some()));
-        assert!(evidence_resources(ToolOutcome::of(json!({ "status": "completed" }))).expect("a list").resources.is_empty());
-        let refused = ToolOutcome::of(crate::code::refusal("motus_operation", "policy_denied", "no".to_owned()));
+        assert!(
+            listed
+                .resources
+                .iter()
+                .all(|r| evidence_address(&r.uri).is_some())
+        );
+        assert!(
+            evidence_resources(ToolOutcome::of(json!({ "status": "completed" })))
+                .expect("a list")
+                .resources
+                .is_empty()
+        );
+        let refused = ToolOutcome::of(crate::code::refusal(
+            "motus_operation",
+            "policy_denied",
+            "no".to_owned(),
+        ));
         assert!(refused.is_error, "a refusal is an error outcome");
         assert!(evidence_resources(refused).is_err());
     }
@@ -1777,8 +1944,14 @@ mod tests {
     #[test]
     fn an_address_of_evidence_names_the_operation_the_step_and_the_picture() {
         let reference = "motus://operations/op-1/evidence/3".to_owned();
-        assert_eq!(evidence_address("motus://operations/op-1/evidence/3"), Some(("op-1".to_owned(), reference.clone(), None)));
-        assert_eq!(evidence_address("motus://operations/op-1/evidence/3/after"), Some(("op-1".to_owned(), reference, Some("after".to_owned()))));
+        assert_eq!(
+            evidence_address("motus://operations/op-1/evidence/3"),
+            Some(("op-1".to_owned(), reference.clone(), None))
+        );
+        assert_eq!(
+            evidence_address("motus://operations/op-1/evidence/3/after"),
+            Some(("op-1".to_owned(), reference, Some("after".to_owned())))
+        );
         for other in [
             "motus://operations/op-1/evidence/3/sideways",
             "motus://operations/op-1/evidence/x",
@@ -1793,8 +1966,10 @@ mod tests {
         // Both servers say they have resources, and list the two kinds.
         assert!(server_config().capabilities.resources.is_some());
         assert_eq!(evidence_templates().resource_templates.len(), 2);
-        assert_eq!(evidence_arguments("motus://operations/op-1/evidence/3/before").unwrap(),
-            serde_json::json!({ "operation_id": "op-1", "evidence": "motus://operations/op-1/evidence/3", "picture": "before" }));
+        assert_eq!(
+            evidence_arguments("motus://operations/op-1/evidence/3/before").unwrap(),
+            serde_json::json!({ "operation_id": "op-1", "evidence": "motus://operations/op-1/evidence/3", "picture": "before" })
+        );
         assert!(evidence_arguments("file:///c:/windows/win.ini").is_err());
     }
 
@@ -1802,20 +1977,38 @@ mod tests {
     fn what_motus_operation_answers_is_the_resource_and_a_refusal_is_not_found() {
         let uri = || "motus://operations/op-1/evidence/3".to_owned();
         let read = |outcome: ToolOutcome| match evidence_contents(outcome, uri()) {
-            Ok(ReadResourceResponse::Complete(result)) => Ok(serde_json::to_value(&result.contents[0]).unwrap()),
+            Ok(ReadResourceResponse::Complete(result)) => {
+                Ok(serde_json::to_value(&result.contents[0]).unwrap())
+            }
             Ok(_) => panic!("a read asks no input"),
             Err(error) => Err(error),
         };
-        let text = read(ToolOutcome::of(serde_json::json!({ "status": "completed", "n": 3 }))).unwrap();
-        assert_eq!((&text["mimeType"], &text["uri"]), (&serde_json::json!("application/json"), &serde_json::json!(uri())));
+        let text = read(ToolOutcome::of(
+            serde_json::json!({ "status": "completed", "n": 3 }),
+        ))
+        .unwrap();
+        assert_eq!(
+            (&text["mimeType"], &text["uri"]),
+            (
+                &serde_json::json!("application/json"),
+                &serde_json::json!(uri())
+            )
+        );
         assert!(text["text"].as_str().unwrap().contains("\"n\": 3"));
         let mut pictured = ToolOutcome::of(serde_json::json!({ "status": "completed" }));
         pictured.png = Some(vec![1, 2, 3]);
         let blob = read(pictured).unwrap();
-        assert_eq!((&blob["mimeType"], &blob["blob"]), (&serde_json::json!("image/png"), &serde_json::json!("AQID")));
-        let mut refused = ToolOutcome::of(serde_json::json!({ "status": "refused", "code": "evidence_gone" }));
+        assert_eq!(
+            (&blob["mimeType"], &blob["blob"]),
+            (&serde_json::json!("image/png"), &serde_json::json!("AQID"))
+        );
+        let mut refused =
+            ToolOutcome::of(serde_json::json!({ "status": "refused", "code": "evidence_gone" }));
         refused.is_error = true;
-        assert_eq!(read(refused).unwrap_err().data.unwrap()["code"], "evidence_gone");
+        assert_eq!(
+            read(refused).unwrap_err().data.unwrap()["code"],
+            "evidence_gone"
+        );
     }
 
     use serde_json::{Value, json};

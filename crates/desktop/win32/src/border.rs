@@ -169,14 +169,22 @@ impl Border {
             return self.hide();
         }
         let mine = self.turn.fetch_add(1, Ordering::AcqRel) + 1;
-        let (turn, up, target, thread_id, linger) = (Arc::clone(&self.turn), Arc::clone(&self.up), Arc::clone(&self.target), self.thread_id, self.linger);
-        let waited = std::thread::Builder::new().name("motus-border-linger".into()).spawn(move || {
-            std::thread::sleep(linger);
-            if turn.load(Ordering::Acquire) == mine {
-                up.store(false, Ordering::Release);
-                post(&target, thread_id, None);
-            }
-        });
+        let (turn, up, target, thread_id, linger) = (
+            Arc::clone(&self.turn),
+            Arc::clone(&self.up),
+            Arc::clone(&self.target),
+            self.thread_id,
+            self.linger,
+        );
+        let waited = std::thread::Builder::new()
+            .name("motus-border-linger".into())
+            .spawn(move || {
+                std::thread::sleep(linger);
+                if turn.load(Ordering::Acquire) == mine {
+                    up.store(false, Ordering::Release);
+                    post(&target, thread_id, None);
+                }
+            });
         if waited.is_err() {
             self.hide();
         }

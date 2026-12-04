@@ -12,8 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST,
     HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_ASYNCWINDOWPOS, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, WM_CLOSE,
+    SW_MINIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, WM_CLOSE,
     WS_EX_TOPMOST,
 };
 use windows::core::{BOOL, PWSTR};
@@ -86,14 +86,23 @@ impl WindowState {
 pub fn find_by_class(class: &str) -> Option<WindowId> {
     let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
     // SAFETY: the class name is a live, terminated buffer; no title is given.
-    let found = unsafe { FindWindowW(windows::core::PCWSTR(class.as_ptr()), windows::core::PCWSTR::null()) }.ok()?;
+    let found = unsafe {
+        FindWindowW(
+            windows::core::PCWSTR(class.as_ptr()),
+            windows::core::PCWSTR::null(),
+        )
+    }
+    .ok()?;
     (!found.0.is_null()).then_some(WindowId(found.0 as isize as _))
 }
 
 /// Whether Windows draws this window now (`IsWindowVisible`).
 pub fn is_shown(window: WindowId) -> bool {
     // SAFETY: a call with a window handle and no pointer; a handle that is no window answers false.
-    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(window.0 as isize as _)) }.as_bool()
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(HWND(window.0 as isize as _))
+    }
+    .as_bool()
 }
 
 /// Every visible, uncloaked top-level window with a title, in Z order (topmost first).
@@ -278,7 +287,11 @@ pub fn set_topmost(id: WindowId, topmost: bool) -> Result<(), Error> {
     if !exists(id) {
         return Err(Error::new("set_topmost", "the window does not exist"));
     }
-    let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    let after = if topmost {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    };
     // SAFETY: SetWindowPos only acts on the window handle; a stale handle fails.
     unsafe {
         SetWindowPos(

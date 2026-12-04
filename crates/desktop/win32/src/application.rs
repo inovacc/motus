@@ -79,10 +79,18 @@ pub fn technology_with(class: &str, beside: &[String]) -> &'static str {
 /// The lower-case names of the files beside a program and inside its `resources` folder, at
 /// most 2000 of each; none when the folder cannot be listed. Names only: nothing is opened.
 fn beside(path: &str) -> Vec<String> {
-    let Some(dir) = std::path::Path::new(path).parent() else { return Vec::new() };
+    let Some(dir) = std::path::Path::new(path).parent() else {
+        return Vec::new();
+    };
     let names = |dir: &std::path::Path, prefix: &str| -> Vec<String> {
         std::fs::read_dir(dir)
-            .map(|entries| entries.filter_map(Result::ok).take(2000).map(|e| format!("{prefix}{}", e.file_name().to_string_lossy().to_lowercase())).collect())
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .take(2000)
+                    .map(|e| format!("{prefix}{}", e.file_name().to_string_lossy().to_lowercase()))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let mut all = names(dir, "");
@@ -107,7 +115,12 @@ pub fn of_window(id: WindowId) -> Option<Application> {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
         let _ = CloseHandle(handle);
         ok.ok()?;
         (
@@ -122,7 +135,11 @@ pub fn of_window(id: WindowId) -> Option<Application> {
 pub fn of_file(path: &str, class: String) -> Application {
     let (version, publisher) = version_of(path);
     Application {
-        name: path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase(),
+        name: path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(path)
+            .to_lowercase(),
         path: path.to_owned(),
         version,
         publisher,
@@ -148,27 +165,45 @@ fn version_of(path: &str) -> (Option<String>, Option<String>) {
         }
         let query = |what: &str| -> Option<(*const u8, usize)> {
             let (mut at, mut len) = (std::ptr::null_mut::<core::ffi::c_void>(), 0u32);
-            let found = VerQueryValueW(block.as_ptr().cast(), &HSTRING::from(what), &mut at, &mut len).as_bool();
-            (found && !at.is_null() && len > 0).then_some((at.cast_const().cast::<u8>(), len as usize))
+            let found = VerQueryValueW(
+                block.as_ptr().cast(),
+                &HSTRING::from(what),
+                &mut at,
+                &mut len,
+            )
+            .as_bool();
+            (found && !at.is_null() && len > 0)
+                .then_some((at.cast_const().cast::<u8>(), len as usize))
         };
         let word = |at: *const u8, n: usize| at.add(n * 2).cast::<u16>().read_unaligned();
-        let version = query("\\").filter(|(_, len)| *len >= size_of::<VS_FIXEDFILEINFO>()).map(|(at, _)| {
-            let info = at.cast::<VS_FIXEDFILEINFO>().read_unaligned();
-            format!(
-                "{}.{}.{}.{}",
-                info.dwFileVersionMS >> 16,
-                info.dwFileVersionMS & 0xFFFF,
-                info.dwFileVersionLS >> 16,
-                info.dwFileVersionLS & 0xFFFF
-            )
-        });
+        let version = query("\\")
+            .filter(|(_, len)| *len >= size_of::<VS_FIXEDFILEINFO>())
+            .map(|(at, _)| {
+                let info = at.cast::<VS_FIXEDFILEINFO>().read_unaligned();
+                format!(
+                    "{}.{}.{}.{}",
+                    info.dwFileVersionMS >> 16,
+                    info.dwFileVersionMS & 0xFFFF,
+                    info.dwFileVersionLS >> 16,
+                    info.dwFileVersionLS & 0xFFFF
+                )
+            });
         // The length of a translation is in bytes; the length of a string is in characters.
-        let publisher = query("\\VarFileInfo\\Translation").filter(|(_, len)| *len >= 4).and_then(|(at, _)| {
-            let (at, len) = query(&format!("\\StringFileInfo\\{:04x}{:04x}\\CompanyName", word(at, 0), word(at, 1)))?;
-            let text: Vec<u16> = (0..len).map(|n| word(at, n)).take_while(|c| *c != 0).collect();
-            let text = String::from_utf16_lossy(&text).trim().to_owned();
-            (!text.is_empty()).then_some(text)
-        });
+        let publisher = query("\\VarFileInfo\\Translation")
+            .filter(|(_, len)| *len >= 4)
+            .and_then(|(at, _)| {
+                let (at, len) = query(&format!(
+                    "\\StringFileInfo\\{:04x}{:04x}\\CompanyName",
+                    word(at, 0),
+                    word(at, 1)
+                ))?;
+                let text: Vec<u16> = (0..len)
+                    .map(|n| word(at, n))
+                    .take_while(|c| *c != 0)
+                    .collect();
+                let text = String::from_utf16_lossy(&text).trim().to_owned();
+                (!text.is_empty()).then_some(text)
+            });
         (version, publisher)
     }
 }
@@ -180,10 +215,16 @@ mod tests {
     #[test]
     fn a_system_program_says_its_version_and_its_company_and_a_file_without_them_says_none() {
         let app = of_file("C:\\Windows\\System32\\notepad.exe", "Notepad".into());
-        assert_eq!((app.name.as_str(), app.technology), ("notepad.exe", "win32"));
+        assert_eq!(
+            (app.name.as_str(), app.technology),
+            ("notepad.exe", "win32")
+        );
         let version = app.version.expect("a file version");
         assert_eq!(version.split('.').count(), 4, "{version}");
-        assert!(version.split('.').all(|part| part.parse::<u32>().is_ok()), "{version}");
+        assert!(
+            version.split('.').all(|part| part.parse::<u32>().is_ok()),
+            "{version}"
+        );
         assert!(app.publisher.expect("a company").contains("Microsoft"));
         let none = of_file("C:\\Windows\\win.ini", String::new());
         assert_eq!((none.version, none.publisher), (None, None));
@@ -192,15 +233,50 @@ mod tests {
 
     #[test]
     fn the_files_beside_a_program_say_more_than_its_class() {
-        let files = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<String>>();
-        assert_eq!(technology_with("Chrome_WidgetWin_1", &files(&["app.exe", "resources/app.asar"])), "electron");
-        assert_eq!(technology_with("Chrome_WidgetWin_1", &files(&["chrome.exe", "chrome.dll"])), "chromium");
-        assert_eq!(technology_with("MyAppWindow", &files(&["webview2loader.dll"])), "webview2");
-        assert_eq!(technology_with("FLUTTER_RUNNER_WIN32_WINDOW", &files(&["flutter_windows.dll", "data"])), "flutter");
-        assert_eq!(technology_with("MainWindow", &files(&["qt6core.dll", "qt6gui.dll"])), "qt");
-        assert_eq!(technology_with("WinUIDesktopWin32WindowClass", &[]), "winui");
+        let files = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| (*n).to_owned())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            technology_with(
+                "Chrome_WidgetWin_1",
+                &files(&["app.exe", "resources/app.asar"])
+            ),
+            "electron"
+        );
+        assert_eq!(
+            technology_with("Chrome_WidgetWin_1", &files(&["chrome.exe", "chrome.dll"])),
+            "chromium"
+        );
+        assert_eq!(
+            technology_with("MyAppWindow", &files(&["webview2loader.dll"])),
+            "webview2"
+        );
+        assert_eq!(
+            technology_with(
+                "FLUTTER_RUNNER_WIN32_WINDOW",
+                &files(&["flutter_windows.dll", "data"])
+            ),
+            "flutter"
+        );
+        assert_eq!(
+            technology_with("MainWindow", &files(&["qt6core.dll", "qt6gui.dll"])),
+            "qt"
+        );
+        assert_eq!(
+            technology_with("WinUIDesktopWin32WindowClass", &[]),
+            "winui"
+        );
         // A class that already says it is not overruled by a file, and no files change nothing.
-        assert_eq!(technology_with("WindowsForms10.Window.8.app", &files(&["webview2loader.dll"])), "winforms");
+        assert_eq!(
+            technology_with(
+                "WindowsForms10.Window.8.app",
+                &files(&["webview2loader.dll"])
+            ),
+            "winforms"
+        );
         assert_eq!(technology_with("Notepad", &[]), "win32");
         assert_eq!(technology_with("#32770", &[]), "win32_dialog");
         // A real folder: this test's own program has no toolkit file beside it, and a missing folder lists nothing.

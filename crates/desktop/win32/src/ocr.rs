@@ -36,7 +36,10 @@ pub fn read(image: &Bgra) -> Result<(Vec<Line>, bool), OcrError> {
     let (width, height, pixels) = (image.width, image.height, image.pixels.clone());
     std::thread::spawn(move || read_here(width, height, &pixels))
         .join()
-        .unwrap_or(Err(OcrError::Os("thread", "the reading thread ended".to_owned())))
+        .unwrap_or(Err(OcrError::Os(
+            "thread",
+            "the reading thread ended".to_owned(),
+        )))
 }
 
 /// The tags of the OCR languages Windows has installed (`en-US`, ...); empty when there is none
@@ -44,7 +47,12 @@ pub fn read(image: &Bgra) -> Result<(Vec<Line>, bool), OcrError> {
 pub fn languages() -> Vec<String> {
     std::thread::spawn(|| {
         OcrEngine::AvailableRecognizerLanguages()
-            .map(|all| all.into_iter().filter_map(|language| language.LanguageTag().ok()).map(|tag| tag.to_string()).collect())
+            .map(|all| {
+                all.into_iter()
+                    .filter_map(|language| language.LanguageTag().ok())
+                    .map(|tag| tag.to_string())
+                    .collect()
+            })
             .unwrap_or_default()
     })
     .join()
@@ -54,7 +62,12 @@ pub fn languages() -> Vec<String> {
 fn read_here(width: u32, height: u32, pixels: &[u8]) -> Result<(Vec<Line>, bool), OcrError> {
     let os = |call: &'static str| move |e: windows::core::Error| OcrError::Os(call, e.message());
     let limit = OcrEngine::MaxImageDimension().map_err(os("MaxImageDimension"))?;
-    if width == 0 || height == 0 || width > limit || height > limit || pixels.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+    if width == 0
+        || height == 0
+        || width > limit
+        || height > limit
+        || pixels.len() as u64 != u64::from(width) * u64::from(height) * 4
+    {
         return Err(OcrError::Size(limit));
     }
     // The person's languages first; then any OCR language Windows has. None is an answer, not a
@@ -62,17 +75,33 @@ fn read_here(width: u32, height: u32, pixels: &[u8]) -> Result<(Vec<Line>, bool)
     let engine = match OcrEngine::TryCreateFromUserProfileLanguages() {
         Ok(engine) => engine,
         Err(_) => {
-            let first = OcrEngine::AvailableRecognizerLanguages().ok().and_then(|all| all.into_iter().next()).ok_or(OcrError::NoLanguage)?;
+            let first = OcrEngine::AvailableRecognizerLanguages()
+                .ok()
+                .and_then(|all| all.into_iter().next())
+                .ok_or(OcrError::NoLanguage)?;
             OcrEngine::TryCreateFromLanguage(&first).map_err(|_| OcrError::NoLanguage)?
         }
     };
     let writer = DataWriter::new().map_err(os("DataWriter"))?;
     writer.WriteBytes(pixels).map_err(os("WriteBytes"))?;
     let buffer = writer.DetachBuffer().map_err(os("DetachBuffer"))?;
-    let (w, h) = (i32::try_from(width).unwrap_or(i32::MAX), i32::try_from(height).unwrap_or(i32::MAX));
-    let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(&buffer, BitmapPixelFormat::Bgra8, w, h, BitmapAlphaMode::Ignore)
-        .map_err(os("CreateCopyWithAlphaFromBuffer"))?;
-    let result = engine.RecognizeAsync(&bitmap).map_err(os("RecognizeAsync"))?.get().map_err(os("RecognizeAsync"))?;
+    let (w, h) = (
+        i32::try_from(width).unwrap_or(i32::MAX),
+        i32::try_from(height).unwrap_or(i32::MAX),
+    );
+    let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        w,
+        h,
+        BitmapAlphaMode::Ignore,
+    )
+    .map_err(os("CreateCopyWithAlphaFromBuffer"))?;
+    let result = engine
+        .RecognizeAsync(&bitmap)
+        .map_err(os("RecognizeAsync"))?
+        .get()
+        .map_err(os("RecognizeAsync"))?;
     let mut lines = Vec::new();
     let mut more = false;
     for line in result.Lines().map_err(os("Lines"))? {
@@ -91,7 +120,15 @@ fn read_here(width: u32, height: u32, pixels: &[u8]) -> Result<(Vec<Line>, bool)
         }
         let [l, t, r, b] = place.unwrap_or_default();
         #[allow(clippy::cast_possible_truncation)]
-        lines.push(Line { text: line.Text().map_err(os("Text"))?.to_string(), place: [l.floor() as i32, t.floor() as i32, r.ceil() as i32, b.ceil() as i32] });
+        lines.push(Line {
+            text: line.Text().map_err(os("Text"))?.to_string(),
+            place: [
+                l.floor() as i32,
+                t.floor() as i32,
+                r.ceil() as i32,
+                b.ceil() as i32,
+            ],
+        });
     }
     Ok((lines, more))
 }
@@ -104,8 +141,10 @@ mod tests {
     fn drawn(text: &str, width: i32, height: i32) -> Bgra {
         use windows::Win32::Foundation::{COLORREF, RECT};
         use windows::Win32::Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, CreateFontW, DIB_RGB_COLORS, DT_LEFT, DT_SINGLELINE, DeleteDC,
-            DeleteObject, DrawTextW, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, SelectObject, SetBkColor, SetTextColor,
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
+            CreateFontW, DIB_RGB_COLORS, DT_LEFT, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW,
+            FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, SelectObject,
+            SetBkColor, SetTextColor,
         };
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -125,15 +164,36 @@ mod tests {
         unsafe {
             let dc = CreateCompatibleDC(None);
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let section = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).expect("a DIB section");
+            let section = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+                .expect("a DIB section");
             std::slice::from_raw_parts_mut(bits.cast::<u8>(), count).fill(255);
-            let font = CreateFontW(56, 0, 0, 0, 400, 0, 0, 0, FONT_CHARSET(1), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), FONT_QUALITY(4), 0, windows::core::w!("Segoe UI"));
+            let font = CreateFontW(
+                56,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                FONT_CHARSET(1),
+                FONT_OUTPUT_PRECISION(0),
+                FONT_CLIP_PRECISION(0),
+                FONT_QUALITY(4),
+                0,
+                windows::core::w!("Segoe UI"),
+            );
             let old_bitmap = SelectObject(dc, section.into());
             let old_font = SelectObject(dc, font.into());
             SetBkColor(dc, COLORREF(0x00FF_FFFF));
             SetTextColor(dc, COLORREF(0));
             let mut wide: Vec<u16> = text.encode_utf16().collect();
-            let mut rect = RECT { left: 20, top: 20, right: width - 20, bottom: height - 20 };
+            let mut rect = RECT {
+                left: 20,
+                top: 20,
+                right: width - 20,
+                bottom: height - 20,
+            };
             DrawTextW(dc, &mut wide, &mut rect, DT_LEFT | DT_SINGLELINE);
             let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), count).to_vec();
             SelectObject(dc, old_font);
@@ -141,7 +201,11 @@ mod tests {
             let _ = DeleteObject(font.into());
             let _ = DeleteObject(section.into());
             let _ = DeleteDC(dc);
-            Bgra { width: u32::try_from(width).unwrap(), height: u32::try_from(height).unwrap(), pixels }
+            Bgra {
+                width: u32::try_from(width).unwrap(),
+                height: u32::try_from(height).unwrap(),
+                pixels,
+            }
         }
     }
 
@@ -159,15 +223,39 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0].text, "Invoice 4217 ready");
         let [left, top, right, bottom] = lines[0].place;
-        assert!(left >= 10 && top >= 10 && right <= 630 && bottom <= 110 && right - left > 200, "{:?}", lines[0].place);
+        assert!(
+            left >= 10 && top >= 10 && right <= 630 && bottom <= 110 && right - left > 200,
+            "{:?}",
+            lines[0].place
+        );
         // A blank picture has no lines.
-        let blank = Bgra { width: 200, height: 100, pixels: vec![255; 200 * 100 * 4] };
+        let blank = Bgra {
+            width: 200,
+            height: 100,
+            pixels: vec![255; 200 * 100 * 4],
+        };
         assert_eq!(read(&blank).expect("a reading"), (Vec::new(), false));
     }
 
     #[test]
     fn a_picture_with_no_size_or_the_wrong_bytes_is_refused() {
-        for bad in [Bgra { width: 0, height: 10, pixels: Vec::new() }, Bgra { width: 10, height: 10, pixels: vec![0; 7] }, Bgra { width: 100_000, height: 1, pixels: vec![0; 400_000] }] {
+        for bad in [
+            Bgra {
+                width: 0,
+                height: 10,
+                pixels: Vec::new(),
+            },
+            Bgra {
+                width: 10,
+                height: 10,
+                pixels: vec![0; 7],
+            },
+            Bgra {
+                width: 100_000,
+                height: 1,
+                pixels: vec![0; 400_000],
+            },
+        ] {
             assert!(matches!(read(&bad), Err(OcrError::Size(_))));
         }
     }

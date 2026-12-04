@@ -11,7 +11,10 @@
 //! Not here yet (BACKLOG M-24): a class decided from the arguments of a call (a click is
 //! `Privileged` whatever it lands on), so an approval is for a tool and not for one exact call.
 
-#![cfg_attr(not(all(windows, feature = "server")), allow(dead_code, reason = "applied by the tool gate of the server"))]
+#![cfg_attr(
+    not(all(windows, feature = "server")),
+    allow(dead_code, reason = "applied by the tool gate of the server")
+)]
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -57,22 +60,59 @@ impl Impact {
 /// class is refused until it has one (and a test names every tool of the table).
 pub(crate) fn impact(tool: &str) -> Impact {
     match tool {
-        "status" | "windows_list" | "windows_inspect" | "screen_capture" | "screen_compare" | "wait"
-        | "wait_change" | "actions_status" | "actions_history" | "windows_control_text"
-        | "motus_operation" | "motus_trail" | "motus_callers" | "motus_notices" | "motus_capabilities" | "motus_agents" | "motus_skills"
-        | "motus_memory" | "motus_learning" | "files_inventory"
-        | "app_identify" | "app_knowledge"
+        "status"
+        | "windows_list"
+        | "windows_inspect"
+        | "screen_capture"
+        | "screen_compare"
+        | "wait"
+        | "wait_change"
+        | "actions_status"
+        | "actions_history"
+        | "windows_control_text"
+        | "motus_operation"
+        | "motus_trail"
+        | "motus_callers"
+        | "motus_notices"
+        | "motus_capabilities"
+        | "motus_agents"
+        | "motus_skills"
+        | "motus_memory"
+        | "motus_learning"
+        | "files_inventory"
+        | "app_identify"
+        | "app_knowledge"
         | "desktop_queue" => Impact::Read,
-        "mouse_move" | "mouse_scroll" | "windows_activate" | "windows_minimize"
-        | "windows_set_state" | "windows_move" | "windows_set_topmost" | "desktop_acquire"
-        | "desktop_release" | "motus_cancel" | "motus_jobs" | "motus_remember" | "files_plan" | "app_remember"
-        | "clipboard_copy" => {
-            Impact::Reversible
-        }
+        "mouse_move"
+        | "mouse_scroll"
+        | "windows_activate"
+        | "windows_minimize"
+        | "windows_set_state"
+        | "windows_move"
+        | "windows_set_topmost"
+        | "desktop_acquire"
+        | "desktop_release"
+        | "motus_cancel"
+        | "motus_jobs"
+        | "motus_remember"
+        | "files_plan"
+        | "app_remember"
+        | "clipboard_copy" => Impact::Reversible,
         "motus_execute" | "motus_submit" | "motus_schedule" => Impact::External,
-        "mouse_click" | "mouse_double_click" | "mouse_drag" | "keyboard_type_text" | "keyboard_type_file"
-        | "keyboard_press_keys" | "keyboard_hold_keys" | "windows_control_act" | "command_run" | "files_apply" | "files_rollback"
-        | "clipboard_read" | "clipboard_history" | "clipboard_paste" => Impact::Privileged,
+        "mouse_click"
+        | "mouse_double_click"
+        | "mouse_drag"
+        | "keyboard_type_text"
+        | "keyboard_type_file"
+        | "keyboard_press_keys"
+        | "keyboard_hold_keys"
+        | "windows_control_act"
+        | "command_run"
+        | "files_apply"
+        | "files_rollback"
+        | "clipboard_read"
+        | "clipboard_history"
+        | "clipboard_paste" => Impact::Privileged,
         "windows_close" => Impact::Irreversible,
         _ => Impact::Security,
     }
@@ -83,11 +123,21 @@ pub(crate) fn impact(tool: &str) -> Impact {
 pub(crate) fn impact_of(tool: &str, arguments: &serde_json::Value) -> Impact {
     let base = impact(tool);
     let closes = |keys: &str| {
-        let mut parts: Vec<String> = keys.split('+').map(|part| part.trim().to_ascii_lowercase()).filter(|part| !part.is_empty()).collect();
+        let mut parts: Vec<String> = keys
+            .split('+')
+            .map(|part| part.trim().to_ascii_lowercase())
+            .filter(|part| !part.is_empty())
+            .collect();
         parts.sort();
         matches!(
             parts.join("+").as_str(),
-            "alt+f4" | "ctrl+f4" | "ctrl+w" | "ctrl+shift+w" | "ctrl+q" | "delete+shift" | "del+shift"
+            "alt+f4"
+                | "ctrl+f4"
+                | "ctrl+w"
+                | "ctrl+shift+w"
+                | "ctrl+q"
+                | "delete+shift"
+                | "del+shift"
         )
     };
     let raised = match tool {
@@ -95,12 +145,18 @@ pub(crate) fn impact_of(tool: &str, arguments: &serde_json::Value) -> Impact {
         "keyboard_hold_keys" => {
             let held = arguments["hold"].as_str().unwrap_or_default();
             arguments["keys"].as_array().is_some_and(|taps| {
-                taps.iter().filter_map(|tap| tap.as_str()).any(|tap| closes(&format!("{held}+{tap}")))
+                taps.iter()
+                    .filter_map(|tap| tap.as_str())
+                    .any(|tap| closes(&format!("{held}+{tap}")))
             })
         }
         _ => false,
     };
-    if raised { base.max(Impact::Irreversible) } else { base }
+    if raised {
+        base.max(Impact::Irreversible)
+    } else {
+        base
+    }
 }
 
 /// The highest class a level admits.
@@ -134,7 +190,11 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { level: MAX_LEVEL, callers: BTreeMap::new(), programs: BTreeMap::new() }
+        Self {
+            level: MAX_LEVEL,
+            callers: BTreeMap::new(),
+            programs: BTreeMap::new(),
+        }
     }
 }
 
@@ -152,7 +212,11 @@ impl Denied {
         }
         format!(
             "{tool} is {} {} action; this caller's autonomy level is {}, which admits up to {}",
-            if self.impact.name().starts_with(['e', 'i']) { "an" } else { "a" },
+            if self.impact.name().starts_with(['e', 'i']) {
+                "an"
+            } else {
+                "a"
+            },
             self.impact.name(),
             self.level,
             ceiling(self.level).name()
@@ -164,20 +228,37 @@ impl Policy {
     /// Why the configuration is not usable, if it is not.
     pub(crate) fn invalid(&self) -> Option<String> {
         let wrong = std::iter::once(("level".to_owned(), self.level))
-            .chain(self.callers.iter().map(|(scope, level)| (format!("callers.{scope}"), *level)))
+            .chain(
+                self.callers
+                    .iter()
+                    .map(|(scope, level)| (format!("callers.{scope}"), *level)),
+            )
             .find(|(_, level)| *level > MAX_LEVEL)?;
-        Some(format!("policy.{} is {}; a level is 0 to {MAX_LEVEL}", wrong.0, wrong.1))
+        Some(format!(
+            "policy.{} is {}; a level is 0 to {MAX_LEVEL}",
+            wrong.0, wrong.1
+        ))
     }
 
     /// Whether the caller with this scope may have `program` started: yes when no list names the
     /// caller, else only when the program's name (no folder, no extension, any case) is in its
     /// list. `Err` carries the list.
     pub(crate) fn may_run(&self, scope: &str, program: &str) -> Result<(), &[String]> {
-        let of_peer = scope.strip_prefix("task:").and_then(|rest| rest.split_once('/')).map(|(peer, _)| format!("peer:{peer}"));
-        let Some(list) = self.programs.get(scope).or_else(|| of_peer.and_then(|peer| self.programs.get(&peer))) else {
+        let of_peer = scope
+            .strip_prefix("task:")
+            .and_then(|rest| rest.split_once('/'))
+            .map(|(peer, _)| format!("peer:{peer}"));
+        let Some(list) = self
+            .programs
+            .get(scope)
+            .or_else(|| of_peer.and_then(|peer| self.programs.get(&peer)))
+        else {
             return Ok(());
         };
-        let name = std::path::Path::new(program).file_stem().map(|stem| stem.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let name = std::path::Path::new(program)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
         if !name.is_empty() && list.iter().any(|allowed| allowed.to_lowercase() == name) {
             Ok(())
         } else {
@@ -206,7 +287,12 @@ impl Policy {
     }
 
     /// Whether the caller with this scope may make this call of `tool` (see [`impact_of`]).
-    pub(crate) fn check_call(&self, scope: &str, tool: &str, arguments: &serde_json::Value) -> Result<Impact, Denied> {
+    pub(crate) fn check_call(
+        &self,
+        scope: &str,
+        tool: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<Impact, Denied> {
         let (impact, level) = (impact_of(tool, arguments), self.level_of(scope));
         if impact == Impact::Security || impact > ceiling(level) {
             return Err(Denied { impact, level });
@@ -218,8 +304,16 @@ impl Policy {
 /// The decisions kept in the trail file, newest first: at most `most`, of `caller` only when one
 /// is named, of `tool` only when one is named, refusals only when `denied_only`. A line that is
 /// not a decision is skipped; a file that is not there is an empty trail.
-pub(crate) fn trail(path: &std::path::Path, caller: Option<&str>, tool: Option<&str>, denied_only: bool, most: usize) -> Vec<serde_json::Value> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+pub(crate) fn trail(
+    path: &std::path::Path,
+    caller: Option<&str>,
+    tool: Option<&str>,
+    denied_only: bool,
+    most: usize,
+) -> Vec<serde_json::Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
     text.lines()
         .rev()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -251,7 +345,13 @@ impl Guard {
     }
 
     /// As [`Self::decide`], for one call with its arguments.
-    pub(crate) fn decide_call(&self, scope: &str, tool: &str, arguments: &serde_json::Value, unix_ms: u64) -> Result<Impact, Denied> {
+    pub(crate) fn decide_call(
+        &self,
+        scope: &str,
+        tool: &str,
+        arguments: &serde_json::Value,
+        unix_ms: u64,
+    ) -> Result<Impact, Denied> {
         let decision = self.policy.check_call(scope, tool, arguments);
         let (impact, level, admitted) = match &decision {
             Ok(impact) => (*impact, self.policy.level_of(scope), true),
@@ -270,7 +370,11 @@ impl Guard {
     /// is still answered to the caller and, for an action, kept as evidence).
     pub(crate) fn write(&self, line: &serde_json::Value) {
         let Some(path) = &self.trail else { return };
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
             let _ = writeln!(file, "{line}");
         }
     }
@@ -282,26 +386,93 @@ mod call_tests {
     use serde_json::json;
 
     #[test]
-    fn a_key_press_that_closes_or_deletes_for_good_is_irreversible_and_a_level_three_caller_is_refused_it() {
-        for keys in ["alt+f4", "Alt + F4", "f4+alt", "ctrl+w", "ctrl+shift+w", "shift+ctrl+w", "ctrl+f4", "ctrl+q", "shift+delete"] {
-            assert_eq!(impact_of("keyboard_press_keys", &json!({"keys": keys})), Impact::Irreversible, "{keys}");
+    fn a_key_press_that_closes_or_deletes_for_good_is_irreversible_and_a_level_three_caller_is_refused_it()
+     {
+        for keys in [
+            "alt+f4",
+            "Alt + F4",
+            "f4+alt",
+            "ctrl+w",
+            "ctrl+shift+w",
+            "shift+ctrl+w",
+            "ctrl+f4",
+            "ctrl+q",
+            "shift+delete",
+        ] {
+            assert_eq!(
+                impact_of("keyboard_press_keys", &json!({"keys": keys})),
+                Impact::Irreversible,
+                "{keys}"
+            );
         }
-        for keys in ["enter", "ctrl+s", "alt+f", "f4", "delete", "ctrl+shift+t", "w"] {
-            assert_eq!(impact_of("keyboard_press_keys", &json!({"keys": keys})), Impact::Privileged, "{keys}");
+        for keys in [
+            "enter",
+            "ctrl+s",
+            "alt+f",
+            "f4",
+            "delete",
+            "ctrl+shift+t",
+            "w",
+        ] {
+            assert_eq!(
+                impact_of("keyboard_press_keys", &json!({"keys": keys})),
+                Impact::Privileged,
+                "{keys}"
+            );
         }
-        assert_eq!(impact_of("keyboard_hold_keys", &json!({"hold": "alt", "keys": ["tab", "f4"]})), Impact::Irreversible);
-        assert_eq!(impact_of("keyboard_hold_keys", &json!({"hold": "alt", "keys": ["tab", "tab"]})), Impact::Privileged);
+        assert_eq!(
+            impact_of(
+                "keyboard_hold_keys",
+                &json!({"hold": "alt", "keys": ["tab", "f4"]})
+            ),
+            Impact::Irreversible
+        );
+        assert_eq!(
+            impact_of(
+                "keyboard_hold_keys",
+                &json!({"hold": "alt", "keys": ["tab", "tab"]})
+            ),
+            Impact::Privileged
+        );
         // Arguments do not lower a class, and another tool's arguments do not raise it.
-        assert_eq!(impact_of("windows_close", &json!({"keys": "enter"})), Impact::Irreversible);
-        assert_eq!(impact_of("status", &json!({"keys": "alt+f4"})), Impact::Read);
-        assert_eq!(impact_of("keyboard_press_keys", &serde_json::Value::Null), Impact::Privileged);
+        assert_eq!(
+            impact_of("windows_close", &json!({"keys": "enter"})),
+            Impact::Irreversible
+        );
+        assert_eq!(
+            impact_of("status", &json!({"keys": "alt+f4"})),
+            Impact::Read
+        );
+        assert_eq!(
+            impact_of("keyboard_press_keys", &serde_json::Value::Null),
+            Impact::Privileged
+        );
 
         let mut policy = super::Policy::default();
         policy.callers.insert("peer:three".into(), 3);
-        assert!(policy.check_call("peer:three", "keyboard_press_keys", &json!({"keys": "ctrl+s"})).is_ok());
-        let denied = policy.check_call("peer:three", "keyboard_press_keys", &json!({"keys": "alt+f4"})).unwrap_err();
+        assert!(
+            policy
+                .check_call(
+                    "peer:three",
+                    "keyboard_press_keys",
+                    &json!({"keys": "ctrl+s"})
+                )
+                .is_ok()
+        );
+        let denied = policy
+            .check_call(
+                "peer:three",
+                "keyboard_press_keys",
+                &json!({"keys": "alt+f4"}),
+            )
+            .unwrap_err();
         assert_eq!((denied.impact, denied.level), (Impact::Irreversible, 3));
-        assert!(policy.check_call("local", "keyboard_press_keys", &json!({"keys": "alt+f4"})).is_ok(), "the default level admits it");
+        assert!(
+            policy
+                .check_call("local", "keyboard_press_keys", &json!({"keys": "alt+f4"}))
+                .is_ok(),
+            "the default level admits it"
+        );
     }
 }
 
@@ -310,15 +481,40 @@ mod program_tests {
     #[test]
     fn a_caller_with_a_list_runs_only_its_programs_and_one_without_a_list_is_not_narrowed() {
         let mut policy = super::Policy::default();
-        policy.programs.insert("peer:build".into(), vec!["git".into(), "Cargo".into()]);
+        policy
+            .programs
+            .insert("peer:build".into(), vec!["git".into(), "Cargo".into()]);
         policy.programs.insert("peer:none".into(), Vec::new());
-        assert!(policy.may_run("local", "anything.exe").is_ok(), "no list for local");
+        assert!(
+            policy.may_run("local", "anything.exe").is_ok(),
+            "no list for local"
+        );
         assert!(policy.may_run("peer:build", "git").is_ok());
-        assert!(policy.may_run("peer:build", "C:\\Program Files\\Git\\cmd\\GIT.EXE").is_ok(), "by name, any case");
-        assert!(policy.may_run("task:build/7", "cargo.exe").is_ok(), "a task has its peer's list");
-        assert_eq!(policy.may_run("peer:build", "whoami.exe").unwrap_err().len(), 2);
-        assert!(policy.may_run("task:build/7", "git-evil.exe").is_err(), "the whole name, not its beginning");
-        assert!(policy.may_run("peer:none", "git").is_err(), "an empty list runs nothing");
+        assert!(
+            policy
+                .may_run("peer:build", "C:\\Program Files\\Git\\cmd\\GIT.EXE")
+                .is_ok(),
+            "by name, any case"
+        );
+        assert!(
+            policy.may_run("task:build/7", "cargo.exe").is_ok(),
+            "a task has its peer's list"
+        );
+        assert_eq!(
+            policy
+                .may_run("peer:build", "whoami.exe")
+                .unwrap_err()
+                .len(),
+            2
+        );
+        assert!(
+            policy.may_run("task:build/7", "git-evil.exe").is_err(),
+            "the whole name, not its beginning"
+        );
+        assert!(
+            policy.may_run("peer:none", "git").is_err(),
+            "an empty list runs nothing"
+        );
         assert!(policy.may_run("peer:build", "").is_err());
     }
 }
@@ -330,7 +526,10 @@ mod trail_tests {
         let dir = std::env::temp_dir().join(format!("motus-trail-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("the scratch folder");
         let file = dir.join("audit.jsonl");
-        assert!(super::trail(&file, None, None, false, 10).is_empty(), "no file: an empty trail");
+        assert!(
+            super::trail(&file, None, None, false, 10).is_empty(),
+            "no file: an empty trail"
+        );
         let lines = [
             r#"{"at_ms":1,"caller":"local","decision":"admitted","impact":"external","level":4,"tool":"motus_execute"}"#,
             r#"{"at_ms":2,"caller":"peer:a","decision":"denied","impact":"privileged","level":1,"tool":"files_apply"}"#,
@@ -339,11 +538,25 @@ mod trail_tests {
             r#"{"at_ms":4,"caller":"local","decision":"approved_by_the_person","impact":"external","level":0,"tool":"motus_execute"}"#,
         ];
         std::fs::write(&file, lines.join("\n")).expect("write the trail");
-        let at = |found: Vec<serde_json::Value>| found.iter().map(|e| e["at_ms"].as_u64().unwrap()).collect::<Vec<_>>();
+        let at = |found: Vec<serde_json::Value>| {
+            found
+                .iter()
+                .map(|e| e["at_ms"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(at(super::trail(&file, None, None, false, 10)), [4, 3, 2, 1]);
-        assert_eq!(at(super::trail(&file, Some("local"), None, false, 2)), [4, 3]);
-        assert_eq!(at(super::trail(&file, Some("peer:a"), None, false, 10)), [2]);
-        assert_eq!(at(super::trail(&file, None, Some("motus_execute"), true, 10)), [3]);
+        assert_eq!(
+            at(super::trail(&file, Some("local"), None, false, 2)),
+            [4, 3]
+        );
+        assert_eq!(
+            at(super::trail(&file, Some("peer:a"), None, false, 10)),
+            [2]
+        );
+        assert_eq!(
+            at(super::trail(&file, None, Some("motus_execute"), true, 10)),
+            [3]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -353,16 +566,30 @@ mod tests {
     use super::*;
 
     fn with(level: u8, callers: &[(&str, u8)]) -> Policy {
-        Policy { level, callers: callers.iter().map(|(s, l)| ((*s).to_owned(), *l)).collect(), programs: BTreeMap::new() }
+        Policy {
+            level,
+            callers: callers.iter().map(|(s, l)| ((*s).to_owned(), *l)).collect(),
+            programs: BTreeMap::new(),
+        }
     }
 
     #[test]
     fn each_level_admits_its_class_and_those_below_and_refuses_the_next() {
-        let ladder = ["status", "mouse_move", "motus_execute", "mouse_click", "windows_close"];
+        let ladder = [
+            "status",
+            "mouse_move",
+            "motus_execute",
+            "mouse_click",
+            "windows_close",
+        ];
         for level in 0..=MAX_LEVEL {
             let policy = with(level, &[]);
             for (rung, tool) in ladder.iter().enumerate() {
-                assert_eq!(policy.check("local", tool).is_ok(), rung <= level as usize, "level {level}, {tool}");
+                assert_eq!(
+                    policy.check("local", tool).is_ok(),
+                    rung <= level as usize,
+                    "level {level}, {tool}"
+                );
             }
         }
     }
@@ -370,14 +597,28 @@ mod tests {
     #[test]
     fn the_default_admits_every_tool_that_has_a_class() {
         let policy = Policy::default();
-        assert_eq!(policy.check("local", "windows_close"), Ok(Impact::Irreversible));
-        assert_eq!(policy.check("peer:laptop", "mouse_click"), Ok(Impact::Privileged));
+        assert_eq!(
+            policy.check("local", "windows_close"),
+            Ok(Impact::Irreversible)
+        );
+        assert_eq!(
+            policy.check("peer:laptop", "mouse_click"),
+            Ok(Impact::Privileged)
+        );
     }
 
     #[test]
     fn a_tool_without_a_class_is_a_security_action_and_no_level_admits_it() {
-        let denied = with(MAX_LEVEL, &[]).check("local", "a_tool_added_tomorrow").unwrap_err();
-        assert_eq!(denied, Denied { impact: Impact::Security, level: MAX_LEVEL });
+        let denied = with(MAX_LEVEL, &[])
+            .check("local", "a_tool_added_tomorrow")
+            .unwrap_err();
+        assert_eq!(
+            denied,
+            Denied {
+                impact: Impact::Security,
+                level: MAX_LEVEL
+            }
+        );
         assert!(denied.detail("a_tool_added_tomorrow").contains("approval"));
     }
 
@@ -390,22 +631,47 @@ mod tests {
         assert_eq!(policy.level_of("peer:other"), 4);
         assert_eq!(policy.level_of("task:other/42"), 4);
         let denied = policy.check("task:laptop/42", "mouse_click").unwrap_err();
-        assert_eq!(denied.detail("mouse_click"), "mouse_click is a privileged action; this caller's autonomy level is 1, which admits up to reversible");
+        assert_eq!(
+            denied.detail("mouse_click"),
+            "mouse_click is a privileged action; this caller's autonomy level is 1, which admits up to reversible"
+        );
     }
 
     #[test]
     fn a_level_above_the_highest_is_not_a_configuration() {
         assert_eq!(Policy::default().invalid(), None);
-        assert_eq!(with(5, &[]).invalid().as_deref(), Some("policy.level is 5; a level is 0 to 4"));
-        assert!(with(1, &[]).check("local", "motus_execute").unwrap_err().detail("motus_execute").starts_with("motus_execute is an external action;"));
-        assert!(with(4, &[("peer:x", 9)]).invalid().unwrap().contains("callers.peer:x"));
+        assert_eq!(
+            with(5, &[]).invalid().as_deref(),
+            Some("policy.level is 5; a level is 0 to 4")
+        );
+        assert!(
+            with(1, &[])
+                .check("local", "motus_execute")
+                .unwrap_err()
+                .detail("motus_execute")
+                .starts_with("motus_execute is an external action;")
+        );
+        assert!(
+            with(4, &[("peer:x", 9)])
+                .invalid()
+                .unwrap()
+                .contains("callers.peer:x")
+        );
     }
 
     #[test]
     fn the_trail_keeps_refusals_and_admitted_calls_from_external_up_and_no_reads() {
-        let path = std::env::temp_dir().join(format!("motus-audit-{}-{}.jsonl", std::process::id(), line!()));
+        let path = std::env::temp_dir().join(format!(
+            "motus-audit-{}-{}.jsonl",
+            std::process::id(),
+            line!()
+        ));
         let _ = std::fs::remove_file(&path);
-        let guard = Guard { policy: with(2, &[]), trail: Some(path.clone()), approvals: None };
+        let guard = Guard {
+            policy: with(2, &[]),
+            trail: Some(path.clone()),
+            approvals: None,
+        };
         assert!(guard.decide("local", "status", 1).is_ok());
         assert!(guard.decide("local", "mouse_move", 2).is_ok());
         assert!(guard.decide("local", "motus_execute", 3).is_ok());
@@ -417,7 +683,10 @@ mod tests {
             .collect();
         let _ = std::fs::remove_file(&path);
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert_eq!(lines[0], json!({"at_ms": 3, "caller": "local", "tool": "motus_execute", "impact": "external", "level": 2, "decision": "admitted"}));
+        assert_eq!(
+            lines[0],
+            json!({"at_ms": 3, "caller": "local", "tool": "motus_execute", "impact": "external", "level": 2, "decision": "admitted"})
+        );
         assert_eq!(lines[1]["decision"], "denied");
         assert_eq!(lines[1]["impact"], "privileged");
     }

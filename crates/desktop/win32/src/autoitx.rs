@@ -58,7 +58,10 @@ pub enum ControlTextError {
     /// The configured DLL does not exist or cannot be read.
     DllMissing(String),
     /// The DLL is not the pinned AutoItX 3.3.18.0 build (SHA-256 differs).
-    DllUntrusted { expected: &'static str, actual: String },
+    DllUntrusted {
+        expected: &'static str,
+        actual: String,
+    },
     /// Windows would not load the DLL (wrong architecture, blocked, damaged).
     LoadFailed(String),
     /// The DLL loaded but lacks a function this module calls.
@@ -115,16 +118,24 @@ impl std::fmt::Display for ControlTextError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SelectorInvalid => {
-                write!(f, "control selector must contain between 1 and 1024 UTF-16 units and no NUL")
+                write!(
+                    f,
+                    "control selector must contain between 1 and 1024 UTF-16 units and no NUL"
+                )
             }
             Self::WindowGone => write!(f, "the window id names no window; list the windows again"),
-            Self::WindowNotResponding => write!(f, "the window is not responding; nothing was read"),
+            Self::WindowNotResponding => {
+                write!(f, "the window is not responding; nothing was read")
+            }
             Self::ElevatedWindow => write!(
                 f,
                 "the window belongs to an elevated process; Windows does not let Motus read its controls"
             ),
             Self::NotConfigured => {
-                write!(f, "this Motus carries no AutoItX library and none is beside it; name a copy with MOTUS_AUTOITX_DLL")
+                write!(
+                    f,
+                    "this Motus carries no AutoItX library and none is beside it; name a copy with MOTUS_AUTOITX_DLL"
+                )
             }
             Self::Misconfigured(why) => write!(f, "MOTUS_AUTOITX_DLL {why}"),
             Self::DllMissing(why) => write!(f, "the AutoItX DLL cannot be read: {why}"),
@@ -311,8 +322,16 @@ pub(crate) fn owner_drawn_control(control: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetClassNameW, GetWindowLongW};
     let mut name = [0u16; 128];
     // SAFETY: two reads of a window handle; the buffer is valid for the call.
-    let (length, style) = unsafe { (GetClassNameW(control, &mut name), GetWindowLongW(control, GWL_STYLE) as u32) };
-    owner_drawn(&String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or(0)]), style)
+    let (length, style) = unsafe {
+        (
+            GetClassNameW(control, &mut name),
+            GetWindowLongW(control, GWL_STYLE) as u32,
+        )
+    };
+    owner_drawn(
+        &String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or(0)]),
+        style,
+    )
 }
 
 /// Whether a control is a button drawn by its owner (BS_OWNERDRAW).
@@ -330,7 +349,12 @@ pub(crate) fn control_state(control: HWND, class: &str) -> ControlState {
     const WS_DISABLED: u32 = 0x0800_0000;
     const BM_GETCHECK: u32 = 0x00F0;
     // SAFETY: the calls read properties of a window handle; a stale handle makes them return 0.
-    let (style, id) = unsafe { (GetWindowLongW(control, GWL_STYLE) as u32, GetDlgCtrlID(control)) };
+    let (style, id) = unsafe {
+        (
+            GetWindowLongW(control, GWL_STYLE) as u32,
+            GetDlgCtrlID(control),
+        )
+    };
     let (kind, default, read_only) = kind_of(class, style);
     // An owner-drawn button does not say whether it is a check box or a radio button, nor its
     // mark, in its style or to BM_GETCHECK; UI Automation does (BUG-031).
@@ -342,7 +366,11 @@ pub(crate) fn control_state(control: HWND, class: &str) -> ControlState {
             id,
             visible: style & WS_VISIBLE != 0,
             enabled: style & WS_DISABLED == 0,
-            kind: if marked.radio { Kind::RadioButton } else { Kind::CheckBox },
+            kind: if marked.radio {
+                Kind::RadioButton
+            } else {
+                Kind::CheckBox
+            },
             default: false,
             read_only,
             check: Some(match marked.state {
@@ -413,9 +441,15 @@ impl Act {
     }
 
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::Press, Self::Check, Self::Uncheck, Self::SetText, Self::Select]
-            .into_iter()
-            .find(|act| act.name() == name)
+        [
+            Self::Press,
+            Self::Check,
+            Self::Uncheck,
+            Self::SetText,
+            Self::Select,
+        ]
+        .into_iter()
+        .find(|act| act.name() == name)
     }
 }
 
@@ -429,7 +463,10 @@ pub enum ActError {
     /// The control is disabled.
     Disabled,
     /// The control is of a kind, or in a state, that does not take this act.
-    NotAvailable { kind: &'static str, act: &'static str },
+    NotAvailable {
+        kind: &'static str,
+        act: &'static str,
+    },
     /// The combo or list box has no option that begins with the value; its selection is as it
     /// was.
     OptionNotFound,
@@ -476,15 +513,18 @@ impl std::fmt::Display for ActError {
             Self::Hidden => f.write_str("the control is hidden; nothing was sent"),
             Self::Disabled => f.write_str("the control is disabled; nothing was sent"),
             Self::NotAvailable { kind, act } => {
-                write!(f, "a control of kind {kind} in this state does not take {act}; nothing was sent")
+                write!(
+                    f,
+                    "a control of kind {kind} in this state does not take {act}; nothing was sent"
+                )
             }
-            Self::OptionNotFound => {
-                f.write_str("no option of the control begins with the value; its selection is as it was")
-            }
+            Self::OptionNotFound => f.write_str(
+                "no option of the control begins with the value; its selection is as it was",
+            ),
             Self::NotDone => f.write_str("AutoItX did not send the act to the control"),
-            Self::NotReached => {
-                f.write_str("the act was sent and the control, read back, does not hold what was asked for")
-            }
+            Self::NotReached => f.write_str(
+                "the act was sent and the control, read back, does not hold what was asked for",
+            ),
         }
     }
 }
@@ -529,7 +569,11 @@ fn look(hwnd: HWND) -> Look {
         let found = unsafe { &mut *(found.0 as *mut Vec<(isize, bool, bool)>) };
         // SAFETY: reads the style of a live window handle the enumeration just gave.
         let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) }.cast_unsigned();
-        found.push((hwnd.0 as isize, style & WS_VISIBLE != 0, style & WS_DISABLED == 0));
+        found.push((
+            hwnd.0 as isize,
+            style & WS_VISIBLE != 0,
+            style & WS_DISABLED == 0,
+        ));
         BOOL(1)
     }
     unsafe extern "system" fn count(hwnd: HWND, total: LPARAM) -> BOOL {
@@ -550,7 +594,11 @@ fn look(hwnd: HWND) -> Look {
     unsafe {
         let _ = EnumChildWindows(Some(hwnd), Some(child), LPARAM(&raw mut children as isize));
         let thread = GetWindowThreadProcessId(hwnd, None);
-        let _ = EnumThreadWindows(thread, Some(count), LPARAM(&raw mut thread_windows as isize));
+        let _ = EnumThreadWindows(
+            thread,
+            Some(count),
+            LPARAM(&raw mut thread_windows as isize),
+        );
         let length = usize::try_from(GetWindowTextW(hwnd, &mut title)).unwrap_or(0);
         let style = GetWindowLongW(hwnd, GWL_STYLE).cast_unsigned();
         Look {
@@ -575,7 +623,8 @@ fn press_with_button_messages(control: HWND) {
     // SAFETY: the rectangle is a local; posting only queues a message, a stale handle fails.
     unsafe {
         let _ = GetClientRect(control, &mut rect);
-        let centre = LPARAM((((rect.bottom / 2) as isize) << 16) | ((rect.right / 2) as isize & 0xFFFF));
+        let centre =
+            LPARAM((((rect.bottom / 2) as isize) << 16) | ((rect.right / 2) as isize & 0xFFFF));
         let _ = PostMessageW(Some(control), WM_MOUSEMOVE, WPARAM(0), centre);
         let _ = PostMessageW(Some(control), WM_LBUTTONDOWN, WPARAM(MK_LBUTTON), centre);
         std::thread::sleep(std::time::Duration::from_millis(120));
@@ -652,7 +701,10 @@ fn act_on(
             Err("disabled") => return Err(ActError::Disabled),
             Ok(actions) if actions.contains(&act.name()) => {}
             Ok(_) | Err(_) => {
-                return Err(ActError::NotAvailable { kind: state.kind.name(), act: act.name() });
+                return Err(ActError::NotAvailable {
+                    kind: state.kind.name(),
+                    act: act.name(),
+                });
             }
         }
         let get_text = dll
@@ -688,12 +740,19 @@ fn act_on(
             Act::Press => click(hwnd, control, w!("left"), 1, AU3_INTDEFAULT, AU3_INTDEFAULT) == 1,
             // An owner-drawn check box or radio button takes its mark through UI Automation:
             // it does not answer the button messages AutoItX's command uses (BUG-031).
-            Act::Check | Act::Uncheck if owner_drawn_control(control) => crate::uia::mark(control.0 as isize, act == Act::Check),
+            Act::Check | Act::Uncheck if owner_drawn_control(control) => {
+                crate::uia::mark(control.0 as isize, act == Act::Check)
+            }
             Act::Check => command(w!("Check"), w!(""), &mut answer) == 0,
             Act::Uncheck => command(w!("UnCheck"), w!(""), &mut answer) == 0,
             Act::SetText => set_text(hwnd, control, PCWSTR(wanted_wide.as_ptr())) == 1,
             Act::Select => {
-                if command(w!("SelectString"), PCWSTR(wanted_wide.as_ptr()), &mut answer) != 0 {
+                if command(
+                    w!("SelectString"),
+                    PCWSTR(wanted_wide.as_ptr()),
+                    &mut answer,
+                ) != 0
+                {
                     return Err(ActError::OptionNotFound);
                 }
                 true
@@ -705,23 +764,39 @@ fn act_on(
         // The act is delivered through the window's message queue: give it a moment.
         std::thread::sleep(std::time::Duration::from_millis(200));
         if !IsWindow(Some(hwnd)).as_bool() {
-            return Ok(Acted { window_open: false, change_seen: true, second_way: false });
+            return Ok(Acted {
+                window_open: false,
+                change_seen: true,
+                second_way: false,
+            });
         }
         if let Some(before) = before {
             if look(hwnd) != before {
-                return Ok(Acted { window_open: true, change_seen: true, second_way: false });
+                return Ok(Acted {
+                    window_open: true,
+                    change_seen: true,
+                    second_way: false,
+                });
             }
             // A dialog that is as it was: its button did not take the click. The second way.
             let mut name = [0u16; 64];
             let length = usize::try_from(GetClassNameW(hwnd, &mut name)).unwrap_or(0);
             if String::from_utf16_lossy(&name[..length.min(name.len())]) != "#32770" {
-                return Ok(Acted { window_open: true, change_seen: false, second_way: false });
+                return Ok(Acted {
+                    window_open: true,
+                    change_seen: false,
+                    second_way: false,
+                });
             }
             press_with_button_messages(control);
             std::thread::sleep(std::time::Duration::from_millis(400));
             let window_open = IsWindow(Some(hwnd)).as_bool();
             let change_seen = !window_open || look(hwnd) != before;
-            return Ok(Acted { window_open, change_seen, second_way: true });
+            return Ok(Acted {
+                window_open,
+                change_seen,
+                second_way: true,
+            });
         }
         // Read the control back: what was asked for is what it now holds.
         let reached = match act {
@@ -740,13 +815,20 @@ fn act_on(
             // AutoItX selects the first option that begins with the text, whatever its case.
             Act::Select => {
                 command(w!("GetCurrentSelection"), w!(""), &mut answer) == 0
-                    && text_of(&answer).text.to_lowercase().starts_with(&wanted.to_lowercase())
+                    && text_of(&answer)
+                        .text
+                        .to_lowercase()
+                        .starts_with(&wanted.to_lowercase())
             }
         };
         if !reached {
             return Err(ActError::NotReached);
         }
-        Ok(Acted { window_open: true, change_seen: true, second_way: false })
+        Ok(Acted {
+            window_open: true,
+            change_seen: true,
+            second_way: false,
+        })
     }
 }
 
@@ -879,7 +961,10 @@ fn window_facts(
         let dialog = class == "#32770";
         let default_button = controls
             .iter()
-            .find(|c| c.state.is_some_and(|s| s.default && s.kind == Kind::PushButton))
+            .find(|c| {
+                c.state
+                    .is_some_and(|s| s.default && s.kind == Kind::PushButton)
+            })
             .map(|c| c.selector.clone());
 
         let get_focus = dll
@@ -980,7 +1065,8 @@ fn read_items(dll: &Library, hwnd: HWND, control: HWND, kind: Kind) -> Option<It
     let (call, get_error) = unsafe {
         (
             dll.get::<Call>(name).ok()?,
-            dll.get::<unsafe extern "C" fn() -> i32>(b"AU3_error\0").ok()?,
+            dll.get::<unsafe extern "C" fn() -> i32>(b"AU3_error\0")
+                .ok()?,
         )
     };
     let mut ask = |command: &str, one: &str, two: &str| -> Option<String> {
@@ -1003,8 +1089,9 @@ fn read_items(dll: &Library, hwnd: HWND, control: HWND, kind: Kind) -> Option<It
     };
     if kind == Kind::ListView {
         let row_count: u32 = ask("GetItemCount", "", "")?.trim().parse().ok()?;
-        let columns: u32 =
-            ask("GetSubItemCount", "", "").and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+        let columns: u32 = ask("GetSubItemCount", "", "")
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0);
         // A list without a header still has one text per row.
         let column_count = columns.max(1);
         let read_columns = column_count.min(MAX_LIST_COLUMNS);
@@ -1023,9 +1110,19 @@ fn read_items(dll: &Library, hwnd: HWND, control: HWND, kind: Kind) -> Option<It
             rows.push(cells);
         }
         let selected = ask("GetSelected", "1", "")
-            .map(|list| list.split('|').filter_map(|n| n.trim().parse().ok()).collect())
+            .map(|list| {
+                list.split('|')
+                    .filter_map(|n| n.trim().parse().ok())
+                    .collect()
+            })
             .unwrap_or_default();
-        return Some(Items::List { row_count, column_count, rows, selected, truncated });
+        return Some(Items::List {
+            row_count,
+            column_count,
+            rows,
+            selected,
+            truncated,
+        });
     }
     let mut nodes = Vec::new();
     let mut truncated = false;
@@ -1042,7 +1139,11 @@ fn walk_tree(
     truncated: &mut bool,
 ) {
     for index in 0.. {
-        let path = if parent.is_empty() { format!("#{index}") } else { format!("{parent}|#{index}") };
+        let path = if parent.is_empty() {
+            format!("#{index}")
+        } else {
+            format!("{parent}|#{index}")
+        };
         if ask("Exists", &path, "").as_deref().map(str::trim) != Some("1") {
             return;
         }
@@ -1051,10 +1152,17 @@ fn walk_tree(
             return;
         }
         let text = ask("GetText", &path, "").unwrap_or_default();
-        nodes.push(TreeNode { path: path.clone(), text });
+        nodes.push(TreeNode {
+            path: path.clone(),
+            text,
+        });
         if depth + 1 < MAX_TREE_DEPTH {
             walk_tree(ask, &path, depth + 1, nodes, truncated);
-        } else if ask("Exists", &format!("{path}|#0"), "").as_deref().map(str::trim) == Some("1") {
+        } else if ask("Exists", &format!("{path}|#0"), "")
+            .as_deref()
+            .map(str::trim)
+            == Some("1")
+        {
             *truncated = true;
         }
         if *truncated {
@@ -1088,7 +1196,9 @@ pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
         // writable for the duration of each call.
         unsafe {
             let class_list = dll
-                .get::<unsafe extern "system" fn(HWND, PWSTR, i32)>(b"AU3_WinGetClassListByHandle\0")
+                .get::<unsafe extern "system" fn(HWND, PWSTR, i32)>(
+                    b"AU3_WinGetClassListByHandle\0",
+                )
                 .map_err(|_| ControlTextError::Incompatible("AU3_WinGetClassListByHandle"))?;
             let get_control = dll
                 .get::<unsafe extern "system" fn(HWND, PCWSTR) -> HWND>(b"AU3_ControlGetHandle\0")
@@ -1110,24 +1220,38 @@ pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
                 let selector = format!("[CLASS:{class}; INSTANCE:{instance}]");
                 let wide: Vec<u16> = OsStr::new(&selector).encode_wide().chain(Some(0)).collect();
                 let handle = get_control(hwnd, PCWSTR(wide.as_ptr()));
-                let position = (!handle.0.is_null())
-                    .then(|| {
-                        let mut rect = RECT::default();
-                        get_pos(hwnd, handle, &mut rect);
-                        [rect.left, rect.top, rect.right, rect.bottom]
-                    });
+                let position = (!handle.0.is_null()).then(|| {
+                    let mut rect = RECT::default();
+                    get_pos(hwnd, handle, &mut rect);
+                    [rect.left, rect.top, rect.right, rect.bottom]
+                });
                 let state = (!handle.0.is_null()).then(|| control_state(handle, &class));
                 // What a password field holds is never read.
                 let text = if state.is_some_and(|s| s.kind == Kind::Password) {
-                    Ok(ControlText { text: String::new(), truncated: false })
+                    Ok(ControlText {
+                        text: String::new(),
+                        truncated: false,
+                    })
                 } else {
                     read_control(dll, hwnd, &selector)
                 };
                 let items = state.and_then(|s| read_items(dll, hwnd, handle, s.kind));
-                controls.push(Control { class, instance, selector, position, state, text, items });
+                controls.push(Control {
+                    class,
+                    instance,
+                    selector,
+                    position,
+                    state,
+                    text,
+                    items,
+                });
             }
             let window = window_facts(dll, hwnd, &controls)?;
-            Ok(Controls { window, controls, truncated: listed.truncated || more })
+            Ok(Controls {
+                window,
+                controls,
+                truncated: listed.truncated || more,
+            })
         }
     })
 }
@@ -1138,7 +1262,11 @@ fn number_classes(listed: &str, limit: usize) -> (Vec<(String, u32)>, bool) {
     let mut seen: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
     let mut out = Vec::new();
     let mut more = false;
-    for class in listed.lines().map(str::trim).filter(|line| !line.is_empty()) {
+    for class in listed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
         if out.len() == limit {
             more = true;
             break;
@@ -1196,12 +1324,18 @@ fn with_library<T>(
     match library.as_ref() {
         Some(dll) => work(dll),
         // Unreachable: the branch above either returned or stored the library.
-        None => Err(ControlTextError::LoadFailed("the library was not kept".into())),
+        None => Err(ControlTextError::LoadFailed(
+            "the library was not kept".into(),
+        )),
     }
 }
 
 /// Reads one control's text. `selector` is already checked.
-fn read_control(dll: &Library, hwnd: HWND, selector: &str) -> Result<ControlText, ControlTextError> {
+fn read_control(
+    dll: &Library,
+    hwnd: HWND,
+    selector: &str,
+) -> Result<ControlText, ControlTextError> {
     let selector: Vec<u16> = OsStr::new(selector).encode_wide().chain(Some(0)).collect();
     // SAFETY: both function signatures match AutoItX3_DLL.h. HWND is the live opaque id supplied
     // by windows_list, the selector is NUL-terminated, and the output buffer stays writable and
@@ -1251,7 +1385,10 @@ fn read_control(dll: &Library, hwnd: HWND, selector: &str) -> Result<ControlText
 /// The text AutoItX left in `buffer`. A buffer with no room left after the text (or with no NUL
 /// at all) means the control held more than one read carries.
 fn text_of(buffer: &[u16]) -> ControlText {
-    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+    let length = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
     ControlText {
         text: String::from_utf16_lossy(&buffer[..length]),
         truncated: length + 1 >= buffer.len(),
@@ -1264,14 +1401,21 @@ fn window_is_elevated(window: WindowId) -> bool {
     let Some(pid) = crate::window::owner_pid(window) else {
         return true;
     };
-    match (crate::session::integrity_of_pid(pid), crate::session::own_integrity()) {
+    match (
+        crate::session::integrity_of_pid(pid),
+        crate::session::own_integrity(),
+    ) {
         (Ok(theirs), Ok(mine)) => theirs > mine,
         _ => true,
     }
 }
 
 /// The name of the library for this build of Motus.
-const SHIPPED_NAME: &str = if cfg!(target_pointer_width = "64") { "AutoItX3_x64.dll" } else { "AutoItX3.dll" };
+const SHIPPED_NAME: &str = if cfg!(target_pointer_width = "64") {
+    "AutoItX3_x64.dll"
+} else {
+    "AutoItX3.dll"
+};
 
 /// The AutoItX library Motus would load here: the copy `MOTUS_AUTOITX_DLL` names, otherwise the
 /// one beside the running program, where it ships. Not loaded and not checked yet.
@@ -1279,7 +1423,9 @@ const SHIPPED_NAME: &str = if cfg!(target_pointer_width = "64") { "AutoItX3_x64.
 /// # Errors
 /// Each way of not finding it has its own error.
 pub fn library_file() -> Result<PathBuf, ControlTextError> {
-    let beside = std::env::current_exe().ok().and_then(|program| program.parent().map(Path::to_path_buf));
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|program| program.parent().map(Path::to_path_buf));
     match dll_path(std::env::var_os("MOTUS_AUTOITX_DLL"), beside.as_deref()) {
         // Nothing named and nothing beside the program: the copy this program carries.
         Err(ControlTextError::NotConfigured) => match std::env::var_os("LOCALAPPDATA") {
@@ -1292,7 +1438,9 @@ pub fn library_file() -> Result<PathBuf, ControlTextError> {
 
 /// The library as this program carries it (vendor/autoitx): the pinned 64-bit build.
 #[cfg(target_pointer_width = "64")]
-const CARRIED: Option<&[u8]> = Some(include_bytes!("../../../../vendor/autoitx/AutoItX3_x64.dll"));
+const CARRIED: Option<&[u8]> = Some(include_bytes!(
+    "../../../../vendor/autoitx/AutoItX3_x64.dll"
+));
 /// A 32-bit Motus carries none.
 #[cfg(not(target_pointer_width = "64"))]
 const CARRIED: Option<&[u8]> = None;
@@ -1303,7 +1451,9 @@ fn carried(folder: &Path) -> Result<PathBuf, ControlTextError> {
     let bytes = CARRIED.ok_or(ControlTextError::NotConfigured)?;
     let folder = folder.join(&X64_DLL_SHA256[..16]);
     let file = folder.join(SHIPPED_NAME);
-    let missing = |error: std::io::Error| ControlTextError::DllMissing(format!("{}: {error}", file.display()));
+    let missing = |error: std::io::Error| {
+        ControlTextError::DllMissing(format!("{}: {error}", file.display()))
+    };
     if std::fs::read(&file).map_or(true, |there| there != bytes) {
         std::fs::create_dir_all(&folder).map_err(missing)?;
         std::fs::write(&file, bytes).map_err(missing)?;
@@ -1313,10 +1463,15 @@ fn carried(folder: &Path) -> Result<PathBuf, ControlTextError> {
 
 /// The DLL to load. `configured` is the value of `MOTUS_AUTOITX_DLL`; `beside` is the folder of
 /// the running program, where the library ships.
-fn dll_path(configured: Option<OsString>, beside: Option<&Path>) -> Result<PathBuf, ControlTextError> {
+fn dll_path(
+    configured: Option<OsString>,
+    beside: Option<&Path>,
+) -> Result<PathBuf, ControlTextError> {
     let Some(configured) = configured.filter(|value| !value.is_empty()) else {
         // Nothing was named: the copy that travels with Motus.
-        let shipped = beside.map(|folder| folder.join(SHIPPED_NAME)).filter(|file| file.is_file());
+        let shipped = beside
+            .map(|folder| folder.join(SHIPPED_NAME))
+            .filter(|file| file.is_file());
         return shipped
             .ok_or(ControlTextError::NotConfigured)?
             .canonicalize()
@@ -1324,7 +1479,9 @@ fn dll_path(configured: Option<OsString>, beside: Option<&Path>) -> Result<PathB
     };
     let path = PathBuf::from(configured);
     if !path.is_absolute() {
-        return Err(ControlTextError::Misconfigured("must be an absolute path".into()));
+        return Err(ControlTextError::Misconfigured(
+            "must be an absolute path".into(),
+        ));
     }
     let name = path
         .file_name()
@@ -1370,8 +1527,8 @@ pub mod test_support {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefDlgProcW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        GWLP_WNDPROC, GetMessageW, HMENU, MSG, PostThreadMessageW, SendMessageW,
-        SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_QUIT, WS_POPUP,
+        GWLP_WNDPROC, GetMessageW, HMENU, MSG, PostThreadMessageW, SendMessageW, SetWindowLongPtrW,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_QUIT, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -1442,13 +1599,17 @@ pub mod test_support {
                 place: [10, top, 200, 24],
                 checked,
             };
-            Self::styled(WS_POPUP, true, vec![
-                child("EDIT", "name", 0, 100, 10, false),
-                child("BUTTON", "Remember", BS_AUTOCHECKBOX, 101, 40, true),
-                child("EDIT", "secret", ES_PASSWORD, 102, 70, false),
-                child("BUTTON", "OK", BS_DEFPUSHBUTTON, 1, 100, false),
-                child("BUTTON", "Cancel", WS_DISABLED, 2, 130, false),
-            ])
+            Self::styled(
+                WS_POPUP,
+                true,
+                vec![
+                    child("EDIT", "name", 0, 100, 10, false),
+                    child("BUTTON", "Remember", BS_AUTOCHECKBOX, 101, 40, true),
+                    child("EDIT", "secret", ES_PASSWORD, 102, 70, false),
+                    child("BUTTON", "OK", BS_DEFPUSHBUTTON, 1, 100, false),
+                    child("BUTTON", "Cancel", WS_DISABLED, 2, 130, false),
+                ],
+            )
         }
 
         /// A window of the dialog class to act on, in this order: an edit (id 100, text "old"),
@@ -1464,13 +1625,17 @@ pub mod test_support {
                 place: [10, top, 200, height],
                 checked: false,
             };
-            Self::styled(WS_POPUP, true, vec![
-                child("EDIT", "old", 0, 100, 10, 24),
-                child("BUTTON", "Agree", BS_AUTOCHECKBOX, 101, 40, 24),
-                // A combo box's options, separated by `|`.
-                child("COMBOBOX", "Red|Green|Blue", CBS_DROPDOWNLIST, 102, 70, 120),
-                child("EDIT", "pw", ES_PASSWORD, 103, 100, 24),
-            ])
+            Self::styled(
+                WS_POPUP,
+                true,
+                vec![
+                    child("EDIT", "old", 0, 100, 10, 24),
+                    child("BUTTON", "Agree", BS_AUTOCHECKBOX, 101, 40, 24),
+                    // A combo box's options, separated by `|`.
+                    child("COMBOBOX", "Red|Green|Blue", CBS_DROPDOWNLIST, 102, 70, 120),
+                    child("EDIT", "pw", ES_PASSWORD, 103, 100, 24),
+                ],
+            )
         }
 
         /// A window with a list view in report mode (id 100: columns Name and Size, rows
@@ -1492,28 +1657,32 @@ pub mod test_support {
                 place: [10, top, 280, 90],
                 checked: false,
             };
-            Self::styled(WS_POPUP, true, vec![
-                child("SysListView32", LVS_REPORT, 100, 10),
-                child("SysTreeView32", 0, 101, 110),
-            ])
+            Self::styled(
+                WS_POPUP,
+                true,
+                vec![
+                    child("SysListView32", LVS_REPORT, 100, 10),
+                    child("SysTreeView32", 0, 101, 110),
+                ],
+            )
         }
 
         /// An empty window with a caption, a system menu and a minimize box, and no
         /// maximize box. Hidden like the others.
         pub fn framed() -> Result<Self, String> {
             const WS_CAPTION_SYSMENU_MINIMIZEBOX: u32 = 0x00C0_0000 | 0x0008_0000 | 0x0002_0000;
-            Self::styled(WINDOW_STYLE(WS_CAPTION_SYSMENU_MINIMIZEBOX), false, Vec::new())
+            Self::styled(
+                WINDOW_STYLE(WS_CAPTION_SYSMENU_MINIMIZEBOX),
+                false,
+                Vec::new(),
+            )
         }
 
         fn with(children: Vec<Child>) -> Result<Self, String> {
             Self::styled(WS_POPUP, false, children)
         }
 
-        fn styled(
-            style: WINDOW_STYLE,
-            dialog: bool,
-            children: Vec<Child>,
-        ) -> Result<Self, String> {
+        fn styled(style: WINDOW_STYLE, dialog: bool, children: Vec<Child>) -> Result<Self, String> {
             let (ready, made) = mpsc::channel::<Result<(i64, u32), String>>();
             let thread = std::thread::Builder::new()
                 .name("motus-autoitx-fixture".into())
@@ -1543,8 +1712,8 @@ pub mod test_support {
         pub fn show(&self) -> Result<(), String> {
             use windows::Win32::UI::WindowsAndMessaging::{
                 GWL_STYLE, GetWindowLongPtrW, IsIconic, IsWindowVisible, SW_SHOWNOACTIVATE,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-                SetWindowPos, ShowWindow,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
+                ShowWindow,
             };
             let hwnd = HWND(self.window as isize as *mut core::ffi::c_void);
             // SAFETY: shows a window of this process and reads its state; its own thread answers
@@ -1571,7 +1740,9 @@ pub mod test_support {
 
         /// The control ids whose click this window has received so far, in order.
         pub fn presses(&self) -> Vec<i32> {
-            let presses = PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let presses = PRESSES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             presses
                 .iter()
                 .filter(|(window, _)| *window as i64 == self.window)
@@ -1590,22 +1761,41 @@ pub mod test_support {
         // The high word of wparam is the notification (0 is BN_CLICKED), the low word the id.
         if message == WM_COMMAND && lparam.0 != 0 && (wparam.0 >> 16) & 0xFFFF == 0 {
             let id = (wparam.0 & 0xFFFF) as i32;
-            let mut presses = PRESSES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut presses = PRESSES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             presses.push((hwnd.0 as isize, id));
             // As a real button does, the click shows: the title counts the clicks.
-            let title: Vec<u16> = format!("pressed {}\0", presses.len()).encode_utf16().collect();
+            let title: Vec<u16> = format!("pressed {}\0", presses.len())
+                .encode_utf16()
+                .collect();
             // SAFETY: the text is NUL-terminated and outlives the call; the window is this thread's.
-            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, PCWSTR(title.as_ptr())) };
+            let _ = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(
+                    hwnd,
+                    PCWSTR(title.as_ptr()),
+                )
+            };
         }
     }
 
-    unsafe extern "system" fn dialog_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe extern "system" fn dialog_proc(
+        hwnd: HWND,
+        message: u32,
+        w: WPARAM,
+        l: LPARAM,
+    ) -> LRESULT {
         note_press(hwnd, message, w, l);
         // SAFETY: the default procedure of the dialog class, with the arguments as received.
         unsafe { DefDlgProcW(hwnd, message, w, l) }
     }
 
-    unsafe extern "system" fn plain_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe extern "system" fn plain_proc(
+        hwnd: HWND,
+        message: u32,
+        w: WPARAM,
+        l: LPARAM,
+    ) -> LRESULT {
         note_press(hwnd, message, w, l);
         // SAFETY: the default window procedure, with the arguments as received.
         unsafe { DefWindowProcW(hwnd, message, w, l) }
@@ -1660,7 +1850,10 @@ pub mod test_support {
                 let column = LPARAM(&raw const column as isize);
                 SendMessageW(list, LVM_INSERTCOLUMNW, Some(WPARAM(index)), Some(column));
             }
-            for (row, cells) in [["a.txt", "1 KB"], ["b.txt", "2 KB"]].into_iter().enumerate() {
+            for (row, cells) in [["a.txt", "1 KB"], ["b.txt", "2 KB"]]
+                .into_iter()
+                .enumerate()
+            {
                 for (sub_item, cell) in cells.into_iter().enumerate() {
                     let mut cell = wide(cell);
                     let mut item: Item = std::mem::zeroed();
@@ -1835,25 +2028,41 @@ mod tests {
 
     #[test]
     fn a_bad_selector_is_refused_before_anything_else_is_looked_at() {
-        for bad in ["", "Edit\0; INSTANCE:1", &"x".repeat(MAX_SELECTOR_UNITS + 1)] {
-            assert_eq!(control_text(WindowId(0), bad), Err(ControlTextError::SelectorInvalid));
+        for bad in [
+            "",
+            "Edit\0; INSTANCE:1",
+            &"x".repeat(MAX_SELECTOR_UNITS + 1),
+        ] {
+            assert_eq!(
+                control_text(WindowId(0), bad),
+                Err(ControlTextError::SelectorInvalid)
+            );
         }
     }
 
     #[test]
     fn a_window_id_that_names_no_window_is_window_gone_without_the_dll() {
-        assert_eq!(control_text(WindowId(0), "Edit1"), Err(ControlTextError::WindowGone));
+        assert_eq!(
+            control_text(WindowId(0), "Edit1"),
+            Err(ControlTextError::WindowGone)
+        );
         let closed = {
             let fixture = EditControl::new("soon gone").expect("create hidden Edit fixture");
             fixture.window_id()
         };
-        assert_eq!(control_text(WindowId(closed), "Edit1"), Err(ControlTextError::WindowGone));
+        assert_eq!(
+            control_text(WindowId(closed), "Edit1"),
+            Err(ControlTextError::WindowGone)
+        );
     }
 
     #[test]
     fn each_way_the_dll_setting_is_wrong_has_its_own_error() {
         assert_eq!(dll_path(None, None), Err(ControlTextError::NotConfigured));
-        assert_eq!(dll_path(Some(OsString::new()), None), Err(ControlTextError::NotConfigured));
+        assert_eq!(
+            dll_path(Some(OsString::new()), None),
+            Err(ControlTextError::NotConfigured)
+        );
         assert!(matches!(
             dll_path(Some("AutoItX3_x64.dll".into()), None),
             Err(ControlTextError::Misconfigured(_))
@@ -1871,15 +2080,33 @@ mod tests {
         ));
         // BUG-028: nothing named and nothing beside the program is one error; the copy beside
         // the program is the one loaded, and a named copy still comes first.
-        assert_eq!(dll_path(None, Some(&dir)), Err(ControlTextError::NotConfigured));
+        assert_eq!(
+            dll_path(None, Some(&dir)),
+            Err(ControlTextError::NotConfigured)
+        );
         std::fs::write(&dll, b"not the pinned build").expect("write the stand-in file");
-        let found = dll_path(Some(dll.clone().into_os_string()), None).expect("the file exists now");
+        let found =
+            dll_path(Some(dll.clone().into_os_string()), None).expect("the file exists now");
         if cfg!(target_pointer_width = "64") {
-            assert_eq!(dll_path(None, Some(&dir)), Ok(found.clone()), "the copy beside the program");
-            assert_eq!(dll_path(Some(OsString::new()), Some(&dir)), Ok(found.clone()));
+            assert_eq!(
+                dll_path(None, Some(&dir)),
+                Ok(found.clone()),
+                "the copy beside the program"
+            );
+            assert_eq!(
+                dll_path(Some(OsString::new()), Some(&dir)),
+                Ok(found.clone())
+            );
         }
         assert!(matches!(
-            dll_path(Some(dir.join("elsewhere").join("AutoItX3_x64.dll").into_os_string()), Some(&dir)),
+            dll_path(
+                Some(
+                    dir.join("elsewhere")
+                        .join("AutoItX3_x64.dll")
+                        .into_os_string()
+                ),
+                Some(&dir)
+            ),
             Err(ControlTextError::DllMissing(_))
         ));
         // The copy the program carries is the pinned build, is written once, and is put back
@@ -1893,7 +2120,10 @@ mod tests {
         }
         assert!(matches!(
             verify_dll(&found),
-            Err(ControlTextError::DllUntrusted { expected: X64_DLL_SHA256, .. })
+            Err(ControlTextError::DllUntrusted {
+                expected: X64_DLL_SHA256,
+                ..
+            })
         ));
         assert!(matches!(
             verify_dll(&dir.join("AutoItX3.dll")),
@@ -1905,13 +2135,37 @@ mod tests {
     #[test]
     fn a_full_buffer_is_reported_as_cut_short_and_a_short_text_is_not() {
         let mut buffer = vec![0u16; 8];
-        assert_eq!(text_of(&buffer), ControlText { text: String::new(), truncated: false });
+        assert_eq!(
+            text_of(&buffer),
+            ControlText {
+                text: String::new(),
+                truncated: false
+            }
+        );
         buffer[..3].copy_from_slice(&[b'a' as u16, b'b' as u16, b'c' as u16]);
-        assert_eq!(text_of(&buffer), ControlText { text: "abc".into(), truncated: false });
+        assert_eq!(
+            text_of(&buffer),
+            ControlText {
+                text: "abc".into(),
+                truncated: false
+            }
+        );
         let full: Vec<u16> = std::iter::repeat_n(b'x' as u16, 7).chain(Some(0)).collect();
-        assert_eq!(text_of(&full), ControlText { text: "x".repeat(7), truncated: true });
+        assert_eq!(
+            text_of(&full),
+            ControlText {
+                text: "x".repeat(7),
+                truncated: true
+            }
+        );
         let no_nul = vec![b'y' as u16; 8];
-        assert_eq!(text_of(&no_nul), ControlText { text: "y".repeat(8), truncated: true });
+        assert_eq!(
+            text_of(&no_nul),
+            ControlText {
+                text: "y".repeat(8),
+                truncated: true
+            }
+        );
     }
 
     #[test]
@@ -1924,7 +2178,10 @@ mod tests {
             ControlTextError::NotConfigured,
             ControlTextError::Misconfigured("x".into()),
             ControlTextError::DllMissing("x".into()),
-            ControlTextError::DllUntrusted { expected: "a", actual: "b".into() },
+            ControlTextError::DllUntrusted {
+                expected: "a",
+                actual: "b".into(),
+            },
             ControlTextError::LoadFailed("x".into()),
             ControlTextError::Incompatible("AU3_Init"),
             ControlTextError::ControlNotFound,
@@ -1941,13 +2198,18 @@ mod tests {
     #[test]
     #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
     fn reads_text_from_a_classic_edit_control_with_autoitx() {
-        let fixture = EditControl::new("fixture text from AutoItX").expect("create hidden Edit fixture");
+        let fixture =
+            EditControl::new("fixture text from AutoItX").expect("create hidden Edit fixture");
         assert_eq!(
             control_text(WindowId(fixture.window_id()), "Edit1"),
-            Ok(ControlText { text: "fixture text from AutoItX".into(), truncated: false })
+            Ok(ControlText {
+                text: "fixture text from AutoItX".into(),
+                truncated: false
+            })
         );
         assert_eq!(
-            control_text(WindowId(fixture.window_id()), "[CLASS:Edit; INSTANCE:1]").map(|read| read.text),
+            control_text(WindowId(fixture.window_id()), "[CLASS:Edit; INSTANCE:1]")
+                .map(|read| read.text),
             Ok("fixture text from AutoItX".into())
         );
     }
@@ -1966,7 +2228,9 @@ mod tests {
 
     #[test]
     fn a_standard_button_has_its_role_only_inside_a_dialog() {
-        let roles: Vec<_> = (0..=10).map(|id| role_of(true, &state(id, Kind::PushButton))).collect();
+        let roles: Vec<_> = (0..=10)
+            .map(|id| role_of(true, &state(id, Kind::PushButton)))
+            .collect();
         assert_eq!(
             roles,
             [
@@ -1983,7 +2247,11 @@ mod tests {
                 None
             ]
         );
-        assert_eq!(role_of(false, &state(1, Kind::PushButton)), None, "not a dialog");
+        assert_eq!(
+            role_of(false, &state(1, Kind::PushButton)),
+            None,
+            "not a dialog"
+        );
         assert_eq!(role_of(true, &state(1, Kind::Edit)), None, "not a button");
     }
 
@@ -1993,21 +2261,55 @@ mod tests {
         assert_eq!(actions_of(&state(0, Kind::Edit)), Ok(vec!["set_text"]));
         assert_eq!(actions_of(&state(0, Kind::Password)), Ok(vec!["set_text"]));
         assert_eq!(actions_of(&state(0, Kind::ComboBox)), Ok(vec!["select"]));
-        let checked = ControlState { check: Some(Check::Checked), ..state(0, Kind::CheckBox) };
+        let checked = ControlState {
+            check: Some(Check::Checked),
+            ..state(0, Kind::CheckBox)
+        };
         assert_eq!(actions_of(&checked), Ok(vec!["uncheck"]));
-        let unchecked = ControlState { check: Some(Check::Unchecked), ..state(0, Kind::RadioButton) };
+        let unchecked = ControlState {
+            check: Some(Check::Unchecked),
+            ..state(0, Kind::RadioButton)
+        };
         assert_eq!(actions_of(&unchecked), Ok(vec!["check"]));
-        let picked = ControlState { check: Some(Check::Checked), ..state(0, Kind::RadioButton) };
+        let picked = ControlState {
+            check: Some(Check::Checked),
+            ..state(0, Kind::RadioButton)
+        };
         assert_eq!(actions_of(&picked), Err("already_checked"));
         assert_eq!(actions_of(&state(0, Kind::ListView)), Err("no_action"));
-        for act in [Act::Press, Act::Check, Act::Uncheck, Act::SetText, Act::Select] {
+        for act in [
+            Act::Press,
+            Act::Check,
+            Act::Uncheck,
+            Act::SetText,
+            Act::Select,
+        ] {
             assert_eq!(Act::parse(act.name()), Some(act));
         }
-        assert_eq!(actions_of(&state(0, Kind::CheckBox)), Ok(vec!["check", "uncheck"]));
-        assert_eq!(actions_of(&ControlState { read_only: true, ..state(0, Kind::Edit) }), Err("read_only"));
-        assert_eq!(actions_of(&ControlState { enabled: false, ..state(1, Kind::PushButton) }), Err("disabled"));
+        assert_eq!(
+            actions_of(&state(0, Kind::CheckBox)),
+            Ok(vec!["check", "uncheck"])
+        );
+        assert_eq!(
+            actions_of(&ControlState {
+                read_only: true,
+                ..state(0, Kind::Edit)
+            }),
+            Err("read_only")
+        );
+        assert_eq!(
+            actions_of(&ControlState {
+                enabled: false,
+                ..state(1, Kind::PushButton)
+            }),
+            Err("disabled")
+        );
         // Hidden wins over disabled: the first reason a person would see.
-        let gone = ControlState { visible: false, enabled: false, ..state(1, Kind::PushButton) };
+        let gone = ControlState {
+            visible: false,
+            enabled: false,
+            ..state(1, Kind::PushButton)
+        };
         assert_eq!(actions_of(&gone), Err("hidden"));
         assert_eq!(actions_of(&state(0, Kind::Label)), Err("no_action"));
         assert_eq!(actions_of(&state(0, Kind::Other)), Err("unknown_kind"));
@@ -2020,7 +2322,10 @@ mod tests {
         let listed = window_controls(WindowId(fixture.window_id())).expect("list the controls");
         assert_eq!(listed.window.class, "#32770");
         assert!(listed.window.dialog);
-        assert_eq!(listed.window.default_button.as_deref(), Some("[CLASS:Button; INSTANCE:2]"));
+        assert_eq!(
+            listed.window.default_button.as_deref(),
+            Some("[CLASS:Button; INSTANCE:2]")
+        );
         let told: Vec<_> = listed
             .controls
             .iter()
@@ -2053,7 +2358,10 @@ mod tests {
             ActError::Window(ControlTextError::ControlNotFound),
             ActError::Hidden,
             ActError::Disabled,
-            ActError::NotAvailable { kind: "edit", act: "press" },
+            ActError::NotAvailable {
+                kind: "edit",
+                act: "press",
+            },
             ActError::NotDone,
         ];
         for ending in &endings {
@@ -2092,23 +2400,41 @@ mod tests {
         let before = pointer();
 
         // Nothing is sent for an act the control does not take in its state.
-        assert_eq!(control_act(window, "[CLASS:Button; INSTANCE:3]", Act::Press), Err(ActError::Disabled));
+        assert_eq!(
+            control_act(window, "[CLASS:Button; INSTANCE:3]", Act::Press),
+            Err(ActError::Disabled)
+        );
         assert_eq!(
             control_act(window, "[CLASS:Edit; INSTANCE:1]", Act::Press),
-            Err(ActError::NotAvailable { kind: "edit", act: "press" })
+            Err(ActError::NotAvailable {
+                kind: "edit",
+                act: "press"
+            })
         );
         assert_eq!(
             control_act(window, "[CLASS:Button; INSTANCE:9]", Act::Press),
             Err(ActError::Window(ControlTextError::ControlNotFound))
         );
-        assert_eq!(fixture.presses(), Vec::<i32>::new(), "nothing reached the window");
+        assert_eq!(
+            fixture.presses(),
+            Vec::<i32>::new(),
+            "nothing reached the window"
+        );
 
         // The OK button (id 1): the window receives the press as a click of that control.
         assert_eq!(
             control_act(window, "[CLASS:Button; INSTANCE:2]", Act::Press),
-            Ok(Acted { window_open: true, change_seen: true, second_way: false })
+            Ok(Acted {
+                window_open: true,
+                change_seen: true,
+                second_way: false
+            })
         );
-        assert_eq!(fixture.presses(), [1], "the window got one click of the control with id 1");
+        assert_eq!(
+            fixture.presses(),
+            [1],
+            "the window got one click of the control with id 1"
+        );
         assert_eq!(pointer(), before, "the pointer did not move");
     }
 
@@ -2117,7 +2443,11 @@ mod tests {
     fn a_check_box_an_edit_and_a_list_are_changed_without_the_pointer_and_read_back() {
         let form = test_support::Window::form().expect("create the form fixture");
         let window = WindowId(form.window_id());
-        let done = Ok(Acted { window_open: true, change_seen: true, second_way: false });
+        let done = Ok(Acted {
+            window_open: true,
+            change_seen: true,
+            second_way: false,
+        });
         let check_box = "[CLASS:Button; INSTANCE:1]";
         let check_of = || {
             let listed = window_controls(window).expect("list the controls");
@@ -2132,13 +2462,25 @@ mod tests {
             control_act_with(window, check_box, Act::Check, None),
             Err(ActError::NotAvailable { act: "check", .. })
         ));
-        assert_eq!(control_act_with(window, check_box, Act::Uncheck, None), done);
+        assert_eq!(
+            control_act_with(window, check_box, Act::Uncheck, None),
+            done
+        );
         assert_eq!(check_of(), Some(Check::Unchecked));
 
         let edit = "[CLASS:Edit; INSTANCE:1]";
-        assert_eq!(control_text(window, edit).expect("read the edit").text, "old");
-        assert_eq!(control_act_with(window, edit, Act::SetText, Some("new text")), done);
-        assert_eq!(control_text(window, edit).expect("read the edit").text, "new text");
+        assert_eq!(
+            control_text(window, edit).expect("read the edit").text,
+            "old"
+        );
+        assert_eq!(
+            control_act_with(window, edit, Act::SetText, Some("new text")),
+            done
+        );
+        assert_eq!(
+            control_text(window, edit).expect("read the edit").text,
+            "new text"
+        );
         assert_eq!(control_act_with(window, edit, Act::SetText, Some("")), done);
         assert_eq!(control_text(window, edit).expect("read the edit").text, "");
         // A password field takes the text; it is not read back.
@@ -2148,8 +2490,15 @@ mod tests {
         );
 
         let list = "[CLASS:ComboBox; INSTANCE:1]";
-        assert_eq!(control_act_with(window, list, Act::Select, Some("Green")), done);
-        assert_eq!(control_act_with(window, list, Act::Select, Some("bl")), done, "by its beginning");
+        assert_eq!(
+            control_act_with(window, list, Act::Select, Some("Green")),
+            done
+        );
+        assert_eq!(
+            control_act_with(window, list, Act::Select, Some("bl")),
+            done,
+            "by its beginning"
+        );
         assert_eq!(
             control_act_with(window, list, Act::Select, Some("Purple")),
             Err(ActError::OptionNotFound)
@@ -2186,7 +2535,10 @@ mod tests {
                 truncated: false,
             })
         );
-        let node = |path: &str, text: &str| TreeNode { path: path.into(), text: text.into() };
+        let node = |path: &str, text: &str| TreeNode {
+            path: path.into(),
+            text: text.into(),
+        };
         assert_eq!(
             of(Kind::TreeView),
             Some(Items::Tree {
@@ -2210,9 +2562,16 @@ mod tests {
         const CAPTION_SYSMENU: u32 = 0x00C8_0000;
         const MIN: u32 = 0x0002_0000;
         const MAX: u32 = 0x0001_0000;
-        assert_eq!(frame_actions(0x8000_0000, false, false), Vec::<&str>::new(), "a bare popup");
+        assert_eq!(
+            frame_actions(0x8000_0000, false, false),
+            Vec::<&str>::new(),
+            "a bare popup"
+        );
         assert_eq!(frame_actions(CAPTION_SYSMENU, false, false), ["close"]);
-        assert_eq!(frame_actions(CAPTION_SYSMENU | MIN, false, false), ["minimize", "close"]);
+        assert_eq!(
+            frame_actions(CAPTION_SYSMENU | MIN, false, false),
+            ["minimize", "close"]
+        );
         assert_eq!(
             frame_actions(CAPTION_SYSMENU | MIN | MAX, false, false),
             ["minimize", "maximize", "close"]
@@ -2232,11 +2591,23 @@ mod tests {
     fn a_window_s_facts_say_what_its_frame_allows_and_how_large_its_client_area_is() {
         let framed = test_support::Window::framed().expect("create the framed fixture");
         let listed = window_controls(WindowId(framed.window_id())).expect("list the controls");
-        assert_eq!(listed.window.frame_actions, ["minimize", "close"], "{:?}", listed.window);
+        assert_eq!(
+            listed.window.frame_actions,
+            ["minimize", "close"],
+            "{:?}",
+            listed.window
+        );
         assert!(!listed.window.minimized && !listed.window.maximized);
         let [width, height] = listed.window.client_size.expect("a client size");
-        assert!(width > 0 && width <= 320 && height > 0 && height < 220, "{width} x {height}");
-        assert_eq!(listed.window.status_bar, Vec::<String>::new(), "the fixture has no status bar");
+        assert!(
+            width > 0 && width <= 320 && height > 0 && height < 220,
+            "{width} x {height}"
+        );
+        assert_eq!(
+            listed.window.status_bar,
+            Vec::<String>::new(),
+            "the fixture has no status bar"
+        );
 
         // A bare popup has no frame: nothing to minimize, maximize or close by its frame.
         let dialog = test_support::Window::dialog().expect("create the dialog fixture");
@@ -2246,7 +2617,10 @@ mod tests {
         assert!(listed.window.client_origin.is_some(), "{:?}", listed.window);
         // Whatever has the focus, it is named by a selector of the list or not at all.
         if let Some(focus) = &listed.window.focus {
-            assert!(listed.controls.iter().any(|c| &c.selector == focus), "{focus}");
+            assert!(
+                listed.controls.iter().any(|c| &c.selector == focus),
+                "{focus}"
+            );
         }
     }
 
@@ -2254,18 +2628,45 @@ mod tests {
     fn the_kind_of_a_control_comes_from_its_class_and_style_alone() {
         assert_eq!(kind_of("Button", 0), (Kind::PushButton, false, false));
         // Windows Forms: its own class name over the system one.
-        assert_eq!(base_class("WindowsForms10.EDIT.app.0.1a3bcd5_r3_ad1"), "EDIT");
-        assert_eq!(base_class("WindowsForms10.SysListView32.app.0.141b42a_r8_ad1"), "SysListView32");
+        assert_eq!(
+            base_class("WindowsForms10.EDIT.app.0.1a3bcd5_r3_ad1"),
+            "EDIT"
+        );
+        assert_eq!(
+            base_class("WindowsForms10.SysListView32.app.0.141b42a_r8_ad1"),
+            "SysListView32"
+        );
         assert_eq!(base_class("Edit"), "Edit");
         assert_eq!(base_class("WindowsForms10"), "WindowsForms10");
-        assert_eq!(kind_of("WindowsForms10.EDIT.app.0.1a3bcd5_r3_ad1", 0).0, Kind::Edit);
-        assert_eq!(kind_of("WindowsForms10.BUTTON.app.0.1a3bcd5_r3_ad1", 3).0, Kind::CheckBox);
-        assert_eq!(kind_of("WindowsForms10.Window.8.app.0.1a3bcd5_r3_ad1", 0).0, Kind::Other);
-        assert_eq!(kind_of("BUTTON", 0x5001_0001), (Kind::PushButton, true, false));
+        assert_eq!(
+            kind_of("WindowsForms10.EDIT.app.0.1a3bcd5_r3_ad1", 0).0,
+            Kind::Edit
+        );
+        assert_eq!(
+            kind_of("WindowsForms10.BUTTON.app.0.1a3bcd5_r3_ad1", 3).0,
+            Kind::CheckBox
+        );
+        assert_eq!(
+            kind_of("WindowsForms10.Window.8.app.0.1a3bcd5_r3_ad1", 0).0,
+            Kind::Other
+        );
+        assert_eq!(
+            kind_of("BUTTON", 0x5001_0001),
+            (Kind::PushButton, true, false)
+        );
         // BUG-031: what a Windows Forms button is, a split button and a default command link.
-        assert_eq!(kind_of("WindowsForms10.Button.app.0.32bd428_r3_ad1", 0x5601_000B), (Kind::PushButton, false, false));
-        assert_eq!(kind_of("BUTTON", 0x5001_000C), (Kind::PushButton, false, false));
-        assert_eq!(kind_of("BUTTON", 0x5001_000F), (Kind::PushButton, true, false));
+        assert_eq!(
+            kind_of("WindowsForms10.Button.app.0.32bd428_r3_ad1", 0x5601_000B),
+            (Kind::PushButton, false, false)
+        );
+        assert_eq!(
+            kind_of("BUTTON", 0x5001_000C),
+            (Kind::PushButton, false, false)
+        );
+        assert_eq!(
+            kind_of("BUTTON", 0x5001_000F),
+            (Kind::PushButton, true, false)
+        );
         assert_eq!(kind_of("BUTTON", 0x5001_0008), (Kind::Other, false, false));
         for check in [2, 3, 5, 6] {
             assert_eq!(kind_of("Button", check).0, Kind::CheckBox);
@@ -2276,7 +2677,10 @@ mod tests {
         assert_eq!(kind_of("Edit", 0x0800), (Kind::Edit, false, true));
         assert_eq!(kind_of("Edit", 0x0020), (Kind::Password, false, false));
         assert_eq!(kind_of("SysListView32", 0).0, Kind::ListView);
-        assert_eq!(kind_of("SomethingElse", 0xFFFF_FFFF), (Kind::Other, false, false));
+        assert_eq!(
+            kind_of("SomethingElse", 0xFFFF_FFFF),
+            (Kind::Other, false, false)
+        );
     }
 
     #[test]
@@ -2289,21 +2693,68 @@ mod tests {
             .iter()
             .map(|c| {
                 let s = c.state.expect("a control with a handle has a state");
-                (c.selector.as_str(), s.id, s.kind, s.enabled, s.default, s.check)
+                (
+                    c.selector.as_str(),
+                    s.id,
+                    s.kind,
+                    s.enabled,
+                    s.default,
+                    s.check,
+                )
             })
             .collect();
         assert_eq!(
             told,
             [
-                ("[CLASS:Edit; INSTANCE:1]", 100, Kind::Edit, true, false, None),
-                ("[CLASS:Button; INSTANCE:1]", 101, Kind::CheckBox, true, false, Some(Check::Checked)),
-                ("[CLASS:Edit; INSTANCE:2]", 102, Kind::Password, true, false, None),
-                ("[CLASS:Button; INSTANCE:2]", 1, Kind::PushButton, true, true, None),
-                ("[CLASS:Button; INSTANCE:3]", 2, Kind::PushButton, false, false, None),
+                (
+                    "[CLASS:Edit; INSTANCE:1]",
+                    100,
+                    Kind::Edit,
+                    true,
+                    false,
+                    None
+                ),
+                (
+                    "[CLASS:Button; INSTANCE:1]",
+                    101,
+                    Kind::CheckBox,
+                    true,
+                    false,
+                    Some(Check::Checked)
+                ),
+                (
+                    "[CLASS:Edit; INSTANCE:2]",
+                    102,
+                    Kind::Password,
+                    true,
+                    false,
+                    None
+                ),
+                (
+                    "[CLASS:Button; INSTANCE:2]",
+                    1,
+                    Kind::PushButton,
+                    true,
+                    true,
+                    None
+                ),
+                (
+                    "[CLASS:Button; INSTANCE:3]",
+                    2,
+                    Kind::PushButton,
+                    false,
+                    false,
+                    None
+                ),
             ],
             "{listed:?}"
         );
-        assert!(listed.controls.iter().all(|c| c.state.is_some_and(|s| s.visible)));
+        assert!(
+            listed
+                .controls
+                .iter()
+                .all(|c| c.state.is_some_and(|s| s.visible))
+        );
         let text = |n: usize| listed.controls[n].text.as_ref().map(|t| t.text.as_str());
         assert_eq!(text(0), Ok("name"));
         assert_eq!(text(3), Ok("OK"));
@@ -2315,14 +2766,22 @@ mod tests {
         let (named, more) = number_classes("Edit\nButton\n\nEdit\r\nStatic\n", 10);
         assert_eq!(
             named,
-            [("Edit".to_owned(), 1), ("Button".to_owned(), 1), ("Edit".to_owned(), 2), ("Static".to_owned(), 1)]
+            [
+                ("Edit".to_owned(), 1),
+                ("Button".to_owned(), 1),
+                ("Edit".to_owned(), 2),
+                ("Static".to_owned(), 1)
+            ]
         );
         assert!(!more);
         let (named, more) = number_classes("Edit\nEdit\nEdit\n", 2);
         assert_eq!(named.len(), 2);
         assert!(more);
         assert_eq!(number_classes("", 5), (Vec::new(), false));
-        assert_eq!(window_controls(WindowId(0)), Err(ControlTextError::WindowGone));
+        assert_eq!(
+            window_controls(WindowId(0)),
+            Err(ControlTextError::WindowGone)
+        );
     }
 
     #[test]
@@ -2335,7 +2794,10 @@ mod tests {
         let edit = &listed.controls[0];
         assert_eq!((edit.class.as_str(), edit.instance), ("Edit", 1));
         assert_eq!(edit.selector, "[CLASS:Edit; INSTANCE:1]");
-        assert_eq!(edit.text.as_ref().map(|read| read.text.as_str()), Ok("listed by AutoItX"));
+        assert_eq!(
+            edit.text.as_ref().map(|read| read.text.as_str()),
+            Ok("listed by AutoItX")
+        );
         // The fixture puts the Edit at the client origin, 300 by 30.
         assert_eq!(edit.position, Some([0, 0, 300, 30]), "{listed:?}");
     }
@@ -2346,7 +2808,10 @@ mod tests {
         let fixture = EditControl::new("").expect("create hidden Edit fixture");
         assert_eq!(
             control_text(WindowId(fixture.window_id()), "Edit1"),
-            Ok(ControlText { text: String::new(), truncated: false })
+            Ok(ControlText {
+                text: String::new(),
+                truncated: false
+            })
         );
     }
 
@@ -2354,7 +2819,12 @@ mod tests {
     #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
     fn a_selector_that_names_no_control_is_control_not_found() {
         let fixture = EditControl::new("present").expect("create hidden Edit fixture");
-        for absent in ["Button1", "Edit2", "[CLASS:SysListView32; INSTANCE:1]", "no such control"] {
+        for absent in [
+            "Button1",
+            "Edit2",
+            "[CLASS:SysListView32; INSTANCE:1]",
+            "no such control",
+        ] {
             assert_eq!(
                 control_text(WindowId(fixture.window_id()), absent),
                 Err(ControlTextError::ControlNotFound),
@@ -2368,8 +2838,13 @@ mod tests {
     fn a_text_longer_than_one_read_comes_back_cut_short_and_says_so() {
         let long = "m".repeat(TEXT_BUFFER_UNITS + 500);
         let fixture = EditControl::new(&long).expect("create hidden Edit fixture");
-        let read = control_text(WindowId(fixture.window_id()), "Edit1").expect("the read itself works");
-        assert!(read.truncated, "{} units read", read.text.encode_utf16().count());
+        let read =
+            control_text(WindowId(fixture.window_id()), "Edit1").expect("the read itself works");
+        assert!(
+            read.truncated,
+            "{} units read",
+            read.text.encode_utf16().count()
+        );
         assert!(long.starts_with(&read.text));
         assert!(!read.text.is_empty());
     }

@@ -377,7 +377,8 @@ mod tests {
     #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone on an interactive desktop"]
     fn hand_checks_writes_and_selects_without_the_pointer_and_reads_each_back() {
         let home = std::path::PathBuf::from(
-            std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"),
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a scratch folder for this test"),
         );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
         std::fs::write(
@@ -386,9 +387,15 @@ mod tests {
         )
         .expect("write the test configuration");
         // The home may be shared with other live tests: only the records made from here on are this test's.
-        let earlier: std::collections::HashSet<std::path::PathBuf> = std::fs::read_dir(home.join("evidence"))
-            .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).collect())
-            .unwrap_or_default();
+        let earlier: std::collections::HashSet<std::path::PathBuf> =
+            std::fs::read_dir(home.join("evidence"))
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .map(|entry| entry.path())
+                        .collect()
+                })
+                .unwrap_or_default();
         let form = win32::autoitx::test_support::Window::form().expect("the form fixture");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
@@ -399,7 +406,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -407,20 +417,47 @@ mod tests {
         let act = |selector: &str, act: &str, value: Option<&str>| {
             let report =
                 runtime.block_on(hand.control_act(form.window_id(), selector, act, value, None));
-            let status = report["status"].as_str().map(str::to_ascii_lowercase).unwrap_or_default();
-            (status, report["code"].as_str().unwrap_or_default().to_owned())
+            let status = report["status"]
+                .as_str()
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            (
+                status,
+                report["code"].as_str().unwrap_or_default().to_owned(),
+            )
         };
         let done = ("completed".to_owned(), "ok".to_owned());
         let refused = |code: &str| ("refused".to_owned(), code.to_owned());
 
         assert_eq!(act("[CLASS:Button; INSTANCE:1]", "check", None), done);
-        assert_eq!(act("[CLASS:Button; INSTANCE:1]", "check", None), refused("action_not_available"));
-        assert_eq!(act("[CLASS:Edit; INSTANCE:1]", "set_text", Some("written by Motus")), done);
-        assert_eq!(act("[CLASS:ComboBox; INSTANCE:1]", "select", Some("Green")), done);
-        assert_eq!(act("[CLASS:ComboBox; INSTANCE:1]", "select", Some("Purple")), refused("option_not_found"));
-        assert_eq!(act("[CLASS:Edit; INSTANCE:1]", "set_text", None), refused("invalid"));
         assert_eq!(
-            hand.control_text(form.window_id(), "[CLASS:Edit; INSTANCE:1]").expect("read the edit").text,
+            act("[CLASS:Button; INSTANCE:1]", "check", None),
+            refused("action_not_available")
+        );
+        assert_eq!(
+            act(
+                "[CLASS:Edit; INSTANCE:1]",
+                "set_text",
+                Some("written by Motus")
+            ),
+            done
+        );
+        assert_eq!(
+            act("[CLASS:ComboBox; INSTANCE:1]", "select", Some("Green")),
+            done
+        );
+        assert_eq!(
+            act("[CLASS:ComboBox; INSTANCE:1]", "select", Some("Purple")),
+            refused("option_not_found")
+        );
+        assert_eq!(
+            act("[CLASS:Edit; INSTANCE:1]", "set_text", None),
+            refused("invalid")
+        );
+        assert_eq!(
+            hand.control_text(form.window_id(), "[CLASS:Edit; INSTANCE:1]")
+                .expect("read the edit")
+                .text,
             "written by Motus"
         );
         // The value is not kept in the record, only its length.
@@ -431,8 +468,17 @@ mod tests {
             .filter(|entry| entry.path().extension().is_some_and(|e| e == "json"))
             .map(|entry| std::fs::read_to_string(entry.path()).expect("read a record"))
             .collect();
-        assert_eq!(records.len(), 5, "one record per act that reached the engine");
-        assert!(records.iter().all(|record| !record.contains("written by Motus")), "{records:?}");
+        assert_eq!(
+            records.len(),
+            5,
+            "one record per act that reached the engine"
+        );
+        assert!(
+            records
+                .iter()
+                .all(|record| !record.contains("written by Motus")),
+            "{records:?}"
+        );
         println!("evidence records: {}", records.len());
     }
 
@@ -441,9 +487,14 @@ mod tests {
     fn a_real_objective_writes_a_line_in_motus_own_window() {
         const LINE: &str = "written by a real objective";
         let home = std::path::PathBuf::from(
-            std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a folder that holds the sealed key"),
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a folder that holds the sealed key"),
         );
-        assert!(home.join("ai_key.dpapi").is_file(), "no sealed key in {}: pipe it to `motus ai key set` first", home.display());
+        assert!(
+            home.join("ai_key.dpapi").is_file(),
+            "no sealed key in {}: pipe it to `motus ai key set` first",
+            home.display()
+        );
         let form = win32::autoitx::test_support::Window::form().expect("the form fixture");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
@@ -454,8 +505,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
         let arguments = crate::mcp::ExecuteArgs {
             acquisition: None,
             objective: format!(
@@ -474,31 +531,55 @@ mod tests {
             resume_of: None,
         };
         let caller = crate::Caller::local("real-objective-test", None);
-        let report = runtime.block_on(crate::tools::motus_execute(&hand.desktop, &caller, arguments)).report;
-        println!("status {} code {} summary {}", report["status"], report["code"], report["summary"]);
+        let report = runtime
+            .block_on(crate::tools::motus_execute(
+                &hand.desktop,
+                &caller,
+                arguments,
+            ))
+            .report;
+        println!(
+            "status {} code {} summary {}",
+            report["status"], report["code"], report["summary"]
+        );
         println!("agent {} usage {}", report["agent"], report["usage"]);
         for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
-            println!("  step {n}: {} {} -> {}", step["tool"], step["arguments"], step["code"]);
+            println!(
+                "  step {n}: {} {} -> {}",
+                step["tool"], step["arguments"], step["code"]
+            );
         }
         println!("verification {}", report["verification"]);
-        assert_eq!((&report["status"], &report["code"]), (&serde_json::json!("completed"), &serde_json::json!("done")), "{report}");
-        let text = hand.control_text(form.window_id(), "[CLASS:Edit; INSTANCE:1]").expect("read the edit back");
+        assert_eq!(
+            (&report["status"], &report["code"]),
+            (&serde_json::json!("completed"), &serde_json::json!("done")),
+            "{report}"
+        );
+        let text = hand
+            .control_text(form.window_id(), "[CLASS:Edit; INSTANCE:1]")
+            .expect("read the edit back");
         assert_eq!(text.text, LINE, "the edit does not hold the line");
     }
 
     #[test]
     #[ignore = "moves the real pointer and types on the real keyboard into Notepad; run alone in the test VM, never on a person's desktop"]
     fn hand_moves_the_pointer_clicks_and_types_in_notepad() {
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a scratch folder for this test"),
+        );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
-        std::fs::write(home.join("config.toml"), "[activity]
+        std::fs::write(
+            home.join("config.toml"),
+            "[activity]
 resume_after_seconds = 5
 [indicator]
 border_pixels = 0
 [recording]
 enabled = false
-")
-            .expect("write the test configuration");
+",
+        )
+        .expect("write the test configuration");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
         for _ in 0..40 {
@@ -508,25 +589,54 @@ enabled = false
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
         // The pictures go beside this program, so they leave the machine with it.
-        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        let seen = std::env::current_exe()
+            .expect("this program")
+            .parent()
+            .expect("its folder")
+            .join("seen");
         let _ = std::fs::create_dir_all(&seen);
         let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
             crate::CaptureOutcome::Taken { png, .. } => {
                 let file = seen.join(format!("{name}.png"));
-                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+                println!(
+                    "seen {}: {} bytes, written {}",
+                    file.display(),
+                    png.len(),
+                    std::fs::write(&file, &png).is_ok()
+                );
             }
             _ => println!("seen {name}: no picture"),
         };
-        let completed = |what: &str, report: &Value| assert_eq!(report["status"].as_str().map(str::to_ascii_lowercase).as_deref(), Some("completed"), "{what}: {report}");
+        let completed = |what: &str, report: &Value| {
+            assert_eq!(
+                report["status"]
+                    .as_str()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("completed"),
+                "{what}: {report}"
+            )
+        };
 
-        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("start Notepad");
+        let mut notepad = std::process::Command::new("notepad.exe")
+            .spawn()
+            .expect("start Notepad");
         let pid = notepad.id();
         let mut window = None;
         for _ in 0..40 {
-            window = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.pid == pid && w.class == "Notepad"));
+            window = win32::window::list_windows().ok().and_then(|all| {
+                all.into_iter()
+                    .find(|w| w.pid == pid && w.class == "Notepad")
+            });
             if window.is_some() {
                 break;
             }
@@ -536,20 +646,30 @@ enabled = false
         shot("01-notepad-open");
 
         // The pointer: moved to the middle of Notepad, and Windows says where it is.
-        let (x, y) = (window.bounds.x + window.bounds.width / 2, window.bounds.y + window.bounds.height / 2);
+        let (x, y) = (
+            window.bounds.x + window.bounds.width / 2,
+            window.bounds.y + window.bounds.height / 2,
+        );
         completed("move", &runtime.block_on(hand.move_to(x, y, None)));
         let at = win32::input::cursor_pos().expect("the pointer's place");
-        assert!((at.0 - x).abs() <= 3 && (at.1 - y).abs() <= 3, "the pointer is at {at:?}, asked {x},{y}");
+        assert!(
+            (at.0 - x).abs() <= 3 && (at.1 - y).abs() <= 3,
+            "the pointer is at {at:?}, asked {x},{y}"
+        );
         shot("02-pointer-moved");
 
         // A click there, then a line typed on the keyboard.
-        completed("click", &runtime.block_on(hand.click(x, y, Button::Left, None)));
+        completed(
+            "click",
+            &runtime.block_on(hand.click(x, y, Button::Left, None)),
+        );
         let line = "Motus typed this line 4217";
         completed("type", &runtime.block_on(hand.type_text(line, None)));
         shot("03-line-typed");
 
         // Notepad's own edit control holds the line.
-        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows");
+        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]")
+            .expect("a selector the reader knows");
         let _ = notepad.kill();
         let _ = notepad.wait();
         assert_eq!(read.map(|t| t.text), Ok(line.to_owned()));
@@ -559,23 +679,32 @@ enabled = false
     #[test]
     #[ignore = "moves the real pointer and types on the real keyboard into Edge; run alone in the test VM, never on a person's desktop"]
     fn hand_moves_the_pointer_clicks_and_types_in_a_page_in_edge() {
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a scratch folder for this test"),
+        );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
-        std::fs::write(home.join("config.toml"), "[activity]
+        std::fs::write(
+            home.join("config.toml"),
+            "[activity]
 resume_after_seconds = 5
 [indicator]
 border_pixels = 0
 [recording]
 enabled = false
-")
-            .expect("write the test configuration");
+",
+        )
+        .expect("write the test configuration");
         // One text area over the whole page; what it holds is the page's title.
         let page = home.join("motus-page.html");
         std::fs::write(&page, "<!doctype html><title>motus page empty</title><body style='margin:0'>            <textarea id='t' style='width:100vw;height:100vh;font-size:28px;border:0'></textarea>            <script>t.oninput = () => { document.title = 'held:' + t.value + ':end'; };</script>").expect("write the page");
-        let edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
-            .into_iter()
-            .find(|path| std::path::Path::new(path).exists())
-            .expect("Edge on this machine");
+        let edge = [
+            "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+            "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .expect("Edge on this machine");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
         for _ in 0..40 {
@@ -585,22 +714,48 @@ enabled = false
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let seen = std::env::current_exe()
+            .expect("this program")
+            .parent()
+            .expect("its folder")
+            .join("seen");
         let _ = std::fs::create_dir_all(&seen);
         let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
             crate::CaptureOutcome::Taken { png, .. } => {
                 let file = seen.join(format!("{name}.png"));
-                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+                println!(
+                    "seen {}: {} bytes, written {}",
+                    file.display(),
+                    png.len(),
+                    std::fs::write(&file, &png).is_ok()
+                );
             }
             _ => println!("seen {name}: no picture"),
         };
-        let completed = |what: &str, report: &Value| assert_eq!(report["status"].as_str().map(str::to_ascii_lowercase).as_deref(), Some("completed"), "{what}: {report}");
+        let completed = |what: &str, report: &Value| {
+            assert_eq!(
+                report["status"]
+                    .as_str()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("completed"),
+                "{what}: {report}"
+            )
+        };
         // The window of Edge whose title holds a text, waited for.
         let titled = |text: &str| {
             for _ in 0..60 {
-                let found = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
+                let found = win32::window::list_windows()
+                    .ok()
+                    .and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
                 if found.is_some() {
                     return found;
                 }
@@ -610,15 +765,31 @@ enabled = false
         };
 
         let mut browser = std::process::Command::new(edge)
-            .arg(format!("--user-data-dir={}", home.join("edge-profile").display()))
-            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
-            .arg(format!("file:///{}", page.display().to_string().replace(r"\", "/")))
+            .arg(format!(
+                "--user-data-dir={}",
+                home.join("edge-profile").display()
+            ))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-sync",
+                "--new-window",
+            ])
+            .arg(format!(
+                "file:///{}",
+                page.display().to_string().replace(r"\", "/")
+            ))
             .spawn()
             .expect("start Edge");
         let window = titled("motus page empty");
         if window.is_none() {
             shot("11-edge-not-found");
-            let titles: Vec<String> = win32::window::list_windows().unwrap_or_default().into_iter().map(|w| w.title).filter(|t| !t.is_empty()).collect();
+            let titles: Vec<String> = win32::window::list_windows()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|w| w.title)
+                .filter(|t| !t.is_empty())
+                .collect();
             let _ = browser.kill();
             let _ = browser.wait();
             panic!("the page's window was not found; windows: {titles:?}");
@@ -627,14 +798,26 @@ enabled = false
         shot("11-page-open");
 
         // A click in the lower half of the window: inside the page, below the browser's own bars.
-        let (x, y) = (window.bounds.x + window.bounds.width / 2, window.bounds.y + window.bounds.height * 2 / 3);
-        completed("click", &runtime.block_on(hand.click(x, y, Button::Left, None)));
-        completed("type", &runtime.block_on(hand.type_text("typed in a page 4217", None)));
+        let (x, y) = (
+            window.bounds.x + window.bounds.width / 2,
+            window.bounds.y + window.bounds.height * 2 / 3,
+        );
+        completed(
+            "click",
+            &runtime.block_on(hand.click(x, y, Button::Left, None)),
+        );
+        completed(
+            "type",
+            &runtime.block_on(hand.type_text("typed in a page 4217", None)),
+        );
         let first = titled("held:typed in a page 4217:end").is_some();
         shot("12-line-typed");
         // A shortcut: everything selected, and another line typed over it.
         completed("ctrl+a", &runtime.block_on(hand.key("ctrl+a", None)));
-        completed("type", &runtime.block_on(hand.type_text("second line", None)));
+        completed(
+            "type",
+            &runtime.block_on(hand.type_text("second line", None)),
+        );
         let second = titled("held:second line:end").is_some();
         shot("13-typed-over");
         let _ = win32::window::post_close(window.id);
@@ -649,7 +832,10 @@ enabled = false
     #[test]
     #[ignore = "drags with the real pointer and turns the real wheel in Edge; run alone in the test VM, never on a person's desktop"]
     fn hand_moves_the_pointer_drags_and_scrolls_in_a_page_in_edge() {
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a scratch folder for this test"),
+        );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
         std::fs::write(home.join("config.toml"), "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n")
             .expect("write the test configuration");
@@ -667,10 +853,13 @@ onmousemove = e => { if (from) { moves++; put(b, e); } };
 onmouseup = e => { if (from) { document.title = 'dragged:' + (e.clientX - from.clientX) + ',' + (e.clientY - from.clientY) + ',' + moves + ':end'; from = null; } };
 onscroll = () => { document.title = 'scrolled:' + Math.round(scrollY) + ':end'; };
 </script>"#).expect("write the page");
-        let edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
-            .into_iter()
-            .find(|path| std::path::Path::new(path).exists())
-            .expect("Edge on this machine");
+        let edge = [
+            "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+            "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .expect("Edge on this machine");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
         for _ in 0..40 {
@@ -680,22 +869,48 @@ onscroll = () => { document.title = 'scrolled:' + Math.round(scrollY) + ':end'; 
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let seen = std::env::current_exe()
+            .expect("this program")
+            .parent()
+            .expect("its folder")
+            .join("seen");
         let _ = std::fs::create_dir_all(&seen);
         let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
             crate::CaptureOutcome::Taken { png, .. } => {
                 let file = seen.join(format!("{name}.png"));
-                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+                println!(
+                    "seen {}: {} bytes, written {}",
+                    file.display(),
+                    png.len(),
+                    std::fs::write(&file, &png).is_ok()
+                );
             }
             _ => println!("seen {name}: no picture"),
         };
-        let completed = |what: &str, report: &Value| assert_eq!(report["status"].as_str().map(str::to_ascii_lowercase).as_deref(), Some("completed"), "{what}: {report}");
+        let completed = |what: &str, report: &Value| {
+            assert_eq!(
+                report["status"]
+                    .as_str()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("completed"),
+                "{what}: {report}"
+            )
+        };
         // The window whose title holds a text, waited for; and the numbers the page wrote after it.
         let titled = |text: &str| {
             for _ in 0..60 {
-                let found = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
+                let found = win32::window::list_windows()
+                    .ok()
+                    .and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
                 if found.is_some() {
                     return found;
                 }
@@ -705,13 +920,29 @@ onscroll = () => { document.title = 'scrolled:' + Math.round(scrollY) + ':end'; 
         };
         let numbers = |title: &str, mark: &str| -> Vec<i32> {
             let rest = title.split(mark).nth(1).unwrap_or("");
-            rest.split(":end").next().unwrap_or("").split(',').filter_map(|n| n.trim().parse().ok()).collect()
+            rest.split(":end")
+                .next()
+                .unwrap_or("")
+                .split(',')
+                .filter_map(|n| n.trim().parse().ok())
+                .collect()
         };
 
         let mut browser = std::process::Command::new(edge)
-            .arg(format!("--user-data-dir={}", home.join("edge-profile-drag").display()))
-            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
-            .arg(format!("file:///{}", page.display().to_string().replace(r"\", "/")))
+            .arg(format!(
+                "--user-data-dir={}",
+                home.join("edge-profile-drag").display()
+            ))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-sync",
+                "--new-window",
+            ])
+            .arg(format!(
+                "file:///{}",
+                page.display().to_string().replace(r"\", "/")
+            ))
             .spawn()
             .expect("start Edge");
         let Some(window) = titled("motus drag page empty") else {
@@ -723,8 +954,14 @@ onscroll = () => { document.title = 'scrolled:' + Math.round(scrollY) + ':end'; 
         shot("21-page-open");
 
         // A drag of 200 pixels to the right, in the lower half of the window (inside the page).
-        let (x, y) = (window.bounds.x + window.bounds.width / 4, window.bounds.y + window.bounds.height * 2 / 3);
-        completed("drag", &runtime.block_on(hand.drag((x, y), (x + 200, y), Button::Left, None)));
+        let (x, y) = (
+            window.bounds.x + window.bounds.width / 4,
+            window.bounds.y + window.bounds.height * 2 / 3,
+        );
+        completed(
+            "drag",
+            &runtime.block_on(hand.drag((x, y), (x + 200, y), Button::Left, None)),
+        );
         let dragged = titled("dragged:").map(|w| numbers(&w.title, "dragged:"));
         shot("22-dragged");
         // The wheel, three notches down, over the page.
@@ -735,17 +972,31 @@ onscroll = () => { document.title = 'scrolled:' + Math.round(scrollY) + ':end'; 
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let _ = browser.kill();
         let _ = browser.wait();
-        println!("PAGE SAW dragged {dragged:?} (dx, dy, moves) scrolled {scrolled:?}; from {x},{y}");
+        println!(
+            "PAGE SAW dragged {dragged:?} (dx, dy, moves) scrolled {scrolled:?}; from {x},{y}"
+        );
         let dragged = dragged.expect("the page saw a press and a release");
-        assert!(dragged.len() == 3 && (150..=250).contains(&dragged[0]) && dragged[1].abs() <= 10 && dragged[2] > 0, "the drag the page saw: {dragged:?}");
+        assert!(
+            dragged.len() == 3
+                && (150..=250).contains(&dragged[0])
+                && dragged[1].abs() <= 10
+                && dragged[2] > 0,
+            "the drag the page saw: {dragged:?}"
+        );
         let scrolled = scrolled.expect("the page scrolled");
-        assert!(scrolled.first().is_some_and(|y| *y > 0), "how far the page scrolled: {scrolled:?}");
+        assert!(
+            scrolled.first().is_some_and(|y| *y > 0),
+            "how far the page scrolled: {scrolled:?}"
+        );
     }
 
     #[test]
     #[ignore = "moves the real pointer and types on the real keyboard into Edge; run alone in the test VM, never on a person's desktop"]
     fn hand_moves_the_pointer_to_fields_found_by_name_in_a_page_in_edge() {
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a scratch folder for this test"),
+        );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
         std::fs::write(home.join("config.toml"), "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n")
             .expect("write the test configuration");
@@ -760,10 +1011,13 @@ let saved = 'open';
 const say = () => { document.title = 'form:' + n.value + '|' + c.value + '|' + saved + ':end'; };
 n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
 </script>"#).expect("write the page");
-        let edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
-            .into_iter()
-            .find(|path| std::path::Path::new(path).exists())
-            .expect("Edge on this machine");
+        let edge = [
+            "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+            "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .expect("Edge on this machine");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
         for _ in 0..40 {
@@ -773,21 +1027,47 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let seen = std::env::current_exe()
+            .expect("this program")
+            .parent()
+            .expect("its folder")
+            .join("seen");
         let _ = std::fs::create_dir_all(&seen);
         let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
             crate::CaptureOutcome::Taken { png, .. } => {
                 let file = seen.join(format!("{name}.png"));
-                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+                println!(
+                    "seen {}: {} bytes, written {}",
+                    file.display(),
+                    png.len(),
+                    std::fs::write(&file, &png).is_ok()
+                );
             }
             _ => println!("seen {name}: no picture"),
         };
-        let completed = |what: &str, report: &Value| assert_eq!(report["status"].as_str().map(str::to_ascii_lowercase).as_deref(), Some("completed"), "{what}: {report}");
+        let completed = |what: &str, report: &Value| {
+            assert_eq!(
+                report["status"]
+                    .as_str()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("completed"),
+                "{what}: {report}"
+            )
+        };
         let titled = |text: &str| {
             for _ in 0..60 {
-                let found = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
+                let found = win32::window::list_windows()
+                    .ok()
+                    .and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
                 if found.is_some() {
                     return found;
                 }
@@ -797,9 +1077,20 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         };
 
         let mut browser = std::process::Command::new(edge)
-            .arg(format!("--user-data-dir={}", home.join("edge-profile-form").display()))
-            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
-            .arg(format!("file:///{}", page.display().to_string().replace(r"\", "/")))
+            .arg(format!(
+                "--user-data-dir={}",
+                home.join("edge-profile-form").display()
+            ))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-sync",
+                "--new-window",
+            ])
+            .arg(format!(
+                "file:///{}",
+                page.display().to_string().replace(r"\", "/")
+            ))
             .spawn()
             .expect("start Edge");
         let Some(window) = titled("motus form page empty") else {
@@ -815,9 +1106,18 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let mut listed = Vec::new();
         let mut middle_of = |kind: &str, name: &str| -> Option<(i32, i32)> {
             for _ in 0..30 {
-                let elements = win32::uia::windowless_elements(window.id).map(|e| e.elements).unwrap_or_default();
-                let found = elements.iter().find(|e| e.kind == kind && e.name == name && !e.offscreen).and_then(|e| e.position);
-                listed = elements.iter().filter(|e| !e.name.is_empty()).map(|e| format!("{}:{}", e.kind, e.name)).collect();
+                let elements = win32::uia::windowless_elements(window.id)
+                    .map(|e| e.elements)
+                    .unwrap_or_default();
+                let found = elements
+                    .iter()
+                    .find(|e| e.kind == kind && e.name == name && !e.offscreen)
+                    .and_then(|e| e.position);
+                listed = elements
+                    .iter()
+                    .filter(|e| !e.name.is_empty())
+                    .map(|e| format!("{}:{}", e.kind, e.name))
+                    .collect();
                 if let Some([l, t, r, b]) = found {
                     return Some(((l + r) / 2, (t + b) / 2));
                 }
@@ -825,27 +1125,49 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             }
             None
         };
-        let places = [("edit", "Ciudad"), ("edit", "Nombre"), ("button", "Guardar")].map(|(kind, name)| (name, middle_of(kind, name)));
+        let places = [
+            ("edit", "Ciudad"),
+            ("edit", "Nombre"),
+            ("button", "Guardar"),
+        ]
+        .map(|(kind, name)| (name, middle_of(kind, name)));
         println!("FOUND BY NAME {places:?}");
         if places.iter().any(|(_, at)| at.is_none()) {
             let _ = browser.kill();
             let _ = browser.wait();
             panic!("an element was not found by its name; the reader listed {listed:?}");
         }
-        let at = |name: &str| places.iter().find(|(n, _)| *n == name).and_then(|(_, at)| *at).expect("found above");
+        let at = |name: &str| {
+            places
+                .iter()
+                .find(|(n, _)| *n == name)
+                .and_then(|(_, at)| *at)
+                .expect("found above")
+        };
 
         let (x, y) = at("Ciudad");
-        completed("click Ciudad", &runtime.block_on(hand.click(x, y, Button::Left, None)));
+        completed(
+            "click Ciudad",
+            &runtime.block_on(hand.click(x, y, Button::Left, None)),
+        );
         completed("type", &runtime.block_on(hand.type_text("Lisboa", None)));
         let (x, y) = at("Nombre");
-        completed("click Nombre", &runtime.block_on(hand.click(x, y, Button::Left, None)));
+        completed(
+            "click Nombre",
+            &runtime.block_on(hand.click(x, y, Button::Left, None)),
+        );
         completed("type", &runtime.block_on(hand.type_text("Ana", None)));
         shot("32-fields-typed");
         let (x, y) = at("Guardar");
-        completed("click Guardar", &runtime.block_on(hand.click(x, y, Button::Left, None)));
+        completed(
+            "click Guardar",
+            &runtime.block_on(hand.click(x, y, Button::Left, None)),
+        );
         let held = titled("form:Ana|Lisboa|saved:end").is_some();
         shot("33-saved");
-        let title = win32::window::window_info(window.id).map(|w| w.title).unwrap_or_default();
+        let title = win32::window::window_info(window.id)
+            .map(|w| w.title)
+            .unwrap_or_default();
         let _ = win32::window::post_close(window.id);
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let _ = browser.kill();
@@ -889,9 +1211,19 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
 
 "#;
         let child = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-"])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "-",
+            ])
             .env("MOTUS_KEY_OUT", home.join("ai_key.dpapi"))
-            .env("MOTUS_KEY_ENTROPY", std::str::from_utf8(crate::app::AI_KEY_ENTROPY).expect("the seal's words are text"))
+            .env(
+                "MOTUS_KEY_ENTROPY",
+                std::str::from_utf8(crate::app::AI_KEY_ENTROPY).expect("the seal's words are text"),
+            )
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -905,10 +1237,16 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
         }
         match child.wait_with_output() {
             Ok(out) => {
-                for line in String::from_utf8_lossy(&out.stdout).lines().filter(|line| line.starts_with("KEY ")) {
+                for line in String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter(|line| line.starts_with("KEY "))
+                {
                     println!("{line}");
                 }
-                let errors: String = String::from_utf8_lossy(&out.stderr).chars().take(400).collect();
+                let errors: String = String::from_utf8_lossy(&out.stderr)
+                    .chars()
+                    .take(400)
+                    .collect();
                 if !errors.trim().is_empty() {
                     println!("KEY errors: {errors}");
                 }
@@ -921,12 +1259,19 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
     #[ignore = "a PAID call to Motus's model that moves the real pointer: needs a network and a MOTUS_HOME that holds a sealed key; run alone in the test VM"]
     fn a_real_objective_clicks_and_types_a_line_in_notepad() {
         const LINE: &str = "typed by Motus for a real objective";
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a folder that holds the sealed key"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a folder that holds the sealed key"),
+        );
         std::fs::create_dir_all(&home).expect("create the folder");
         if !home.join("ai_key.dpapi").is_file() {
             key_from_the_host(&home);
         }
-        assert!(home.join("ai_key.dpapi").is_file(), "no sealed key in {}: pipe it to `motus ai key set` first", home.display());
+        assert!(
+            home.join("ai_key.dpapi").is_file(),
+            "no sealed key in {}: pipe it to `motus ai key set` first",
+            home.display()
+        );
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
         for _ in 0..40 {
@@ -936,22 +1281,42 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let seen = std::env::current_exe()
+            .expect("this program")
+            .parent()
+            .expect("its folder")
+            .join("seen");
         let _ = std::fs::create_dir_all(&seen);
         let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
             crate::CaptureOutcome::Taken { png, .. } => {
                 let file = seen.join(format!("{name}.png"));
-                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+                println!(
+                    "seen {}: {} bytes, written {}",
+                    file.display(),
+                    png.len(),
+                    std::fs::write(&file, &png).is_ok()
+                );
             }
             _ => println!("seen {name}: no picture"),
         };
-        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("start Notepad");
+        let mut notepad = std::process::Command::new("notepad.exe")
+            .spawn()
+            .expect("start Notepad");
         let pid = notepad.id();
         let mut window = None;
         for _ in 0..40 {
-            window = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.pid == pid && w.class == "Notepad"));
+            window = win32::window::list_windows().ok().and_then(|all| {
+                all.into_iter()
+                    .find(|w| w.pid == pid && w.class == "Notepad")
+            });
             if window.is_some() {
                 break;
             }
@@ -962,7 +1327,9 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
         shot("51-before-the-objective");
         let arguments = crate::mcp::ExecuteArgs {
             acquisition: None,
-            objective: format!("Notepad is open and empty. Click in its text area with the pointer and type exactly this line with the keyboard: {LINE}"),
+            objective: format!(
+                "Notepad is open and empty. Click in its text area with the pointer and type exactly this line with the keyboard: {LINE}"
+            ),
             allow_mutations: Some(true),
             max_steps: Some(10),
             timeout_ms: Some(180_000),
@@ -975,32 +1342,60 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
             resume_of: None,
         };
         let caller = crate::Caller::local("real-objective-notepad-test", None);
-        let report = runtime.block_on(crate::tools::motus_execute(&hand.desktop, &caller, arguments)).report;
+        let report = runtime
+            .block_on(crate::tools::motus_execute(
+                &hand.desktop,
+                &caller,
+                arguments,
+            ))
+            .report;
         shot("52-after-the-objective");
-        println!("REAL status {} code {} summary {}", report["status"], report["code"], report["summary"]);
+        println!(
+            "REAL status {} code {} summary {}",
+            report["status"], report["code"], report["summary"]
+        );
         println!("REAL agent {} usage {}", report["agent"], report["usage"]);
         for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
-            println!("  REAL step {n}: {} {} -> {}", step["tool"], step["arguments"], step["code"]);
+            println!(
+                "  REAL step {n}: {} {} -> {}",
+                step["tool"], step["arguments"], step["code"]
+            );
         }
         println!("REAL verification {}", report["verification"]);
-        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows");
+        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]")
+            .expect("a selector the reader knows");
         let _ = notepad.kill();
         let _ = notepad.wait();
-        assert_eq!((&report["status"], &report["code"]), (&json!("completed"), &json!("done")), "{report}");
+        assert_eq!(
+            (&report["status"], &report["code"]),
+            (&json!("completed"), &json!("done")),
+            "{report}"
+        );
         assert_eq!(read.map(|t| t.text), Ok(LINE.to_owned()));
-        let used: Vec<&str> = report["steps"].as_array().into_iter().flatten().filter_map(|step| step["tool"].as_str()).collect();
+        let used: Vec<&str> = report["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|step| step["tool"].as_str())
+            .collect();
         println!("REAL NOTEPAD HOLDS {LINE:?}; tools the model chose: {used:?}");
     }
 
     #[test]
     #[ignore = "a PAID call to Motus's model that moves the real pointer in Edge: needs a way to the model and a key (asked from the host when MOTUS_HOME holds none); run alone in the test VM"]
     fn a_real_objective_fills_a_form_in_a_page_in_edge() {
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a folder for this test"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a folder for this test"),
+        );
         std::fs::create_dir_all(&home).expect("create the folder");
         if !home.join("ai_key.dpapi").is_file() {
             key_from_the_host(&home);
         }
-        assert!(home.join("ai_key.dpapi").is_file(), "no sealed key in {}", home.display());
+        assert!(
+            home.join("ai_key.dpapi").is_file(),
+            "no sealed key in {}",
+            home.display()
+        );
         let page = home.join("motus-real-form-page.html");
         std::fs::write(&page, r#"<!doctype html><title>motus form page empty</title>
 <body style='margin:0;font:20px sans-serif'>
@@ -1012,10 +1407,13 @@ let saved = 'open';
 const say = () => { document.title = 'form:' + n.value + '|' + c.value + '|' + saved + ':end'; };
 n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
 </script>"#).expect("write the page");
-        let edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
-            .into_iter()
-            .find(|path| std::path::Path::new(path).exists())
-            .expect("Edge on this machine");
+        let edge = [
+            "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+            "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .expect("Edge on this machine");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
         for _ in 0..40 {
@@ -1025,20 +1423,37 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let seen = std::env::current_exe()
+            .expect("this program")
+            .parent()
+            .expect("its folder")
+            .join("seen");
         let _ = std::fs::create_dir_all(&seen);
         let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
             crate::CaptureOutcome::Taken { png, .. } => {
                 let file = seen.join(format!("{name}.png"));
-                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+                println!(
+                    "seen {}: {} bytes, written {}",
+                    file.display(),
+                    png.len(),
+                    std::fs::write(&file, &png).is_ok()
+                );
             }
             _ => println!("seen {name}: no picture"),
         };
         let titled = |text: &str, tries: u32| {
             for _ in 0..tries {
-                let found = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
+                let found = win32::window::list_windows()
+                    .ok()
+                    .and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
                 if found.is_some() {
                     return found;
                 }
@@ -1047,9 +1462,20 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             None
         };
         let mut browser = std::process::Command::new(edge)
-            .arg(format!("--user-data-dir={}", home.join("edge-profile-real-form").display()))
-            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
-            .arg(format!("file:///{}", page.display().to_string().replace(r"\", "/")))
+            .arg(format!(
+                "--user-data-dir={}",
+                home.join("edge-profile-real-form").display()
+            ))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-sync",
+                "--new-window",
+            ])
+            .arg(format!(
+                "file:///{}",
+                page.display().to_string().replace(r"\", "/")
+            ))
             .spawn()
             .expect("start Edge");
         titled("motus form page empty", 60).expect("Edge's window with the page");
@@ -1071,26 +1497,52 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             resume_of: None,
         };
         let caller = crate::Caller::local("real-objective-form-test", None);
-        let report = runtime.block_on(crate::tools::motus_execute(&hand.desktop, &caller, arguments)).report;
+        let report = runtime
+            .block_on(crate::tools::motus_execute(
+                &hand.desktop,
+                &caller,
+                arguments,
+            ))
+            .report;
         shot("62-after-the-objective-form");
-        println!("REAL status {} code {} summary {}", report["status"], report["code"], report["summary"]);
+        println!(
+            "REAL status {} code {} summary {}",
+            report["status"], report["code"], report["summary"]
+        );
         println!("REAL usage {}", report["usage"]);
         for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
             let arguments: String = step["arguments"].to_string().chars().take(160).collect();
-            println!("  REAL step {n}: {} {arguments} -> {}", step["tool"], step["code"]);
+            println!(
+                "  REAL step {n}: {} {arguments} -> {}",
+                step["tool"], step["code"]
+            );
         }
-        let used: Vec<&str> = report["steps"].as_array().into_iter().flatten().filter_map(|step| step["tool"].as_str()).collect();
+        let used: Vec<&str> = report["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|step| step["tool"].as_str())
+            .collect();
         let held = titled("form:", 6).map(|w| w.title);
         println!("REAL PAGE TITLE {held:?}; tools the model chose: {used:?}");
         let _ = browser.kill();
         let _ = browser.wait();
-        assert!(held.as_deref().is_some_and(|title| title.contains("form:Ana|Lisboa|saved:end")), "the page holds {held:?}; the report: {} {}", report["status"], report["code"]);
+        assert!(
+            held.as_deref()
+                .is_some_and(|title| title.contains("form:Ana|Lisboa|saved:end")),
+            "the page holds {held:?}; the report: {} {}",
+            report["status"],
+            report["code"]
+        );
     }
 
     #[test]
     #[ignore = "Motus types on the real keyboard into Notepad through a chain of agents; run alone in the test VM, never on a person's desktop"]
     fn a_chain_of_agents_and_an_agent_run_type_in_notepad_with_a_stand_in_model() {
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a scratch folder for this test"),
+        );
         std::fs::create_dir_all(home.join("agents")).expect("create the scratch folder");
         std::fs::write(home.join("config.toml"), "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n")
             .expect("write the test configuration");
@@ -1100,20 +1552,46 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         // A key of the right shape, made here: no call leaves this process (the stand-in answers).
         let quiet: crate::Lines = Arc::new(|_: &str| {});
         let made = format!("aik_{}", "0123456789abcdef".repeat(4));
-        assert_eq!(crate::app::ai_key_set(&quiet, &mut made.as_bytes()).ok(), Some(0), "the made-up key was not stored");
+        assert_eq!(
+            crate::app::ai_key_set(&quiet, &mut made.as_bytes()).ok(),
+            Some(0),
+            "the made-up key was not stored"
+        );
 
         // The stand-in: which objective a conversation is for is the marker in what it was asked;
         // the step is how many tool reports it holds. Each objective adds its own piece to Notepad.
-        let done: Arc<std::sync::Mutex<Vec<&'static str>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let done: Arc<std::sync::Mutex<Vec<&'static str>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
         let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (done_in, asked_in) = (Arc::clone(&done), Arc::clone(&asked));
         *crate::tools::stand_in_model() = Some(Arc::new(move |id: &str, messages: &[Value]| {
-            let said: String = messages.iter().filter(|m| m["role"] == "user" || m["role"] == "system").filter_map(|m| m["content"].as_str()).collect::<Vec<_>>().join("\n");
+            let said: String = messages
+                .iter()
+                .filter(|m| m["role"] == "user" || m["role"] == "system")
+                .filter_map(|m| m["content"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             let mut done = done_in.lock().expect("done");
-            let marker = ["PIECE-THREE", "PIECE-TWO", "PIECE-ONE"].into_iter().find(|m| said.contains(m) && !done.contains(m)).unwrap_or("none");
-            let reports: Vec<Value> = messages.iter().filter(|m| m["role"] == "tool").filter_map(|m| serde_json::from_str(m["content"].as_str()?).ok()).collect();
+            let marker = ["PIECE-THREE", "PIECE-TWO", "PIECE-ONE"]
+                .into_iter()
+                .find(|m| said.contains(m) && !done.contains(m))
+                .unwrap_or("none");
+            let reports: Vec<Value> = messages
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .filter_map(|m| serde_json::from_str(m["content"].as_str()?).ok())
+                .collect();
             let last = reports.last().cloned().unwrap_or(Value::Null);
-            let window = reports.iter().find_map(|r| r["windows"].as_array()?.iter().find(|w| w["class"] == "Notepad")?["id"].as_i64()).unwrap_or(0);
+            let window = reports
+                .iter()
+                .find_map(|r| {
+                    r["windows"]
+                        .as_array()?
+                        .iter()
+                        .find(|w| w["class"] == "Notepad")?["id"]
+                        .as_i64()
+                })
+                .unwrap_or(0);
             let edit = "[CLASS:Edit; INSTANCE:1]";
             let (piece, whole, summary) = match marker {
                 "PIECE-ONE" => ("uno", "uno-tres", r#"{"typed":"uno-tres"}"#),
@@ -1123,24 +1601,43 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             let finish = json!({ "summary": summary, "checks": [{ "window_id": window, "selector": edit, "field": "text", "equals": whole }] });
             let ok = last["status"] != "refused" && last["status"] != "failed";
             let (name, arguments) = match (marker, reports.len()) {
-                ("none", _) => ("give_up", json!({ "reason": "no piece is asked in this conversation" })),
-                (_, _) if !ok => ("give_up", json!({ "reason": format!("the step before did not complete: {}", last.to_string().chars().take(300).collect::<String>()) })),
+                ("none", _) => (
+                    "give_up",
+                    json!({ "reason": "no piece is asked in this conversation" }),
+                ),
+                (_, _) if !ok => (
+                    "give_up",
+                    json!({ "reason": format!("the step before did not complete: {}", last.to_string().chars().take(300).collect::<String>()) }),
+                ),
                 (_, 0) => ("windows_list", json!({ "title_contains": "Notepad" })),
                 (_, 1) => ("windows_inspect", json!({ "window": window })),
-                (_, 2) => ("control_click", json!({ "window_id": window, "selector": edit })),
+                (_, 2) => (
+                    "control_click",
+                    json!({ "window_id": window, "selector": edit }),
+                ),
                 (_, 3) => ("keyboard_press_keys", json!({ "keys": "ctrl+end" })),
                 (_, 4) => ("keyboard_type_text", json!({ "text": piece })),
-                ("PIECE-ONE", 5) => ("agent_run", json!({ "agent": "desktop", "objective": "PIECE-THREE: add the second piece to Notepad." })),
+                ("PIECE-ONE", 5) => (
+                    "agent_run",
+                    json!({ "agent": "desktop", "objective": "PIECE-THREE: add the second piece to Notepad." }),
+                ),
                 _ => {
                     done.push(marker);
                     ("finish", finish)
                 }
             };
-            asked_in.lock().expect("asked").push(format!("{marker} {name}"));
+            asked_in
+                .lock()
+                .expect("asked")
+                .push(format!("{marker} {name}"));
             crate::ai::Answer {
                 text: None,
                 message: json!({ "role": "assistant", "content": null }),
-                tool_calls: vec![crate::ai::ToolCall { id: format!("{id}-{}", reports.len()), name: name.to_owned(), arguments }],
+                tool_calls: vec![crate::ai::ToolCall {
+                    id: format!("{id}-{}", reports.len()),
+                    name: name.to_owned(),
+                    arguments,
+                }],
                 finish_reason: "tool_calls".into(),
                 input_tokens: 0,
                 output_tokens: 0,
@@ -1158,22 +1655,42 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let seen = std::env::current_exe()
+            .expect("this program")
+            .parent()
+            .expect("its folder")
+            .join("seen");
         let _ = std::fs::create_dir_all(&seen);
         let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
             crate::CaptureOutcome::Taken { png, .. } => {
                 let file = seen.join(format!("{name}.png"));
-                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+                println!(
+                    "seen {}: {} bytes, written {}",
+                    file.display(),
+                    png.len(),
+                    std::fs::write(&file, &png).is_ok()
+                );
             }
             _ => println!("seen {name}: no picture"),
         };
-        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("start Notepad");
+        let mut notepad = std::process::Command::new("notepad.exe")
+            .spawn()
+            .expect("start Notepad");
         let pid = notepad.id();
         let mut window = None;
         for _ in 0..40 {
-            window = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.pid == pid && w.class == "Notepad"));
+            window = win32::window::list_windows().ok().and_then(|all| {
+                all.into_iter()
+                    .find(|w| w.pid == pid && w.class == "Notepad")
+            });
             if window.is_some() {
                 break;
             }
@@ -1183,7 +1700,9 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         shot("81-before-the-chain");
         let arguments = crate::mcp::ExecuteArgs {
             acquisition: None,
-            objective: "PIECE-ONE: write the first piece in Notepad and hand the second to another agent.".to_owned(),
+            objective:
+                "PIECE-ONE: write the first piece in Notepad and hand the second to another agent."
+                    .to_owned(),
             allow_mutations: Some(true),
             max_steps: Some(12),
             timeout_ms: Some(200_000),
@@ -1196,36 +1715,71 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             resume_of: None,
         };
         let caller = crate::Caller::local("chain-test", None);
-        let report = runtime.block_on(crate::tools::motus_execute(&hand.desktop, &caller, arguments)).report;
+        let report = runtime
+            .block_on(crate::tools::motus_execute(
+                &hand.desktop,
+                &caller,
+                arguments,
+            ))
+            .report;
         shot("82-after-the-chain");
         *crate::tools::stand_in_model() = None;
-        let line = |report: &Value| format!("{} {} agent {} summary {}", report["status"], report["code"], report["agent"]["agent"], report["summary"]);
+        let line = |report: &Value| {
+            format!(
+                "{} {} agent {} summary {}",
+                report["status"], report["code"], report["agent"]["agent"], report["summary"]
+            )
+        };
         println!("CHAIN first: {}", line(&report));
         for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
-            println!("  CHAIN first step {n}: {} -> {}", step["tool"], step["code"]);
+            println!(
+                "  CHAIN first step {n}: {} -> {}",
+                step["tool"], step["code"]
+            );
         }
         println!("CHAIN then: {}", line(&report["then"]));
-        println!("CHAIN asked of the stand-in: {:?}", asked.lock().expect("asked"));
-        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows").map(|t| t.text);
+        println!(
+            "CHAIN asked of the stand-in: {:?}",
+            asked.lock().expect("asked")
+        );
+        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]")
+            .expect("a selector the reader knows")
+            .map(|t| t.text);
         println!("CHAIN NOTEPAD HOLDS {read:?}");
         let _ = notepad.kill();
         let _ = notepad.wait();
-        assert_eq!((&report["status"], &report["code"]), (&json!("completed"), &json!("done")), "{report}");
-        assert_eq!((&report["then"]["status"], &report["then"]["code"]), (&json!("completed"), &json!("done")), "{}", report["then"]);
+        assert_eq!(
+            (&report["status"], &report["code"]),
+            (&json!("completed"), &json!("done")),
+            "{report}"
+        );
+        assert_eq!(
+            (&report["then"]["status"], &report["then"]["code"]),
+            (&json!("completed"), &json!("done")),
+            "{}",
+            report["then"]
+        );
         assert_eq!(read, Ok("uno-tres-dos".to_owned()));
     }
 
     #[test]
     #[ignore = "Motus moves the real pointer and draws its border; run alone in the test VM, never on a person's desktop"]
     fn the_border_is_up_before_an_act_and_stays_a_moment_after_it() {
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a scratch folder for this test"),
+        );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
         // The border as a person has it: its thickness, its lead and its linger are the defaults.
-        std::fs::write(home.join("config.toml"), "[activity]
+        std::fs::write(
+            home.join("config.toml"),
+            "[activity]
 resume_after_seconds = 5
 [recording]
 enabled = false
-").expect("write the test configuration");
+",
+        )
+        .expect("write the test configuration");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
         for _ in 0..40 {
@@ -1235,9 +1789,17 @@ enabled = false
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let shown = || win32::window::find_by_class("MotusActionBorder").is_some_and(win32::window::is_shown);
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let shown = || {
+            win32::window::find_by_class("MotusActionBorder").is_some_and(win32::window::is_shown)
+        };
         let timed = |x: i32, y: i32| {
             let at = std::time::Instant::now();
             let report = runtime.block_on(hand.move_to(x, y, None));
@@ -1251,7 +1813,9 @@ enabled = false
         std::thread::sleep(std::time::Duration::from_millis(1800));
         let later = shown();
         let third = timed(260, 320);
-        println!("BORDER before {before}; first act {first:?}; second act at once {second:?}; shown 200 ms after {soon}; shown 2000 ms after {later}; an act after that {third:?}");
+        println!(
+            "BORDER before {before}; first act {first:?}; second act at once {second:?}; shown 200 ms after {soon}; shown 2000 ms after {later}; an act after that {third:?}"
+        );
         // An operation holds the border between its acts, however long it thinks between them,
         // and lets it go a linger after its end.
         std::thread::sleep(std::time::Duration::from_millis(2000));
@@ -1265,14 +1829,28 @@ enabled = false
         let ending = shown();
         std::thread::sleep(std::time::Duration::from_millis(1800));
         let ended = shown();
-        println!("HOLD act {fourth:?}; shown 2500 ms later {thinking}; next act {fifth:?}; shown 200 ms after the end {ending}; 2000 ms after {ended}");
-        assert!(fourth.2 && thinking && fifth.2 && ending && !ended, "{fourth:?} {thinking} {fifth:?} {ending} {ended}");
-        assert!(fifth.0 + 400 < fourth.0, "the held border made the next act wait again: {fifth:?} after {fourth:?}");
-        assert!(!before && !later, "the border is hidden when nothing runs: before {before}, later {later}");
+        println!(
+            "HOLD act {fourth:?}; shown 2500 ms later {thinking}; next act {fifth:?}; shown 200 ms after the end {ending}; 2000 ms after {ended}"
+        );
+        assert!(
+            fourth.2 && thinking && fifth.2 && ending && !ended,
+            "{fourth:?} {thinking} {fifth:?} {ending} {ended}"
+        );
+        assert!(
+            fifth.0 + 400 < fourth.0,
+            "the held border made the next act wait again: {fifth:?} after {fourth:?}"
+        );
+        assert!(
+            !before && !later,
+            "the border is hidden when nothing runs: before {before}, later {later}"
+        );
         assert!(first.1 == "completed" && second.1 == "completed" && third.1 == "completed");
         // An act that finds no border waits the lead; one that finds it up does not.
         assert!(first.0 >= 500 && third.0 >= 500, "{first:?} {third:?}");
-        assert!(second.0 + 400 < first.0, "the second act waited again: {second:?} after {first:?}");
+        assert!(
+            second.0 + 400 < first.0,
+            "the second act waited again: {second:?} after {first:?}"
+        );
         // It stays after the act.
         assert!(first.2 && second.2 && soon, "{first:?} {second:?} {soon}");
     }
@@ -1285,7 +1863,12 @@ enabled = false
     }
 
     impl crate::agent::Model for FillsForm {
-        async fn ask(&self, id: String, messages: Vec<Value>, _: Vec<Value>) -> Result<crate::ai::Answer, crate::ai::AiError> {
+        async fn ask(
+            &self,
+            id: String,
+            messages: Vec<Value>,
+            _: Vec<Value>,
+        ) -> Result<crate::ai::Answer, crate::ai::AiError> {
             let last: Value = messages
                 .iter()
                 .rev()
@@ -1298,7 +1881,8 @@ enabled = false
             let give_up = |why: String| ("give_up", json!({ "reason": why }));
             let went = last["status"] != "refused" && last["status"] != "failed";
             let act = |window: i64, selector: &str, action: &str, value: Option<&str>| {
-                let mut call = json!({ "window_id": window, "selector": selector, "action": action });
+                let mut call =
+                    json!({ "window_id": window, "selector": selector, "action": action });
                 if let Some(value) = value {
                     call["value"] = json!(value);
                 }
@@ -1306,7 +1890,17 @@ enabled = false
             };
             let (name, arguments) = match *turn {
                 0 => ("windows_list", json!({})),
-                1 => match last["windows"].as_array().and_then(|w| w.iter().find(|w| w["title"].as_str().is_some_and(|t| t.contains("motus form page")))).and_then(|w| w["id"].as_i64()) {
+                1 => match last["windows"]
+                    .as_array()
+                    .and_then(|w| {
+                        w.iter().find(|w| {
+                            w["title"]
+                                .as_str()
+                                .is_some_and(|t| t.contains("motus form page"))
+                        })
+                    })
+                    .and_then(|w| w["id"].as_i64())
+                {
                     Some(found) => {
                         *window = found;
                         ("windows_inspect", json!({ "window": found }))
@@ -1315,20 +1909,40 @@ enabled = false
                 },
                 // It reads the window between its acts, as the real model did (run s138).
                 2 | 7 if went => ("screen_text", json!({ "window": *window })),
-                3 if went => act(*window, "[ELEMENT:edit; NAME:Nombre]", "set_text", Some("Ana")),
+                3 if went => act(
+                    *window,
+                    "[ELEMENT:edit; NAME:Nombre]",
+                    "set_text",
+                    Some("Ana"),
+                ),
                 4 | 6 | 9 if went => ("windows_inspect", json!({ "window": *window })),
-                5 if went => act(*window, "[ELEMENT:edit; NAME:Ciudad]", "set_text", Some("Lisboa")),
+                5 if went => act(
+                    *window,
+                    "[ELEMENT:edit; NAME:Ciudad]",
+                    "set_text",
+                    Some("Lisboa"),
+                ),
                 8 if went => act(*window, "[ELEMENT:button; NAME:Guardar]", "press", None),
-                10 if went => ("finish", json!({ "summary": "the form is filled and saved", "checks": [
+                10 if went => (
+                    "finish",
+                    json!({ "summary": "the form is filled and saved", "checks": [
                     { "window_id": *window, "selector": "[ELEMENT:edit; NAME:Nombre]", "field": "text", "equals": "Ana" },
-                    { "window_id": *window, "selector": "[ELEMENT:edit; NAME:Ciudad]", "field": "text", "equals": "Lisboa" }] })),
-                _ => give_up(format!("the step before did not end ok: {}", last.to_string().chars().take(300).collect::<String>())),
+                    { "window_id": *window, "selector": "[ELEMENT:edit; NAME:Ciudad]", "field": "text", "equals": "Lisboa" }] }),
+                ),
+                _ => give_up(format!(
+                    "the step before did not end ok: {}",
+                    last.to_string().chars().take(300).collect::<String>()
+                )),
             };
             *turn += 1;
             Ok(crate::ai::Answer {
                 text: None,
                 message: json!({ "role": "assistant", "content": null }),
-                tool_calls: vec![crate::ai::ToolCall { id: format!("{id}-call"), name: name.to_owned(), arguments }],
+                tool_calls: vec![crate::ai::ToolCall {
+                    id: format!("{id}-call"),
+                    name: name.to_owned(),
+                    arguments,
+                }],
                 finish_reason: "tool_calls".into(),
                 input_tokens: 0,
                 output_tokens: 0,
@@ -1341,16 +1955,21 @@ enabled = false
     #[test]
     #[ignore = "Motus's loop moves the real pointer and types on the real keyboard into a page in Edge; run alone in the test VM, never on a person's desktop"]
     fn the_loop_sets_the_text_of_fields_of_a_page_in_edge_and_presses_its_button() {
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a folder for this test"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a folder for this test"),
+        );
         std::fs::create_dir_all(&home).expect("create the folder");
-        std::fs::write(home.join("config.toml"), "[activity]
+        std::fs::write(
+            home.join("config.toml"),
+            "[activity]
 resume_after_seconds = 5
 [indicator]
 border_pixels = 0
 [recording]
 enabled = false
-")
-            .expect("write the test configuration");
+",
+        )
+        .expect("write the test configuration");
         let page = home.join("motus-loop-form-page.html");
         std::fs::write(&page, r#"<!doctype html><title>motus form page empty</title>
 <body style='margin:0;font:20px sans-serif'>
@@ -1362,10 +1981,13 @@ let saved = 'open';
 const say = () => { document.title = 'form:' + n.value + '|' + c.value + '|' + saved + ':end'; };
 n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
 </script>"#).expect("write the page");
-        let edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
-            .into_iter()
-            .find(|path| std::path::Path::new(path).exists())
-            .expect("Edge on this machine");
+        let edge = [
+            "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+            "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .expect("Edge on this machine");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
         for _ in 0..40 {
@@ -1375,20 +1997,37 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let seen = std::env::current_exe()
+            .expect("this program")
+            .parent()
+            .expect("its folder")
+            .join("seen");
         let _ = std::fs::create_dir_all(&seen);
         let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
             crate::CaptureOutcome::Taken { png, .. } => {
                 let file = seen.join(format!("{name}.png"));
-                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+                println!(
+                    "seen {}: {} bytes, written {}",
+                    file.display(),
+                    png.len(),
+                    std::fs::write(&file, &png).is_ok()
+                );
             }
             _ => println!("seen {name}: no picture"),
         };
         let titled = |text: &str, tries: u32| {
             for _ in 0..tries {
-                let found = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
+                let found = win32::window::list_windows()
+                    .ok()
+                    .and_then(|all| all.into_iter().find(|w| w.title.contains(text)));
                 if found.is_some() {
                     return found;
                 }
@@ -1397,9 +2036,20 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             None
         };
         let mut browser = std::process::Command::new(edge)
-            .arg(format!("--user-data-dir={}", home.join("edge-profile-loop-form").display()))
-            .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
-            .arg(format!("file:///{}", page.display().to_string().replace(r"\", "/")))
+            .arg(format!(
+                "--user-data-dir={}",
+                home.join("edge-profile-loop-form").display()
+            ))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-sync",
+                "--new-window",
+            ])
+            .arg(format!(
+                "file:///{}",
+                page.display().to_string().replace(r"\", "/")
+            ))
             .spawn()
             .expect("start Edge");
         titled("motus form page empty", 60).expect("Edge's window with the page");
@@ -1408,9 +2058,27 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         shot("63-before-the-loop-sets-text");
         let caller = crate::Caller::local("loop-form-test", None);
         let world = crate::tools::live_tools_for_test(&hand.desktop, &caller);
-        let model = FillsForm { turn: std::sync::Mutex::new(0), window: std::sync::Mutex::new(0) };
-        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 14, max_time: std::time::Duration::from_secs(150), max_tokens: 10_000, min_checks: 0, acquisition: false };
-        let brief = crate::agent::Brief { tools: Some(crate::agents::DESKTOP_TOOLS.iter().map(|t| (*t).to_owned()).collect()), ..Default::default() };
+        let model = FillsForm {
+            turn: std::sync::Mutex::new(0),
+            window: std::sync::Mutex::new(0),
+        };
+        let limits = crate::agent::Limits {
+            allow_mutations: true,
+            max_model_calls: 14,
+            max_time: std::time::Duration::from_secs(150),
+            max_tokens: 10_000,
+            min_checks: 0,
+            acquisition: false,
+        };
+        let brief = crate::agent::Brief {
+            tools: Some(
+                crate::agents::DESKTOP_TOOLS
+                    .iter()
+                    .map(|t| (*t).to_owned())
+                    .collect(),
+            ),
+            ..Default::default()
+        };
         let report = runtime.block_on(crate::agent::run_as(
             &brief,
             "Fill the form of the page in Edge and press Guardar.",
@@ -1422,18 +2090,35 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             &std::sync::atomic::AtomicBool::new(false),
         ));
         shot("64-after-the-loop-sets-text");
-        println!("FORM status {} code {} summary {}", report["status"], report["code"], report["summary"]);
+        println!(
+            "FORM status {} code {} summary {}",
+            report["status"], report["code"], report["summary"]
+        );
         println!("FORM usage {}", report["usage"]);
         for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
             let arguments: String = step["arguments"].to_string().chars().take(160).collect();
-            println!("  FORM step {n}: {} {arguments} -> {}", step["tool"], step["code"]);
+            println!(
+                "  FORM step {n}: {} {arguments} -> {}",
+                step["tool"], step["code"]
+            );
         }
-        let used: Vec<&str> = report["steps"].as_array().into_iter().flatten().filter_map(|step| step["tool"].as_str()).collect();
+        let used: Vec<&str> = report["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|step| step["tool"].as_str())
+            .collect();
         let held = titled("form:", 6).map(|w| w.title);
         println!("FORM PAGE TITLE {held:?}; tools the stand-in asked: {used:?}");
         let _ = browser.kill();
         let _ = browser.wait();
-        assert!(held.as_deref().is_some_and(|title| title.contains("form:Ana|Lisboa|saved:end")), "the page holds {held:?}; the report: {} {}", report["status"], report["code"]);
+        assert!(
+            held.as_deref()
+                .is_some_and(|title| title.contains("form:Ana|Lisboa|saved:end")),
+            "the page holds {held:?}; the report: {} {}",
+            report["status"],
+            report["code"]
+        );
     }
 
     #[test]
@@ -1441,24 +2126,53 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
     fn the_executable_opened_with_a_double_click_leaves_only_its_icon_and_takes_the_credential() {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NEW_CONSOLE: u32 = 0x10;
-        let beside = std::env::current_exe().expect("this program").parent().expect("its folder").to_path_buf();
+        let beside = std::env::current_exe()
+            .expect("this program")
+            .parent()
+            .expect("its folder")
+            .to_path_buf();
         let exe = beside.join("motus.exe");
-        assert!(exe.is_file(), "no motus.exe beside the tests: {}", exe.display());
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder")).join("double-click-home");
+        assert!(
+            exe.is_file(),
+            "no motus.exe beside the tests: {}",
+            exe.display()
+        );
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder"),
+        )
+        .join("double-click-home");
         std::fs::create_dir_all(&home).expect("create the folder");
-        std::fs::write(home.join("config.toml"), "[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n").expect("write the configuration");
+        std::fs::write(
+            home.join("config.toml"),
+            "[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n",
+        )
+        .expect("write the configuration");
         let consoles = || {
-            win32::window::list_windows().map_or_else(|_| Vec::new(), |all| {
-                all.into_iter().filter(|w| w.class == "ConsoleWindowClass" || w.class == "CASCADIA_HOSTING_WINDOW_CLASS").map(|w| w.title).collect::<Vec<_>>()
-            })
+            win32::window::list_windows().map_or_else(
+                |_| Vec::new(),
+                |all| {
+                    all.into_iter()
+                        .filter(|w| {
+                            w.class == "ConsoleWindowClass"
+                                || w.class == "CASCADIA_HOSTING_WINDOW_CLASS"
+                        })
+                        .map(|w| w.title)
+                        .collect::<Vec<_>>()
+                },
+            )
         };
         let before = consoles();
         // What Explorer does for a console program: a console of its own, no arguments.
-        let mut motus = std::process::Command::new(&exe).env("MOTUS_HOME", &home).creation_flags(CREATE_NEW_CONSOLE).spawn().expect("start motus.exe");
+        let mut motus = std::process::Command::new(&exe)
+            .env("MOTUS_HOME", &home)
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .expect("start motus.exe");
         let mut listening = false;
         for _ in 0..40 {
             std::thread::sleep(std::time::Duration::from_millis(500));
-            listening = std::net::TcpStream::connect(("127.0.0.1", crate::config::DEFAULT_PORT)).is_ok();
+            listening =
+                std::net::TcpStream::connect(("127.0.0.1", crate::config::DEFAULT_PORT)).is_ok();
             if listening {
                 break;
             }
@@ -1466,8 +2180,19 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         std::thread::sleep(std::time::Duration::from_secs(2));
         let after = consoles();
         let alive = motus.try_wait().ok().flatten().is_none();
-        let own: Vec<String> = win32::window::list_windows().map_or_else(|_| Vec::new(), |all| all.into_iter().filter(|w| w.pid == motus.id()).map(|w| format!("{} [{}]", w.title, w.class)).collect());
-        println!("TRAY alive {alive}; listening {listening}; console windows before {before:?} after {after:?}; its own shown windows {own:?}; its icon's window {:?}", win32::window::find_by_class("MotusTray").is_some());
+        let own: Vec<String> = win32::window::list_windows().map_or_else(
+            |_| Vec::new(),
+            |all| {
+                all.into_iter()
+                    .filter(|w| w.pid == motus.id())
+                    .map(|w| format!("{} [{}]", w.title, w.class))
+                    .collect()
+            },
+        );
+        println!(
+            "TRAY alive {alive}; listening {listening}; console windows before {before:?} after {after:?}; its own shown windows {own:?}; its icon's window {:?}",
+            win32::window::find_by_class("MotusTray").is_some()
+        );
 
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
@@ -1478,13 +2203,21 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
         let seen = beside.join("seen");
         let _ = std::fs::create_dir_all(&seen);
         let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
             crate::CaptureOutcome::Taken { png, .. } => {
                 let file = seen.join(format!("{name}.png"));
-                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+                println!(
+                    "seen {}: {} bytes, written {}",
+                    file.display(),
+                    png.len(),
+                    std::fs::write(&file, &png).is_ok()
+                );
             }
             _ => println!("seen {name}: no picture"),
         };
@@ -1495,46 +2228,87 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             let all = win32::uia::windowless_elements(window).ok()?;
             all.elements.into_iter().find_map(|e| {
                 let [left, top, right, bottom] = e.position?;
-                (e.name.to_lowercase().contains(&part.to_lowercase()) && right > left && bottom > top).then(|| (e.name, (left + right) / 2, (top + bottom) / 2))
+                (e.name.to_lowercase().contains(&part.to_lowercase())
+                    && right > left
+                    && bottom > top)
+                    .then(|| (e.name, (left + right) / 2, (top + bottom) / 2))
             })
         };
         let names = |class: &str| -> Vec<String> {
             win32::window::find_by_class(class)
                 .and_then(|window| win32::uia::windowless_elements(window).ok())
-                .map_or_else(Vec::new, |all| all.elements.into_iter().filter(|e| !e.name.is_empty()).map(|e| format!("{}:{}", e.kind, e.name.replace(char::is_control, " "))).take(60).collect())
+                .map_or_else(Vec::new, |all| {
+                    all.elements
+                        .into_iter()
+                        .filter(|e| !e.name.is_empty())
+                        .map(|e| format!("{}:{}", e.kind, e.name.replace(char::is_control, " ")))
+                        .take(60)
+                        .collect()
+                })
         };
         let mut stored = None;
         'menu: {
             let mut icon = element("Shell_TrayWnd", "motus");
             if icon.is_none() {
                 // Windows keeps a new icon among the hidden ones: open them.
-                let by_name = ["chevron", "hidden icons", "iconos ocultos", "ocultos"].iter().find_map(|part| element("Shell_TrayWnd", part));
+                let by_name = ["chevron", "hidden icons", "iconos ocultos", "ocultos"]
+                    .iter()
+                    .find_map(|part| element("Shell_TrayWnd", part));
                 // The arrow is also a classic control of the taskbar: a Button, placed in its client area.
                 let taskbar = win32::window::find_by_class("Shell_TrayWnd");
                 let origin = taskbar.and_then(win32::window::frame);
                 let buttons: Vec<(String, [i32; 4])> = taskbar
                     .and_then(|window| win32::autoitx::window_controls(window).ok())
-                    .map_or_else(Vec::new, |all| all.controls.into_iter().filter(|c| c.class == "Button").filter_map(|c| Some((c.selector, c.position?))).collect());
+                    .map_or_else(Vec::new, |all| {
+                        all.controls
+                            .into_iter()
+                            .filter(|c| c.class == "Button")
+                            .filter_map(|c| Some((c.selector, c.position?)))
+                            .collect()
+                    });
                 println!("TRAY the taskbar at {origin:?}; its Button controls {buttons:?}");
-                let by_class = origin.and_then(|at| buttons.iter().map(|(_, [l, t, r, b])| ("the arrow, by its class".to_owned(), at.x + (l + r) / 2, at.y + (t + b) / 2)).max_by_key(|(_, x, _)| *x));
+                let by_class = origin.and_then(|at| {
+                    buttons
+                        .iter()
+                        .map(|(_, [l, t, r, b])| {
+                            (
+                                "the arrow, by its class".to_owned(),
+                                at.x + (l + r) / 2,
+                                at.y + (t + b) / 2,
+                            )
+                        })
+                        .max_by_key(|(_, x, _)| *x)
+                });
                 let chevron = by_name.or(by_class);
-                println!("TRAY the icon is not on the taskbar; the way to the hidden ones: {chevron:?}; the taskbar names {:?}", names("Shell_TrayWnd"));
-                let Some((_, x, y)) = chevron else { break 'menu };
+                println!(
+                    "TRAY the icon is not on the taskbar; the way to the hidden ones: {chevron:?}; the taskbar names {:?}",
+                    names("Shell_TrayWnd")
+                );
+                let Some((_, x, y)) = chevron else {
+                    break 'menu;
+                };
                 let _ = runtime.block_on(hand.click(x, y, Button::Left, None));
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 icon = element("NotifyIconOverflowWindow", "motus");
                 if icon.is_none() {
-                    println!("TRAY not among the hidden ones either: {:?}", names("NotifyIconOverflowWindow"));
+                    println!(
+                        "TRAY not among the hidden ones either: {:?}",
+                        names("NotifyIconOverflowWindow")
+                    );
                 }
             }
-            let Some((name, x, y)) = icon else { break 'menu };
+            let Some((name, x, y)) = icon else {
+                break 'menu;
+            };
             println!("TRAY the icon: {name:?} at {x},{y}");
             shot("72-the-icon-in-the-notification-area");
             let _ = runtime.block_on(hand.click(x, y, Button::Right, None));
             std::thread::sleep(std::time::Duration::from_secs(2));
             shot("73-the-menu-of-the-icon");
             println!("TRAY the menu names {:?}", names("#32768"));
-            let Some((entry, x, y)) = element("#32768", "credencial") else { break 'menu };
+            let Some((entry, x, y)) = element("#32768", "credencial") else {
+                break 'menu;
+            };
             println!("TRAY the entry: {entry:?}");
             let _ = runtime.block_on(hand.click(x, y, Button::Left, None));
             std::thread::sleep(std::time::Duration::from_secs(4));
@@ -1555,11 +2329,20 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         println!("TRAY the sealed credential file exists: {stored:?}");
         let _ = motus.kill();
         let _ = motus.wait();
-        assert!(alive && listening, "motus.exe opened with no arguments did not stay and serve: alive {alive}, listening {listening}");
+        assert!(
+            alive && listening,
+            "motus.exe opened with no arguments did not stay and serve: alive {alive}, listening {listening}"
+        );
         assert_eq!(after, before, "a console window was left on the screen");
-        assert!(own.is_empty(), "motus.exe shows a window of its own: {own:?}");
+        assert!(
+            own.is_empty(),
+            "motus.exe shows a window of its own: {own:?}"
+        );
         if let Some(stored) = stored {
-            assert!(stored, "the dialog was reached and no sealed file was written");
+            assert!(
+                stored,
+                "the dialog was reached and no sealed file was written"
+            );
         }
     }
 
@@ -1567,7 +2350,10 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
     #[ignore = "a job of Motus's scheduler types on the real keyboard into Notepad; run alone in the test VM, never on a person's desktop"]
     fn hand_moves_the_pointer_and_a_job_of_the_scheduler_types_in_notepad() {
         const LINE: &str = "typed by a job of the scheduler 4217";
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a scratch folder for this test"),
+        );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
         std::fs::write(home.join("config.toml"), "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n")
             .expect("write the test configuration");
@@ -1580,13 +2366,24 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("start Notepad");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let mut notepad = std::process::Command::new("notepad.exe")
+            .spawn()
+            .expect("start Notepad");
         let pid = notepad.id();
         let mut window = None;
         for _ in 0..40 {
-            window = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.pid == pid && w.class == "Notepad"));
+            window = win32::window::list_windows().ok().and_then(|all| {
+                all.into_iter()
+                    .find(|w| w.pid == pid && w.class == "Notepad")
+            });
             if window.is_some() {
                 break;
             }
@@ -1594,35 +2391,59 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         }
         let window = window.expect("Notepad's window");
         // Two jobs, one after the other: a click in the middle of Notepad, then the line.
-        let (x, y) = (window.bounds.x + window.bounds.width / 2, window.bounds.y + window.bounds.height / 2);
+        let (x, y) = (
+            window.bounds.x + window.bounds.width / 2,
+            window.bounds.y + window.bounds.height / 2,
+        );
         let caller = crate::Caller::local("job-tool-test", None);
         let job = |tool: &str, arguments: Value| -> crate::mcp::ScheduleArgs {
-            serde_json::from_value(json!({ "tool": tool, "tool_arguments": arguments })).expect("the arguments of motus_schedule")
+            serde_json::from_value(json!({ "tool": tool, "tool_arguments": arguments }))
+                .expect("the arguments of motus_schedule")
         };
         let mut ends = Vec::new();
         let ticker = runtime.spawn(crate::tools::job_ticker(Arc::clone(&hand.desktop)));
-        for (tool, arguments) in [("mouse_click", json!({ "x": x, "y": y })), ("keyboard_type_text", json!({ "text": LINE }))] {
-            let made = runtime.block_on(crate::tools::motus_schedule(&caller, job(tool, arguments))).report;
+        for (tool, arguments) in [
+            ("mouse_click", json!({ "x": x, "y": y })),
+            ("keyboard_type_text", json!({ "text": LINE })),
+        ] {
+            let made = runtime
+                .block_on(crate::tools::motus_schedule(&caller, job(tool, arguments)))
+                .report;
             assert_eq!(made["code"], "ok", "{made}");
             let id = made["job_id"].as_str().expect("the job's id").to_owned();
             // The engine's own ticker runs the job: nothing here calls the scheduler.
             let end = runtime.block_on(async {
                 for _ in 0..120 {
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    let jobs = crate::tools::motus_jobs(&caller, serde_json::from_value(json!({})).expect("no arguments")).await.report;
-                    let row = jobs["jobs"].as_array().and_then(|rows| rows.iter().find(|row| row["job_id"] == id || row["id"] == id)).cloned();
+                    let jobs = crate::tools::motus_jobs(
+                        &caller,
+                        serde_json::from_value(json!({})).expect("no arguments"),
+                    )
+                    .await
+                    .report;
+                    let row = jobs["jobs"]
+                        .as_array()
+                        .and_then(|rows| {
+                            rows.iter()
+                                .find(|row| row["job_id"] == id || row["id"] == id)
+                        })
+                        .cloned();
                     if let Some(row) = row.filter(|row| !row["last_code"].is_null()) {
                         return row;
                     }
                 }
                 Value::Null
             });
-            println!("JOB {tool}: state {} last_code {} operation {}", end["state"], end["last_code"], end["last_operation"]);
+            println!(
+                "JOB {tool}: state {} last_code {} operation {}",
+                end["state"], end["last_code"], end["last_operation"]
+            );
             ends.push(end);
         }
         ticker.abort();
         let at = win32::input::cursor_pos().ok();
-        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows");
+        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]")
+            .expect("a selector the reader knows");
         let _ = notepad.kill();
         let _ = notepad.wait();
         assert!(ends.iter().all(|end| end["last_code"] == "ok"), "{ends:?}");
@@ -1640,7 +2461,12 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
     }
 
     impl crate::agent::Model for ReadsReports {
-        async fn ask(&self, id: String, messages: Vec<Value>, _: Vec<Value>) -> Result<crate::ai::Answer, crate::ai::AiError> {
+        async fn ask(
+            &self,
+            id: String,
+            messages: Vec<Value>,
+            _: Vec<Value>,
+        ) -> Result<crate::ai::Answer, crate::ai::AiError> {
             let last: Value = messages
                 .iter()
                 .rev()
@@ -1652,26 +2478,45 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             let give_up = |why: String| ("give_up", json!({ "reason": why }));
             let (name, arguments) = match *turn {
                 0 => ("windows_list", json!({ "title_contains": "Notepad" })),
-                1 => match last["windows"].as_array().and_then(|w| w.iter().find(|w| w["class"] == "Notepad")).and_then(|w| w["id"].as_i64()) {
+                1 => match last["windows"]
+                    .as_array()
+                    .and_then(|w| w.iter().find(|w| w["class"] == "Notepad"))
+                    .and_then(|w| w["id"].as_i64())
+                {
                     Some(window) => {
                         self.found.lock().expect("found").0 = window;
                         ("windows_inspect", json!({ "window": window }))
                     }
                     None => give_up(format!("no Notepad in the list: {last}")),
                 },
-                2 => match last["controls"].as_array().and_then(|c| c.iter().find(|c| c["class"] == "Edit")).and_then(|c| c["selector"].as_str()) {
+                2 => match last["controls"]
+                    .as_array()
+                    .and_then(|c| c.iter().find(|c| c["class"] == "Edit"))
+                    .and_then(|c| c["selector"].as_str())
+                {
                     Some(selector) => {
                         let mut found = self.found.lock().expect("found");
                         found.1 = selector.to_owned();
-                        ("control_click", json!({ "window_id": found.0, "selector": selector }))
+                        (
+                            "control_click",
+                            json!({ "window_id": found.0, "selector": selector }),
+                        )
                     }
-                    None => give_up(format!("the map lists no edit control: {}", last["controls"])),
+                    None => give_up(format!(
+                        "the map lists no edit control: {}",
+                        last["controls"]
+                    )),
                 },
-                3 if last["status"] == "completed" => ("keyboard_type_text", json!({ "text": self.line })),
+                3 if last["status"] == "completed" => {
+                    ("keyboard_type_text", json!({ "text": self.line }))
+                }
                 4 if last["status"] == "completed" => {
                     let found = self.found.lock().expect("found");
-                    ("finish", json!({ "summary": "the line is typed in Notepad",
-                        "checks": [{ "window_id": found.0, "selector": found.1, "field": "text", "equals": self.line }] }))
+                    (
+                        "finish",
+                        json!({ "summary": "the line is typed in Notepad",
+                        "checks": [{ "window_id": found.0, "selector": found.1, "field": "text", "equals": self.line }] }),
+                    )
                 }
                 _ => give_up(format!("the step before did not complete: {last}")),
             };
@@ -1679,7 +2524,11 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             Ok(crate::ai::Answer {
                 text: None,
                 message: json!({ "role": "assistant", "content": null }),
-                tool_calls: vec![crate::ai::ToolCall { id: format!("{id}-call"), name: name.to_owned(), arguments }],
+                tool_calls: vec![crate::ai::ToolCall {
+                    id: format!("{id}-call"),
+                    name: name.to_owned(),
+                    arguments,
+                }],
                 finish_reason: "tool_calls".into(),
                 input_tokens: 0,
                 output_tokens: 0,
@@ -1693,7 +2542,10 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
     #[ignore = "Motus's loop moves the real pointer and types on the real keyboard into Notepad; run alone in the test VM, never on a person's desktop"]
     fn hand_moves_the_pointer_when_the_loop_of_an_objective_asks_in_notepad() {
         const LINE: &str = "typed by the loop of an objective 4217";
-        let home = std::path::PathBuf::from(std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"));
+        let home = std::path::PathBuf::from(
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a scratch folder for this test"),
+        );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
         std::fs::write(home.join("config.toml"), "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n")
             .expect("write the test configuration");
@@ -1706,23 +2558,43 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-        let seen = std::env::current_exe().expect("this program").parent().expect("its folder").join("seen");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let seen = std::env::current_exe()
+            .expect("this program")
+            .parent()
+            .expect("its folder")
+            .join("seen");
         let _ = std::fs::create_dir_all(&seen);
         let shot = |name: &str| match runtime.block_on(hand.capture(None, None, Some(1280))) {
             crate::CaptureOutcome::Taken { png, .. } => {
                 let file = seen.join(format!("{name}.png"));
-                println!("seen {}: {} bytes, written {}", file.display(), png.len(), std::fs::write(&file, &png).is_ok());
+                println!(
+                    "seen {}: {} bytes, written {}",
+                    file.display(),
+                    png.len(),
+                    std::fs::write(&file, &png).is_ok()
+                );
             }
             _ => println!("seen {name}: no picture"),
         };
 
-        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("start Notepad");
+        let mut notepad = std::process::Command::new("notepad.exe")
+            .spawn()
+            .expect("start Notepad");
         let pid = notepad.id();
         let mut window = None;
         for _ in 0..40 {
-            window = win32::window::list_windows().ok().and_then(|all| all.into_iter().find(|w| w.pid == pid && w.class == "Notepad"));
+            window = win32::window::list_windows().ok().and_then(|all| {
+                all.into_iter()
+                    .find(|w| w.pid == pid && w.class == "Notepad")
+            });
             if window.is_some() {
                 break;
             }
@@ -1735,10 +2607,29 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
 
         let caller = crate::Caller::local("loop-pointer-test", None);
         let world = crate::tools::live_tools_for_test(&hand.desktop, &caller);
-        let model = ReadsReports { line: LINE, turn: std::sync::Mutex::new(0), found: std::sync::Mutex::new((0, String::new())) };
-        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 8, max_time: std::time::Duration::from_secs(120), max_tokens: 10_000, min_checks: 0, acquisition: false };
+        let model = ReadsReports {
+            line: LINE,
+            turn: std::sync::Mutex::new(0),
+            found: std::sync::Mutex::new((0, String::new())),
+        };
+        let limits = crate::agent::Limits {
+            allow_mutations: true,
+            max_model_calls: 8,
+            max_time: std::time::Duration::from_secs(120),
+            max_tokens: 10_000,
+            min_checks: 0,
+            acquisition: false,
+        };
         // As the built-in agent `desktop`: the tools an objective is offered when it names no agent.
-        let brief = crate::agent::Brief { tools: Some(crate::agents::DESKTOP_TOOLS.iter().map(|t| (*t).to_owned()).collect()), ..Default::default() };
+        let brief = crate::agent::Brief {
+            tools: Some(
+                crate::agents::DESKTOP_TOOLS
+                    .iter()
+                    .map(|t| (*t).to_owned())
+                    .collect(),
+            ),
+            ..Default::default()
+        };
         let report = runtime.block_on(crate::agent::run_as(
             &brief,
             "Write one line in Notepad with the pointer and the keyboard.",
@@ -1750,16 +2641,27 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             &std::sync::atomic::AtomicBool::new(false),
         ));
         shot("42-after-the-loop");
-        println!("LOOP status {} code {} summary {}", report["status"], report["code"], report["summary"]);
+        println!(
+            "LOOP status {} code {} summary {}",
+            report["status"], report["code"], report["summary"]
+        );
         for (n, step) in report["steps"].as_array().into_iter().flatten().enumerate() {
-            println!("  LOOP step {n}: {} {} -> {}", step["tool"], step["arguments"], step["code"]);
+            println!(
+                "  LOOP step {n}: {} {} -> {}",
+                step["tool"], step["arguments"], step["code"]
+            );
         }
         println!("LOOP verification {}", report["verification"]);
         let at = win32::input::cursor_pos().ok();
-        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]").expect("a selector the reader knows");
+        let read = win32::control::control_text(window.id, "[CLASS:Edit; INSTANCE:1]")
+            .expect("a selector the reader knows");
         let _ = notepad.kill();
         let _ = notepad.wait();
-        assert_eq!((&report["status"], &report["code"]), (&json!("completed"), &json!("done")), "{report}");
+        assert_eq!(
+            (&report["status"], &report["code"]),
+            (&json!("completed"), &json!("done")),
+            "{report}"
+        );
         assert_eq!(read.map(|t| t.text), Ok(LINE.to_owned()));
         println!("LOOP NOTEPAD HOLDS {LINE:?}; pointer at {at:?}");
     }
@@ -1768,7 +2670,8 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
     #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone in the test VM"]
     fn hand_presses_a_button_without_the_pointer_and_leaves_its_evidence() {
         let home = std::path::PathBuf::from(
-            std::env::var_os("MOTUS_HOME").expect("MOTUS_HOME names a scratch folder for this test"),
+            std::env::var_os("MOTUS_HOME")
+                .expect("MOTUS_HOME names a scratch folder for this test"),
         );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
         std::fs::write(
@@ -1787,7 +2690,10 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             std::thread::sleep(std::time::Duration::from_millis(500));
             state = hand.state();
         }
-        assert_eq!(state["state"], "available", "the engine never became available: {state}");
+        assert_eq!(
+            state["state"], "available",
+            "the engine never became available: {state}"
+        );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1804,15 +2710,24 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         assert_eq!(pressed["action"], "windows_control_act", "{pressed}");
         assert_eq!(status(&pressed).as_deref(), Some("completed"), "{pressed}");
         assert_eq!(pressed["code"], "ok", "{pressed}");
-        assert_eq!(fixture.presses(), [1], "the window got the click of its OK button");
+        assert_eq!(
+            fixture.presses(),
+            [1],
+            "the window got the click of its OK button"
+        );
         // The evidence: a record always, and each picture is a file or a stated reason.
-        let record = pressed["evidence"]["record"]["path"].as_str().expect("the record's path");
+        let record = pressed["evidence"]["record"]["path"]
+            .as_str()
+            .expect("the record's path");
         let kept: Value =
             serde_json::from_slice(&std::fs::read(record).expect("read the record")).expect("JSON");
         assert_eq!(kept["action"], "windows_control_act");
         for side in ["before", "after"] {
             let shot = &pressed["evidence"][side];
-            assert!(shot.get("path").is_some() || shot.get("error").is_some(), "{side}: {shot}");
+            assert!(
+                shot.get("path").is_some() || shot.get("error").is_some(),
+                "{side}: {shot}"
+            );
             println!("evidence {side}: {shot}");
         }
 
@@ -1825,20 +2740,24 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         ));
         assert_eq!(status(&refused).as_deref(), Some("refused"), "{refused}");
         assert_eq!(refused["code"], "control_disabled", "{refused}");
-        assert_eq!(fixture.presses(), [1], "nothing was sent to the disabled button");
+        assert_eq!(
+            fixture.presses(),
+            [1],
+            "nothing was sent to the disabled button"
+        );
     }
 
     #[test]
     #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
     fn hand_reads_a_real_classic_control_with_autoitx() {
-        let fixture = win32::autoitx::test_support::EditControl::new(
-            "Motus Hand reaches AutoItX",
-        )
-        .expect("create hidden Edit fixture");
+        let fixture = win32::autoitx::test_support::EditControl::new("Motus Hand reaches AutoItX")
+            .expect("create hidden Edit fixture");
         let hand = Hand::start().expect("start the in-process Motus engine");
 
         assert_eq!(
-            hand.control_text(fixture.window_id(), "Edit1").expect("read Edit control").text,
+            hand.control_text(fixture.window_id(), "Edit1")
+                .expect("read Edit control")
+                .text,
             "Motus Hand reaches AutoItX"
         );
         assert_eq!(

@@ -51,8 +51,13 @@ pub(crate) struct Register {
 impl Register {
     /// The register kept in `file`: what the file holds, when it holds a register.
     pub(crate) fn kept_in(file: &Path) -> Self {
-        let mut register = Self { file: Some(file.to_owned()), ..Self::default() };
-        let rows = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok());
+        let mut register = Self {
+            file: Some(file.to_owned()),
+            ..Self::default()
+        };
+        let rows = std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok());
         for row in rows.unwrap_or_default().into_iter().take(MOST) {
             let text = |name: &str| row[name].as_str().unwrap_or_default().to_owned();
             let kind = match row["kind"].as_str() {
@@ -64,18 +69,29 @@ impl Register {
             if key.is_empty() {
                 continue;
             }
-            register.users.insert(key, User {
-                label: text("caller"),
-                kind,
-                scope: text("scope"),
-                first_ms: row["first_seen_ms"].as_u64().unwrap_or_default(),
-                last_ms: row["last_seen_ms"].as_u64().unwrap_or_default(),
-                calls: row["calls"].as_u64().unwrap_or_default(),
-                refused: row["refused"].as_u64().unwrap_or_default(),
-                last_tool: text("last_tool"),
-                last_refusal: row["last_refusal"]["code"].as_str().map(|code| (code.to_owned(), row["last_refusal"]["tool"].as_str().unwrap_or_default().to_owned())),
-                this_run: false,
-            });
+            register.users.insert(
+                key,
+                User {
+                    label: text("caller"),
+                    kind,
+                    scope: text("scope"),
+                    first_ms: row["first_seen_ms"].as_u64().unwrap_or_default(),
+                    last_ms: row["last_seen_ms"].as_u64().unwrap_or_default(),
+                    calls: row["calls"].as_u64().unwrap_or_default(),
+                    refused: row["refused"].as_u64().unwrap_or_default(),
+                    last_tool: text("last_tool"),
+                    last_refusal: row["last_refusal"]["code"].as_str().map(|code| {
+                        (
+                            code.to_owned(),
+                            row["last_refusal"]["tool"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
+                        )
+                    }),
+                    this_run: false,
+                },
+            );
         }
         register
     }
@@ -84,11 +100,15 @@ impl Register {
     /// it. A register that cannot be written stops nothing.
     fn write(&self) {
         let Some(file) = &self.file else { return };
-        let rows: Vec<Value> = self.users.iter().map(|(key, user)| {
-            let mut row = Self::row(user);
-            row["key"] = json!(key);
-            row
-        }).collect();
+        let rows: Vec<Value> = self
+            .users
+            .iter()
+            .map(|(key, user)| {
+                let mut row = Self::row(user);
+                row["key"] = json!(key);
+                row
+            })
+            .collect();
         let beside = file.with_extension("json.new");
         if std::fs::write(&beside, Value::Array(rows).to_string()).is_ok() {
             let _ = std::fs::rename(&beside, file);
@@ -110,7 +130,11 @@ impl Register {
     pub(crate) fn saw(&mut self, caller: &Caller, tool: &str, refusal: Option<&str>, unix_ms: u64) {
         let key = caller.presence_key();
         if !self.users.contains_key(&key) && self.users.len() >= MOST {
-            let oldest = self.users.iter().min_by_key(|(_, user)| user.last_ms).map(|(key, _)| key.clone());
+            let oldest = self
+                .users
+                .iter()
+                .min_by_key(|(_, user)| user.last_ms)
+                .map(|(key, _)| key.clone());
             if let Some(oldest) = oldest {
                 self.users.remove(&oldest);
             }
@@ -150,7 +174,11 @@ impl Register {
     /// The callers, the one seen last first.
     pub(crate) fn list(&self) -> Vec<Value> {
         let mut users: Vec<&User> = self.users.values().collect();
-        users.sort_by(|a, b| b.last_ms.cmp(&a.last_ms).then_with(|| a.label.cmp(&b.label)));
+        users.sort_by(|a, b| {
+            b.last_ms
+                .cmp(&a.last_ms)
+                .then_with(|| a.label.cmp(&b.label))
+        });
         users.into_iter().map(Self::row).collect()
     }
 }
@@ -158,13 +186,19 @@ impl Register {
 /// The register of this process.
 pub(crate) fn register() -> MutexGuard<'static, Register> {
     static REGISTER: OnceLock<Mutex<Register>> = OnceLock::new();
-    REGISTER.get_or_init(|| Mutex::new(kept())).lock().unwrap_or_else(PoisonError::into_inner)
+    REGISTER
+        .get_or_init(|| Mutex::new(kept()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The register of the home; in tests a register of memory only, so no test writes to the home.
 fn kept() -> Register {
     #[cfg(not(test))]
-    if let Some(home) = crate::engine::load().ok().and_then(|(paths, _)| paths.operations.parent().map(Path::to_owned)) {
+    if let Some(home) = crate::engine::load()
+        .ok()
+        .and_then(|(paths, _)| paths.operations.parent().map(Path::to_owned))
+    {
         return Register::kept_in(&home.join("callers.json"));
     }
     Register::default()
@@ -192,13 +226,30 @@ mod kept_tests {
         let mut second = Register::kept_in(&file);
         let listed = second.list();
         assert_eq!(listed.len(), 2);
-        assert_eq!((listed[0]["caller"].as_str(), listed[0]["calls"].as_u64(), listed[0]["seen_this_run"].as_bool()), (Some("two"), Some(1), Some(false)));
+        assert_eq!(
+            (
+                listed[0]["caller"].as_str(),
+                listed[0]["calls"].as_u64(),
+                listed[0]["seen_this_run"].as_bool()
+            ),
+            (Some("two"), Some(1), Some(false))
+        );
         assert_eq!(listed[0]["last_refusal"]["code"], "policy_denied");
         assert_eq!(listed[1]["first_seen_ms"], 10_000);
         second.saw(&one, "wait", None, 30_000);
         let listed = second.list();
-        assert_eq!((listed[0]["caller"].as_str(), listed[0]["calls"].as_u64(), listed[0]["seen_this_run"].as_bool()), (Some("one"), Some(2), Some(true)));
-        assert_eq!(listed[0]["first_seen_ms"], 10_000, "the first time seen is the one of the earlier process");
+        assert_eq!(
+            (
+                listed[0]["caller"].as_str(),
+                listed[0]["calls"].as_u64(),
+                listed[0]["seen_this_run"].as_bool()
+            ),
+            (Some("one"), Some(2), Some(true))
+        );
+        assert_eq!(
+            listed[0]["first_seen_ms"], 10_000,
+            "the first time seen is the one of the earlier process"
+        );
 
         // A file that is not a register is an empty register, and is replaced at the next write.
         std::fs::write(&file, "not json").unwrap();
@@ -218,28 +269,60 @@ mod tests {
     fn a_caller_is_one_entry_with_its_calls_its_refusals_and_what_it_did_last() {
         let mut register = Register::default();
         let editor = Caller::local("stdio-1", Some("editor"));
-        let peer = Caller::Peer { name: "laptop".into() };
+        let peer = Caller::Peer {
+            name: "laptop".into(),
+        };
         register.saw(&editor, "status", None, 10);
         register.saw(&editor, "mouse_click", Some("policy_denied"), 20);
         register.saw(&editor, "windows_list", None, 30);
         register.saw(&peer, "status", None, 25);
-        register.saw(&Caller::Task { peer: "laptop".into(), task_id: "7".into() }, "status", None, 40);
+        register.saw(
+            &Caller::Task {
+                peer: "laptop".into(),
+                task_id: "7".into(),
+            },
+            "status",
+            None,
+            40,
+        );
         let list = register.list();
         assert_eq!(list.len(), 2, "a task is its peer: {list:?}");
         assert_eq!(list[0]["caller"], "laptop");
-        assert_eq!((&list[0]["kind"], &list[0]["calls"], &list[0]["scope"]), (&json!("peer"), &json!(2), &json!("task:laptop/7")));
+        assert_eq!(
+            (&list[0]["kind"], &list[0]["calls"], &list[0]["scope"]),
+            (&json!("peer"), &json!(2), &json!("task:laptop/7"))
+        );
         let editor = &list[1];
-        assert_eq!((&editor["caller"], &editor["kind"], &editor["scope"]), (&json!("editor"), &json!("local"), &json!("local")));
-        assert_eq!((&editor["first_seen_ms"], &editor["last_seen_ms"]), (&json!(10), &json!(30)));
-        assert_eq!((&editor["calls"], &editor["refused"], &editor["last_tool"]), (&json!(3), &json!(1), &json!("windows_list")));
-        assert_eq!(editor["last_refusal"], json!({ "code": "policy_denied", "tool": "mouse_click" }));
+        assert_eq!(
+            (&editor["caller"], &editor["kind"], &editor["scope"]),
+            (&json!("editor"), &json!("local"), &json!("local"))
+        );
+        assert_eq!(
+            (&editor["first_seen_ms"], &editor["last_seen_ms"]),
+            (&json!(10), &json!(30))
+        );
+        assert_eq!(
+            (&editor["calls"], &editor["refused"], &editor["last_tool"]),
+            (&json!(3), &json!(1), &json!("windows_list"))
+        );
+        assert_eq!(
+            editor["last_refusal"],
+            json!({ "code": "policy_denied", "tool": "mouse_click" })
+        );
     }
 
     #[test]
     fn a_local_client_with_the_name_of_a_peer_is_another_entry() {
         let mut register = Register::default();
         register.saw(&Caller::local("stdio-1", Some("laptop")), "status", None, 1);
-        register.saw(&Caller::Peer { name: "laptop".into() }, "status", None, 2);
+        register.saw(
+            &Caller::Peer {
+                name: "laptop".into(),
+            },
+            "status",
+            None,
+            2,
+        );
         let kinds: Vec<_> = register.list().iter().map(|u| u["kind"].clone()).collect();
         assert_eq!(kinds, [json!("peer"), json!("local")]);
     }
@@ -248,11 +331,19 @@ mod tests {
     fn the_register_keeps_a_bounded_number_and_drops_the_one_seen_longest_ago() {
         let mut register = Register::default();
         for n in 0..MOST as u64 + 3 {
-            register.saw(&Caller::local("stdio", Some(&format!("client{n}"))), "status", None, n);
+            register.saw(
+                &Caller::local("stdio", Some(&format!("client{n}"))),
+                "status",
+                None,
+                n,
+            );
         }
         let list = register.list();
         assert_eq!(list.len(), MOST);
-        assert!(list.iter().all(|u| u["caller"] != "client0" && u["caller"] != "client2"));
+        assert!(
+            list.iter()
+                .all(|u| u["caller"] != "client0" && u["caller"] != "client2")
+        );
         assert_eq!(list[0]["caller"], format!("client{}", MOST + 2));
     }
 }

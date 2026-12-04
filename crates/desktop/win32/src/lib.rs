@@ -12,18 +12,18 @@
 #![cfg(windows)]
 
 pub mod activity;
+pub mod application;
 pub mod autoitx;
 pub mod border;
 pub mod capture;
-pub mod ocr;
 pub mod clipboard;
-pub mod application;
 pub mod console;
 pub mod control;
 pub mod dpapi;
 mod error;
 pub mod handle;
 pub mod input;
+pub mod ocr;
 pub mod person;
 pub mod pipe;
 pub mod session;
@@ -78,18 +78,26 @@ impl Rect {
 pub fn process_names() -> Vec<String> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
     };
     let mut names = Vec::new();
     // SAFETY: a snapshot of the process list; the handle is closed below.
     let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return names;
     };
-    let mut entry = PROCESSENTRY32W { dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0), ..Default::default() };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0),
+        ..Default::default()
+    };
     // SAFETY: `entry` is a valid PROCESSENTRY32W with its size set, as the calls require.
     let mut more = unsafe { Process32FirstW(snapshot, &raw mut entry) }.is_ok();
     while more {
-        let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
         names.push(String::from_utf16_lossy(&entry.szExeFile[..end]));
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot, &raw mut entry) }.is_ok();
@@ -156,9 +164,16 @@ pub fn virtual_screen() -> Rect {
 pub fn input_idle_ms() -> Option<u64> {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
     // SAFETY: the structure is a local with its size set, as the call requires.
-    unsafe { GetLastInputInfo(&raw mut last).as_bool().then(|| u64::from(GetTickCount().wrapping_sub(last.dwTime))) }
+    unsafe {
+        GetLastInputInfo(&raw mut last)
+            .as_bool()
+            .then(|| u64::from(GetTickCount().wrapping_sub(last.dwTime)))
+    }
 }
 
 pub fn tick_ms() -> u64 {

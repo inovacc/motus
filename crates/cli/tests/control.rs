@@ -99,7 +99,10 @@ fn wait_for_with_stderr(rx: &Receiver<String>, stderr: &Receiver<String>, needle
                 while let Ok(line) = stderr.recv_timeout(Duration::from_millis(250)) {
                     errors.push(line);
                 }
-                panic!("stdout closed before {needle:?}; stderr: {}", errors.join("\\n"));
+                panic!(
+                    "stdout closed before {needle:?}; stderr: {}",
+                    errors.join("\\n")
+                );
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
         }
@@ -433,7 +436,10 @@ fn a_stdio_server_with_no_motus_up_starts_one_that_serves_it_and_outlives_it() {
     }
     drop(stdio);
     // The client is gone; the Motus it started stays.
-    assert!(listening(data.path()), "the started Motus outlives the stdio server");
+    assert!(
+        listening(data.path()),
+        "the started Motus outlives the stdio server"
+    );
     // A second stdio server joins it and starts nothing.
     let mut again = motus(data.path(), &["mcp", "stdio"])
         .spawn()
