@@ -112,6 +112,14 @@ One operation: what was asked, how it ended, what it cost, each step with its to
 |---|---|
 | `<id>` | The operation's id |
 
+## `motus acquisitions resume`
+
+Take up an acquisition paused by your input, the session lock, the emergency stop or its requester: it runs again under the same id, once the desktop is free for Motus
+
+| Option | What it does |
+|---|---|
+| `<id>` | The acquisition's execution id |
+
 ## `motus panel`
 
 Write what Motus keeps as one page: what waits for you, operations, usage, schedule, learning, agents, skills, memory, applications, plans
