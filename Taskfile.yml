@@ -47,6 +47,7 @@ tasks:
     desc: Clippy on every target, warnings are errors
     cmds:
       - cargo clippy --all-targets -j{{.JOBS}} -- -D warnings
+      - cargo clippy -p cli --examples --features fixtures -j{{.JOBS}} -- -D warnings
 
   lint:engine:
     desc: Clippy on the engine alone, without the server and with only `capture`
@@ -86,3 +87,22 @@ tasks:
     desc: Print the generated command reference (docs/COMMANDS.md is this output)
     cmds:
       - cargo run -j{{.JOBS}} -p cli -- commands
+
+  build:vm:acquisition:
+    desc: Put motus.exe and the A6 program (crates/cli/examples/vm_acquisition.rs) in vm/acquisition/bin, the task folder Planchet signs and puts on the VM's disc
+    cmds:
+      - cargo install --locked --debug --force --path crates/cli --bin motus --root vm/acquisition -j{{.JOBS}}
+      - cargo install --locked --debug --force --path crates/cli --example vm_acquisition --features fixtures --root vm/acquisition -j{{.JOBS}}
+
+  test:vm:acquisition:
+    desc: "PAID: slice A6 in the test VM through Planchet: 3 acquisitions from a local mail site with the platform's model, then a deliberate Send (needs BASE, SNAPSHOT, PACKAGES_ISO)"
+    requires:
+      vars: [BASE, SNAPSHOT, PACKAGES_ISO]
+    vars:
+      PLANCHET: '{{.PLANCHET | default "planchet"}}'
+      LOGON: '{{.LOGON | default "win10"}}'
+      PROXY_PORT: '{{.PROXY_PORT | default "8443"}}'
+      VNC_PORT: '{{.VNC_PORT | default "5971"}}'
+    cmds:
+      - task: build:vm:acquisition
+      - '{{.PLANCHET}} run --base {{.BASE}} --snapshot {{.SNAPSHOT}} --task vm/acquisition --packages-iso {{.PACKAGES_ISO}} --host-only-network --ai-key --ai-proxy-port {{.PROXY_PORT}} --logon {{.LOGON}} --vnc-port {{.VNC_PORT}} --timeout-min 90'

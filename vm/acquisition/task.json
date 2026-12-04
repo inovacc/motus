@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "motus-vm-acquisition",
+  "env": {},
+  "steps": [
+    { "id": "copy-programs", "do": "copy_tree", "from": "task:bin", "to": "work:bin" },
+    { "id": "acquire-local-mail", "do": "exec", "program": "work:bin/vm_acquisition.exe",
+      "args": ["--runs", "3", "--out", "out:"],
+      "env": { "MOTUS_HOME": "work:motus-home" },
+      "session": "interactive", "timeout_s": 3600, "stop_on_fail": true },
+    { "id": "keep-the-report", "do": "artifact", "path": "out:vm-acquisition.json" }
+  ]
+}

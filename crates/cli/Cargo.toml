@@ -13,6 +13,14 @@ workspace = true
 name = "motus"
 path = "src/main.rs"
 
+[features]
+# The local mail site and the guest side of the test VM, for `examples/vm_acquisition.rs` only.
+fixtures = ["motus/fixtures"]
+
+[[example]]
+name = "vm_acquisition"
+required-features = ["fixtures"]
+
 [dependencies]
 motus = { path = "../.." }
 clap = { version = "4", features = ["derive"] }
