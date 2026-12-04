@@ -364,8 +364,16 @@ pub struct ControlActArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ExecuteArgs {
-    /// What must be true at the end, in words. Name the window by its title.
+    /// What must be true at the end, in words. Name the window by its title. Empty with
+    /// `acquisition`.
+    #[serde(default)]
     pub objective: String,
+    /// motus_submit only: an evidence request of the contract `acquisition/1` (schema
+    /// `request.v1`), given alone. The answer carries the contract's response under the key
+    /// `acquisition`; read it again with motus_operation. A request sent again with the same
+    /// `request_id` answers the same execution; with another body it is rejected
+    /// (`request_id_reused`). Only a local client that declared its name may send one.
+    pub acquisition: Option<serde_json::Value>,
     /// When false nothing that changes the desktop is run; the objective can only be answered
     /// from what is read. Default true.
     pub allow_mutations: Option<bool>,
@@ -629,6 +637,12 @@ pub struct StoredOperationArgs {
     /// true, with no id: the addresses of the evidence of your latest 20 operations, as
     /// `resources` (uri, operation_id, objective). Each is read with `evidence`.
     pub resources: Option<bool>,
+    /// With the id of an acquisition: the first record of the page `evidence_records` answers
+    /// (0 is the first). Default 0.
+    pub records_from: Option<u32>,
+    /// With the id of an acquisition: how many records the page holds (1-100). Not given: no
+    /// records, only the status.
+    pub records_limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

@@ -4,6 +4,10 @@ Written by `motus commands` from the program's own command tree; a test fails wh
 page and the tree differ. To change it, change the command and run
 `cargo run -p cli -- commands` into this file.
 
+## `motus`
+
+Windows desktop automation for AI agents, with the person's own input always first
+
 ## `motus run`
 
 Serve the MCP tools on 127.0.0.1 until Ctrl+C or Quit in the tray menu

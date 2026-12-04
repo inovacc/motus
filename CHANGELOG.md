@@ -15,6 +15,13 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- `motus_submit` takes an evidence request of the contract `acquisition/1` (`acquisition`, given alone) from a
+  local client that declared its name, and answers the contract's response under `acquisition`. The same
+  `request_id` from the same client answers the same execution; another body is rejected `request_id_reused`.
+  `motus_operation` reads an acquisition again, for its requester only, with `records_from` / `records_limit`.
+  Motus does not read a source yet: an accepted request's execution ends `failed` with `acquirer_not_built`.
+  The operations database moves to schema 12 (table `acquisitions`).
+
 ## 0.1.1 - 2026-12-03
 
 - An objective that meets an elevated window (Device Manager, for example) is told `elevated_window` when it tries to act on it, instead of being sent to read it again.

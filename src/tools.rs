@@ -1084,6 +1084,7 @@ impl LiveTools {
                 return code::refusal("agent_run", code::INVALID, "agent and objective are required".into());
             };
             let asked = crate::mcp::ExecuteArgs {
+                acquisition: None,
                 objective: objective.to_owned(),
                 agent: Some(agent.to_owned()),
                 allow_mutations: Some(arguments["allow_mutations"].as_bool().unwrap_or(false)),
@@ -1796,6 +1797,13 @@ pub(crate) async fn motus_execute(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
+    if a.acquisition.is_some() {
+        return ToolOutcome::of(code::refusal(
+            "motus_execute",
+            code::INVALID,
+            "an acquisition is sent with motus_submit".to_owned(),
+        ));
+    }
     if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref(), a.then_inputs.as_deref())) {
         return ToolOutcome::of(code::refusal("motus_execute", code::INVALID, why.to_owned()));
     }
@@ -1866,6 +1874,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         _ => (None, None),
     };
     Some(crate::mcp::ExecuteArgs {
+        acquisition: None,
         objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
         then_objectives: later.filter(|_| rest.is_some()),
         then_inputs: later_inputs.filter(|_| rest.is_some()),
@@ -1960,6 +1969,9 @@ pub(crate) async fn motus_submit(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
+    if let Some(request) = &a.acquisition {
+        return acquisition_submit(caller, &a, request);
+    }
     if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref(), a.then_inputs.as_deref())) {
         return ToolOutcome::of(code::refusal("motus_submit", code::INVALID, why.to_owned()));
     }
@@ -2001,6 +2013,146 @@ pub(crate) async fn motus_submit(
     }))
 }
 
+/// The tool answer that carries an acquisition response: Motus's envelope, the contract's
+/// response under `acquisition`.
+fn acquisition_answer(action: &str, response: Value) -> ToolOutcome {
+    ToolOutcome::of(json!({
+        "action": action,
+        "status": "completed",
+        "code": code::OK,
+        "acquisition": response,
+    }))
+}
+
+/// motus_submit with an evidence request of the contract `acquisition/1`.
+///
+/// Until the acquirer reads a source (slices A3 and A4 of `docs/designs/observable-evidence.md`),
+/// an accepted request's execution ends at once `failed` with `acquirer_not_built`.
+fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Value) -> ToolOutcome {
+    use crate::acquisition::{self as acq, Fault};
+    let given_id = request["request_id"].as_str();
+    let reject = |code: &'static str, field: Option<&str>, message: String| {
+        acquisition_answer(
+            "motus_submit",
+            acq::rejected(given_id, &Fault { code, field: field.map(str::to_owned), message }),
+        )
+    };
+    let others = [
+        ("objective", !a.objective.trim().is_empty()),
+        ("allow_mutations", a.allow_mutations.is_some()),
+        ("max_steps", a.max_steps.is_some()),
+        ("timeout_ms", a.timeout_ms.is_some()),
+        ("max_tokens", a.max_tokens.is_some()),
+        ("agent", a.agent.is_some()),
+        ("resume_of", a.resume_of.is_some()),
+        ("input", a.input.is_some()),
+        ("then_agent", a.then_agent.is_some()),
+        ("then_objectives", a.then_objectives.is_some()),
+        ("then_inputs", a.then_inputs.is_some()),
+    ];
+    if let Some((name, _)) = others.iter().find(|(_, given)| *given) {
+        return reject("field_not_allowed", None, format!("{name} is not given with acquisition"));
+    }
+    let requester = match caller {
+        Caller::Local { client: Some(name), .. } => name.clone(),
+        Caller::Local { .. } => {
+            return reject("requester_unnamed", None, "the MCP client declared no name (clientInfo.name)".into());
+        }
+        _ => return reject("not_for_this_caller", None, "only a program on this machine sends an acquisition".into()),
+    };
+    let parsed = match acq::parse(request) {
+        Ok(parsed) => parsed,
+        Err(fault) => return acquisition_answer("motus_submit", acq::rejected(given_id, &fault)),
+    };
+    if let Err(fault) = acq::admit(&parsed) {
+        return acquisition_answer("motus_submit", acq::rejected(given_id, &fault));
+    }
+    let failed = |code: &'static str, why: String| ToolOutcome::of(code::refusal("motus_submit", code, why));
+    let paths = match crate::engine::load() {
+        Ok((paths, _)) => paths,
+        Err(why) => return failed(code::FAILED, why.to_string()),
+    };
+    let store = match operations(&paths.operations) {
+        Ok(store) => store,
+        Err(why) => return failed("operations_store_failed", why),
+    };
+    let request_id = parsed.request_id.to_ascii_lowercase();
+    let execution_id = crate::desktop::new_id();
+    let claim = crate::operations::AcquisitionClaim {
+        requester: &requester,
+        request_id: &request_id,
+        request_sha256: &acq::request_sha256(request),
+        request: &request.to_string(),
+        execution_id: &execution_id,
+    };
+    let owner = caller.scope();
+    let objective = format!("acquisition {request_id} {}", parsed.source);
+    let execution_id = match store.acquisition_begin(&claim, &owner, &objective) {
+        Ok(crate::operations::Claimed::New) => {
+            let report = json!({
+                "status": crate::operations::FAILED,
+                "code": "acquirer_not_built",
+                "detail": "Motus does not read a source yet: the request is kept and its execution ended",
+            });
+            if let Err(error) = store.finish(&execution_id, crate::operations::FAILED, "acquirer_not_built", &report) {
+                return failed(error.code(), error.to_string());
+            }
+            execution_id
+        }
+        Ok(crate::operations::Claimed::Same(earlier)) => earlier,
+        Ok(crate::operations::Claimed::Reused) => {
+            return reject(
+                "request_id_reused",
+                Some("/request_id"),
+                "this request_id was sent before with another body".into(),
+            );
+        }
+        Err(error) => return failed(error.code(), error.to_string()),
+    };
+    match acquisition_response(store, &owner, &execution_id) {
+        Ok(Some(response)) => acquisition_answer("motus_submit", response),
+        Ok(None) => failed("operation_unknown", "the execution was not found".into()),
+        Err(error) => failed(error.code(), error.to_string()),
+    }
+}
+
+/// The contract's response for an operation that executes an acquisition, else `None`.
+fn acquisition_response(
+    store: &crate::operations::Store,
+    owner: &str,
+    execution_id: &str,
+) -> Result<Option<Value>, crate::operations::StoreError> {
+    let Some((_, request_id, records)) = store.acquisition_of(execution_id)? else {
+        return Ok(None);
+    };
+    let stored = store.get(owner, execution_id)?;
+    Ok(Some(crate::acquisition::response(&crate::acquisition::Execution {
+        request_id: &request_id,
+        execution_id,
+        state: stored["state"].as_str().unwrap_or_default(),
+        code: stored["code"].as_str(),
+        created_ms: stored["created_ms"].as_i64().unwrap_or_default(),
+        updated_ms: stored["updated_ms"].as_i64().unwrap_or_default(),
+        records_total: records,
+    })))
+}
+
+/// Whether `caller` may read operation `id`: an acquisition answers only the requester that
+/// sent it; any other operation, its owner (checked by the store).
+fn acquisition_reader(
+    store: &crate::operations::Store,
+    caller: &Caller,
+    id: &str,
+) -> Result<(), crate::operations::StoreError> {
+    match store.acquisition_of(id)? {
+        Some((requester, ..)) => match caller {
+            Caller::Local { client: Some(name), .. } if *name == requester => Ok(()),
+            _ => Err(crate::operations::StoreError::Unknown),
+        },
+        None => Ok(()),
+    }
+}
+
 /// Asks one of the caller's running operations to stop.
 pub(crate) async fn motus_cancel(caller: &Caller, a: crate::mcp::CancelArgs) -> ToolOutcome {
     let refuse = |code: &'static str, detail: String| {
@@ -2015,7 +2167,11 @@ pub(crate) async fn motus_cancel(caller: &Caller, a: crate::mcp::CancelArgs) -> 
         Ok(store) => store,
         Err(why) => return refuse("operations_store_failed", why),
     };
-    // Its owner only: another caller's operation is unknown.
+    // Its owner only: another caller's operation is unknown, and an acquisition another
+    // requester's.
+    if let Err(error) = acquisition_reader(store, caller, &a.operation_id) {
+        return refuse(error.code(), error.to_string());
+    }
     let stored = match store.get(&caller.scope().to_string(), &a.operation_id) {
         Ok(stored) => stored,
         Err(error) => return refuse(error.code(), error.to_string()),
@@ -2788,6 +2944,15 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
     if !DETAIL_LEVELS.contains(&level) {
         return refuse(code::INVALID, format!("detail is one of {}", DETAIL_LEVELS.join(", ")));
     }
+    if let Some(id) = &a.operation_id {
+        // An acquisition answers only the requester that sent it.
+        if let Err(error) = acquisition_reader(store, caller, id) {
+            return refuse(error.code(), error.to_string());
+        }
+    }
+    if a.records_limit.is_some_and(|n| !(1..=100).contains(&n)) {
+        return refuse(code::INVALID, "records_limit is 1 to 100".into());
+    }
     if let Some(which) = a.evidence.as_deref() {
         let Some(id) = &a.operation_id else {
             return refuse(code::INVALID, "evidence needs operation_id".into());
@@ -2819,7 +2984,18 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
         };
     }
     let read = match &a.operation_id {
-        Some(id) => store.get(&owner, id).map(|operation| json!({ "operation": at_level(&operation, level), "detail": level })),
+        Some(id) => store.get(&owner, id).and_then(|operation| {
+            let mut answer = json!({ "operation": at_level(&operation, level), "detail": level });
+            if let Some(mut response) = acquisition_response(store, &owner, id)? {
+                if a.records_limit.is_some() {
+                    // No record is kept yet (slice A3): every page is empty.
+                    response["records_from"] = json!(a.records_from.unwrap_or(0));
+                    response["evidence_records"] = json!([]);
+                }
+                answer["acquisition"] = response;
+            }
+            Ok(answer)
+        }),
         None if a.resources.unwrap_or(false) => store.recent(&owner, 20).and_then(|list| {
             let mut resources = Vec::new();
             for row in &list {
@@ -3409,6 +3585,7 @@ mod episode_tests {
     fn a_chain_gives_the_second_run_the_firsts_answer_and_keeps_its_report() {
         let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
         let follow = || crate::mcp::ExecuteArgs {
+            acquisition: None,
             objective: "fill the form".into(),
             allow_mutations: Some(true),
             max_steps: Some(7),

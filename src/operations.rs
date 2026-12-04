@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 11;
+const SCHEMA: i64 = 12;
 
 /// The kinds of a note about an application.
 pub const APP_KINDS: [&str; 5] = ["window", "control", "success", "error", "note"];
@@ -37,6 +37,26 @@ pub const EXPIRED: &str = "expired";
 /// Whether an operation may go from `from` to `to`: only a running one changes, and only to an end.
 pub fn may(from: &str, to: &str) -> bool {
     from == RUNNING && matches!(to, COMPLETED | FAILED | INTERRUPTED | CANCELLED)
+}
+
+/// An acquisition request as [`Store::acquisition_begin`] keys and keeps it.
+pub struct AcquisitionClaim<'a> {
+    pub requester: &'a str,
+    pub request_id: &'a str,
+    pub request_sha256: &'a str,
+    pub request: &'a str,
+    pub execution_id: &'a str,
+}
+
+/// What [`Store::acquisition_begin`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Claimed {
+    /// No execution had the request: this one is started.
+    New,
+    /// The same request was sent before: its execution.
+    Same(String),
+    /// The request id was sent before with another body.
+    Reused,
 }
 
 #[derive(Debug)]
@@ -252,6 +272,21 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if found < 12 {
+            // An acquisition (contract acquisition/1): one row per request of a requester, made in
+            // the same transaction as its operation, so a request sent twice starts one execution.
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE acquisitions (
+                     requester TEXT NOT NULL, request_id TEXT NOT NULL,
+                     request_sha256 TEXT NOT NULL, request TEXT NOT NULL,
+                     execution_id TEXT NOT NULL UNIQUE REFERENCES operations (id),
+                     records INTEGER NOT NULL DEFAULT 0, created_ms INTEGER NOT NULL,
+                     PRIMARY KEY (requester, request_id));
+                 PRAGMA user_version = 12;
+                 COMMIT;",
+            )?;
+        }
         // No run of a job outlives its process.
         db.execute("UPDATE jobs SET running = 0 WHERE running = 1", [])?;
         let cut = db.execute(
@@ -275,6 +310,59 @@ impl Store {
             params![id, owner, objective, RUNNING, now],
         )?;
         Ok(())
+    }
+
+    /// Starts the execution of an acquisition request, or finds the one it already has: the
+    /// request's row and its `running` operation are written in one transaction, keyed by
+    /// `(requester, request_id)`.
+    pub fn acquisition_begin(
+        &self,
+        claim: &AcquisitionClaim<'_>,
+        owner: &str,
+        objective: &str,
+    ) -> Result<Claimed, StoreError> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let found: Option<(String, String)> = tx
+            .query_row(
+                "SELECT execution_id, request_sha256 FROM acquisitions WHERE requester = ?1 AND request_id = ?2",
+                params![claim.requester, claim.request_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((execution_id, sha256)) = found {
+            return Ok(if sha256 == claim.request_sha256 {
+                Claimed::Same(execution_id)
+            } else {
+                Claimed::Reused
+            });
+        }
+        let now = now_ms();
+        tx.execute(
+            "INSERT INTO operations (id, owner, objective, state, created_ms, updated_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            params![claim.execution_id, owner, objective, RUNNING, now],
+        )?;
+        tx.execute(
+            "INSERT INTO acquisitions (requester, request_id, request_sha256, request, execution_id, created_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![claim.requester, claim.request_id, claim.request_sha256, claim.request, claim.execution_id, now],
+        )?;
+        tx.commit()?;
+        Ok(Claimed::New)
+    }
+
+    /// The acquisition an operation executes: (requester, request id, records kept), or `None`
+    /// for an operation that is not one.
+    pub fn acquisition_of(&self, execution_id: &str) -> Result<Option<(String, String, usize)>, StoreError> {
+        Ok(self
+            .db()
+            .query_row(
+                "SELECT requester, request_id, records FROM acquisitions WHERE execution_id = ?1",
+                [execution_id],
+                |r| Ok((r.get(0)?, r.get(1)?, usize::try_from(r.get::<_, i64>(2)?).unwrap_or(0))),
+            )
+            .optional()?)
     }
 
     /// The checkpoint: step `n` of a running operation, as it ended.
@@ -1084,6 +1172,30 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_sent_twice_starts_one_execution_and_a_changed_body_is_refused() {
+        let store = Store::in_memory();
+        let claim = |requester, request_id, sha, execution_id| AcquisitionClaim {
+            requester,
+            request_id,
+            request_sha256: sha,
+            request: "{}",
+            execution_id,
+        };
+        let begin = |c: AcquisitionClaim<'_>| store.acquisition_begin(&c, "local", "acquisition r1 gmail").unwrap();
+        assert_eq!(begin(claim("sounding", "r1", "aa", "e1")), Claimed::New);
+        assert_eq!(begin(claim("sounding", "r1", "aa", "e2")), Claimed::Same("e1".into()));
+        assert_eq!(begin(claim("sounding", "r1", "bb", "e3")), Claimed::Reused);
+        // The key is the requester's: another requester may use the same id.
+        assert_eq!(begin(claim("lumi", "r1", "bb", "e4")), Claimed::New);
+        assert_eq!(store.get("local", "e1").unwrap()["state"], RUNNING);
+        assert_eq!(store.get("local", "e2").unwrap_err().code(), "operation_unknown", "no second operation");
+        assert_eq!(store.get("local", "e3").unwrap_err().code(), "operation_unknown");
+        assert_eq!(store.acquisition_of("e1").unwrap(), Some(("sounding".into(), "r1".into(), 0)));
+        assert_eq!(store.acquisition_of("e4").unwrap().map(|a| a.0), Some("lumi".into()));
+        assert_eq!(store.acquisition_of("nope").unwrap(), None);
+    }
 
     #[test]
     fn a_failed_run_is_made_again_after_a_wait_that_doubles_until_the_retries_are_used() {

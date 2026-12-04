@@ -235,6 +235,7 @@ fn the_tool_list() -> Vec<String> {
         "motus_learning",
         "motus_memory",
         "motus_remember",
+        "motus_notices",
         "motus_schedule",
         "motus_skills",
         "motus_trail",

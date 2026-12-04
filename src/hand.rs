@@ -457,6 +457,7 @@ mod tests {
         assert_eq!(state["state"], "available", "the engine never became available: {state}");
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         let arguments = crate::mcp::ExecuteArgs {
+            acquisition: None,
             objective: format!(
                 "In the window whose id is {}, make the first edit control (its text is `old`) hold exactly: {LINE}",
                 form.window_id()
@@ -960,6 +961,7 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
         let _ = runtime.block_on(hand.move_to(5, 5, None));
         shot("51-before-the-objective");
         let arguments = crate::mcp::ExecuteArgs {
+            acquisition: None,
             objective: format!("Notepad is open and empty. Click in its text area with the pointer and type exactly this line with the keyboard: {LINE}"),
             allow_mutations: Some(true),
             max_steps: Some(10),
@@ -1055,6 +1057,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let _ = runtime.block_on(hand.move_to(5, 5, None));
         shot("61-before-the-objective-form");
         let arguments = crate::mcp::ExecuteArgs {
+            acquisition: None,
             objective: "Microsoft Edge shows a page with a small form. Type Ana in the field named Nombre and Lisboa in the field named Ciudad, then press the button Guardar. Use the pointer and the keyboard.".to_owned(),
             allow_mutations: Some(true),
             max_steps: Some(16),
@@ -1179,6 +1182,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let window = window.expect("Notepad's window");
         shot("81-before-the-chain");
         let arguments = crate::mcp::ExecuteArgs {
+            acquisition: None,
             objective: "PIECE-ONE: write the first piece in Notepad and hand the second to another agent.".to_owned(),
             allow_mutations: Some(true),
             max_steps: Some(12),
