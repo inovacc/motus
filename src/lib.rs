@@ -42,6 +42,8 @@ mod wait;
 mod window_act;
 
 #[cfg(all(windows, feature = "server"))]
+mod acquisition;
+#[cfg(all(windows, feature = "server"))]
 mod agent;
 #[cfg(all(windows, feature = "server"))]
 mod ai;

@@ -1084,6 +1084,7 @@ impl LiveTools {
                 return code::refusal("agent_run", code::INVALID, "agent and objective are required".into());
             };
             let asked = crate::mcp::ExecuteArgs {
+                acquisition: None,
                 objective: objective.to_owned(),
                 agent: Some(agent.to_owned()),
                 allow_mutations: Some(arguments["allow_mutations"].as_bool().unwrap_or(false)),
@@ -1391,6 +1392,7 @@ fn prepare(
         ),
         max_tokens: a.max_tokens.unwrap_or(200_000).clamp(1_000, 2_000_000).min(agent.max_tokens.unwrap_or(2_000_000)),
         min_checks: skill_checks,
+        acquisition: false,
     };
     let id = crate::desktop::new_id();
     // The record: begun before the first step, a checkpoint per step, the end with the report.
@@ -1799,6 +1801,13 @@ pub(crate) async fn motus_execute(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
+    if a.acquisition.is_some() {
+        return ToolOutcome::of(code::refusal(
+            "motus_execute",
+            code::INVALID,
+            "an acquisition is sent with motus_submit".to_owned(),
+        ));
+    }
     if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref(), a.then_inputs.as_deref())) {
         return ToolOutcome::of(code::refusal("motus_execute", code::INVALID, why.to_owned()));
     }
@@ -1869,6 +1878,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         _ => (None, None),
     };
     Some(crate::mcp::ExecuteArgs {
+        acquisition: None,
         objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
         then_objectives: later.filter(|_| rest.is_some()),
         then_inputs: later_inputs.filter(|_| rest.is_some()),
@@ -1963,6 +1973,9 @@ pub(crate) async fn motus_submit(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
+    if let Some(request) = &a.acquisition {
+        return acquisition_submit(d, caller, &a, request);
+    }
     if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref(), a.then_inputs.as_deref())) {
         return ToolOutcome::of(code::refusal("motus_submit", code::INVALID, why.to_owned()));
     }
@@ -2004,6 +2017,372 @@ pub(crate) async fn motus_submit(
     }))
 }
 
+/// The tool answer that carries an acquisition response: Motus's envelope, the contract's
+/// response under `acquisition`.
+fn acquisition_answer(action: &str, response: Value) -> ToolOutcome {
+    ToolOutcome::of(json!({
+        "action": action,
+        "status": "completed",
+        "code": code::OK,
+        "acquisition": response,
+    }))
+}
+
+/// motus_submit with an evidence request of the contract `acquisition/1`.
+///
+/// Before it is taken: the model is the platform's (`model_not_platform`), a request that opens
+/// messages is refused when `acquisition.mark_read` is `deny`, and the requester is listed in
+/// `[acquisition.requesters]` or admitted by the person (`requester_not_admitted` leaves the approval
+/// request). Its spool is made when it is accepted, and the acquirer starts on the desktop
+/// (`start_acquirer`); what keeps it from starting ends the execution `failed` with the reason.
+fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Value) -> ToolOutcome {
+    use crate::acquisition::{self as acq, Fault};
+    let given_id = request["request_id"].as_str();
+    let reject = |code: &'static str, field: Option<&str>, message: String| {
+        acquisition_answer(
+            "motus_submit",
+            acq::rejected(given_id, &Fault { code, field: field.map(str::to_owned), message }),
+        )
+    };
+    let others = [
+        ("objective", !a.objective.trim().is_empty()),
+        ("allow_mutations", a.allow_mutations.is_some()),
+        ("max_steps", a.max_steps.is_some()),
+        ("timeout_ms", a.timeout_ms.is_some()),
+        ("max_tokens", a.max_tokens.is_some()),
+        ("agent", a.agent.is_some()),
+        ("resume_of", a.resume_of.is_some()),
+        ("input", a.input.is_some()),
+        ("then_agent", a.then_agent.is_some()),
+        ("then_objectives", a.then_objectives.is_some()),
+        ("then_inputs", a.then_inputs.is_some()),
+    ];
+    if let Some((name, _)) = others.iter().find(|(_, given)| *given) {
+        return reject("field_not_allowed", None, format!("{name} is not given with acquisition"));
+    }
+    let requester = match caller {
+        Caller::Local { client: Some(name), .. } => name.clone(),
+        Caller::Local { .. } => {
+            return reject("requester_unnamed", None, "the MCP client declared no name (clientInfo.name)".into());
+        }
+        _ => return reject("not_for_this_caller", None, "only a program on this machine sends an acquisition".into()),
+    };
+    let parsed = match acq::parse(request) {
+        Ok(parsed) => parsed,
+        Err(fault) => return acquisition_answer("motus_submit", acq::rejected(given_id, &fault)),
+    };
+    if let Err(fault) = acq::admit(&parsed) {
+        return acquisition_answer("motus_submit", acq::rejected(given_id, &fault));
+    }
+    let failed = |code: &'static str, why: String| ToolOutcome::of(code::refusal("motus_submit", code, why));
+    let (paths, config) = match crate::engine::load() {
+        Ok(loaded) => loaded,
+        Err(why) => return failed(code::FAILED, why.to_string()),
+    };
+    // What an acquisition reads goes to the platform's model and no other.
+    if !crate::acquisition::on_platform(&config.ai.base_url) {
+        return reject(
+            "model_not_platform",
+            None,
+            "an acquisition runs only with the platform's model; this machine's ai.base_url is another".into(),
+        );
+    }
+    if config.acquisition.mark_read == crate::config::MarkRead::Deny
+        && let Some(i) = parsed.allowed_actions.iter().position(|a| a == "open")
+    {
+        return reject(
+            "action_not_allowed",
+            Some(&format!("/allowed_actions/{i}")),
+            "opening a message marks it read, and this machine's acquisition.mark_read is deny".into(),
+        );
+    }
+    let store = match operations(&paths.operations) {
+        Ok(store) => store,
+        Err(why) => return failed("operations_store_failed", why),
+    };
+    let owner = caller.scope();
+    if let Err(refusal) = admit_requester(store, &config.acquisition, &requester, &owner, &parsed.source) {
+        return match refusal {
+            Ok((code, why)) => reject(code, None, why),
+            Err(error) => failed(error.code(), error.to_string()),
+        };
+    }
+    let may_open = config.acquisition.mark_read == crate::config::MarkRead::Allow;
+    let request_id = parsed.request_id.to_ascii_lowercase();
+    let execution_id = crate::desktop::new_id();
+    let claim = crate::operations::AcquisitionClaim {
+        requester: &requester,
+        request_id: &request_id,
+        request_sha256: &acq::request_sha256(request),
+        request: &request.to_string(),
+        execution_id: &execution_id,
+    };
+    let objective = format!("acquisition {request_id} {}", parsed.source);
+    let execution_id = match store.acquisition_begin(&claim, &owner, &objective) {
+        Ok(crate::operations::Claimed::New) => {
+            // Its spool exists from the start: what it reads and keeps goes there and nowhere else.
+            let spool = match acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id, &acq::origins_of(&parsed.source), may_open) {
+                Ok(spool) => spool,
+                Err(error) => {
+                    let report = json!({ "status": crate::operations::FAILED, "code": "spool_failed" });
+                    let _ = store.finish(&execution_id, crate::operations::FAILED, "spool_failed", &report);
+                    return failed("spool_failed", error.to_string());
+                }
+            };
+            // What keeps it from starting is its end, with the reason.
+            if let Err((code, detail)) = start_acquirer(d, caller, &paths, &config, store, spool, &parsed, &execution_id) {
+                let report = json!({ "status": crate::operations::FAILED, "code": code, "detail": detail });
+                if let Err(error) = store.finish(&execution_id, crate::operations::FAILED, code, &report) {
+                    return failed(error.code(), error.to_string());
+                }
+            }
+            execution_id
+        }
+        Ok(crate::operations::Claimed::Same(earlier)) => earlier,
+        Ok(crate::operations::Claimed::Reused) => {
+            return reject(
+                "request_id_reused",
+                Some("/request_id"),
+                "this request_id was sent before with another body".into(),
+            );
+        }
+        Err(error) => return failed(error.code(), error.to_string()),
+    };
+    match acquisition_response(store, &paths.dir, &owner, &execution_id) {
+        Ok(Some(response)) => acquisition_answer("motus_submit", response),
+        Ok(None) => failed("operation_unknown", "the execution was not found".into()),
+        Err(error) => failed(error.code(), error.to_string()),
+    }
+}
+
+/// Starts an accepted acquisition on the desktop (`docs/designs/observable-evidence.md` 4.1): Motus
+/// opens a new Edge window on the source's origin (the model never types an address), binds the
+/// execution to that window, and runs the loop in acquisition mode with the platform's model and
+/// the configuration's own route. It runs in the background; its end is written to the store and
+/// read by `motus_operation`. What keeps it from starting is returned as (code, detail).
+#[allow(clippy::too_many_arguments, reason = "each is one thing the start needs, from the submit")]
+fn start_acquirer(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    paths: &crate::config::Paths,
+    config: &crate::config::Config,
+    store: &'static crate::operations::Store,
+    spool: crate::acquisition::Spool,
+    request: &crate::acquisition::Request,
+    execution_id: &str,
+) -> Result<(), (&'static str, String)> {
+    let state = d.state();
+    if !matches!(state, crate::desktop::State::Available) {
+        return Err(("desktop_not_available", format!("the desktop is {}", json!(state))));
+    }
+    let edge = edge_path().ok_or(("browser_not_found", "Microsoft Edge is not where Motus looks for it".to_owned()))?;
+    let origin = spool.origins().into_iter().next().ok_or(("source_not_supported", "the source has no origin".to_owned()))?;
+    let key = crate::ai::Key::load(paths, crate::app::open_ai_key).map_err(|error| (error.code(), error.to_string()))?;
+    let model = LiveModel(Arc::new(crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https)));
+    let desktop = Arc::clone(d);
+    let tools = LiveTools {
+        desktop: Arc::clone(d),
+        caller: caller.clone(),
+        // The acts are checked by the acquisition's own rules, not by the caller's level; the
+        // trail still records them. Depth 1: it starts no other run.
+        guard: crate::policy::Guard { policy: crate::policy::Policy::default(), trail: Some(paths.audit.clone()), approvals: None },
+        depth: 1,
+    };
+    let limits = crate::agent::Limits {
+        allow_mutations: false,
+        max_model_calls: 60,
+        max_time: std::time::Duration::from_secs(request.execution_limits.max_duration_seconds),
+        max_tokens: 2_000_000,
+        min_checks: 0,
+        acquisition: true,
+    };
+    let objective = format!("acquire from {}: {}", request.source, request.objective);
+    let id = execution_id.to_owned();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    running().insert(id.clone(), Arc::clone(&cancel));
+    tokio::spawn(async move {
+        let opened = tokio::task::spawn_blocking(move || open_source_window(&edge, &origin)).await;
+        let report = match opened {
+            Ok(Ok(window)) => {
+                let brief = crate::acquisition::brief(spool.query());
+                let world = crate::acquisition::Acquiring {
+                    inner: &tools,
+                    spool,
+                    now_ms: || i64::try_from(crate::coordination::Now::real().unix_ms).unwrap_or(i64::MAX),
+                    window: Some(window),
+                    front: || win32::window::foreground().map(|front| front.id.0),
+                    pause: &|| desktop.pause_code(),
+                };
+                let operation = format!("motus-acq-{id}");
+                crate::agent::run_as(&brief, &objective, limits, &operation, &model, &world, &|_, _| {}, &cancel).await
+            }
+            Ok(Err(why)) => json!({ "status": "failed", "code": "window_not_opened", "detail": why }),
+            Err(error) => json!({ "status": "failed", "code": "window_not_opened", "detail": error.to_string() }),
+        };
+        running().remove(&id);
+        let (to, code) = if report["status"] == "completed" {
+            (crate::operations::COMPLETED, "ok".to_owned())
+        } else if report["status"] == "interrupted" {
+            // Paused by the person, the session lock or the stop: resumed by the person.
+            (crate::operations::INTERRUPTED, report["code"].as_str().unwrap_or("interrupted").to_owned())
+        } else if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            (crate::operations::CANCELLED, "cancelled".to_owned())
+        } else {
+            (crate::operations::FAILED, report["code"].as_str().unwrap_or("failed").to_owned())
+        };
+        let _ = store.finish(&id, to, &code, &report);
+    });
+    Ok(())
+}
+
+/// Microsoft Edge's program, where Windows installs it.
+fn edge_path() -> Option<std::path::PathBuf> {
+    ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|path| path.exists())
+}
+
+/// Opens a new Edge window on `origin` and returns its id: the Edge window that was not there
+/// before, waited for up to 20 seconds.
+fn open_source_window(edge: &std::path::Path, origin: &str) -> Result<i64, String> {
+    let edge_windows = || -> Result<std::collections::HashSet<i64>, String> {
+        let all = win32::window::list_windows().map_err(|error| error.to_string())?;
+        Ok(all
+            .into_iter()
+            .filter(|w| w.process.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("msedge.exe")))
+            .map(|w| w.id.0)
+            .collect())
+    };
+    let before = edge_windows()?;
+    std::process::Command::new(edge)
+        .args(["--new-window", origin])
+        .spawn()
+        .map_err(|error| format!("Edge did not start: {error}"))?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if let Some(id) = edge_windows()?.difference(&before).next() {
+            return Ok(*id);
+        }
+    }
+    Err("no new Edge window appeared within 20 seconds".into())
+}
+
+/// Whether `requester` may ask for evidence from `source`: listed in `[acquisition.requesters]`, or
+/// admitted by the person before. Otherwise the person's approval of this request admits it from
+/// now on; with none yet, an approval request is left for the person and the refusal names it.
+fn admit_requester(
+    store: &crate::operations::Store,
+    settings: &crate::config::Acquisition,
+    requester: &str,
+    owner: &str,
+    source: &str,
+) -> Result<(), Result<(&'static str, String), crate::operations::StoreError>> {
+    let listed = settings.requesters.get(requester).is_some_and(|sources| sources.iter().any(|s| s == source));
+    if listed || store.requester_admitted(requester, source).map_err(Err)? {
+        return Ok(());
+    }
+    // Every local client has the scope `local`: the requester's name is in the tool, so the
+    // approval admits that requester and no other.
+    let tool = format!("acquisition:{source}:{requester}");
+    let now = day_ago_ms() + 86_400_000;
+    if let Some(approval) = store.approval_use(owner, &tool, now).map_err(Err)? {
+        return store.requester_admit(requester, source, &approval, now).map_err(Err);
+    }
+    let id = crate::desktop::new_id().chars().take(8).collect::<String>();
+    let id = store.approval_ask(&id, owner, &tool, crate::policy::Impact::External.name(), 2, now).map_err(Err)?;
+    let text = crate::notices::of_approval(&id, owner, &tool, crate::policy::Impact::External.name());
+    crate::notices::notices().post(crate::notices::PERSON, "critical", crate::notices::APPROVAL, &text, now);
+    Err(Ok((
+        "requester_not_admitted",
+        format!(
+            "{requester} is not admitted to read {source}; the person admits it with: motus approvals approve {id} (approval_id {id}), then the request is sent again"
+        ),
+    )))
+}
+
+/// Where the spools of acquisitions are: `<data folder>/acquisitions`.
+fn acquisitions_root(data: &std::path::Path) -> std::path::PathBuf {
+    data.join("acquisitions")
+}
+
+/// The contract's response for an operation that executes an acquisition, else `None`: its status
+/// from the operation, its records and limitations from its spool, `handoff_dir` while the spool
+/// keeps one.
+fn acquisition_response(
+    store: &crate::operations::Store,
+    data: &std::path::Path,
+    owner: &str,
+    execution_id: &str,
+) -> Result<Option<Value>, crate::operations::StoreError> {
+    let Some((_, request_id)) = store.acquisition_of(execution_id)? else {
+        return Ok(None);
+    };
+    let stored = store.get(owner, execution_id)?;
+    let spool = crate::acquisition::Spool::open(&acquisitions_root(data), execution_id);
+    let mut response = crate::acquisition::response(&crate::acquisition::Execution {
+        request_id: &request_id,
+        execution_id,
+        state: stored["state"].as_str().unwrap_or_default(),
+        code: stored["code"].as_str(),
+        created_ms: stored["created_ms"].as_i64().unwrap_or_default(),
+        updated_ms: stored["updated_ms"].as_i64().unwrap_or_default(),
+        records_total: spool.as_ref().map_or(0, crate::acquisition::Spool::records_made),
+        limitations: spool.as_ref().map(crate::acquisition::Spool::limitations).unwrap_or_default(),
+    });
+    if let Some(dir) = spool.as_ref().map(crate::acquisition::Spool::handoff_dir).filter(|dir| dir.is_dir()) {
+        response["handoff_dir"] = json!(dir.to_string_lossy());
+    }
+    Ok(Some(response))
+}
+
+/// `motus_cancel {delivered: true}`: the requester took the records of an ended acquisition, so
+/// Motus deletes its copy. Asked again, the same answer.
+fn acquisition_delivered(
+    store: &crate::operations::Store,
+    data: &std::path::Path,
+    caller: &Caller,
+    id: &str,
+) -> ToolOutcome {
+    let refuse = |code: &'static str, detail: String| ToolOutcome::of(code::refusal("motus_cancel", code, detail));
+    let owner = caller.scope();
+    let response = match acquisition_response(store, data, &owner, id) {
+        Ok(Some(response)) => response,
+        Ok(None) => return refuse(code::INVALID, "delivered is for an acquisition".into()),
+        Err(error) => return refuse(error.code(), error.to_string()),
+    };
+    if response["completed_at"].is_null() {
+        return refuse("operation_state", format!("the acquisition is {}", response["status"].as_str().unwrap_or("not ended")));
+    }
+    if let Some(mut spool) = crate::acquisition::Spool::open(&acquisitions_root(data), id)
+        && let Err(error) = spool.deliver()
+    {
+        return refuse("spool_failed", error.to_string());
+    }
+    match acquisition_response(store, data, &owner, id) {
+        Ok(Some(response)) => acquisition_answer("motus_cancel", response),
+        Ok(None) => refuse("operation_unknown", "the execution was not found".into()),
+        Err(error) => refuse(error.code(), error.to_string()),
+    }
+}
+
+/// Whether `caller` may read operation `id`: an acquisition answers only the requester that
+/// sent it; any other operation, its owner (checked by the store).
+fn acquisition_reader(
+    store: &crate::operations::Store,
+    caller: &Caller,
+    id: &str,
+) -> Result<(), crate::operations::StoreError> {
+    match store.acquisition_of(id)? {
+        Some((requester, ..)) => match caller {
+            Caller::Local { client: Some(name), .. } if *name == requester => Ok(()),
+            _ => Err(crate::operations::StoreError::Unknown),
+        },
+        None => Ok(()),
+    }
+}
+
 /// Asks one of the caller's running operations to stop.
 pub(crate) async fn motus_cancel(caller: &Caller, a: crate::mcp::CancelArgs) -> ToolOutcome {
     let refuse = |code: &'static str, detail: String| {
@@ -2018,7 +2397,14 @@ pub(crate) async fn motus_cancel(caller: &Caller, a: crate::mcp::CancelArgs) -> 
         Ok(store) => store,
         Err(why) => return refuse("operations_store_failed", why),
     };
-    // Its owner only: another caller's operation is unknown.
+    // Its owner only: another caller's operation is unknown, and an acquisition another
+    // requester's.
+    if let Err(error) = acquisition_reader(store, caller, &a.operation_id) {
+        return refuse(error.code(), error.to_string());
+    }
+    if a.delivered == Some(true) {
+        return acquisition_delivered(store, &paths.dir, caller, &a.operation_id);
+    }
     let stored = match store.get(&caller.scope().to_string(), &a.operation_id) {
         Ok(stored) => stored,
         Err(error) => return refuse(error.code(), error.to_string()),
@@ -2791,6 +3177,15 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
     if !DETAIL_LEVELS.contains(&level) {
         return refuse(code::INVALID, format!("detail is one of {}", DETAIL_LEVELS.join(", ")));
     }
+    if let Some(id) = &a.operation_id {
+        // An acquisition answers only the requester that sent it.
+        if let Err(error) = acquisition_reader(store, caller, id) {
+            return refuse(error.code(), error.to_string());
+        }
+    }
+    if a.records_limit.is_some_and(|n| !(1..=100).contains(&n)) {
+        return refuse(code::INVALID, "records_limit is 1 to 100".into());
+    }
     if let Some(which) = a.evidence.as_deref() {
         let Some(id) = &a.operation_id else {
             return refuse(code::INVALID, "evidence needs operation_id".into());
@@ -2822,7 +3217,21 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
         };
     }
     let read = match &a.operation_id {
-        Some(id) => store.get(&owner, id).map(|operation| json!({ "operation": at_level(&operation, level), "detail": level })),
+        Some(id) => store.get(&owner, id).and_then(|operation| {
+            let mut answer = json!({ "operation": at_level(&operation, level), "detail": level });
+            if let Some(mut response) = acquisition_response(store, &paths.dir, &owner, id)? {
+                if let Some(limit) = a.records_limit {
+                    let from = a.records_from.unwrap_or(0);
+                    let page = crate::acquisition::Spool::open(&acquisitions_root(&paths.dir), id)
+                        .map(|spool| spool.records(from as usize, limit as usize))
+                        .unwrap_or_default();
+                    response["records_from"] = json!(from);
+                    response["evidence_records"] = Value::Array(page);
+                }
+                answer["acquisition"] = response;
+            }
+            Ok(answer)
+        }),
         None if a.resources.unwrap_or(false) => store.recent(&owner, 20).and_then(|list| {
             let mut resources = Vec::new();
             for row in &list {
@@ -3412,6 +3821,7 @@ mod episode_tests {
     fn a_chain_gives_the_second_run_the_firsts_answer_and_keeps_its_report() {
         let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
         let follow = || crate::mcp::ExecuteArgs {
+            acquisition: None,
             objective: "fill the form".into(),
             allow_mutations: Some(true),
             max_steps: Some(7),

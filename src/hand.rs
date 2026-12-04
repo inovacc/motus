@@ -457,6 +457,7 @@ mod tests {
         assert_eq!(state["state"], "available", "the engine never became available: {state}");
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
         let arguments = crate::mcp::ExecuteArgs {
+            acquisition: None,
             objective: format!(
                 "In the window whose id is {}, make the first edit control (its text is `old`) hold exactly: {LINE}",
                 form.window_id()
@@ -960,6 +961,7 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
         let _ = runtime.block_on(hand.move_to(5, 5, None));
         shot("51-before-the-objective");
         let arguments = crate::mcp::ExecuteArgs {
+            acquisition: None,
             objective: format!("Notepad is open and empty. Click in its text area with the pointer and type exactly this line with the keyboard: {LINE}"),
             allow_mutations: Some(true),
             max_steps: Some(10),
@@ -1055,6 +1057,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let _ = runtime.block_on(hand.move_to(5, 5, None));
         shot("61-before-the-objective-form");
         let arguments = crate::mcp::ExecuteArgs {
+            acquisition: None,
             objective: "Microsoft Edge shows a page with a small form. Type Ana in the field named Nombre and Lisboa in the field named Ciudad, then press the button Guardar. Use the pointer and the keyboard.".to_owned(),
             allow_mutations: Some(true),
             max_steps: Some(16),
@@ -1179,6 +1182,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let window = window.expect("Notepad's window");
         shot("81-before-the-chain");
         let arguments = crate::mcp::ExecuteArgs {
+            acquisition: None,
             objective: "PIECE-ONE: write the first piece in Notepad and hand the second to another agent.".to_owned(),
             allow_mutations: Some(true),
             max_steps: Some(12),
@@ -1405,7 +1409,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let caller = crate::Caller::local("loop-form-test", None);
         let world = crate::tools::live_tools_for_test(&hand.desktop, &caller);
         let model = FillsForm { turn: std::sync::Mutex::new(0), window: std::sync::Mutex::new(0) };
-        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 14, max_time: std::time::Duration::from_secs(150), max_tokens: 10_000, min_checks: 0 };
+        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 14, max_time: std::time::Duration::from_secs(150), max_tokens: 10_000, min_checks: 0, acquisition: false };
         let brief = crate::agent::Brief { tools: Some(crate::agents::DESKTOP_TOOLS.iter().map(|t| (*t).to_owned()).collect()), ..Default::default() };
         let report = runtime.block_on(crate::agent::run_as(
             &brief,
@@ -1732,7 +1736,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let caller = crate::Caller::local("loop-pointer-test", None);
         let world = crate::tools::live_tools_for_test(&hand.desktop, &caller);
         let model = ReadsReports { line: LINE, turn: std::sync::Mutex::new(0), found: std::sync::Mutex::new((0, String::new())) };
-        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 8, max_time: std::time::Duration::from_secs(120), max_tokens: 10_000, min_checks: 0 };
+        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 8, max_time: std::time::Duration::from_secs(120), max_tokens: 10_000, min_checks: 0, acquisition: false };
         // As the built-in agent `desktop`: the tools an objective is offered when it names no agent.
         let brief = crate::agent::Brief { tools: Some(crate::agents::DESKTOP_TOOLS.iter().map(|t| (*t).to_owned()).collect()), ..Default::default() };
         let report = runtime.block_on(crate::agent::run_as(

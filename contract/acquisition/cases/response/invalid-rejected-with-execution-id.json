@@ -1,0 +1,8 @@
+{
+  "protocol_version": "acquisition/1",
+  "request_id": null,
+  "execution_id": "exec-0009",
+  "status": "rejected",
+  "errors": [ { "code": "request_invalid", "message": "request_id is not a UUID", "field": "/request_id" } ],
+  "limitations": []
+}

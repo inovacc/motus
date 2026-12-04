@@ -15,6 +15,30 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- An accepted acquisition starts on the desktop: Motus opens a new Edge window on the source's origin and runs
+  the acquirer there with the platform's model, bound to that window (another window is neither listed, read
+  nor acted on; input goes only while it is in front). A desktop that is paused or stopped, Edge not found or
+  no AI key ends the execution `failed` with that reason, before anything is opened.
+
+- An acquisition is taken only from a requester listed in `[acquisition.requesters]` (`sounding = ["gmail"]`)
+  or admitted by the person: an unlisted requester is rejected `requester_not_admitted` and leaves an approval
+  request (`motus approvals approve <id>`), which admits that requester for that source from then on. It is
+  rejected `model_not_platform` when `ai.base_url` is not the platform's. `[acquisition] mark_read = "deny"`
+  rejects a request that asks to open messages; with `allow` (the default) a message it opens is reported as
+  marked read (`opening_marks_read`).
+
+- `motus_submit` takes an evidence request of the contract `acquisition/1` (`acquisition`, given alone) from a
+  local client that declared its name, and answers the contract's response under `acquisition`. The same
+  `request_id` from the same client answers the same execution; another body is rejected `request_id_reused`.
+  `motus_operation` reads an acquisition again, for its requester only, with `records_from` / `records_limit`.
+  Motus does not read a source yet: an accepted request's execution ends `failed` with `acquirer_not_built`.
+  The operations database moves to schema 12 (table `acquisitions`).
+- An acquisition keeps what it reads and the records it builds in a spool of its own, `acquisitions/<execution_id>/`
+  under the data folder (`handoff_dir` in the response). `motus_operation` pages its records; `motus_cancel` with
+  `delivered: true` deletes Motus's copy once the requester took them (limitation `delivered`). The agent loop has
+  an acquisition mode (tools `evidence_add`, `evidence_limit`): a record's text is lines Motus read, copied, never
+  written by the model, with `content_sha256` over them; fields the model names are listed in `derived_fields`
+  and kept out of the step history. The loop is not started on the desktop yet (slice A4).
 - The red border stays up for a whole objective: from its first act to its end, however long the model
   thinks between acts, instead of fading between them. It goes 1.5 s after the last act (`indicator.border_linger_ms`
   now defaults to 1500, from 500), and at once on the emergency stop.

@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://specs.inovacc.dev/acquisition/response.v1.schema.json",
+  "title": "Acquisition response, protocol acquisition/1",
+  "description": "What the acquirer (Motus) answers about one request: its status, its progress, the records it kept (a page of them) and why anything is missing. Owned by Motus. Draft: every rule PROPOSED. In Motus's MCP tools it travels under the key `acquisition` of the tool's own answer.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol_version", "request_id", "status", "errors", "limitations"],
+  "properties": {
+    "protocol_version": { "const": "acquisition/1" },
+    "request_id": {
+      "description": "The request's id; null only when the request's own id was not a UUID and the request was rejected.",
+      "oneOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }]
+    },
+    "execution_id": {
+      "description": "The acquirer's id for the execution; absent when the request was rejected. In Motus it is the first operation's id.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "status": {
+      "enum": ["accepted", "executing", "paused", "waiting_for_person", "completed", "partial", "failed", "cancelled", "rejected"]
+    },
+    "progress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "records_so_far"],
+      "properties": {
+        "step": { "type": "integer", "minimum": 0 },
+        "application": { "type": "string", "maxLength": 200 },
+        "action": {
+          "description": "The action in progress: the tool and the kind of element it acts on. Never an element's name, typed text or screen text.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tool"],
+          "properties": {
+            "tool": { "$ref": "#/$defs/code" },
+            "element_kind": { "$ref": "#/$defs/code" }
+          }
+        },
+        "records_so_far": { "type": "integer", "minimum": 0 },
+        "limits_used": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "seconds": { "type": "integer", "minimum": 0 },
+            "items": { "type": "integer", "minimum": 0 },
+            "bytes": { "type": "integer", "minimum": 0 },
+            "screenshots": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "records_total": { "type": "integer", "minimum": 0 },
+    "records_from": {
+      "description": "The index, in the execution's order, of the first record in `evidence_records`.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "evidence_records": {
+      "description": "A page of the records; a status poll carries none.",
+      "type": "array",
+      "maxItems": 1000,
+      "items": { "$ref": "evidence-record.v1.schema.json" }
+    },
+    "artifact_references": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["evidence_id", "path", "size_bytes", "content_sha256"],
+        "properties": {
+          "evidence_id": { "$ref": "#/$defs/uuid" },
+          "path": {
+            "description": "Relative to `handoff_dir`; no `..` segment, no drive, no leading separator.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "pattern": "^(?![\\\\/])(?![A-Za-z]:)(?!.*(^|[\\\\/])\\.\\.([\\\\/]|$)).+$"
+          },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "content_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "handoff_dir": {
+      "description": "The folder, chosen by the acquirer under its own data folder, that holds the artifacts; absent when there are none.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "execution_summary": {
+      "description": "Written by the acquirer's model. It is a summary, never evidence: the records are the evidence.",
+      "type": "string",
+      "maxLength": 8000
+    },
+    "errors": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code"],
+        "properties": {
+          "code": { "$ref": "#/$defs/code" },
+          "message": { "type": "string", "maxLength": 1000 },
+          "field": {
+            "description": "For a rejected request: the request field at fault, as a JSON pointer.",
+            "type": "string",
+            "maxLength": 300
+          }
+        }
+      }
+    },
+    "limitations": {
+      "description": "Why the execution's evidence may be incomplete: a limit reached, a page that did not load, a pause that was not lifted, the records delivered or expired.",
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code"],
+        "properties": {
+          "code": { "$ref": "#/$defs/code" },
+          "detail": { "type": "string", "maxLength": 500 }
+        }
+      }
+    },
+    "transitions": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "at", "cause"],
+        "properties": {
+          "status": { "enum": ["accepted", "executing", "paused", "waiting_for_person", "completed", "partial", "failed", "cancelled"] },
+          "at": { "$ref": "#/$defs/date_time" },
+          "cause": { "$ref": "#/$defs/code" }
+        }
+      }
+    },
+    "started_at": { "oneOf": [{ "$ref": "#/$defs/date_time" }, { "type": "null" }] },
+    "completed_at": { "oneOf": [{ "$ref": "#/$defs/date_time" }, { "type": "null" }] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "rejected" } } },
+      "then": {
+        "not": { "anyOf": [{ "required": ["execution_id"] }, { "required": ["evidence_records"] }, { "required": ["progress"] }] },
+        "properties": { "errors": { "minItems": 1 } }
+      },
+      "else": { "required": ["execution_id", "started_at", "completed_at"] }
+    },
+    {
+      "if": { "properties": { "status": { "enum": ["completed", "partial", "failed", "cancelled"] } } },
+      "then": { "properties": { "completed_at": { "$ref": "#/$defs/date_time" } } }
+    },
+    {
+      "if": { "properties": { "status": { "enum": ["accepted", "executing", "paused", "waiting_for_person"] } } },
+      "then": { "properties": { "completed_at": { "type": "null" } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "partial" } } },
+      "then": { "properties": { "limitations": { "minItems": 1 } } }
+    },
+    {
+      "if": { "properties": { "status": { "const": "failed" } } },
+      "then": { "properties": { "errors": { "minItems": 1 } } }
+    },
+    {
+      "if": { "required": ["evidence_records"] },
+      "then": { "required": ["records_total", "records_from"] }
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "date_time": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "code": {
+      "description": "A machine code in snake_case, from the acquirer's documented list.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    }
+  }
+}

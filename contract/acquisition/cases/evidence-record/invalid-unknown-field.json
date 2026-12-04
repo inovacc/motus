@@ -1,0 +1,22 @@
+{
+  "protocol_version": "acquisition/1",
+  "evidence_id": "0b7e9d24-3f61-4a8c-b2d5-91e4c7a06f38",
+  "request_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2f7b6e8c14",
+  "execution_id": "exec-0001",
+  "source": "gmail",
+  "source_locator": "Thread 'Tokenization mandate timeline', message of 2026-10-14 15:02",
+  "event_at": "2026-10-14T15:02:00Z",
+  "acquired_at": "2026-12-04T02:30:00Z",
+  "author": { "display_name": "Product Lead", "address": "product.lead@example.com" },
+  "participants": [ { "display_name": "Payments Team", "address": "payments@example.com" } ],
+  "project_context": "PAY",
+  "content": { "kind": "text", "text": "Decision: the acceptance window for the new tokenization rule starts on 2027-04-01. Owner: payments team.", "media_type": "text/plain" },
+  "content_sha256": "f7a514191c4cd996e66971ee23b85744d80273dbb109b9eb45603fd1f4131b6c",
+  "acquisition_method": "ui_text_selection",
+  "related_entities": [ { "kind": "jira_issue", "value": "PAY-100" } ],
+  "provenance": { "acquirer": "motus", "acquirer_version": "0.0.0-fixture", "steps": ["Opened Gmail", "Searched 'tokenization mandate'", "Opened the thread", "Selected the message body"] },
+  "sensitivity": "internal",
+  "session_cookie": "redacted",
+  "completeness": "complete",
+  "limitations": []
+}

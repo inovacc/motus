@@ -1,0 +1,11 @@
+{
+  "protocol_version": "acquisition/1",
+  "request_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2f7b6e8c14",
+  "investigation_id": "inv-2026-12-04-mandate-gap",
+  "source": "gmail",
+  "objective": "Find the stories under epic PAY-100 that cover the tokenization deadline of the fictional network mandate.",
+  "natural_language_instruction": "Open epic PAY-100 in Jira, list its child stories, and read the description and acceptance criteria of each one that mentions tokenization.",
+  "time_range": { "from": "2026-09-01T00:00:00Z", "to": "2026-12-04T00:00:00Z", "basis": "event" },
+  "allowed_actions": ["navigate", "search", "open", "read", "scroll", "select_text", "screenshot"],
+  "execution_limits": { "max_duration_seconds": 600, "max_items": 25, "max_bytes": 5242880, "max_screenshots": 25 }
+}

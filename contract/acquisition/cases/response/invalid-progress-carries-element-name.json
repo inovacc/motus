@@ -1,0 +1,18 @@
+{
+  "protocol_version": "acquisition/1",
+  "request_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2f7b6e8c14",
+  "execution_id": "exec-0001",
+  "status": "executing",
+  "progress": {
+    "step": 7,
+    "application": "Gmail in Microsoft Edge",
+    "action": { "tool": "control_click", "element_kind": "list_item", "element_name": "Send" },
+    "records_so_far": 2,
+    "limits_used": { "seconds": 95, "items": 2, "bytes": 2048, "screenshots": 0 }
+  },
+  "records_total": 2,
+  "errors": [],
+  "limitations": [],
+  "started_at": "2026-12-04T02:29:05Z",
+  "completed_at": null
+}

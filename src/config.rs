@@ -27,6 +27,35 @@ pub struct Config {
     pub providers: Providers,
     /// How the scheduled jobs run.
     pub schedule: Schedule,
+    /// Who may ask Motus for evidence, and what opening a message may do (contract acquisition/1).
+    pub acquisition: Acquisition,
+}
+
+/// The acquirer's settings (`docs/designs/observable-evidence.md` 4.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Acquisition {
+    /// The requesters admitted without asking the person: a client's declared name and the sources
+    /// it may read, as `sounding = ["gmail"]`. A requester not listed leaves an approval request for
+    /// the person; once approved it is admitted for that source from then on.
+    pub requesters: std::collections::BTreeMap<String, Vec<String>>,
+    /// `allow`: an acquisition may open a message, which marks it read, and says so as a limitation.
+    /// `deny`: a request that asks to open messages is rejected, and only list views are read.
+    pub mark_read: MarkRead,
+}
+
+impl Default for Acquisition {
+    fn default() -> Self {
+        Self { requesters: std::collections::BTreeMap::new(), mark_read: MarkRead::Allow }
+    }
+}
+
+/// Whether an acquisition may open a message, which marks it read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkRead {
+    Allow,
+    Deny,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -702,5 +731,17 @@ mod tests {
         assert!(!t.matches_header("ab".repeat(32).as_bytes()));
         assert!(!t.matches_header(format!("Bearer {}", "ac".repeat(32)).as_bytes()));
         assert!(!t.matches_header(b"Bearer short"));
+    }
+
+    #[test]
+    fn the_acquisition_section_lists_requesters_and_whether_a_message_may_be_opened() {
+        let none = Config::default().acquisition;
+        assert!(none.requesters.is_empty());
+        assert_eq!(none.mark_read, MarkRead::Allow);
+        let set = Config::parse("[acquisition]\nmark_read = \"deny\"\n[acquisition.requesters]\nsounding = [\"gmail\"]\n")
+            .expect("a valid section");
+        assert_eq!(set.acquisition.mark_read, MarkRead::Deny);
+        assert_eq!(set.acquisition.requesters["sounding"], ["gmail"]);
+        assert!(Config::parse("[acquisition]\nmark_read = \"sometimes\"\n").is_err());
     }
 }
