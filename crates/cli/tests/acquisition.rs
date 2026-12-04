@@ -9,9 +9,10 @@
 //! `failed` with `desktop_not_available`, before Edge is opened.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -27,12 +28,47 @@ impl Drop for Program {
     }
 }
 
-fn home() -> tempfile::TempDir {
+/// A data folder for one test. A `motus mcp stdio` on it with no Motus up starts one in the
+/// notification area that outlives the stdio server; that Motus is ended with the folder, failures
+/// included (BUG-041).
+struct Home(tempfile::TempDir);
+
+impl Home {
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let started: Vec<u32> = {
+            let mut hosts = hosts();
+            let mine = hosts.iter().filter(|(home, _)| home == self.0.path()).map(|(_, pid)| *pid).collect();
+            hosts.retain(|(home, _)| home != self.0.path());
+            mine
+        };
+        for pid in started {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// The Motus programs `motus mcp stdio` started, by data folder.
+fn hosts() -> MutexGuard<'static, Vec<(PathBuf, u32)>> {
+    static HOSTS: Mutex<Vec<(PathBuf, u32)>> = Mutex::new(Vec::new());
+    HOSTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn home() -> Home {
     home_with("[acquisition.requesters]\nsounding = [\"gmail\"]\n")
 }
 
 /// A Motus folder with the emergency stop on, a free port, and `extra` added to its configuration.
-fn home_with(extra: &str) -> tempfile::TempDir {
+fn home_with(extra: &str) -> Home {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("emergency_stop"), b"on\n").expect("marker");
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -44,7 +80,7 @@ fn home_with(extra: &str) -> tempfile::TempDir {
         format!("[server]\nport = {port}\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n{extra}"),
     )
     .expect("config");
-    dir
+    Home(dir)
 }
 
 fn lines_of(read: impl std::io::Read + Send + 'static) -> Receiver<String> {
@@ -64,6 +100,8 @@ struct Mcp {
     stdin: ChildStdin,
     replies: Receiver<String>,
     id: u32,
+    /// Its error output, read to the end so the program never blocks writing it.
+    _said: Receiver<String>,
     _program: Program,
 }
 
@@ -74,13 +112,26 @@ impl Mcp {
             .env("MOTUS_HOME", home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("motus mcp stdio starts");
+        // Its first line says whether it started a Motus, joined one or has its own engine; one it
+        // started is ended with the folder.
+        let said = lines_of(child.stderr.take().expect("stderr"));
+        let first = said.recv_timeout(WAIT).expect("motus mcp stdio says how it serves");
+        if let Some(pid) = first
+            .split("(pid ")
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .and_then(|pid| pid.parse().ok())
+        {
+            hosts().push((home.to_path_buf(), pid));
+        }
         let mut mcp = Self {
             stdin: child.stdin.take().expect("stdin"),
             replies: lines_of(child.stdout.take().expect("stdout")),
             id: 0,
+            _said: said,
             _program: Program(child),
         };
         let mut client = json!({ "version": "0" });
