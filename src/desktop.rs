@@ -547,6 +547,17 @@ impl Desktop {
             .max(self.started_ms)
     }
 
+    /// The code of what keeps agent actions from running now: the person's input (`human_paused`),
+    /// the session locked or the emergency stop; `None` when actions may run.
+    pub fn pause_code(&self) -> Option<&'static str> {
+        match self.state() {
+            State::PausedByHuman { .. } => Some(crate::code::HUMAN_PAUSED),
+            State::SessionLocked { .. } => Some(crate::code::SESSION_LOCKED),
+            State::EmergencyStop => Some(crate::code::EMERGENCY_STOP),
+            _ => None,
+        }
+    }
+
     /// Why the engine is paused now (`engine_start` or `physical_input`); `None` when it is not
     /// paused by the person.
     pub fn pause_cause(&self) -> Option<&'static str> {

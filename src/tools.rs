@@ -2176,6 +2176,7 @@ fn start_acquirer(
     let origin = spool.origins().into_iter().next().ok_or(("source_not_supported", "the source has no origin".to_owned()))?;
     let key = crate::ai::Key::load(paths, crate::app::open_ai_key).map_err(|error| (error.code(), error.to_string()))?;
     let model = LiveModel(Arc::new(crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https)));
+    let desktop = Arc::clone(d);
     let tools = LiveTools {
         desktop: Arc::clone(d),
         caller: caller.clone(),
@@ -2207,6 +2208,7 @@ fn start_acquirer(
                     now_ms: || i64::try_from(crate::coordination::Now::real().unix_ms).unwrap_or(i64::MAX),
                     window: Some(window),
                     front: || win32::window::foreground().map(|front| front.id.0),
+                    pause: &|| desktop.pause_code(),
                 };
                 let operation = format!("motus-acq-{id}");
                 crate::agent::run_as(&brief, &objective, limits, &operation, &model, &world, &|_, _| {}, &cancel).await
@@ -2217,6 +2219,9 @@ fn start_acquirer(
         running().remove(&id);
         let (to, code) = if report["status"] == "completed" {
             (crate::operations::COMPLETED, "ok".to_owned())
+        } else if report["status"] == "interrupted" {
+            // Paused by the person, the session lock or the stop: resumed by the person.
+            (crate::operations::INTERRUPTED, report["code"].as_str().unwrap_or("interrupted").to_owned())
         } else if cancel.load(std::sync::atomic::Ordering::Acquire) {
             (crate::operations::CANCELLED, "cancelled".to_owned())
         } else {

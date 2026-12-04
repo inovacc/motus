@@ -951,6 +951,9 @@ pub struct Acquiring<'a, W> {
     pub window: Option<i64>,
     /// The window in front now: pointer and keys go only while the bound window is in front.
     pub front: fn() -> Option<i64>,
+    /// What keeps the desktop from Motus now (`Desktop::pause_code`): checked before every step, a
+    /// reading too, so the execution pauses on the person's input instead of reading on.
+    pub pause: &'a (dyn Fn() -> Option<&'static str> + Sync),
 }
 
 /// The tools that send input to whatever window is in front.
@@ -998,6 +1001,11 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
             }
             Err(error) => report["reading_error"] = json!(error.to_string()),
         };
+        if !matches!(tool, "evidence_add" | "evidence_limit")
+            && let Some(code) = (self.pause)()
+        {
+            return json!({ "status": "refused", "code": code, "detail": "the desktop is the person's now: the acquisition pauses" });
+        }
         if let Some(refusal) = self.out_of_scope(tool, &arguments) {
             return refusal;
         }
@@ -1604,7 +1612,7 @@ mod tests {
         let mut request = parse(&gmail()).unwrap();
         request.execution_limits.max_items = max_items;
         let spool = Spool::create(root, &request, &request.request_id, "exec-1", &origins_of("gmail"), true).unwrap();
-        let world = Acquiring { inner: &Inbox, spool: spool.clone(), now_ms: || 1_764_820_800_000, window: None, front: || None };
+        let world = Acquiring { inner: &Inbox, spool: spool.clone(), now_ms: || 1_764_820_800_000, window: None, front: || None, pause: &|| None };
         let limits = crate::agent::Limits {
             allow_mutations: false,
             max_model_calls: 12,
@@ -1823,7 +1831,7 @@ mod tests {
         let query = gmail_query(&request);
         let spool = Spool::create(&root, &request, &request.request_id, "exec-3", &origins_of("gmail"), true).unwrap();
         let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
-        let world = Acquiring { inner: &mail, spool: spool.clone(), now_ms: || 1_764_820_800_000, window: None, front: || None };
+        let world = Acquiring { inner: &mail, spool: spool.clone(), now_ms: || 1_764_820_800_000, window: None, front: || None, pause: &|| None };
         let set = |name: &str, value: &str| ("windows_control_act", json!({ "window_id": 7, "selector": format!("[ELEMENT:edit; NAME:{name}]"), "action": "set_text", "value": value }));
         let click = |kind: &str, name: &str| ("control_click", json!({ "window_id": 7, "selector": format!("[ELEMENT:{kind}; NAME:{name}]") }));
         let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
@@ -1901,7 +1909,7 @@ mod tests {
             }
             let spool = Spool::create(&root, &request, &request.request_id, "exec-4", &origins_of("gmail"), mark_read).unwrap();
             let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
-            let world = Acquiring { inner: &mail, spool, now_ms: || 1_764_820_800_000, window: None, front: || None };
+            let world = Acquiring { inner: &mail, spool, now_ms: || 1_764_820_800_000, window: None, front: || None, pause: &|| None };
             let turns: Vec<Vec<(&'static str, Value)>> = vec![
                 vec![("windows_inspect", json!({ "window": 7 }))],
                 vec![("control_click", json!({ "window_id": 7, "selector": format!("[ELEMENT:list_item; NAME:{row}]") }))],
@@ -1957,7 +1965,7 @@ mod tests {
         let request = parse(&gmail()).unwrap();
         let spool = Spool::create(&root, &request, &request.request_id, "exec-5", &origins_of("gmail"), true).unwrap();
         let desk = Desk(std::sync::Mutex::new(Vec::new()));
-        let world = Acquiring { inner: &desk, spool, now_ms: || 1_764_820_800_000, window: Some(7), front: || Some(FRONT.load(std::sync::atomic::Ordering::SeqCst)) };
+        let world = Acquiring { inner: &desk, spool, now_ms: || 1_764_820_800_000, window: Some(7), front: || Some(FRONT.load(std::sync::atomic::Ordering::SeqCst)), pause: &|| None };
         use crate::agent::World as _;
         let listed = world.call("windows_list", json!({})).await;
         assert_eq!(listed["windows"], json!([{ "id": 7, "title": "Inbox" }]), "{listed}");
@@ -1974,6 +1982,38 @@ mod tests {
         assert_eq!(code(world.call("mouse_click", json!({ "x": 1, "y": 1 })).await), "window_not_in_scope");
         assert!(world.spool.limitations().iter().any(|l| l["code"] == "left_window"));
         assert_eq!(*desk.0.lock().unwrap(), ["windows_list", "mouse_click"], "only the list and the click in front of window 7 reached the desktop");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The person's input between two readings: the second is not made, and the execution ends
+    /// `interrupted` with the cause, which the response reads as `paused`.
+    #[tokio::test]
+    async fn the_persons_input_pauses_an_acquisition_even_between_readings() {
+        let root = spool_dir("pause");
+        let request = parse(&gmail()).unwrap();
+        let spool = Spool::create(&root, &request, &request.request_id, "exec-6", &origins_of("gmail"), true).unwrap();
+        let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let pause = || (asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1).then_some("human_paused");
+        let world = Acquiring { inner: &mail, spool, now_ms: || 1_764_820_800_000, window: None, front: || None, pause: &pause };
+        let turns: Vec<Vec<(&'static str, Value)>> = vec![
+            vec![("windows_inspect", json!({ "window": 7 }))],
+            vec![("windows_inspect", json!({ "window": 7 }))],
+            vec![("finish", json!({ "summary": "s" }))],
+        ];
+        let script = Script(std::sync::Mutex::new(turns.into_iter().rev().collect()));
+        let limits = crate::agent::Limits {
+            allow_mutations: false,
+            max_model_calls: 10,
+            max_time: std::time::Duration::from_secs(60),
+            max_tokens: 1_000_000,
+            min_checks: 0,
+            acquisition: true,
+        };
+        let report = crate::agent::run_as(&brief(""), "acquire", limits, "exec-6", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
+        assert_eq!((report["status"].as_str(), report["code"].as_str()), (Some("interrupted"), Some("human_paused")), "{report}");
+        assert_eq!(mail.calls.lock().unwrap().len(), 1, "the second reading was not made");
+        assert_eq!(status_of("interrupted", Some("human_paused"), 0), "paused");
         std::fs::remove_dir_all(root).unwrap();
     }
 }
