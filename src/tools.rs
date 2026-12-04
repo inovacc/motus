@@ -1459,6 +1459,8 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
             let _ = store.skill_used(name);
         }
     }
+    // One border from the first act of the objective to its end, not one flash per act.
+    let held = world.desktop.hold_border();
     let mut report = crate::agent::run_as(
         &brief,
         &objective,
@@ -1470,6 +1472,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         &cancel,
     )
     .await;
+    drop(held);
     report["operation_id"] = json!(id);
     report["agent"] = json!({ "name": agent.name, "version": agent.version, "route": agent.route });
     if !taken.is_empty() {

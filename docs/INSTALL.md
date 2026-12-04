@@ -1,5 +1,5 @@
 # Installing Motus
-<!-- rev:002 (RFC 3339) 2026-12-03T23:55:39Z -->
+<!-- rev:003 (RFC 3339) 2026-12-04T01:14:35Z -->
 
 Motus is one program, `motus.exe`, for 64-bit Windows 10 and 11. It needs no administrator rights and no
 installer. Pick one of the three ways below.
@@ -65,6 +65,10 @@ motus config      # the configuration in effect and where its file lives
 Double-clicking `motus.exe` is `motus run` without a console window: only the tray icon appears. Its menu, in
 Spanish for now, opens the panel (*Abrir el panel de Motus*), takes the platform credential (*Credencial de la
 plataforma…*), pauses the agents (*Pausar agentes*) and quits (*Salir de Motus*).
+
+There is one Motus per Windows user. Started again while one runs, it starts nothing more. `motus mcp stdio`,
+which an MCP client launches, sends every call to that Motus and starts it in the notification area when none
+is running; with `--own-engine` it starts none and, with no Motus up, works on its own as before.
 
 Motus's own agent (`motus do`, and the `motus_execute` tool) needs a credential:
 [CREDENTIAL.md](CREDENTIAL.md). The desktop tools work without one.
