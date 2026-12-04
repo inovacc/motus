@@ -1320,7 +1320,7 @@ pub async fn run_as<M: Model, W: World>(
             }
             state.note(step);
             // An acquisition pauses with the cause, to be resumed by the person (design 4.4).
-            if limits.acquisition && PERSON_CODES.contains(&code.as_str()) {
+            if limits.acquisition && (PERSON_CODES.contains(&code.as_str()) || code == "needs_person") {
                 break 'run ("interrupted", code.clone(), format!("{} answered {code}", call.name), Vec::new());
             }
             if PERSON_CODES.contains(&code.as_str()) {

@@ -978,6 +978,19 @@ const INPUT_TOOLS: [&str; 6] =
     ["mouse_click", "mouse_double_click", "mouse_scroll", "mouse_drag", "keyboard_press_keys", "keyboard_type_text"];
 
 impl<W> Acquiring<'_, W> {
+    /// The answer when the window just read asks the person to sign in (design 4.4, waiting for a
+    /// person): a field whose value Windows withholds (a password) or an address on the source's
+    /// sign-in origins. The run then ends `interrupted` with `needs_person`, and the person resumes it.
+    fn sign_in(&self, report: &Value, address: &str) -> Option<Value> {
+        let password = report["elements"].as_array().into_iter().flatten().any(|e| e["value_withheld"] == true);
+        let source = self.spool.meta["source"].as_str().unwrap_or_default();
+        let sign_in_page = on_origin(address, &sign_in_origins_of(source));
+        (password || sign_in_page).then(|| {
+            json!({ "status": "refused", "code": "needs_person",
+                "detail": "the window asks the person to sign in; nothing of it is kept and the acquisition waits for the person" })
+        })
+    }
+
     /// The refusal of a call outside the bound window: one that names another window, or input while
     /// another window is in front (a link that opened a new window, a dialog, the person's own).
     fn out_of_scope(&self, tool: &str, arguments: &Value) -> Option<Value> {
@@ -1044,6 +1057,10 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
                 let mut report = self.inner.call(tool, arguments).await;
                 if report["status"] == "completed" {
                     let reading = map_reading(&mut report);
+                    // A sign-in is the person's: nothing of that window is kept, and the run waits.
+                    if let Some(waiting) = self.sign_in(&report, &reading.locator) {
+                        return waiting;
+                    }
                     keep(&mut report, reading);
                 }
                 report
@@ -1080,6 +1097,10 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
                     return report;
                 }
                 let address = map_reading(&mut report).locator;
+                // A sign-in page is not left with alt+left: it is the person's to answer.
+                if let Some(waiting) = self.sign_in(&report, &address) {
+                    return waiting;
+                }
                 let origins = self.spool.origins();
                 if on_origin(&address, &origins) {
                     if arguments["opens"] == true {
@@ -1274,6 +1295,15 @@ pub fn key_allowed(keys: &str, after_search: bool) -> Result<(), Refusal> {
 pub fn origins_of(source: &str) -> Vec<String> {
     match source {
         "gmail" => vec!["https://mail.google.com".to_owned()],
+        _ => Vec::new(),
+    }
+}
+
+/// Where a source asks the person to sign in: a page there makes the acquisition wait for the person
+/// instead of going back from it.
+pub fn sign_in_origins_of(source: &str) -> Vec<String> {
+    match source {
+        "gmail" => vec!["https://accounts.google.com".to_owned()],
         _ => Vec::new(),
     }
 }
@@ -1660,6 +1690,67 @@ mod tests {
 
     fn segment(reading: &str, from: u64, to: u64) -> Value {
         json!({ "segments": [{ "reading_id": reading, "from_line": from, "to_line": to }] })
+    }
+
+    /// A browser window on a sign-in: its address bar, and a field whose value Windows withholds
+    /// when `password` is set.
+    struct SignIn {
+        address: &'static str,
+        password: bool,
+    }
+
+    impl crate::agent::World for SignIn {
+        async fn call(&self, tool: &'static str, _: Value) -> Value {
+            let mut elements = vec![
+                json!({ "reader": "uia", "kind": "edit", "name": "Address and search bar", "value": self.address }),
+                json!({ "reader": "uia", "kind": "text", "name": "Sign in", "value": "" }),
+            ];
+            if self.password {
+                elements.push(json!({ "reader": "uia", "kind": "edit", "name": "Enter your password", "value_withheld": true }));
+            }
+            match tool {
+                "windows_inspect" => json!({ "status": "completed", "code": "ok", "window": { "id": 7, "title": "Sign in - Edge" },
+                    "controls": [], "elements": elements }),
+                _ => json!({ "status": "refused", "code": "not_in_this_test" }),
+            }
+        }
+    }
+
+    /// A password field, or the source's sign-in page, pauses the run for the person with
+    /// `needs_person`, and nothing of that window is kept; a page of the source itself does not.
+    #[tokio::test]
+    async fn a_sign_in_pauses_the_acquisition_for_the_person_and_nothing_of_it_is_kept() {
+        let request = parse(&gmail()).unwrap();
+        for (address, password, waits) in [
+            ("https://mail.google.com/mail/u/0/#inbox", true, true),
+            ("https://accounts.google.com/v3/signin/identifier", false, true),
+            ("https://accounts.google.com.example/", false, false),
+            ("https://mail.google.com/mail/u/0/#inbox", false, false),
+        ] {
+            let root = spool_dir("sign-in");
+            let spool = Spool::create(&root, &request, &request.request_id, "exec-9", &origins_of("gmail"), true).unwrap();
+            let world = Acquiring { inner: &SignIn { address, password }, spool: spool.clone(), now_ms: || 0, window: None, front: || None, pause: &|| None };
+            let limits = crate::agent::Limits {
+                allow_mutations: false,
+                max_model_calls: 4,
+                max_time: std::time::Duration::from_secs(30),
+                max_tokens: 100_000,
+                min_checks: 0,
+                acquisition: true,
+            };
+            let script = Script(std::sync::Mutex::new(vec![vec![("finish", json!({ "summary": "s" }))], vec![("windows_inspect", json!({ "window": 7 }))]]));
+            let report = crate::agent::run_as(&brief(""), "acquire", limits, "exec-9", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
+            let kept = std::fs::read_dir(root.join("exec-9").join("readings")).unwrap().count();
+            if waits {
+                assert_eq!((report["status"].as_str(), report["code"].as_str()), (Some("interrupted"), Some("needs_person")), "{address} {password}: {report}");
+                assert_eq!(kept, 0, "{address}: no reading of a sign-in");
+                assert_eq!(status_of("interrupted", Some("needs_person"), 0), "waiting_for_person");
+            } else {
+                assert_eq!(report["code"], "answered", "{address} {password}: {report}");
+                assert_eq!(kept, 1, "{address}: the page is read");
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[tokio::test]

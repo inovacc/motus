@@ -169,6 +169,12 @@ pub fn of_approval(id: &str, caller: &str, tool: &str, impact: &str) -> String {
     format!("approval {id} asked: {caller} wants {tool} ({impact}); decide with motus approvals approve|deny {id}")
 }
 
+/// What the person is told when an acquisition waits for them to sign in: the source and the command
+/// that resumes it. A fixed text, never what the window shows.
+pub fn of_sign_in(id: &str, source: &str) -> String {
+    format!("acquisition {id} waits for you to sign in to {source} in its window; then resume it with motus acquisitions resume {id} (it ends in 30 minutes otherwise)")
+}
+
 /// The notice the end of an objective leaves: its severity and its text, from the state and the code.
 pub fn of_operation(id: &str, state: &str, code: &str) -> (&'static str, String) {
     let severity = match (state, code) {

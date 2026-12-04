@@ -1,4 +1,16 @@
-//! The operations Motus carries out for an objective, kept in a local SQLite database
+//! The oper
+    /// Ends every acquisition that has waited for the person to sign in (`interrupted`,
+    /// `needs_person`) since before `cutoff_ms`: it becomes `failed` with `person_not_available`
+    /// (`partial` in its response when it kept records). Returns how many ended now.
+    pub fn acquisitions_end_person_waits(&self, cutoff_ms: i64) -> Result<usize, StoreError> {
+        Ok(self.db().execute(
+            "UPDATE operations SET state = ?1, code = 'person_not_available', updated_ms = ?2
+             WHERE state = ?3 AND code = 'needs_person' AND updated_ms < ?4
+               AND id IN (SELECT execution_id FROM acquisitions)",
+            params![FAILED, now_ms(), INTERRUPTED, cutoff_ms],
+        )?)
+    }
+ations Motus carries out for an objective, kept in a local SQLite database
 //! (`operations.sqlite`) so they outlive the connection and the process.
 //!
 //! One row per operation and one per step. A step is written when it ends, before the next one
@@ -1324,6 +1336,38 @@ mod tests {
         assert_eq!(store.acquisitions_idle_since(300).unwrap(), ["e3"], "changed at the cut: kept");
         assert_eq!(store.acquisitions_idle_since(301).unwrap(), ["e3", "e2"]);
         assert!(store.acquisitions_idle_since(0).unwrap().is_empty());
+    }
+
+    /// A sign-in nobody answered ends `person_not_available` once its wait is past the cut, and
+    /// only that: another pause, an objective waiting the same way, and a newer wait stay.
+    #[test]
+    fn a_sign_in_nobody_answered_ends_and_other_pauses_stay() {
+        let store = Store::in_memory();
+        for (n, id) in ["old", "new", "paused"].into_iter().enumerate() {
+            let claim = AcquisitionClaim { requester: "sounding", request_id: &format!("r{n}"), request_sha256: "aa", request: "{}", execution_id: id };
+            store.acquisition_begin(&claim, "local", "acquisition").unwrap();
+        }
+        store.finish("old", INTERRUPTED, "needs_person", &Value::Null).unwrap();
+        store.finish("new", INTERRUPTED, "needs_person", &Value::Null).unwrap();
+        store.finish("paused", INTERRUPTED, "human_paused", &Value::Null).unwrap();
+        store.begin("o1", "local", "an objective").unwrap();
+        store.finish("o1", INTERRUPTED, "needs_person", &Value::Null).unwrap();
+        let at = |id: &str, ms: i64| store.db().execute("UPDATE operations SET updated_ms = ?2 WHERE id = ?1", params![id, ms]).unwrap();
+        for id in ["old", "paused", "o1"] {
+            at(id, 100);
+        }
+        at("new", 500);
+        assert_eq!(store.acquisitions_end_person_waits(100).unwrap(), 0, "a wait changed exactly at the cut stays");
+        assert_eq!(store.acquisitions_end_person_waits(101).unwrap(), 1);
+        let state = |id: &str| {
+            let op = store.get("local", id).unwrap();
+            (op["state"].as_str().unwrap().to_owned(), op["code"].as_str().unwrap_or("").to_owned())
+        };
+        assert_eq!(state("old"), (FAILED.to_owned(), "person_not_available".to_owned()));
+        assert_eq!(state("new"), (INTERRUPTED.to_owned(), "needs_person".to_owned()));
+        assert_eq!(state("paused"), (INTERRUPTED.to_owned(), "human_paused".to_owned()));
+        assert_eq!(state("o1"), (INTERRUPTED.to_owned(), "needs_person".to_owned()), "an objective is not an acquisition");
+        assert_eq!(store.acquisitions_end_person_waits(101).unwrap(), 0, "once");
     }
 
     #[test]
