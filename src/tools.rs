@@ -155,8 +155,8 @@ static TABLE: [Entry; 56] = [
     tool!("motus_submit", false, |d, c, a: crate::mcp::ExecuteArgs| {
         motus_submit(&d, &c, a)
     }),
-    tool!("motus_cancel", false, |_d, c, a: crate::mcp::CancelArgs| {
-        motus_cancel(&c, a)
+    tool!("motus_cancel", false, |d, c, a: crate::mcp::CancelArgs| {
+        motus_cancel(&d, &c, a)
     }),
     tool!("motus_operation", false, |_d, c, a: crate::mcp::StoredOperationArgs| {
         motus_operation(&c, a)
@@ -2130,7 +2130,7 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
                 }
             };
             // What keeps it from starting is its end, with the reason.
-            if let Err((code, detail)) = start_acquirer(d, caller, &paths, &config, store, spool, &parsed, &execution_id) {
+            if let Err((code, detail)) = start_acquirer(d, caller, &paths, &config, store, spool, &parsed, &execution_id, None) {
                 let report = json!({ "status": crate::operations::FAILED, "code": code, "detail": detail });
                 if let Err(error) = store.finish(&execution_id, crate::operations::FAILED, code, &report) {
                     return failed(error.code(), error.to_string());
@@ -2155,6 +2155,83 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
     }
 }
 
+/// A paused acquisition taken up again: the executing time its earlier runs used, and what the
+/// resumed run is told.
+struct Resumed {
+    spent_ms: u64,
+    told: String,
+}
+
+/// The pauses the person lifts (`motus acquisitions resume`): their own input, the session lock,
+/// the emergency stop, and a pause the requester asked.
+const PERSON_PAUSES: [&str; 4] = ["paused", "human_paused", "session_locked", "emergency_stop"];
+
+/// Takes up a paused acquisition (`docs/designs/observable-evidence.md` 4.4): only while the
+/// desktop is free for Motus, once per pause, under the same execution id, with the executing time
+/// of its earlier runs counted against its duration. `causes` are the pauses this caller may lift.
+fn acquisition_resume(d: &Arc<Desktop>, caller: &Caller, execution_id: &str, causes: &[&str]) -> ToolOutcome {
+    let refuse = |code: &'static str, detail: String| ToolOutcome::of(code::refusal("motus_cancel", code, detail));
+    let (paths, config) = match crate::engine::load() {
+        Ok(loaded) => loaded,
+        Err(error) => return refuse(code::FAILED, error.to_string()),
+    };
+    let store = match operations(&paths.operations) {
+        Ok(store) => store,
+        Err(why) => return refuse("operations_store_failed", why),
+    };
+    let owner = caller.scope();
+    // A pause this caller may lift, read first; the take-up below checks it again in one transaction.
+    match store.get(&owner, execution_id) {
+        Ok(stored) if stored["state"] == crate::operations::INTERRUPTED && causes.iter().any(|c| stored["code"] == *c) => {}
+        Ok(stored) => {
+            return refuse(
+                "operation_state",
+                format!("the acquisition is {} ({}); this caller may lift a pause of {}", stored["state"].as_str().unwrap_or("?"), stored["code"].as_str().unwrap_or("-"), causes.join(", ")),
+            );
+        }
+        Err(error) => return refuse(error.code(), error.to_string()),
+    }
+    // Then the desktop: a resume refused here leaves the pause as it was.
+    let state = d.state();
+    if !matches!(state, crate::desktop::State::Available) {
+        return refuse("desktop_not_available", format!("the desktop is {}", json!(state)));
+    }
+    let parsed = match store.acquisition_request(execution_id) {
+        Ok(Some(text)) => match serde_json::from_str::<Value>(&text).ok().and_then(|v| crate::acquisition::parse(&v).ok()) {
+            Some(parsed) => parsed,
+            None => return refuse(code::FAILED, "the stored request cannot be read".into()),
+        },
+        Ok(None) => return refuse("operation_unknown", "no acquisition has that id".into()),
+        Err(error) => return refuse(error.code(), error.to_string()),
+    };
+    let Some(spool) = crate::acquisition::Spool::open(&acquisitions_root(&paths.dir), execution_id) else {
+        return refuse("spool_failed", "the execution's spool is gone".into());
+    };
+    let left = match store.acquisition_resume(&owner, execution_id, causes) {
+        Ok(left) => left,
+        Err(error) => return refuse(error.code(), error.to_string()),
+    };
+    let told = format!(
+        "\n\nThis acquisition was paused and is resumed now. {} records are already kept from before; do not \
+         add them again. The desktop may have changed since: read the window again before any act.",
+        spool.records_total()
+    );
+    let resumed = Resumed { spent_ms: left["executed_ms"].as_u64().unwrap_or(0), told };
+    if let Err((code, detail)) = start_acquirer(d, caller, &paths, &config, store, spool, &parsed, execution_id, Some(resumed)) {
+        // It did not start: the pause stays as it was, and the caller is told why.
+        let cause = left["code"].as_str().unwrap_or("paused");
+        if let Err(error) = store.finish(execution_id, crate::operations::INTERRUPTED, cause, &left) {
+            return refuse(error.code(), error.to_string());
+        }
+        return refuse(code, detail);
+    }
+    match acquisition_response(store, &paths.dir, &owner, execution_id) {
+        Ok(Some(response)) => acquisition_answer("motus_cancel", response),
+        Ok(None) => refuse("operation_unknown", "the execution was not found".into()),
+        Err(error) => refuse(error.code(), error.to_string()),
+    }
+}
+
 /// Starts an accepted acquisition on the desktop (`docs/designs/observable-evidence.md` 4.1): Motus
 /// opens a new Edge window on the source's origin (the model never types an address), binds the
 /// execution to that window, and runs the loop in acquisition mode with the platform's model and
@@ -2170,6 +2247,7 @@ fn start_acquirer(
     spool: crate::acquisition::Spool,
     request: &crate::acquisition::Request,
     execution_id: &str,
+    resumed: Option<Resumed>,
 ) -> Result<(), (&'static str, String)> {
     let state = d.state();
     if !matches!(state, crate::desktop::State::Available) {
@@ -2179,6 +2257,7 @@ fn start_acquirer(
     let origin = spool.origins().into_iter().next().ok_or(("source_not_supported", "the source has no origin".to_owned()))?;
     let key = crate::ai::Key::load(paths, crate::app::open_ai_key).map_err(|error| (error.code(), error.to_string()))?;
     let model = LiveModel(Arc::new(crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https)));
+    let (spent_ms, told) = resumed.map_or((0, String::new()), |r| (r.spent_ms, r.told));
     let desktop = Arc::clone(d);
     let tools = LiveTools {
         desktop: Arc::clone(d),
@@ -2191,7 +2270,10 @@ fn start_acquirer(
     let limits = crate::agent::Limits {
         allow_mutations: false,
         max_model_calls: 60,
-        max_time: std::time::Duration::from_secs(request.execution_limits.max_duration_seconds),
+        // The duration counts executing time only: a resumed run has what the paused ones left.
+        max_time: std::time::Duration::from_millis(
+            request.execution_limits.max_duration_seconds.saturating_mul(1000).saturating_sub(spent_ms),
+        ),
         max_tokens: 2_000_000,
         min_checks: 0,
         acquisition: true,
@@ -2204,7 +2286,8 @@ fn start_acquirer(
         let opened = tokio::task::spawn_blocking(move || open_source_window(&edge, &origin)).await;
         let report = match opened {
             Ok(Ok(window)) => {
-                let brief = crate::acquisition::brief(spool.query());
+                let mut brief = crate::acquisition::brief(spool.query());
+                brief.mission.push_str(&told);
                 let world = crate::acquisition::Acquiring {
                     inner: &tools,
                     spool,
@@ -2220,11 +2303,18 @@ fn start_acquirer(
             Err(error) => json!({ "status": "failed", "code": "window_not_opened", "detail": error.to_string() }),
         };
         running().remove(&id);
+        let asked_pause = paused().remove(&id);
+        let mut report = report;
+        let elapsed = report["elapsed_ms"].as_u64().unwrap_or(0);
+        report["executed_ms"] = json!(spent_ms.saturating_add(elapsed));
         let (to, code) = if report["status"] == "completed" {
             (crate::operations::COMPLETED, "ok".to_owned())
         } else if report["status"] == "interrupted" {
             // Paused by the person, the session lock or the stop: resumed by the person.
             (crate::operations::INTERRUPTED, report["code"].as_str().unwrap_or("interrupted").to_owned())
+        } else if cancel.load(std::sync::atomic::Ordering::Acquire) && asked_pause {
+            // The requester asked a pause (motus_cancel pause): it takes it up itself.
+            (crate::operations::INTERRUPTED, "paused".to_owned())
         } else if cancel.load(std::sync::atomic::Ordering::Acquire) {
             (crate::operations::CANCELLED, "cancelled".to_owned())
         } else {
@@ -2384,7 +2474,7 @@ fn acquisition_reader(
 }
 
 /// Asks one of the caller's running operations to stop.
-pub(crate) async fn motus_cancel(caller: &Caller, a: crate::mcp::CancelArgs) -> ToolOutcome {
+pub(crate) async fn motus_cancel(d: &Arc<Desktop>, caller: &Caller, a: crate::mcp::CancelArgs) -> ToolOutcome {
     let refuse = |code: &'static str, detail: String| {
         ToolOutcome::of(code::refusal("motus_cancel", code, detail))
     };
@@ -2397,6 +2487,17 @@ pub(crate) async fn motus_cancel(caller: &Caller, a: crate::mcp::CancelArgs) -> 
         Ok(store) => store,
         Err(why) => return refuse("operations_store_failed", why),
     };
+    // Taking up a paused acquisition: the person lifts any pause; a requester only one it asked.
+    if a.resume == Some(true) {
+        let causes: &[&str] = match caller {
+            Caller::Local { client: Some(name), .. } if name == code::PERSON_CLIENT => &PERSON_PAUSES,
+            _ => match acquisition_reader(store, caller, &a.operation_id) {
+                Ok(()) => &["paused"],
+                Err(error) => return refuse(error.code(), error.to_string()),
+            },
+        };
+        return acquisition_resume(d, caller, &a.operation_id, causes);
+    }
     // Its owner only: another caller's operation is unknown, and an acquisition another
     // requester's.
     if let Err(error) = acquisition_reader(store, caller, &a.operation_id) {

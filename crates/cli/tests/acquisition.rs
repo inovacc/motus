@@ -339,3 +339,35 @@ fn the_machine_refuses_a_model_off_the_platform_and_opening_when_mark_read_is_de
     let taken = sounding.call("motus_submit", json!({ "acquisition": lists }));
     assert_eq!(taken["acquisition"]["errors"][0]["code"], "desktop_not_available", "{taken}");
 }
+
+/// A resume lifts a pause only: the person's command and the requester's `resume` refuse an
+/// acquisition that ended without one, and an id that is not an acquisition of this machine; another
+/// requester's acquisition is unknown to it.
+#[test]
+fn a_resume_takes_up_a_pause_only_and_another_requesters_acquisition_is_unknown() {
+    let data = home();
+    let mut sounding = Mcp::connect(data.path(), Some("sounding"));
+    let first = sounding.call("motus_submit", json!({ "acquisition": request("valid-gmail-without-filters.json") }));
+    let execution = first["acquisition"]["execution_id"].as_str().expect("an execution id").to_owned();
+    assert_eq!(first["acquisition"]["status"], "failed", "it ended without a pause: {first}");
+
+    let own = sounding.call("motus_cancel", json!({ "operation_id": execution, "resume": true }));
+    assert_eq!((own["status"].as_str(), own["code"].as_str()), (Some("refused"), Some("operation_state")), "{own}");
+    let mut other = Mcp::connect(data.path(), Some("someone-else"));
+    let theirs = other.call("motus_cancel", json!({ "operation_id": execution, "resume": true }));
+    assert_eq!(theirs["code"], "operation_unknown", "{theirs}");
+
+    let resume = |id: &str| {
+        Command::new(env!("CARGO_BIN_EXE_motus"))
+            .args(["acquisitions", "resume", id])
+            .env("MOTUS_HOME", data.path())
+            .output()
+            .expect("motus acquisitions resume runs")
+    };
+    let person = resume(&execution);
+    assert_eq!(person.status.code(), Some(1), "refused: {}", String::from_utf8_lossy(&person.stdout));
+    assert!(String::from_utf8_lossy(&person.stdout).contains("refused (operation_state)"), "{}", String::from_utf8_lossy(&person.stdout));
+    let unknown = resume("no-such-execution");
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&unknown.stdout).contains("refused (operation_unknown)"), "{}", String::from_utf8_lossy(&unknown.stdout));
+}

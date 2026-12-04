@@ -651,6 +651,49 @@ pub fn panel(lines: Lines, open: bool) -> Outcome {
 /// harness would, so the policy, the limits and the record are the same. Exit code 0 when the
 /// objective completed, 1 when it did not.
 pub fn objective(lines: Lines, text: String, read_only: bool, agent: Option<String>) -> Outcome {
+    let arguments = serde_json::json!({ "objective": text, "allow_mutations": !read_only, "agent": agent });
+    let report = engine_call("motus-do", "motus_execute", &arguments)?;
+    let text = |key: &str| report[key].as_str().unwrap_or_default().to_owned();
+    lines(&format!("{} ({})", text("status"), text("code")));
+    for (label, key) in [("", "summary"), ("why: ", "detail")] {
+        if !text(key).is_empty() {
+            lines(&format!("{label}{}", text(key)));
+        }
+    }
+    if let Some(id) = report["operation_id"].as_str() {
+        let numbers = &report["numbers"];
+        lines(&format!(
+            "operation {id}, agent {}, {} tool calls, {} ms of {} waiting for the model",
+            report["agent"]["name"].as_str().unwrap_or("-"), numbers["tool_calls"], numbers["model_ms"], report["elapsed_ms"]
+        ));
+    }
+    Ok(u8::from(report["status"] != "completed"))
+}
+
+#[cfg(feature = "server")]
+/// Takes up an acquisition that was paused (`docs/designs/observable-evidence.md` 4.4): the
+/// person's own command, the one way to lift a pause their input, the session lock or the
+/// emergency stop caused. It calls `motus_cancel` with `resume` as the person's client. Exit code 0
+/// when the acquisition runs again, 1 when it was refused.
+pub fn acquisition_resume(lines: Lines, id: String) -> Outcome {
+    let arguments = serde_json::json!({ "operation_id": id, "resume": true });
+    let answer = engine_call(code::PERSON_CLIENT, "motus_cancel", &arguments)?;
+    let status = answer["acquisition"]["status"].as_str();
+    match status {
+        Some(status) => lines(&format!("{id}: {status}")),
+        None => lines(&format!(
+            "refused ({}): {}",
+            answer["code"].as_str().unwrap_or("-"),
+            answer["detail"].as_str().unwrap_or_default()
+        )),
+    }
+    Ok(u8::from(status.is_none()))
+}
+
+#[cfg(feature = "server")]
+/// One call to Motus as the client `client`: starts `motus mcp stdio` (which joins the Motus that
+/// is running, or is its own engine), calls `tool` with `arguments`, and returns its report.
+fn engine_call(client: &str, tool: &str, arguments: &serde_json::Value) -> Result<serde_json::Value, Error> {
     use std::io::{BufRead as _, Write as _};
     let mut child = std::process::Command::new(std::env::current_exe()?)
         .args(["mcp", "stdio"])
@@ -681,31 +724,15 @@ pub fn objective(lines: Lines, text: String, read_only: bool, agent: Option<Stri
                 }
             }
         };
-        ask(Some(1), "initialize", serde_json::json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "motus-do", "version": env!("CARGO_PKG_VERSION") } }))?;
+        ask(Some(1), "initialize", serde_json::json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": client, "version": env!("CARGO_PKG_VERSION") } }))?;
         ask(None, "notifications/initialized", serde_json::json!({}))?;
-        let arguments = serde_json::json!({ "objective": text, "allow_mutations": !read_only, "agent": agent });
-        let answer = ask(Some(2), "tools/call", serde_json::json!({ "name": "motus_execute", "arguments": arguments }))?;
+        let answer = ask(Some(2), "tools/call", serde_json::json!({ "name": tool, "arguments": arguments }))?;
         let body = answer["result"]["content"][0]["text"].as_str().ok_or_else(|| format!("the engine answered without a report: {answer}"))?;
         Ok(serde_json::from_str(body)?)
     })();
     let _ = child.kill();
     let _ = child.wait();
-    let report = asked?;
-    let text = |key: &str| report[key].as_str().unwrap_or_default().to_owned();
-    lines(&format!("{} ({})", text("status"), text("code")));
-    for (label, key) in [("", "summary"), ("why: ", "detail")] {
-        if !text(key).is_empty() {
-            lines(&format!("{label}{}", text(key)));
-        }
-    }
-    if let Some(id) = report["operation_id"].as_str() {
-        let numbers = &report["numbers"];
-        lines(&format!(
-            "operation {id}, agent {}, {} tool calls, {} ms of {} waiting for the model",
-            report["agent"]["name"].as_str().unwrap_or("-"), numbers["tool_calls"], numbers["model_ms"], report["elapsed_ms"]
-        ));
-    }
-    Ok(u8::from(report["status"] != "completed"))
+    asked
 }
 
 /// One operation as lines for the person: what was asked, how it ended, what it cost, each step.

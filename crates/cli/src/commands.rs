@@ -66,6 +66,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<OperationsAction>,
     },
+    /// Acquisitions of evidence that a requester sent: take up one that was paused.
+    Acquisitions {
+        #[command(subcommand)]
+        action: AcquisitionsAction,
+    },
     /// Write what Motus keeps as one page: what waits for you, operations, usage, schedule, learning, agents, skills, memory, applications, plans.
     Panel {
         /// Show the page once it is written.
@@ -268,6 +273,16 @@ pub enum SkillAction {
     Disable {
         /// The skill's name
         name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AcquisitionsAction {
+    /// Take up an acquisition paused by your input, the session lock, the emergency stop or its
+    /// requester: it runs again under the same id, once the desktop is free for Motus.
+    Resume {
+        /// The acquisition's execution id
+        id: String,
     },
 }
 

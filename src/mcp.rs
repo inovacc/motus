@@ -656,6 +656,11 @@ pub struct CancelArgs {
     /// Motus deletes its copy. The answer is the response, with `evidence_records` empty from then
     /// on and the limitation `delivered`. Asked again, the same answer.
     pub delivered: Option<bool>,
+    /// true, for an acquisition paused by `pause`: take it up again, under the same `operation_id`, only
+    /// while the desktop is free for Motus (`desktop_not_available` otherwise), once per pause. A pause
+    /// caused by the person (their input, the session lock, the emergency stop) is taken up by the person
+    /// only: `motus acquisitions resume`.
+    pub resume: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1555,12 +1560,12 @@ impl MotusMcp {
     }
 
     #[tool(
-        description = "Stop one of your running operations. The tool that is running finishes; what the model asked for after it is not started, and no further request is made to the model. The operation ends with state cancelled and code cancelled; read it with motus_operation. Codes: ok (the stop was asked), operation_unknown, operation_state (it had already ended; detail names its state), operations_store_failed."
+        description = "Stop one of your running operations. The tool that is running finishes; what the model asked for after it is not started, and no further request is made to the model. The operation ends with state cancelled and code cancelled; read it with motus_operation. For an acquisition, pause true ends it interrupted with code paused, and resume true takes a paused one up again under the same id (the answer is the acquisition response); a pause the person caused is lifted by the person only. Codes: ok (the stop was asked), operation_unknown, operation_state (it had already ended, or a resume found no pause it may lift; detail names its state), desktop_not_available, operations_store_failed."
     )]
     async fn motus_cancel(&self, Parameters(a): Parameters<CancelArgs>) -> String {
         self.tools
-            .gated("motus_cancel", &self.caller(), |_d, c| async move {
-                tools::motus_cancel(&c, a).await
+            .gated("motus_cancel", &self.caller(), |d, c| async move {
+                tools::motus_cancel(&d, &c, a).await
             })
             .await
             .text()

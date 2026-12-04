@@ -399,6 +399,43 @@ impl Store {
             .optional()?)
     }
 
+    /// The request an acquisition was submitted with, as it was stored; `None` for an operation
+    /// that is not an acquisition.
+    pub fn acquisition_request(&self, execution_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .db()
+            .query_row("SELECT request FROM acquisitions WHERE execution_id = ?1", [execution_id], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Takes up a paused acquisition of `owner`: an operation `interrupted` with one of `codes`
+    /// becomes `running` again, in one transaction, so two resumes of one pause cannot both start
+    /// it. Returns the report its pause left.
+    pub fn acquisition_resume(&self, owner: &str, execution_id: &str, codes: &[&str]) -> Result<Value, StoreError> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let found: Option<(String, Option<String>, Option<String>)> = tx
+            .query_row(
+                "SELECT o.state, o.code, o.report FROM operations o JOIN acquisitions a ON a.execution_id = o.id
+                 WHERE o.id = ?1 AND o.owner = ?2",
+                params![execution_id, owner],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let (state, code, report) = found.ok_or(StoreError::Unknown)?;
+        let code = code.unwrap_or_default();
+        if state != INTERRUPTED || !codes.contains(&code.as_str()) {
+            let from = if code.is_empty() { state } else { format!("{state} ({code})") };
+            return Err(StoreError::State { from, to: RUNNING.to_owned() });
+        }
+        tx.execute(
+            "UPDATE operations SET state = ?2, code = NULL, report = NULL, updated_ms = ?3 WHERE id = ?1",
+            params![execution_id, RUNNING, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(report.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null))
+    }
+
     /// The checkpoint: step `n` of a running operation, as it ended.
     pub fn step(&self, id: &str, n: usize, body: &Value) -> Result<(), StoreError> {
         let db = self.db();
@@ -1229,6 +1266,28 @@ mod tests {
         assert_eq!(store.acquisition_of("e1").unwrap(), Some(("sounding".into(), "r1".into())));
         assert_eq!(store.acquisition_of("e4").unwrap().map(|a| a.0), Some("lumi".into()));
         assert_eq!(store.acquisition_of("nope").unwrap(), None);
+    }
+
+    /// A pause is taken up once: the operation runs again under its own id, and a second resume
+    /// of the same pause, a pause whose cause is not given, another owner's acquisition and an
+    /// operation that is not an acquisition are refused.
+    #[test]
+    fn a_paused_acquisition_is_taken_up_once_and_only_for_the_causes_given() {
+        let store = Store::in_memory();
+        let claim = AcquisitionClaim { requester: "sounding", request_id: "r1", request_sha256: "aa", request: "{\"x\":1}", execution_id: "e1" };
+        store.acquisition_begin(&claim, "local", "acquisition r1 gmail").unwrap();
+        assert_eq!(store.acquisition_request("e1").unwrap().as_deref(), Some("{\"x\":1}"));
+        store.finish("e1", INTERRUPTED, "human_paused", &serde_json::json!({ "executed_ms": 1200 })).unwrap();
+        let person = ["paused", "human_paused", "session_locked", "emergency_stop"];
+        assert_eq!(store.acquisition_resume("local", "e1", &["paused"]).unwrap_err().code(), "operation_state", "the requester's own pause only");
+        assert_eq!(store.acquisition_resume("peer:x", "e1", &person).unwrap_err().code(), "operation_unknown");
+        assert_eq!(store.acquisition_resume("local", "e1", &person).unwrap()["executed_ms"], 1200);
+        assert_eq!(store.get("local", "e1").unwrap()["state"], RUNNING);
+        assert_eq!(store.acquisition_resume("local", "e1", &person).unwrap_err().code(), "operation_state", "one resume per pause");
+        store.begin("o1", "local", "an objective").unwrap();
+        store.finish("o1", INTERRUPTED, "human_paused", &Value::Null).unwrap();
+        assert_eq!(store.acquisition_resume("local", "o1", &person).unwrap_err().code(), "operation_unknown");
+        assert_eq!(store.acquisition_request("o1").unwrap(), None);
     }
 
     #[test]
