@@ -202,6 +202,10 @@ pub fn control_row(c: &win32::autoitx::Control, dialog: bool) -> Value {
 /// One element UI Automation read that AutoItX cannot address. `windows_control_act` does not
 /// reach it: its `actions` are empty and the reason is `pointer_only`, with the rectangle to
 /// aim the pointer at.
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 pub fn element_row(e: &win32::uia::Element) -> Value {
     let mut row = json!({
         "reader": "uia",

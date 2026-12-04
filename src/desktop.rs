@@ -573,6 +573,10 @@ impl Desktop {
 
     /// The code of what keeps agent actions from running now: the person's input (`human_paused`),
     /// the session locked or the emergency stop; `None` when actions may run.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn pause_code(&self) -> Option<&'static str> {
         match self.state() {
             State::PausedByHuman { .. } => Some(crate::code::HUMAN_PAUSED),
@@ -713,6 +717,10 @@ impl Desktop {
 
     /// The earlier report of `scope` for `key`, marked `replayed`, when there is one.
     /// The report of the action this scope ran under `key`, when the journal has one.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn by_key(&self, scope: &str, key: &str) -> Option<Value> {
         self.replay(scope, key)
     }
@@ -1766,6 +1774,10 @@ struct Running<'a> {
 /// flashed off between the acts of one operation while the model chose the next one). While a
 /// hold lives, an act that ends leaves the border up; when the last hold ends, the border goes
 /// [`win32::border::Border::linger`] later. The emergency stop takes it down at once.
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 pub struct BorderHold {
     desktop: Arc<Desktop>,
 }
@@ -1773,6 +1785,10 @@ pub struct BorderHold {
 impl Desktop {
     /// Holds the border up from the first act of an operation to its end (see [`BorderHold`]).
     /// An operation that never acts shows no border.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn hold_border(self: &Arc<Self>) -> BorderHold {
         self.border_holds.fetch_add(1, Ordering::AcqRel);
         BorderHold {

@@ -134,6 +134,10 @@ pub struct Price {
 
 impl Price {
     /// What these tokens cost, in millionths of the currency, rounded up.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn cost_micros(&self, input_tokens: u64, output_tokens: u64) -> u64 {
         let part =
             |tokens: u64, price: u64| (u128::from(tokens) * u128::from(price)).div_ceil(1_000_000);
@@ -315,8 +319,16 @@ pub struct Paths {
     /// (DPAPI): `ai_key.dpapi`. Written by `motus ai key set`.
     pub ai_key: PathBuf,
     /// The operations Motus carried out for an objective: `operations.sqlite`.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub operations: PathBuf,
     /// The trail of the policy's decisions, one JSON object per line.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub audit: PathBuf,
     #[cfg_attr(
         not(feature = "server"),

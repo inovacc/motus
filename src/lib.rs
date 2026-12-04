@@ -14,12 +14,20 @@ mod clipboard;
 mod code;
 mod config;
 #[cfg(windows)]
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 mod contract;
 mod coordination;
 #[cfg(windows)]
 mod evidence;
 #[cfg(windows)]
 mod gesture;
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 mod image;
 mod journal;
 mod keyboard;
@@ -89,6 +97,10 @@ mod skills;
 mod testing;
 #[cfg(all(windows, feature = "server"))]
 mod tools;
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 mod users;
 
 /// The in-process API: the MCP tools' actions, called directly, with no port and no process.

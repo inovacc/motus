@@ -11,6 +11,10 @@ use crate::desktop::{State, Status};
 pub const OK: &str = "ok";
 /// The client name `motus acquisitions resume` connects with: the person's own command on this machine,
 /// which may lift a pause the person caused.
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 pub const PERSON_CLIENT: &str = "motus-acquisitions";
 /// The person's own input stopped or blocked the action.
 pub const HUMAN_PAUSED: &str = "human_paused";
