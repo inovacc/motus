@@ -1,16 +1,4 @@
-//! The oper
-    /// Ends every acquisition that has waited for the person to sign in (`interrupted`,
-    /// `needs_person`) since before `cutoff_ms`: it becomes `failed` with `person_not_available`
-    /// (`partial` in its response when it kept records). Returns how many ended now.
-    pub fn acquisitions_end_person_waits(&self, cutoff_ms: i64) -> Result<usize, StoreError> {
-        Ok(self.db().execute(
-            "UPDATE operations SET state = ?1, code = 'person_not_available', updated_ms = ?2
-             WHERE state = ?3 AND code = 'needs_person' AND updated_ms < ?4
-               AND id IN (SELECT execution_id FROM acquisitions)",
-            params![FAILED, now_ms(), INTERRUPTED, cutoff_ms],
-        )?)
-    }
-ations Motus carries out for an objective, kept in a local SQLite database
+//! The operations Motus carries out for an objective, kept in a local SQLite database
 //! (`operations.sqlite`) so they outlive the connection and the process.
 //!
 //! One row per operation and one per step. A step is written when it ends, before the next one
@@ -421,6 +409,18 @@ impl Store {
         )?;
         let ids = query.query_map(params![RUNNING, cutoff_ms], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
         Ok(ids)
+    }
+
+    /// Ends every acquisition that has waited for the person to sign in (`interrupted`,
+    /// `needs_person`) since before `cutoff_ms`: it becomes `failed` with `person_not_available`
+    /// (`partial` in its response when it kept records). Returns how many ended now.
+    pub fn acquisitions_end_person_waits(&self, cutoff_ms: i64) -> Result<usize, StoreError> {
+        Ok(self.db().execute(
+            "UPDATE operations SET state = ?1, code = 'person_not_available', updated_ms = ?2
+             WHERE state = ?3 AND code = 'needs_person' AND updated_ms < ?4
+               AND id IN (SELECT execution_id FROM acquisitions)",
+            params![FAILED, now_ms(), INTERRUPTED, cutoff_ms],
+        )?)
     }
 
     /// The request an acquisition was submitted with, as it was stored; `None` for an operation
