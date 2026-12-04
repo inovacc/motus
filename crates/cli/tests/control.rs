@@ -414,9 +414,25 @@ fn a_stdio_server_with_no_motus_up_starts_one_that_serves_it_and_outlives_it() {
         json!(format!("stdio:{stdio_pid}")),
         "the call went through the pipe, not through an engine of the stdio server"
     );
-    // The client goes away; the Motus it started stays.
-    drop(mcp);
+    // The client closes its end: the stdio server ends and its output reaches its end, which it
+    // would not if the started Motus held the client's pipes.
+    let Mcp { stdin, replies, .. } = mcp;
+    drop(stdin);
+    let until = Instant::now() + WAIT;
+    loop {
+        let left = until
+            .checked_duration_since(Instant::now())
+            .unwrap_or_default();
+        match replies.recv_timeout(left) {
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the stdio server's output never ended: the started Motus holds its pipe")
+            }
+        }
+    }
     drop(stdio);
+    // The client is gone; the Motus it started stays.
     assert!(listening(data.path()), "the started Motus outlives the stdio server");
     // A second stdio server joins it and starts nothing.
     let mut again = motus(data.path(), &["mcp", "stdio"])

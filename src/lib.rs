@@ -713,6 +713,9 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
         let arguments = if body["arguments"].is_null() { String::new() } else { format!("  {}", body["arguments"]) };
         let arguments: String = arguments.chars().take(160).collect();
         out.push(format!("  {:>2}  {:<22} {}{arguments}", step["n"].as_i64().unwrap_or(0), text(&body["tool"]), text(&body["code"])));
+        if let Some(why) = body["detail"].as_str() {
+            out.push(format!("      why: {why}"));
+        }
     }
     out
 }
@@ -894,7 +897,9 @@ mod operation_tests {
             "operation_id": "op1", "objective": "Say which windows are open.", "state": "completed", "code": "answered",
             "steps": [
                 { "n": 0, "step": { "tool": "windows_list", "arguments": { "title": "x" }, "code": "ok" } },
-                { "n": 1, "step": { "tool": "finish", "code": "answered" } },
+                { "n": 1, "step": { "tool": "screen_text", "arguments": { "window": 7 }, "status": "failed",
+                    "code": "ocr_no_language", "detail": "no OCR language installed" } },
+                { "n": 2, "step": { "tool": "finish", "code": "answered" } },
             ],
             "report": { "summary": "Two windows.", "agent": { "name": "reader" }, "elapsed_ms": 900,
                 "usage": { "model_calls": 2, "input_tokens": 10, "output_tokens": 3 },
@@ -905,7 +910,9 @@ mod operation_tests {
         assert_eq!(lines[2], "summary: Two windows.");
         assert_eq!(lines[3], "agent reader, 2 model calls, 10 + 3 tokens, 1 tool calls (0 not ok, 0 recovered), 800 ms of 900 waiting for the model");
         assert_eq!(lines[4], "   0  windows_list           ok  {\"title\":\"x\"}");
-        assert_eq!(lines[5], "   1  finish                 answered");
+        assert_eq!(lines[5], "   1  screen_text            ocr_no_language  {\"window\":7}");
+        assert_eq!(lines[6], "      why: no OCR language installed");
+        assert_eq!(lines[7], "   2  finish                 answered");
         let unfinished = serde_json::json!({ "operation_id": "op2", "objective": "x", "state": "running", "code": null, "steps": [], "report": null });
         assert_eq!(super::operation_lines(&unfinished), ["op2  running (null)", "objective: x"]);
     }

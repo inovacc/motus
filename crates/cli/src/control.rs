@@ -592,6 +592,13 @@ pub fn start_host() -> io::Result<u32> {
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const ERROR_ACCESS_DENIED: i32 = 5;
     let exe = std::env::current_exe()?;
+    // Windows starts the program with every inheritable handle of this process. This process's
+    // own standard handles are the client's pipes: a Motus holding them would keep the client's
+    // pipes open after this process ends. None of them is passed on (a console's handles may
+    // refuse the change; they are not pipes).
+    let _ = win32::handle::not_inherited(&std::io::stdin());
+    let _ = win32::handle::not_inherited(&std::io::stdout());
+    let _ = win32::handle::not_inherited(&std::io::stderr());
     let spawn = |flags: u32| {
         Command::new(&exe)
             .arg("run")
