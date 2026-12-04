@@ -1261,6 +1261,21 @@ pub fn origins_of(source: &str) -> Vec<String> {
     }
 }
 
+/// The origins of `source` on this machine: the one `[acquisition.origins]` names for it, else its
+/// own ([`origins_of`]). A named one is a scheme (`http` or `https`), a host and an optional port,
+/// with no user part, path, query or fragment (a `/` at the end is dropped); anything else is an
+/// error naming the source, so a typing mistake never points an acquisition somewhere else.
+pub fn origins_for(source: &str, named: &std::collections::BTreeMap<String, String>) -> Result<Vec<String>, String> {
+    let Some(origin) = named.get(source) else { return Ok(origins_of(source)) };
+    let origin = origin.trim().trim_end_matches('/');
+    let wrong = || format!("acquisition.origins.{source} is not a scheme, a host and a port: {origin:?}");
+    let rest = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")).ok_or_else(wrong)?;
+    let (host, port) = rest.rsplit_once(':').map_or((rest, None), |(host, port)| (host, Some(port)));
+    let host_ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    let port_ok = port.is_none_or(|port| port.parse::<u16>().is_ok_and(|n| n > 0));
+    if host_ok && port_ok { Ok(vec![origin.to_owned()]) } else { Err(wrong()) }
+}
+
 /// The platform's AI host: the only model an acquisition's readings go to.
 const PLATFORM_HOST: &str = "ai.inovacc.dev";
 
@@ -1806,6 +1821,23 @@ mod tests {
         assert!(on_origin(MAIL, &origins_of("gmail")) && on_origin("mail.google.com", &origins_of("gmail")));
         assert!(!on_origin("https://mail.google.com.evil.example/", &origins_of("gmail")));
         assert!(!on_origin("https://accounts.google.com/", &origins_of("gmail")));
+    }
+
+    /// A machine names where a source lives; only a scheme, a host and a port are taken, and the
+    /// origin checks follow it.
+    #[test]
+    fn a_machine_names_where_a_source_lives_and_nothing_else_is_taken() {
+        let named = |value: &str| std::collections::BTreeMap::from([("gmail".to_owned(), value.to_owned())]);
+        assert_eq!(origins_for("gmail", &std::collections::BTreeMap::new()).unwrap(), origins_of("gmail"));
+        assert_eq!(origins_for("gmail", &named("http://127.0.0.1:8123/")).unwrap(), ["http://127.0.0.1:8123"]);
+        assert_eq!(origins_for("gmail", &named("https://mail.test")).unwrap(), ["https://mail.test"]);
+        assert_eq!(origins_for("jira", &named("http://127.0.0.1:8123")).unwrap(), Vec::<String>::new(), "another source's entry");
+        for wrong in ["127.0.0.1:8123", "ftp://h", "http://", "http://h/inbox", "http://user@h", "http://h:0", "http://h:65536", "http://h:", "http://h?x"] {
+            assert!(origins_for("gmail", &named(wrong)).is_err(), "{wrong}");
+        }
+        let here = origins_for("gmail", &named("http://127.0.0.1:8123")).unwrap();
+        assert!(on_origin("http://127.0.0.1:8123/search?q=x", &here));
+        assert!(!on_origin("http://127.0.0.1:81234/", &here) && !on_origin(MAIL, &here));
     }
 
     #[test]

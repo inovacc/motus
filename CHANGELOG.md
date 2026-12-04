@@ -15,6 +15,9 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- `[acquisition.origins]` in `config.toml` names where a source lives on this machine (`gmail =
+  "http://127.0.0.1:8123"` for a local test site): an acquisition opens it and its origin checks follow it. A
+  value that is not a scheme, a host and a port rejects the request with `source_not_configured`.
 - An acquisition the person's input, the session lock or the emergency stop pauses ends `interrupted`
   with that cause, and `motus acquisitions resume <id>` takes it up again under the same id, once the
   desktop is free for Motus and once per pause. A requester takes up only a pause it asked

@@ -42,11 +42,15 @@ pub struct Acquisition {
     /// `allow`: an acquisition may open a message, which marks it read, and says so as a limitation.
     /// `deny`: a request that asks to open messages is rejected, and only list views are read.
     pub mark_read: MarkRead,
+    /// Where a source lives on this machine, instead of its own address: `gmail = "http://127.0.0.1:8123"`
+    /// for a local test site. One origin per source: a scheme (`http` or `https`), a host and a port,
+    /// no path. A source not named keeps its own.
+    pub origins: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Acquisition {
     fn default() -> Self {
-        Self { requesters: std::collections::BTreeMap::new(), mark_read: MarkRead::Allow }
+        Self { requesters: std::collections::BTreeMap::new(), mark_read: MarkRead::Allow, origins: std::collections::BTreeMap::new() }
     }
 }
 
@@ -743,5 +747,8 @@ mod tests {
         assert_eq!(set.acquisition.mark_read, MarkRead::Deny);
         assert_eq!(set.acquisition.requesters["sounding"], ["gmail"]);
         assert!(Config::parse("[acquisition]\nmark_read = \"sometimes\"\n").is_err());
+        assert!(none.origins.is_empty());
+        let here = Config::parse("[acquisition.origins]\ngmail = \"http://127.0.0.1:8123\"\n").expect("an origin");
+        assert_eq!(here.acquisition.origins["gmail"], "http://127.0.0.1:8123");
     }
 }
