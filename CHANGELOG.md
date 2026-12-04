@@ -23,6 +23,8 @@ program attached to the release is built from that tag. `motus --version` prints
   stdio server's output when it closes.
 - A failed or refused step of an objective keeps the tool's reason (`detail`, at most 300 characters), and
   `motus operations show` prints it under the step as `why:`.
+- `motus ai key set` at a terminal takes the key typed or pasted, showing `aik_` and four characters and masking
+  the rest, instead of refusing it; a stored key is named as `aik_` with four characters at each end.
 
 ## 0.1.1 - 2026-12-03
 

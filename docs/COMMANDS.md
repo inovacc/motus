@@ -355,7 +355,7 @@ Set the address to dial a peer at when its host name does not resolve
 
 ## `motus ai key set`
 
-Store the key (aik_ and 64 hexadecimal characters) read from standard input, sealed for this Windows user. Pipe it in; it is never taken from the command line and never printed
+Store the key (aik_ and 64 hexadecimal characters), sealed for this Windows user. Piped in, it is read from standard input; at a terminal it is typed or pasted, showing aik_ and four characters and a * for each other one. It is never taken from the command line, and is printed only as aik_ with four characters at each end
 
 ## `motus ai check`
 

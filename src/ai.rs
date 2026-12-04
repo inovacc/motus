@@ -32,6 +32,13 @@ impl Key {
             .then(|| Self(value.to_owned()))
     }
 
+    /// The key as a person can recognise it without it being shown: `aik_`, the first four and
+    /// the last four hexadecimal characters, `aik_1a2b…9f3c`. 56 of its 64 characters stay out.
+    pub fn hint(&self) -> String {
+        let hex = &self.0["aik_".len()..];
+        format!("aik_{}…{}", &hex[..4], &hex[hex.len() - 4..])
+    }
+
     /// Seals the key and writes it to `ai_key.dpapi`, replacing an earlier one.
     pub fn store(
         &self,
@@ -801,6 +808,17 @@ mod tests {
         ] {
             assert!(Key::parse(bad.as_bytes()).is_none(), "{} characters", bad.len());
         }
+    }
+
+    #[test]
+    fn a_key_hint_shows_four_hex_characters_at_each_end_and_nothing_between() {
+        let hex = format!("1a2b{}9f3c", "0".repeat(56));
+        let key = Key::parse(format!("aik_{hex}").as_bytes()).expect("a well-formed key");
+        assert_eq!(key.hint(), "aik_1a2b…9f3c");
+        assert!(
+            !key.hint().contains("0"),
+            "a character from the middle is shown"
+        );
     }
 
     #[test]

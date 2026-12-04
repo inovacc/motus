@@ -1,5 +1,5 @@
 # The platform credential
-<!-- rev:003 (RFC 3339) 2026-12-03T22:20:38Z -->
+<!-- rev:004 (RFC 3339) 2026-12-04T00:52:02Z -->
 
 **The credential is optional.** Without it Motus is a complete MCP server: every desktop tool works, and the agent
 you already use decides each step. The credential turns on one more thing, Motus's **own agent**: `motus do`, and the tools `motus_execute` and
@@ -29,7 +29,11 @@ the key in the password field and accept. Motus answers that the credential was 
 Get-Clipboard | motus ai key set
 ```
 
-The key is read from standard input. Motus never takes it as an argument and never prints it.
+Or run `motus ai key set` alone and type or paste the key, then press Enter. The terminal shows `aik_` and
+the next four characters, and a `*` for each other one; Ctrl+C stores nothing.
+
+Motus never takes the key as an argument. Once stored it names it only as `aik_` with four characters at each
+end (`aik_1a2b…9f3c`), so you can tell which key it is.
 
 Then check it. This makes one small model call and costs a few tokens:
 
