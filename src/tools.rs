@@ -2107,6 +2107,11 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
             Err(error) => failed(error.code(), error.to_string()),
         };
     }
+    // Where the source lives on this machine; a wrong entry is named, never guessed around.
+    let origins = match acq::origins_for(&parsed.source, &config.acquisition.origins) {
+        Ok(origins) => origins,
+        Err(why) => return reject("source_not_configured", Some("/source"), why),
+    };
     let may_open = config.acquisition.mark_read == crate::config::MarkRead::Allow;
     let request_id = parsed.request_id.to_ascii_lowercase();
     let execution_id = crate::desktop::new_id();
@@ -2121,7 +2126,7 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
     let execution_id = match store.acquisition_begin(&claim, &owner, &objective) {
         Ok(crate::operations::Claimed::New) => {
             // Its spool exists from the start: what it reads and keeps goes there and nowhere else.
-            let spool = match acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id, &acq::origins_of(&parsed.source), may_open) {
+            let spool = match acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id, &origins, may_open) {
                 Ok(spool) => spool,
                 Err(error) => {
                     let report = json!({ "status": crate::operations::FAILED, "code": "spool_failed" });

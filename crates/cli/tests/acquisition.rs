@@ -371,3 +371,15 @@ fn a_resume_takes_up_a_pause_only_and_another_requesters_acquisition_is_unknown(
     assert_eq!(unknown.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&unknown.stdout).contains("refused (operation_unknown)"), "{}", String::from_utf8_lossy(&unknown.stdout));
 }
+
+/// A source this machine points somewhere wrong is named, never guessed around: the request is
+/// rejected with `source_not_configured` at `/source` before anything starts.
+#[test]
+fn a_wrong_origin_for_a_source_is_rejected_by_name() {
+    let data = home_with("[acquisition.requesters]\nsounding = [\"gmail\"]\n[acquisition.origins]\ngmail = \"127.0.0.1:8123\"\n");
+    let mut sounding = Mcp::connect(data.path(), Some("sounding"));
+    let answer = sounding.call("motus_submit", json!({ "acquisition": request("valid-gmail-without-filters.json") }));
+    assert_eq!(answer["acquisition"]["status"], "rejected", "{answer}");
+    assert_eq!(answer["acquisition"]["errors"][0]["code"], "source_not_configured", "{answer}");
+    assert_eq!(answer["acquisition"]["errors"][0]["field"], "/source", "{answer}");
+}

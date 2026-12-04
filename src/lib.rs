@@ -71,6 +71,8 @@ mod presence;
 mod server;
 #[cfg(all(test, windows, feature = "server"))]
 mod testing;
+#[cfg(test)]
+mod mail_fixture;
 #[cfg(all(windows, feature = "server"))]
 mod tools;
 #[cfg(all(windows, feature = "server"))]
