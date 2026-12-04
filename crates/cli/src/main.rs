@@ -86,7 +86,7 @@ fn main() -> ExitCode {
                 Some(commands::MemoryAction::Delete { id }) => motus::MemoryAction::Delete(id),
             },
         ),
-        Command::Mcp(Mcp::Stdio) => mcp_stdio(err),
+        Command::Mcp(Mcp::Stdio { own_engine }) => mcp_stdio(err, own_engine),
         Command::Mcp(Mcp::Setup) => motus::mcp_setup(out),
         // Cargo's exit code goes out as the system gave it (a crash code is wider than a u8),
         // and the lines of `motus build` are Cargo's own plus a few on stderr.
@@ -129,14 +129,19 @@ fn ai_key_set(out: motus::Lines) -> motus::Outcome {
     motus::ai_key_set(out, &mut input)
 }
 
-/// `motus run`: the server, with the control pipe served beside it. When the pipe's name cannot
-/// be made, the server runs without it and says so.
+/// `motus run`: the server, with the control pipe served beside it. When a Motus of this user
+/// already serves the pipe, nothing more is started: there is one per user. When the pipe's name
+/// cannot be made, the server runs without it and says so.
 fn run(out: motus::Lines, no_tray: bool) -> motus::Outcome {
     let options = motus::RunOptions {
         ctrl_c: true,
         tray: !no_tray,
     };
     match motus::control_pipe_name() {
+        Ok(name) if control::probe(&name) == control::Probe::Ours => {
+            out("Motus is already running in the notification area; nothing more was started");
+            Ok(0)
+        }
         Ok(name) => motus::run_with(
             out,
             motus::Stop::new(),
@@ -150,23 +155,40 @@ fn run(out: motus::Lines, no_tray: bool) -> motus::Outcome {
     }
 }
 
-/// `motus mcp stdio`: when a Motus is up, every tool call is forwarded to it and this process
-/// builds no engine; when none is, this process has its own, as before. A pipe that exists and
-/// is not this user's is an error: no engine is started beside it.
-fn mcp_stdio(err: motus::Lines) -> motus::Outcome {
+/// `motus mcp stdio`: every tool call is forwarded to the one Motus in the notification area and
+/// this process builds no engine. When none is up, it is started first. Only when it cannot be
+/// started does this process have its own engine, and it says why. A pipe that exists and is not
+/// this user's is an error: no engine is started beside it. With `own_engine` none is started:
+/// with no Motus up, this process has its own engine, as before.
+fn mcp_stdio(err: motus::Lines, own_engine: bool) -> motus::Outcome {
     let name = motus::control_pipe_name()?;
-    match control::probe(&name) {
-        control::Probe::Ours => motus::mcp_stdio_forward(
+    let forward = |err: motus::Lines, name: String| {
+        motus::mcp_stdio_forward(
             err,
             motus::Stop::new(),
             std::sync::Arc::new(control::PipeForward::new(name)),
-        ),
-        control::Probe::Absent => {
-            err(
-                "no Motus is running (nothing serves the control pipe); this process has its own engine",
-            );
+        )
+    };
+    match control::probe(&name) {
+        control::Probe::Ours => forward(err, name),
+        control::Probe::Absent if own_engine => {
+            err("no Motus is running and --own-engine was given; this process has its own engine");
             motus::mcp_stdio(err, motus::Stop::new())
         }
+        control::Probe::Absent => match control::start_host_and_wait(&name) {
+            Ok(pid) => {
+                err(&format!(
+                    "no Motus was running; one was started in the notification area (pid {pid}) and every call goes to it"
+                ));
+                forward(err, name)
+            }
+            Err(why) => {
+                err(&format!(
+                    "no Motus is running and none could be started in the notification area ({why}); this process has its own engine"
+                ));
+                motus::mcp_stdio(err, motus::Stop::new())
+            }
+        },
         control::Probe::Foreign(why) => Err(format!(
             "the control pipe {name} exists but is not this user's ({why}); \
              not starting an engine beside it"

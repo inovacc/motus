@@ -22,6 +22,7 @@ pub mod console;
 pub mod control;
 pub mod dpapi;
 mod error;
+pub mod handle;
 pub mod input;
 pub mod person;
 pub mod pipe;

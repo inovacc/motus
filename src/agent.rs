@@ -105,6 +105,18 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     }})
 }
 
+/// The most characters of a step's reason kept in the operation's record.
+const STEP_REASON_MOST: usize = 300;
+
+/// A failed or refused step's reason, from the tool's answer: its `detail`, else its `message`,
+/// else its `error`, at most [`STEP_REASON_MOST`] characters. `None` when it gave none.
+fn step_reason(report: &Value) -> Option<String> {
+    ["detail", "message", "error"]
+        .iter()
+        .find_map(|key| report[*key].as_str().filter(|s| !s.trim().is_empty()))
+        .map(|why| why.chars().take(STEP_REASON_MOST).collect())
+}
+
 /// The most characters of a window's text one `screen_text` gives the loop.
 const SCREEN_TEXT_MOST: usize = 8000;
 
@@ -1124,6 +1136,13 @@ pub async fn run_as<M: Model, W: World>(
                 "status": report["status"].as_str().unwrap_or("completed"),
                 "code": code,
             });
+            // Why a step did not succeed, so the record says more than its code (BUG-038): the
+            // tool's own reason, cut short. A reason is the tool's wording, not screen content.
+            if step["status"] != "completed"
+                && let Some(why) = step_reason(&report)
+            {
+                step["detail"] = json!(why);
+            }
             // The pictures and the record the action left: kept with the step, given by reference.
             if !report["evidence"].is_null() {
                 step["evidence"] = report["evidence"].clone();
@@ -1220,6 +1239,18 @@ mod tests {
 
     use super::*;
     use crate::ai::ToolCall;
+
+    #[test]
+    fn a_step_reason_is_the_detail_then_the_message_then_the_error_cut_at_its_limit() {
+        assert_eq!(step_reason(&json!({ "detail": "d", "message": "m" })).as_deref(), Some("d"));
+        assert_eq!(step_reason(&json!({ "detail": " ", "message": "m" })).as_deref(), Some("m"));
+        assert_eq!(step_reason(&json!({ "error": "e" })).as_deref(), Some("e"));
+        assert_eq!(step_reason(&json!({ "code": "x" })), None);
+        let at = "a".repeat(STEP_REASON_MOST);
+        assert_eq!(step_reason(&json!({ "detail": at })).map(|s| s.len()), Some(STEP_REASON_MOST));
+        let past = "a".repeat(STEP_REASON_MOST + 1);
+        assert_eq!(step_reason(&json!({ "detail": past })).map(|s| s.len()), Some(STEP_REASON_MOST));
+    }
 
     #[test]
     fn a_brief_adds_its_mission_after_the_rules_and_offers_fewer_tools_never_without_the_two_endings() {

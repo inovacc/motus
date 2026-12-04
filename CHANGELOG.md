@@ -15,6 +15,14 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- One Motus per Windows user, in the notification area: `motus mcp stdio` starts it when none is running and
+  sends every call to it, instead of building an engine of its own; `--own-engine` keeps the old behaviour.
+  `motus run`, `motus` alone or a double click while a Motus runs start nothing more.
+- `task install` installs the program from the checkout with `cargo install --locked`.
+- The Motus that `motus mcp stdio` starts no longer holds the client's pipes, so the client sees the end of the
+  stdio server's output when it closes.
+- A failed or refused step of an objective keeps the tool's reason (`detail`, at most 300 characters), and
+  `motus operations show` prints it under the step as `why:`.
 - `motus ai key set` at a terminal takes the key typed or pasted, showing `aik_` and four characters and masking
   the rest, instead of refusing it; a stored key is named as `aik_` with four characters at each end.
 
