@@ -2092,7 +2092,7 @@ fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Va
     let execution_id = match store.acquisition_begin(&claim, &owner, &objective) {
         Ok(crate::operations::Claimed::New) => {
             // Its spool exists from the start: what it reads and keeps goes there and nowhere else.
-            if let Err(error) = acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id) {
+            if let Err(error) = acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id, &acq::origins_of(&parsed.source)) {
                 let report = json!({ "status": crate::operations::FAILED, "code": "spool_failed" });
                 let _ = store.finish(&execution_id, crate::operations::FAILED, "spool_failed", &report);
                 return failed("spool_failed", error.to_string());

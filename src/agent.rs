@@ -379,6 +379,10 @@ struct Run<'a, W> {
     woken: Vec<i64>,
     /// The windows whose last reading was refused with `elevated_window`: no map can come from them (BUG-036).
     elevated: Vec<i64>,
+    /// In an acquisition: the last act was the search query set on the search field, so `enter` may follow.
+    searched: bool,
+    /// In an acquisition: the window of the last reading or act; where a key press lands.
+    last_window: Option<i64>,
     acted: u32,
     /// The hash of the last picture `screen_changed` took of each window in this run.
     looks: BTreeMap<i64, String>,
@@ -464,10 +468,14 @@ impl<W: World> Run<'_, W> {
                 .iter()
                 .filter_map(|row| Some((row["selector"].as_str()?.to_owned(), row.clone())))
                 .collect();
+            // Where a browser draws its page, on the screen: an element inside it is the page's,
+            // one outside (the address bar, the tabs) the browser's own.
+            let page = page_area(&report);
             // The elements accessibility shows (a page's fields and buttons) enter the map under a
             // selector of their own, and the model is told it in the same row.
             for element in report["elements"].as_array_mut().into_iter().flatten() {
                 if let Some(selector) = element_selector(element, &by_selector) {
+                    element["in_page"] = json!(page.is_some_and(|area| centre_in(element, area)));
                     element["selector"] = json!(selector);
                     element["actions"] = json!(element_actions(element["kind"].as_str().unwrap_or("other")));
                     if let Some(row) = element.as_object_mut() {
@@ -478,6 +486,7 @@ impl<W: World> Run<'_, W> {
             }
             self.maps.insert(window, by_selector);
             self.elevated.retain(|w| *w != window);
+            self.last_window = Some(window);
             let origin = &report["window"]["client_origin"];
             match (origin["x"].as_i64(), origin["y"].as_i64()) {
                 (Some(x), Some(y)) => self.origins.insert(window, (x, y)),
@@ -503,9 +512,21 @@ impl<W: World> Run<'_, W> {
         }
     }
 
+    /// In an acquisition, before every act: the refusal when the window's page is off the source's
+    /// origins (the world reads the address bar now and goes back), else `None`. A window gone off
+    /// them loses its map: the next act needs a new reading.
+    async fn off_origin(&mut self, window: i64) -> Option<Value> {
+        let report = self.world.call("acquisition_origin", json!({ "window": window })).await;
+        if report["status"] == "completed" {
+            return None;
+        }
+        self.maps.remove(&window);
+        Some(report)
+    }
+
     /// `windows_control_act`, behind the gate: from a map Motus read, an action that map offers.
     async fn act(&mut self, arguments: &Value) -> Value {
-        if !self.limits.allow_mutations {
+        if !self.limits.allow_mutations && !self.limits.acquisition {
             return refused(
                 "mutation_not_allowed",
                 "this objective may only read",
@@ -538,6 +559,25 @@ impl<W: World> Run<'_, W> {
                     row["actions"]
                 ),
             );
+        }
+        if self.limits.acquisition {
+            // An acquisition sets only the page's search field, and only to a text: never empties a field.
+            self.searched = false;
+            if action != "set_text" {
+                return refused("action_not_allowed", "an acquisition only sets the search field's text");
+            }
+            if let Err((code, why)) = crate::acquisition::set_text_allowed(row) {
+                return refused(code, why);
+            }
+            if arguments["value"].as_str().is_none_or(str::is_empty) {
+                return refused("invalid", "set_text needs the search query");
+            }
+            if let Some(refusal) = self.off_origin(window).await {
+                return refusal;
+            }
+            let report = self.act_on_element(window, selector, action, arguments["value"].as_str()).await;
+            self.searched = report["status"] == "completed";
+            return report;
         }
         if row["reader"] == "uia" {
             return self.act_on_element(window, selector, action, arguments["value"].as_str()).await;
@@ -624,7 +664,7 @@ impl<W: World> Run<'_, W> {
 
     /// `control_scroll` and `control_drag`, behind the gate: from and to controls of maps Motus read.
     async fn wheel_or_drag(&mut self, tool: &'static str, arguments: &Value) -> Value {
-        if !self.limits.allow_mutations {
+        if !self.limits.allow_mutations && !self.limits.acquisition {
             return refused("mutation_not_allowed", "this objective may only read");
         }
         let (Some(window), Some(selector)) = (arguments["window_id"].as_i64(), arguments["selector"].as_str()) else {
@@ -634,6 +674,15 @@ impl<W: World> Run<'_, W> {
             Ok(point) => point,
             Err(why) => return why,
         };
+        if self.limits.acquisition {
+            self.searched = false;
+            if tool != "control_scroll" {
+                return refused("action_not_allowed", "an acquisition scrolls; it does not drag");
+            }
+            if let Some(refusal) = self.off_origin(window).await {
+                return refusal;
+            }
+        }
         let (name, call, other) = if tool == "control_scroll" {
             let (Some(dy), dx) = (arguments["dy"].as_i64(), arguments["dx"].as_i64().unwrap_or(0)) else {
                 return refused("invalid", "dy is required");
@@ -671,7 +720,7 @@ impl<W: World> Run<'_, W> {
 
     /// `control_click`, behind the gate: the middle of a control of a map Motus read, never a free point.
     async fn click(&mut self, arguments: &Value) -> Value {
-        if !self.limits.allow_mutations {
+        if !self.limits.allow_mutations && !self.limits.acquisition {
             return refused("mutation_not_allowed", "this objective may only read");
         }
         let (Some(window), Some(selector)) = (arguments["window_id"].as_i64(), arguments["selector"].as_str()) else {
@@ -690,6 +739,14 @@ impl<W: World> Run<'_, W> {
         if row["visible"] == false || row["enabled"] == false {
             return refused("control_not_usable", "the map says this control is hidden or disabled");
         }
+        if self.limits.acquisition {
+            if button != "left" || arguments["double"] == true {
+                return refused("action_not_allowed", "an acquisition clicks once, with the left button");
+            }
+            if let Err((code, why)) = crate::acquisition::click_allowed(row) {
+                return refused(code, why);
+            }
+        }
         let side = |name: &str| row["position"][name].as_i64();
         let (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom)) =
             (origin_of(row, self.origins.get(&window).copied()), side("left"), side("top"), side("right"), side("bottom"))
@@ -698,6 +755,12 @@ impl<W: World> Run<'_, W> {
         };
         if right <= left || bottom <= top {
             return refused("position_unknown", "the map gives this control no area");
+        }
+        if self.limits.acquisition {
+            self.searched = false;
+            if let Some(refusal) = self.off_origin(window).await {
+                return refusal;
+            }
         }
         let tool = if arguments["double"] == true { "mouse_double_click" } else { "mouse_click" };
         let point = json!({ "x": x + (left + right) / 2, "y": y + (top + bottom) / 2, "button": button, "idempotency_key": self.key() });
@@ -713,12 +776,27 @@ impl<W: World> Run<'_, W> {
 
     /// A keyboard tool, behind the gate: only where changes are allowed. What it did is read at the end.
     async fn keyboard(&mut self, tool: &'static str, field: &str, arguments: &Value) -> Value {
-        if !self.limits.allow_mutations {
+        if !self.limits.allow_mutations && !self.limits.acquisition {
             return refused("mutation_not_allowed", "this objective may only read");
         }
         let Some(value) = arguments[field].as_str().filter(|v| !v.is_empty()) else {
             return refused("invalid", format!("{field} is required"));
         };
+        if self.limits.acquisition {
+            let after_search = std::mem::take(&mut self.searched);
+            if tool != "keyboard_press_keys" {
+                return refused("action_not_allowed", "an acquisition types only through set_text on the search field");
+            }
+            if let Err((code, why)) = crate::acquisition::key_allowed(value, after_search) {
+                return refused(code, why);
+            }
+            let Some(window) = self.last_window else {
+                return refused("inspect_first", "read the window with windows_inspect before pressing a key");
+            };
+            if let Some(refusal) = self.off_origin(window).await {
+                return refusal;
+            }
+        }
         let report = self.world.call(tool, json!({ field: value, "idempotency_key": self.key() })).await;
         if report["status"] == "completed" {
             self.acted += 1;
@@ -842,7 +920,31 @@ fn element_as_control(element: &Value) -> Value {
         "selector": element["selector"], "reader": "uia", "kind": element["kind"], "on_screen": true,
         "position": element["position"], "enabled": element["enabled"], "visible": true, "actions": element["actions"],
         "text": element["value"], "text_withheld": element["value_withheld"] == true,
+        "name": element["name"], "in_page": element["in_page"] == true,
     })
+}
+
+/// The screen area where a browser window draws its page (its `Chrome_RenderWidgetHostHWND`
+/// control, counted from the window's client origin), as (left, top, right, bottom); `None` for a
+/// window that shows no page.
+fn page_area(report: &Value) -> Option<(i64, i64, i64, i64)> {
+    let widget = report["controls"].as_array()?.iter().find(|row| {
+        row["selector"].as_str().is_some_and(|s| s.contains("Chrome_RenderWidgetHostHWND"))
+    })?;
+    let origin = &report["window"]["client_origin"];
+    let (ox, oy) = (origin["x"].as_i64()?, origin["y"].as_i64()?);
+    let side = |name: &str| widget["position"][name].as_i64();
+    Some((ox + side("left")?, oy + side("top")?, ox + side("right")?, oy + side("bottom")?))
+}
+
+/// Whether an element's middle (screen pixels) lies in `area`.
+fn centre_in(element: &Value, (left, top, right, bottom): (i64, i64, i64, i64)) -> bool {
+    let side = |name: &str| element["position"][name].as_i64();
+    let (Some(l), Some(t), Some(r), Some(b)) = (side("left"), side("top"), side("right"), side("bottom")) else {
+        return false;
+    };
+    let (x, y) = ((l + r) / 2, (t + b) / 2);
+    (left..right).contains(&x) && (top..bottom).contains(&y)
 }
 
 /// What a row's position is counted from: the screen for an accessibility element, the window's
@@ -972,6 +1074,8 @@ pub async fn run_as<M: Model, W: World>(
         keyed: false,
         woken: Vec::new(),
         elevated: Vec::new(),
+        searched: false,
+        last_window: None,
         acted: 0,
         looks: BTreeMap::new(),
         started: 0,

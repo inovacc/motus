@@ -569,17 +569,31 @@ fn uuid_v4(hex: &str) -> String {
 
 impl Spool {
     /// The spool of a new execution, under `root` (`<home>/acquisitions`).
-    pub fn create(root: &std::path::Path, request: &Request, request_id: &str, execution_id: &str) -> std::io::Result<Self> {
+    /// `origins` are where the execution may act (`origins_of`, or a test fixture's).
+    pub fn create(
+        root: &std::path::Path,
+        request: &Request,
+        request_id: &str,
+        execution_id: &str,
+        origins: &[String],
+    ) -> std::io::Result<Self> {
         let dir = root.join(execution_id);
         for part in ["readings", "records", "out"] {
             std::fs::create_dir_all(dir.join(part))?;
         }
+        let query = if request.source == "gmail" && request.allowed_actions.iter().any(|a| a == "search") {
+            gmail_query(request)
+        } else {
+            String::new()
+        };
         let meta = json!({
             "request_id": request_id,
             "execution_id": execution_id,
             "source": request.source,
             "max_items": request.execution_limits.max_items,
             "max_bytes": request.execution_limits.max_bytes,
+            "origins": origins,
+            "query": query,
         });
         write_atomic(&dir.join("meta.json"), meta.to_string().as_bytes())?;
         Ok(Self { dir, meta })
@@ -673,13 +687,31 @@ impl Spool {
         let Some(code) = LIMIT_CODES.iter().find(|c| **c == code) else {
             return Err(spool_fault("invalid", format!("code is one of {}", LIMIT_CODES.join(", "))));
         };
+        self.note(code, None)
+    }
+
+    /// Adds a limitation of Motus's own (`left_origin`), once per code.
+    fn note(&self, code: &str, detail: Option<&str>) -> Result<usize, Fault> {
         let mut all = self.limitations();
-        if !all.iter().any(|l| l["code"] == *code) {
-            all.push(json!({ "code": code }));
+        if !all.iter().any(|l| l["code"] == code) {
+            let mut row = json!({ "code": code });
+            if let Some(detail) = detail {
+                row["detail"] = json!(detail);
+            }
+            all.push(row);
         }
         write_atomic(&self.dir.join("limitations.json"), Value::Array(all.clone()).to_string().as_bytes())
             .map_err(|e| spool_fault("spool_failed", e.to_string()))?;
         Ok(all.len())
+    }
+
+    /// Where this execution may act, and the query it may type.
+    fn origins(&self) -> Vec<String> {
+        self.meta["origins"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_owned)).collect()
+    }
+
+    fn query(&self) -> &str {
+        self.meta["query"].as_str().unwrap_or_default()
     }
 
     /// `evidence_add`: a record whose text is lines of readings this execution kept, copied, never
@@ -961,32 +993,251 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
                 Ok(n) => json!({ "status": "completed", "code": "ok", "limitations": n }),
                 Err(fault) => refused(fault),
             },
+            // Asked by the loop before every act of an acquisition: the window's address bar, read
+            // now, must be on the source's origins. Off them, Motus goes back once and says so.
+            "acquisition_origin" => {
+                let window = arguments["window"].clone();
+                let mut report = self.inner.call("windows_inspect", json!({ "window": window })).await;
+                if report["status"] != "completed" {
+                    return report;
+                }
+                let address = map_reading(&mut report).locator;
+                let origins = self.spool.origins();
+                if on_origin(&address, &origins) {
+                    return json!({ "status": "completed", "code": "ok" });
+                }
+                let back = self.inner.call("keyboard_press_keys", json!({ "keys": "alt+left" })).await;
+                let _ = self.spool.note("left_origin", Some("a page outside the source's site was reached; Motus went back"));
+                json!({ "status": "refused", "code": "origin_not_allowed",
+                    "detail": format!("the page is not on {}; Motus pressed alt+left ({})", origins.join(", "), back["code"].as_str().unwrap_or("?")) })
+            }
+            // The only text an acquisition types is the query Motus built from the request.
+            "keyboard_type_text" if arguments["text"].as_str() != Some(self.spool.query()) || self.spool.query().is_empty() => {
+                json!({ "status": "refused", "code": "text_not_allowed",
+                    "detail": "an acquisition types only the search query Motus built from the request" })
+            }
             _ => self.inner.call(tool, arguments).await,
         }
     }
 }
 
-/// The acquirer's brief: what it is for, and the tools it is offered (it reads, keeps evidence and
-/// ends; no tool here changes the desktop).
-#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
-pub fn brief() -> crate::agent::Brief {
+/// The acquirer's brief: what it is for, and the tools it is offered. It moves through the source's
+/// pages only by the acts the acquisition mode admits (links, rows, tabs, paging, the search with
+/// the query Motus built, scrolling, a closed set of keys); nothing it is offered sends, deletes or
+/// edits, and the loop refuses an act that would.
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
+pub fn brief(query: &str) -> crate::agent::Brief {
+    let search = if query.is_empty() {
+        "There is no search for this request.".to_owned()
+    } else {
+        format!("To search, set_text this exact query on the page's search field, then press enter: {query}")
+    };
     crate::agent::Brief {
-        mission: "You acquire evidence for a requester, as the request says: read the windows and keep, with \
-                  evidence_add, each item that answers the request as line ranges of readings (each \
-                  windows_inspect and screen_text answer gives a reading_id; elements carry `line`, text lines \
-                  carry `n`). Never write the evidence yourself: Motus copies the lines. Name what the screen \
-                  shows beside the item (title, author, participants, event_at, related entities) only when you \
-                  read it there. When something the request wants cannot be acquired, call evidence_limit with \
-                  a code. Call finish when the request is answered as far as the windows allow; no checks are \
-                  needed."
-            .to_owned(),
+        mission: format!(
+            "You acquire evidence for a requester, as the request says: read the windows and keep, with \
+             evidence_add, each item that answers the request as line ranges of readings (each \
+             windows_inspect and screen_text answer gives a reading_id; elements carry `line`, text lines \
+             carry `n`). Never write the evidence yourself: Motus copies the lines. Name what the screen \
+             shows beside the item (title, author, participants, event_at, related entities) only when you \
+             read it there. You may click links, rows, tabs and the paging buttons of the page, scroll, and \
+             press only enter (right after the search), the arrows, pageup, pagedown, home, end, escape and \
+             alt+left. Motus refuses anything that would send, delete, archive, mark or edit, and any act \
+             outside the source's site. {search} When something the request wants cannot be acquired, call \
+             evidence_limit with a code. Call finish when the request is answered as far as the windows \
+             allow; no checks are needed."
+        ),
         tools: Some(
-            ["windows_list", "windows_inspect", "screen_text", "screen_changed", "evidence_add", "evidence_limit"]
-                .map(str::to_owned)
-                .to_vec(),
+            [
+                "windows_list",
+                "windows_inspect",
+                "screen_text",
+                "screen_changed",
+                "control_click",
+                "control_scroll",
+                "windows_control_act",
+                "keyboard_press_keys",
+                "evidence_add",
+                "evidence_limit",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
         ),
         output_keys: Vec::new(),
     }
+}
+
+// ---- Acquisition mode: what the loop may do on a source's pages (design §4.3) --------------------
+
+/// The version of the word lists below; a change to a list bumps it.
+pub const WORDS_VERSION: u32 = 1;
+
+/// Verbs (English, Spanish, Portuguese, accent-folded) that name an act changing something: an
+/// element whose name holds one as a word is never clicked.
+const CHANGING_WORDS: [&str; 78] = [
+    "send", "reply", "forward", "delete", "archive", "mark", "move", "label", "snooze", "star", "mute", "spam",
+    "unsubscribe", "block", "discard", "edit", "comment", "approve", "accept", "decline", "transition", "assign",
+    "share", "create", "compose", "upload", "remove", "trash", "report", "enviar", "responder", "reenviar",
+    "eliminar", "borrar", "archivar", "marcar", "mover", "etiquetar", "etiqueta", "posponer", "destacar",
+    "silenciar", "bloquear", "descartar", "editar", "comentar", "aprobar", "aceptar", "rechazar", "asignar",
+    "compartir", "crear", "redactar", "subir", "papelera", "suscripcion", "encaminhar", "excluir", "apagar",
+    "arquivar", "marcador", "adiar", "estrela", "aprovar", "aceitar", "recusar", "atribuir", "compartilhar",
+    "criar", "escrever", "carregar", "lixeira", "inscricao", "denunciar", "mudar", "transicao", "transicion",
+    "novo",
+];
+
+/// Names of a button that only turns a page of results.
+const PAGING_WORDS: [&str; 14] = [
+    "next", "older", "newer", "previous", "back", "siguiente", "anterior", "mas antiguos", "mas recientes",
+    "proximo", "proxima", "mais antigas", "mais recentes", "voltar",
+];
+
+/// Words in the name of a page's search field.
+const SEARCH_WORDS: [&str; 4] = ["search", "buscar", "pesquisar", "busca"];
+
+/// The element kinds a click may open or move to.
+const CLICKABLE_KINDS: [&str; 6] = ["hyperlink", "list_item", "tab_item", "tree_item", "data_item", "header_item"];
+
+/// The keys the acquirer may press. `enter` only right after the search (see [`key_allowed`]).
+const KEYS: [&str; 11] = ["enter", "up", "down", "left", "right", "pageup", "pagedown", "home", "end", "escape", "alt+left"];
+
+/// Lower case, accents folded, every other character a space.
+fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        })
+        .collect()
+}
+
+/// Whether `name`, folded, holds `phrase` as whole words.
+fn holds_words(name: &str, phrase: &str) -> bool {
+    let name = format!(" {} ", fold(name).split_whitespace().collect::<Vec<_>>().join(" "));
+    name.contains(&format!(" {phrase} "))
+}
+
+/// The changing verb an element's name holds, if any.
+fn changing_word(name: &str) -> Option<&'static str> {
+    CHANGING_WORDS.iter().copied().find(|word| holds_words(name, word))
+}
+
+/// The name of a map row: an element's name, else its text.
+fn row_name(row: &Value) -> &str {
+    row["name"].as_str().or_else(|| row["text"].as_str()).unwrap_or("").trim()
+}
+
+/// A refusal of the acquisition mode: a code and why.
+pub type Refusal = (&'static str, String);
+
+/// Whether the acquirer may click this row of a map: an element of the page (never the browser's
+/// own controls) of a kind that opens or moves (a link, a row, a tab, an item of a tree), or a button
+/// that only turns a page of results; never an element whose name holds a changing verb, and never
+/// one with no name.
+pub fn click_allowed(row: &Value) -> Result<(), Refusal> {
+    let name = row_name(row);
+    let kind = row["kind"].as_str().unwrap_or("other");
+    if name.is_empty() {
+        return Err(("unnamed_element", "an element with no name is not clicked in an acquisition".into()));
+    }
+    if row["in_page"] != true {
+        return Err(("not_in_page", "only elements of the page are clicked, not the browser's own".into()));
+    }
+    let paging = kind == "button" && PAGING_WORDS.iter().any(|w| holds_words(name, w));
+    if !CLICKABLE_KINDS.contains(&kind) && !paging {
+        return Err(("kind_not_allowed", format!("an acquisition clicks links, rows, tabs and paging buttons, not a {kind}")));
+    }
+    // A row of a list names its content: a long name is the item's text, not an act.
+    let content = kind != "button" && name.split_whitespace().count() > 4;
+    if let Some(word) = changing_word(name).filter(|_| !content) {
+        return Err(("changing_element", format!("its name holds \"{word}\": an acquisition changes nothing")));
+    }
+    Ok(())
+}
+
+/// Whether the acquirer may set the text of this row: an edit field of the page whose name is a
+/// search field's.
+pub fn set_text_allowed(row: &Value) -> Result<(), Refusal> {
+    let name = row_name(row);
+    if row["kind"] != "edit" || row["in_page"] != true {
+        return Err(("not_search_field", "only the page's own search field takes text in an acquisition".into()));
+    }
+    if !SEARCH_WORDS.iter().any(|w| holds_words(name, w)) {
+        return Err(("not_search_field", "this field's name is not a search field's".into()));
+    }
+    Ok(())
+}
+
+/// Whether the acquirer may press `keys`; `after_search` is whether the last act was the search's
+/// text. Every other key (single letters, `tab`, modifier combinations) is refused: Gmail binds `e`
+/// to archive and `#` to delete.
+pub fn key_allowed(keys: &str, after_search: bool) -> Result<(), Refusal> {
+    let keys = keys.trim().to_ascii_lowercase();
+    if !KEYS.contains(&keys.as_str()) {
+        return Err(("key_not_allowed", format!("an acquisition presses only {}", KEYS.join(", "))));
+    }
+    if keys == "enter" && !after_search {
+        return Err(("key_not_allowed", "enter only right after the search's text".into()));
+    }
+    Ok(())
+}
+
+/// The origins an execution may act on, by source; the test fixture's are given to the spool.
+pub fn origins_of(source: &str) -> Vec<String> {
+    match source {
+        "gmail" => vec!["https://mail.google.com".to_owned()],
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `address` (the address bar's text) is on one of `origins`: the same scheme and host, and a
+/// path or nothing after it.
+pub fn on_origin(address: &str, origins: &[String]) -> bool {
+    let address = address.trim();
+    let address = if address.contains("://") { address.to_owned() } else { format!("https://{address}") };
+    origins.iter().any(|origin| {
+        address
+            .strip_prefix(origin.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+    })
+}
+
+/// The query Motus types in a Gmail search for a request: its time range as `after:` / `before:`
+/// (dates in UTC, `before:` the day after the end), its participants as `from:` or `to:`, its
+/// keywords and projects as words (quoted when they hold a space). Never written by the model.
+pub fn gmail_query(request: &Request) -> String {
+    let date = |ms: i64| {
+        let (y, m, d) = civil_from_days(ms.div_euclid(86_400_000));
+        format!("{y:04}/{m:02}/{d:02}")
+    };
+    let mut parts = Vec::new();
+    if let Some(from) = parse_time(&request.time_range.from) {
+        parts.push(format!("after:{}", date(from)));
+    }
+    if let Some(to) = parse_time(&request.time_range.to) {
+        parts.push(format!("before:{}", date(to.saturating_add(86_400_000))));
+    }
+    let quoted = |w: &str| {
+        let w = w.replace('"', "");
+        if w.contains(' ') { format!("\"{w}\"") } else { w }
+    };
+    if let Some(filters) = &request.filters {
+        for person in filters.participants.iter().flatten() {
+            let person = quoted(person);
+            parts.push(format!("{{from:{person} to:{person}}}"));
+        }
+        for word in filters.keywords.iter().chain(filters.projects.iter()).flatten() {
+            parts.push(quoted(word));
+        }
+    }
+    parts.join(" ")
 }
 
 #[cfg(test)]
@@ -1285,7 +1536,7 @@ mod tests {
     async fn acquire(root: &std::path::Path, turns: Vec<Vec<(&'static str, Value)>>, max_items: u64) -> (Value, Spool) {
         let mut request = parse(&gmail()).unwrap();
         request.execution_limits.max_items = max_items;
-        let spool = Spool::create(root, &request, &request.request_id, "exec-1").unwrap();
+        let spool = Spool::create(root, &request, &request.request_id, "exec-1", &origins_of("gmail")).unwrap();
         let world = Acquiring { inner: &Inbox, spool: spool.clone(), now_ms: || 1_764_820_800_000 };
         let limits = crate::agent::Limits {
             allow_mutations: false,
@@ -1296,7 +1547,7 @@ mod tests {
             acquisition: true,
         };
         let script = Script(std::sync::Mutex::new(turns.into_iter().rev().collect()));
-        let report = crate::agent::run_as(&brief(), "acquire", limits, "exec-1", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
+        let report = crate::agent::run_as(&brief(""), "acquire", limits, "exec-1", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
         (report, spool)
     }
 
@@ -1396,7 +1647,7 @@ mod tests {
     fn a_line_with_the_shape_of_a_credential_is_kept_redacted_and_its_record_is_partial() {
         let root = spool_dir("redacted");
         let request = parse(&gmail()).unwrap();
-        let spool = Spool::create(&root, &request, &request.request_id, "exec-2").unwrap();
+        let spool = Spool::create(&root, &request, &request.request_id, "exec-2", &origins_of("gmail")).unwrap();
         let reading = Reading { tool: "windows_inspect", locator: ADDRESS.into(), lines: vec!["Hello".into(), "password = hunter2".into()], cut: false };
         assert_eq!(spool.read(&reading, 0).unwrap(), ("r1".into(), 1));
         let clean = spool.add(&segment("r1", 0, 0), 0).unwrap();
@@ -1408,6 +1659,161 @@ mod tests {
         spool.read(&blank, 0).unwrap();
         assert_eq!(spool.add(&segment("r2", 0, 0), 0).unwrap_err().code, "empty_text");
         assert_eq!(spool.limit("not_a_code").unwrap_err().code, "invalid");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // ---- Acquisition mode: each input path through the loop (slice A4) -----------------------
+
+    const MAIL: &str = "https://mail.google.com/mail/u/0/#inbox";
+
+    /// A browser window on a mail page: its address bar (the browser's), and in the page a search
+    /// field, a Send button, a short list item "Archive", a paging button and two links, one of
+    /// which leads off the site. Every call is kept; a click on "Elsewhere" changes the address and
+    /// `alt+left` brings it back.
+    struct Mail {
+        address: std::sync::Mutex<String>,
+        calls: std::sync::Mutex<Vec<(&'static str, Value)>>,
+    }
+
+    fn at(left: i64, top: i64, right: i64, bottom: i64) -> Value {
+        json!({ "left": left, "top": top, "right": right, "bottom": bottom })
+    }
+
+    impl crate::agent::World for Mail {
+        async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+            self.calls.lock().unwrap().push((tool, arguments.clone()));
+            match tool {
+                "windows_inspect" => {
+                    let element = |kind: &str, name: &str, value: &str, position: Value| {
+                        json!({ "reader": "uia", "kind": kind, "name": name, "value": value, "position": position, "enabled": true })
+                    };
+                    json!({ "status": "completed", "code": "ok",
+                        "window": { "id": 7, "title": "Inbox - Edge", "client_origin": { "x": 0, "y": 0 } },
+                        "controls": [{ "selector": "[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]", "position": at(0, 100, 800, 700) }],
+                        "elements": [
+                            element("edit", "Address and search bar", &self.address.lock().unwrap(), at(100, 10, 700, 40)),
+                            element("edit", "Search mail", "", at(100, 120, 500, 150)),
+                            element("button", "Send", "", at(600, 120, 680, 150)),
+                            element("list_item", "Archive", "", at(10, 160, 90, 190)),
+                            element("hyperlink", "Tokenization mandate timeline", "", at(100, 200, 700, 230)),
+                            element("hyperlink", "Elsewhere", "", at(100, 300, 700, 330)),
+                            element("button", "Older", "", at(700, 650, 780, 680)),
+                        ] })
+                }
+                "mouse_click" if arguments["y"] == 315 => {
+                    *self.address.lock().unwrap() = "https://other.example/page".into();
+                    json!({ "status": "completed", "code": "ok" })
+                }
+                "keyboard_press_keys" if arguments["keys"] == "alt+left" => {
+                    *self.address.lock().unwrap() = MAIL.into();
+                    json!({ "status": "completed", "code": "ok" })
+                }
+                _ => json!({ "status": "completed", "code": "ok" }),
+            }
+        }
+    }
+
+    #[test]
+    fn the_query_is_built_from_the_request_and_never_from_the_model() {
+        let mut request = parse(&gmail()).unwrap();
+        assert_eq!(gmail_query(&request), "after:2026/09/01 before:2026/12/05");
+        request.filters = Some(Filters {
+            participants: Some(vec!["payments@example.com".into()]),
+            keywords: Some(vec!["tokenization mandate".into(), "PAY-100".into()]),
+            ..Filters::default()
+        });
+        assert_eq!(
+            gmail_query(&request),
+            "after:2026/09/01 before:2026/12/05 {from:payments@example.com to:payments@example.com} \"tokenization mandate\" PAY-100"
+        );
+        assert!(on_origin(MAIL, &origins_of("gmail")) && on_origin("mail.google.com", &origins_of("gmail")));
+        assert!(!on_origin("https://mail.google.com.evil.example/", &origins_of("gmail")));
+        assert!(!on_origin("https://accounts.google.com/", &origins_of("gmail")));
+    }
+
+    #[test]
+    fn the_words_refuse_what_changes_and_let_content_and_paging_through() {
+        let row = |kind: &str, name: &str| json!({ "kind": kind, "name": name, "in_page": true });
+        assert_eq!(click_allowed(&row("list_item", "Archivar")).unwrap_err().0, "changing_element");
+        assert_eq!(click_allowed(&row("hyperlink", "Marcar como leída")).unwrap_err().0, "changing_element");
+        assert_eq!(click_allowed(&row("button", "Responder a todos")).unwrap_err().0, "kind_not_allowed");
+        assert_eq!(click_allowed(&row("hyperlink", "")).unwrap_err().0, "unnamed_element");
+        assert_eq!(click_allowed(&json!({ "kind": "hyperlink", "name": "Inbox" })).unwrap_err().0, "not_in_page");
+        // A message's row names its content: a verb inside a subject does not stop it opening.
+        assert!(click_allowed(&row("hyperlink", "Please send the tokenization report by Friday")).is_ok());
+        assert!(click_allowed(&row("button", "Más antiguos")).is_ok());
+        assert!(click_allowed(&row("hyperlink", "Starred")).is_ok(), "star is a word, not a prefix");
+        assert_eq!(key_allowed("shift+3", false).unwrap_err().0, "key_not_allowed");
+        assert!(key_allowed("PageDown", false).is_ok() && key_allowed("enter", true).is_ok());
+    }
+
+    #[tokio::test]
+    async fn every_input_path_of_an_acquisition_is_checked_before_anything_is_sent() {
+        let root = spool_dir("mode");
+        let request = parse(&gmail()).unwrap();
+        let query = gmail_query(&request);
+        let spool = Spool::create(&root, &request, &request.request_id, "exec-3", &origins_of("gmail")).unwrap();
+        let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
+        let world = Acquiring { inner: &mail, spool: spool.clone(), now_ms: || 1_764_820_800_000 };
+        let set = |name: &str, value: &str| ("windows_control_act", json!({ "window_id": 7, "selector": format!("[ELEMENT:edit; NAME:{name}]"), "action": "set_text", "value": value }));
+        let click = |kind: &str, name: &str| ("control_click", json!({ "window_id": 7, "selector": format!("[ELEMENT:{kind}; NAME:{name}]") }));
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let turns: Vec<Vec<(&'static str, Value)>> = vec![
+            vec![("windows_inspect", json!({ "window": 7 }))],
+            vec![set("Address and search bar", "https://other.example")],
+            vec![set("Search mail", "in:sent")],
+            vec![key("tab"), key("enter")],
+            vec![click("button", "Send"), key("e"), key("shift+3"), click("list_item", "Archive")],
+            vec![set("Search mail", &query)],
+            vec![key("enter")],
+            vec![("windows_inspect", json!({ "window": 7 })), click("button", "Older"), click("hyperlink", "Elsewhere")],
+            vec![click("hyperlink", "Tokenization mandate timeline")],
+            vec![("finish", json!({ "summary": "s" }))],
+        ];
+        let script = Script(std::sync::Mutex::new(turns.into_iter().rev().collect()));
+        let limits = crate::agent::Limits {
+            allow_mutations: false,
+            max_model_calls: 20,
+            max_time: std::time::Duration::from_secs(60),
+            max_tokens: 1_000_000,
+            min_checks: 0,
+            acquisition: true,
+        };
+        let report = crate::agent::run_as(&brief(&query), "acquire", limits, "exec-3", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
+        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        assert_eq!(
+            codes,
+            [
+                "ok",
+                "not_search_field",
+                "text_not_allowed",
+                "key_not_allowed",
+                "key_not_allowed",
+                "kind_not_allowed",
+                "key_not_allowed",
+                "key_not_allowed",
+                "changing_element",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "origin_not_allowed",
+                "answered",
+            ],
+            "{report}"
+        );
+        // What reached the desktop: the clicks on the search field, the paging button and the two
+        // links; ctrl+a twice; the query once; enter once, after it; alt+left once, from Motus.
+        let calls = mail.calls.lock().unwrap();
+        let typed: Vec<&Value> = calls.iter().filter(|(t, _)| *t == "keyboard_type_text").map(|(_, a)| &a["text"]).collect();
+        assert_eq!(typed, [&json!(query)], "only the query Motus built reached the desktop; the model's text was refused before it");
+        let keys: Vec<&str> = calls.iter().filter(|(t, _)| *t == "keyboard_press_keys").filter_map(|(_, a)| a["keys"].as_str()).collect();
+        assert_eq!(keys, ["ctrl+a", "ctrl+a", "enter", "alt+left"]);
+        let clicked: Vec<(i64, i64)> = calls.iter().filter(|(t, _)| *t == "mouse_click").map(|(_, a)| (a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap())).collect();
+        assert_eq!(clicked, [(300, 135), (300, 135), (740, 665), (400, 315)], "never Send, Archive or the address bar");
+        assert!(spool.limitations().iter().any(|l| l["code"] == "left_origin"), "{:?}", spool.limitations());
+        drop(calls);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
