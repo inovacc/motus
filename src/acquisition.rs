@@ -961,6 +961,43 @@ pub struct Acquiring<'a, W> {
     pub inner: &'a W,
     pub spool: Spool,
     pub now_ms: fn() -> i64,
+    /// The window the execution is bound to (the one Motus opened on the source): another window is
+    /// neither read nor acted on (`window_not_in_scope`). `None` only in tests of the loop alone.
+    pub window: Option<i64>,
+    /// The window in front now: pointer and keys go only while the bound window is in front.
+    pub front: fn() -> Option<i64>,
+}
+
+/// The tools that send input to whatever window is in front.
+const INPUT_TOOLS: [&str; 6] =
+    ["mouse_click", "mouse_double_click", "mouse_scroll", "mouse_drag", "keyboard_press_keys", "keyboard_type_text"];
+
+impl<W> Acquiring<'_, W> {
+    /// The refusal of a call outside the bound window: one that names another window, or input while
+    /// another window is in front (a link that opened a new window, a dialog, the person's own).
+    fn out_of_scope(&self, tool: &str, arguments: &Value) -> Option<Value> {
+        let bound = self.window?;
+        let named = arguments["window"].as_i64().or_else(|| arguments["window_id"].as_i64());
+        if named.is_some_and(|named| named != bound) {
+            return Some(json!({ "status": "refused", "code": "window_not_in_scope",
+                "detail": "this acquisition reads and acts only in the window Motus opened on the source" }));
+        }
+        // A picture of the whole screen would hold the person's other windows.
+        if tool.starts_with("screen_") && named.is_none() {
+            return Some(json!({ "status": "refused", "code": "window_not_in_scope",
+                "detail": "an acquisition reads the screen only through the source's window: give window" }));
+        }
+        if INPUT_TOOLS.contains(&tool) && (self.front)() != Some(bound) {
+            let _ = self.note("left_window", Some("another window came in front of the source's; Motus sent nothing to it"));
+            return Some(json!({ "status": "refused", "code": "window_not_in_scope",
+                "detail": "another window is in front of the source's window; nothing was sent" }));
+        }
+        None
+    }
+
+    fn note(&self, code: &str, detail: Option<&str>) -> Result<usize, Fault> {
+        self.spool.note(code, detail)
+    }
 }
 
 impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
@@ -976,7 +1013,23 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
             }
             Err(error) => report["reading_error"] = json!(error.to_string()),
         };
+        if let Some(refusal) = self.out_of_scope(tool, &arguments) {
+            return refusal;
+        }
         match tool {
+            // Only the bound window is listed: the titles of the person's other windows go nowhere.
+            "windows_list" if self.window.is_some() => {
+                let mut report = self.inner.call(tool, arguments).await;
+                if let Some(rows) = report["windows"].as_array_mut() {
+                    rows.retain(|row| row["id"].as_i64() == self.window);
+                }
+                for field in ["foreground_window_id", "foreground_process", "foreground_matched_filter"] {
+                    if let Some(object) = report.as_object_mut() {
+                        object.remove(field);
+                    }
+                }
+                report
+            }
             "windows_inspect" => {
                 let mut report = self.inner.call(tool, arguments).await;
                 if report["status"] == "completed" {
@@ -1568,7 +1621,7 @@ mod tests {
         let mut request = parse(&gmail()).unwrap();
         request.execution_limits.max_items = max_items;
         let spool = Spool::create(root, &request, &request.request_id, "exec-1", &origins_of("gmail"), true).unwrap();
-        let world = Acquiring { inner: &Inbox, spool: spool.clone(), now_ms: || 1_764_820_800_000 };
+        let world = Acquiring { inner: &Inbox, spool: spool.clone(), now_ms: || 1_764_820_800_000, window: None, front: || None };
         let limits = crate::agent::Limits {
             allow_mutations: false,
             max_model_calls: 12,
@@ -1787,7 +1840,7 @@ mod tests {
         let query = gmail_query(&request);
         let spool = Spool::create(&root, &request, &request.request_id, "exec-3", &origins_of("gmail"), true).unwrap();
         let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
-        let world = Acquiring { inner: &mail, spool: spool.clone(), now_ms: || 1_764_820_800_000 };
+        let world = Acquiring { inner: &mail, spool: spool.clone(), now_ms: || 1_764_820_800_000, window: None, front: || None };
         let set = |name: &str, value: &str| ("windows_control_act", json!({ "window_id": 7, "selector": format!("[ELEMENT:edit; NAME:{name}]"), "action": "set_text", "value": value }));
         let click = |kind: &str, name: &str| ("control_click", json!({ "window_id": 7, "selector": format!("[ELEMENT:{kind}; NAME:{name}]") }));
         let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
@@ -1865,7 +1918,7 @@ mod tests {
             }
             let spool = Spool::create(&root, &request, &request.request_id, "exec-4", &origins_of("gmail"), mark_read).unwrap();
             let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
-            let world = Acquiring { inner: &mail, spool, now_ms: || 1_764_820_800_000 };
+            let world = Acquiring { inner: &mail, spool, now_ms: || 1_764_820_800_000, window: None, front: || None };
             let turns: Vec<Vec<(&'static str, Value)>> = vec![
                 vec![("windows_inspect", json!({ "window": 7 }))],
                 vec![("control_click", json!({ "window_id": 7, "selector": format!("[ELEMENT:list_item; NAME:{row}]") }))],
@@ -1897,5 +1950,47 @@ mod tests {
         for other in ["http://ai.inovacc.dev", "https://ai.inovacc.dev.example.com", "https://user@ai.inovacc.dev", "https://ai.inovacc.dev:8443", "https://api.anthropic.com", ""] {
             assert!(!on_platform(other), "{other}");
         }
+    }
+
+    /// The window in front, as a test sets it.
+    static FRONT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(7);
+
+    /// Bound to window 7: another window is neither listed, read nor acted on, the screen is read only
+    /// through window 7, and input goes only while window 7 is in front.
+    #[tokio::test]
+    async fn an_acquisition_reads_and_acts_only_in_its_own_window() {
+        struct Desk(std::sync::Mutex<Vec<&'static str>>);
+        impl crate::agent::World for Desk {
+            async fn call(&self, tool: &'static str, _: Value) -> Value {
+                self.0.lock().unwrap().push(tool);
+                match tool {
+                    "windows_list" => json!({ "status": "completed", "code": "ok", "foreground_window_id": 9, "foreground_process": "notepad.exe",
+                        "windows": [{ "id": 7, "title": "Inbox" }, { "id": 9, "title": "Private notes - Notepad" }] }),
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let root = spool_dir("bound");
+        let request = parse(&gmail()).unwrap();
+        let spool = Spool::create(&root, &request, &request.request_id, "exec-5", &origins_of("gmail"), true).unwrap();
+        let desk = Desk(std::sync::Mutex::new(Vec::new()));
+        let world = Acquiring { inner: &desk, spool, now_ms: || 1_764_820_800_000, window: Some(7), front: || Some(FRONT.load(std::sync::atomic::Ordering::SeqCst)) };
+        use crate::agent::World as _;
+        let listed = world.call("windows_list", json!({})).await;
+        assert_eq!(listed["windows"], json!([{ "id": 7, "title": "Inbox" }]), "{listed}");
+        assert!(listed.get("foreground_process").is_none(), "{listed}");
+        let code = |v: Value| v["code"].as_str().unwrap().to_owned();
+        assert_eq!(code(world.call("windows_inspect", json!({ "window": 9 })).await), "window_not_in_scope");
+        assert_eq!(code(world.call("screen_text", json!({})).await), "window_not_in_scope");
+        assert_eq!(code(world.call("windows_control_act", json!({ "window_id": 9, "selector": "x", "action": "press" })).await), "window_not_in_scope");
+        FRONT.store(7, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(code(world.call("mouse_click", json!({ "x": 1, "y": 1 })).await), "ok");
+        // A link opened a new window, now in front: nothing goes to it.
+        FRONT.store(9, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(code(world.call("keyboard_press_keys", json!({ "keys": "enter" })).await), "window_not_in_scope");
+        assert_eq!(code(world.call("mouse_click", json!({ "x": 1, "y": 1 })).await), "window_not_in_scope");
+        assert!(world.spool.limitations().iter().any(|l| l["code"] == "left_window"));
+        assert_eq!(*desk.0.lock().unwrap(), ["windows_list", "mouse_click"], "only the list and the click in front of window 7 reached the desktop");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
