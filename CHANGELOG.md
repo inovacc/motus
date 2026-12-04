@@ -15,6 +15,10 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- An acquisition the person's input, the session lock or the emergency stop pauses ends `interrupted`
+  with that cause, and `motus acquisitions resume <id>` takes it up again under the same id, once the
+  desktop is free for Motus and once per pause. A requester takes up only a pause it asked
+  (`motus_cancel` with `pause`, then with `resume`). The duration limit counts executing time only.
 - An accepted acquisition starts on the desktop: Motus opens a new Edge window on the source's origin and runs
   the acquirer there with the platform's model, bound to that window (another window is neither listed, read
   nor acted on; input goes only while it is in front). A desktop that is paused or stopped, Edge not found or
