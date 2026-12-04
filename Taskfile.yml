@@ -77,6 +77,11 @@ tasks:
     cmds:
       - cargo build --release -j{{.JOBS}} -p cli
 
+  install:
+    desc: Install the motus program from this checkout into Cargo's bin folder (release, the locked dependencies)
+    cmds:
+      - cargo install --path crates/cli --locked -j{{.JOBS}} {{.CLI_ARGS}}
+
   commands:
     desc: Print the generated command reference (docs/COMMANDS.md is this output)
     cmds:

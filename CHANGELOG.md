@@ -18,6 +18,20 @@ program attached to the release is built from that tag. `motus --version` prints
 - The red border stays up for a whole objective: from its first act to its end, however long the model
   thinks between acts, instead of fading between them. It goes 1.5 s after the last act (`indicator.border_linger_ms`
   now defaults to 1500, from 500), and at once on the emergency stop.
+- After 30 seconds without an action, the next action that sends input opens with a gesture: the red border
+  comes up and the pointer makes a fast, uneven zigzag or an oval of one or two turns that never closes, of a
+  random size, then the action runs from where the pointer was. Input from the person during the gesture stops
+  the action. The action's report and its step row say which gesture it was (`start_gesture`).
+- One Motus per Windows user, in the notification area: `motus mcp stdio` starts it when none is running and
+  sends every call to it, instead of building an engine of its own; `--own-engine` keeps the old behaviour.
+  `motus run`, `motus` alone or a double click while a Motus runs start nothing more.
+- `task install` installs the program from the checkout with `cargo install --locked`.
+- The Motus that `motus mcp stdio` starts no longer holds the client's pipes, so the client sees the end of the
+  stdio server's output when it closes.
+- A failed or refused step of an objective keeps the tool's reason (`detail`, at most 300 characters), and
+  `motus operations show` prints it under the step as `why:`.
+- `motus ai key set` at a terminal takes the key typed or pasted, showing `aik_` and four characters and masking
+  the rest, instead of refusing it; a stored key is named as `aik_` with four characters at each end.
 
 ## 0.1.1 - 2026-12-03
 

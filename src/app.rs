@@ -435,10 +435,96 @@ pub(crate) fn ai_key_set(lines: &Lines, input: &mut dyn std::io::Read) -> Outcom
     };
     key.store(&paths, seal_ai_key)?;
     lines(&format!(
-        "the key is stored, sealed for this Windows user: {}",
+        "the key {} is stored, sealed for this Windows user: {}",
+        key.hint(),
         paths.ai_key.display()
     ));
     Ok(0)
+}
+
+/// How many characters of a key typed at a terminal are shown as they are: `aik_` and four
+/// hexadecimal characters. Every later one is shown as `*`.
+const KEY_SHOWN: usize = 8;
+
+/// The most characters a typed key may have; more are not taken (a key has 68).
+const KEY_TYPED_MOST: usize = 1024;
+
+/// What one character typed at the terminal does to the key being typed.
+#[derive(Debug, PartialEq, Eq)]
+enum KeyStep {
+    /// Write this to the terminal.
+    Echo(String),
+    /// Enter: the key is complete.
+    Done,
+    /// Ctrl+C: nothing is stored.
+    Cancel,
+    /// Nothing changes and nothing is written.
+    Ignore,
+}
+
+/// Takes one character into `typed`. The first [`KEY_SHOWN`] characters are echoed as they are,
+/// the rest as `*`; Backspace removes the last one, Enter ends, Ctrl+C cancels, other control
+/// characters are ignored.
+fn key_step(typed: &mut String, c: char) -> KeyStep {
+    match c {
+        '\r' | '\n' => KeyStep::Done,
+        '\u{3}' => KeyStep::Cancel,
+        '\u{8}' | '\u{7f}' => match typed.pop() {
+            Some(_) => KeyStep::Echo("\u{8} \u{8}".to_owned()),
+            None => KeyStep::Ignore,
+        },
+        c if c.is_control() => KeyStep::Ignore,
+        _ if typed.chars().count() >= KEY_TYPED_MOST => KeyStep::Ignore,
+        c => {
+            let shown = if typed.chars().count() < KEY_SHOWN {
+                c
+            } else {
+                '*'
+            };
+            typed.push(c);
+            KeyStep::Echo(shown.to_string())
+        }
+    }
+}
+
+/// `motus ai key set` at a terminal: the person types or pastes the key, sees `aik_` and the
+/// next four characters and a `*` for each other one, and presses Enter. It is stored as a piped
+/// key is. Ctrl+C stores nothing.
+pub(crate) fn ai_key_type(lines: &Lines) -> Outcome {
+    use std::io::Write as _;
+    let keys = win32::console::RawKeys::open()?;
+    let mut screen = std::io::stderr();
+    write!(
+        screen,
+        "key (aik_ and 64 hexadecimal characters; Enter stores it, Ctrl+C cancels): "
+    )?;
+    screen.flush()?;
+    let mut typed = String::new();
+    let ended = loop {
+        let Some(c) = char::from_u32(u32::from(keys.next_unit()?)) else {
+            continue;
+        };
+        match key_step(&mut typed, c) {
+            KeyStep::Echo(shown) => {
+                write!(screen, "{shown}")?;
+                screen.flush()?;
+            }
+            KeyStep::Ignore => {}
+            KeyStep::Done => break true,
+            KeyStep::Cancel => break false,
+        }
+    };
+    drop(keys);
+    writeln!(screen)?;
+    let mut bytes = std::mem::take(&mut typed).into_bytes();
+    let outcome = if ended {
+        ai_key_set(lines, &mut bytes.as_slice())
+    } else {
+        lines("ai_key_cancelled: nothing was stored");
+        Ok(2)
+    };
+    bytes.fill(0);
+    outcome
 }
 
 /// `motus ai models`: the routes Motus may ask for and what each was used for here. Nothing is
@@ -710,5 +796,77 @@ mod tests {
         ] {
             assert_eq!(tray_state(&held, false), TrayState::Held, "{held:?}");
         }
+    }
+
+    /// Types `text` and returns what the terminal showed.
+    fn type_in(typed: &mut String, text: &str) -> String {
+        text.chars()
+            .map(|c| match key_step(typed, c) {
+                KeyStep::Echo(shown) => shown,
+                other => panic!("{c:?} gave {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_typed_key_shows_aik_and_four_characters_and_a_star_for_each_other_one() {
+        // Built at run time: a key-shaped literal is never written in the source.
+        let key = format!("aik_1a2b{}9f3c", "0".repeat(56));
+        let mut typed = String::new();
+        let shown = type_in(&mut typed, &key);
+        assert_eq!(shown, format!("aik_1a2b{}", "*".repeat(60)));
+        assert_eq!(typed, key, "what was typed is kept whole");
+        assert_eq!(key_step(&mut typed, '\r'), KeyStep::Done);
+        assert_eq!(key_step(&mut typed, '\n'), KeyStep::Done);
+    }
+
+    #[test]
+    fn backspace_takes_the_last_character_and_the_eighth_is_shown_again_the_ninth_masked() {
+        let mut typed = String::new();
+        assert_eq!(
+            key_step(&mut typed, '\u{8}'),
+            KeyStep::Ignore,
+            "nothing to remove"
+        );
+        assert_eq!(type_in(&mut typed, "aik_1a2b"), "aik_1a2b");
+        assert_eq!(
+            key_step(&mut typed, '\u{8}'),
+            KeyStep::Echo("\u{8} \u{8}".into())
+        );
+        assert_eq!(typed, "aik_1a2");
+        // The eighth position, and the one past it.
+        assert_eq!(type_in(&mut typed, "b"), "b");
+        assert_eq!(type_in(&mut typed, "c"), "*");
+        assert_eq!(
+            key_step(&mut typed, '\u{7f}'),
+            KeyStep::Echo("\u{8} \u{8}".into())
+        );
+        assert_eq!(typed, "aik_1a2b");
+    }
+
+    #[test]
+    fn ctrl_c_cancels_and_other_control_keys_are_ignored() {
+        let mut typed = String::from("aik_");
+        assert_eq!(key_step(&mut typed, '\u{3}'), KeyStep::Cancel);
+        for c in ['\u{1b}', '\t', '\u{0}', '\u{16}'] {
+            assert_eq!(key_step(&mut typed, c), KeyStep::Ignore, "{c:?}");
+        }
+        assert_eq!(typed, "aik_");
+    }
+
+    #[test]
+    fn a_typed_key_takes_at_most_its_limit_of_characters() {
+        let mut typed = "a".repeat(KEY_TYPED_MOST - 1);
+        assert_eq!(
+            key_step(&mut typed, 'b'),
+            KeyStep::Echo("*".into()),
+            "the last one taken"
+        );
+        assert_eq!(
+            key_step(&mut typed, 'c'),
+            KeyStep::Ignore,
+            "one past the limit"
+        );
+        assert_eq!(typed.chars().count(), KEY_TYPED_MOST);
     }
 }
