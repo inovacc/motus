@@ -8,7 +8,7 @@
 //! An event already delivered to Windows cannot be taken back; a report says what was sent.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -461,6 +461,8 @@ pub struct Desktop {
     /// The red border around the monitor being acted on; `None` when turned off or when its
     /// windows could not be created.
     border: Option<win32::border::Border>,
+    /// The operations running now that keep the border up between their acts ([`Desktop::hold_border`]).
+    border_holds: AtomicUsize,
     /// Who holds the turn of the desktop and who waits for it.
     turns: Arc<crate::coordination::Turns>,
     /// What Motus read from and put on the clipboard: memory only, cleared by the emergency stop.
@@ -526,6 +528,7 @@ impl Desktop {
             recording_fps,
             evidence,
             border,
+            border_holds: AtomicUsize::new(0),
             turns: crate::coordination::Turns::new(),
             clipboard: Mutex::new(crate::clipboard::History::default()),
         }
@@ -597,6 +600,12 @@ impl Desktop {
             self.turns.end_turn();
             // And it makes Motus forget the clipboard text it held.
             self.clear_clipboard_history();
+            // No operation keeps the border up past the stop; an act in progress hides it as it ends.
+            if !self.executing.load(Ordering::Acquire)
+                && let Some(border) = &self.border
+            {
+                border.hide();
+            }
         }
     }
 
@@ -1698,10 +1707,49 @@ struct Running<'a> {
     desktop: &'a Desktop,
 }
 
+
+/// Keeps the border up between the acts of one operation (operator, 2026-12-04: the border
+/// flashed off between the acts of one operation while the model chose the next one). While a
+/// hold lives, an act that ends leaves the border up; when the last hold ends, the border goes
+/// [`win32::border::Border::linger`] later. The emergency stop takes it down at once.
+pub struct BorderHold {
+    desktop: Arc<Desktop>,
+}
+
+impl Desktop {
+    /// Holds the border up from the first act of an operation to its end (see [`BorderHold`]).
+    /// An operation that never acts shows no border.
+    pub fn hold_border(self: &Arc<Self>) -> BorderHold {
+        self.border_holds.fetch_add(1, Ordering::AcqRel);
+        BorderHold { desktop: Arc::clone(self) }
+    }
+
+    /// Whether an act that just ended leaves the border up: an operation still holds it and the
+    /// emergency stop is off.
+    fn border_held(&self) -> bool {
+        self.border_holds.load(Ordering::Acquire) > 0 && !self.emergency.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for BorderHold {
+    fn drop(&mut self) {
+        let desktop = &self.desktop;
+        let last = desktop.border_holds.fetch_sub(1, Ordering::AcqRel) == 1;
+        if last
+            && !desktop.executing.load(Ordering::Acquire)
+            && let Some(border) = &desktop.border
+        {
+            border.hide_later();
+        }
+    }
+}
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        if let Some(border) = &self.desktop.border {
-            // It stays a moment: an act that follows at once finds it up.
+        // It stays a moment: an act that follows at once finds it up. An operation that holds it
+        // keeps it up until its end.
+        if let Some(border) = &self.desktop.border
+            && !self.desktop.border_held()
+        {
             border.hide_later();
         }
         if let Ok(mut callers) = self.desktop.callers.lock() {

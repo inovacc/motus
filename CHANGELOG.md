@@ -15,6 +15,9 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- The red border stays up for a whole objective: from its first act to its end, however long the model
+  thinks between acts, instead of fading between them. It goes 1.5 s after the last act (`indicator.border_linger_ms`
+  now defaults to 1500, from 500), and at once on the emergency stop.
 - After 30 seconds without an action, the next action that sends input opens with a gesture: the red border
   comes up and the pointer makes a fast, uneven zigzag or an oval of one or two turns that never closes, of a
   random size, then the action runs from where the pointer was. Input from the person during the gesture stops

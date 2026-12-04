@@ -1244,10 +1244,26 @@ enabled = false
         let second = timed(320, 260);
         std::thread::sleep(std::time::Duration::from_millis(200));
         let soon = shown();
-        std::thread::sleep(std::time::Duration::from_millis(1000));
+        std::thread::sleep(std::time::Duration::from_millis(1800));
         let later = shown();
         let third = timed(260, 320);
-        println!("BORDER before {before}; first act {first:?}; second act at once {second:?}; shown 200 ms after {soon}; shown 1200 ms after {later}; an act after that {third:?}");
+        println!("BORDER before {before}; first act {first:?}; second act at once {second:?}; shown 200 ms after {soon}; shown 2000 ms after {later}; an act after that {third:?}");
+        // An operation holds the border between its acts, however long it thinks between them,
+        // and lets it go a linger after its end.
+        std::thread::sleep(std::time::Duration::from_millis(2000));
+        let held = hand.desktop.hold_border();
+        let fourth = timed(200, 260);
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let thinking = shown();
+        let fifth = timed(260, 200);
+        drop(held);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let ending = shown();
+        std::thread::sleep(std::time::Duration::from_millis(1800));
+        let ended = shown();
+        println!("HOLD act {fourth:?}; shown 2500 ms later {thinking}; next act {fifth:?}; shown 200 ms after the end {ending}; 2000 ms after {ended}");
+        assert!(fourth.2 && thinking && fifth.2 && ending && !ended, "{fourth:?} {thinking} {fifth:?} {ending} {ended}");
+        assert!(fifth.0 + 400 < fourth.0, "the held border made the next act wait again: {fifth:?} after {fourth:?}");
         assert!(!before && !later, "the border is hidden when nothing runs: before {before}, later {later}");
         assert!(first.1 == "completed" && second.1 == "completed" && third.1 == "completed");
         // An act that finds no border waits the lead; one that finds it up does not.

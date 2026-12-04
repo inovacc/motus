@@ -174,7 +174,7 @@ impl Default for Indicator {
         Self {
             border_pixels: 3,
             border_lead_ms: 500,
-            border_linger_ms: 500,
+            border_linger_ms: 1500,
             announce_callers: true,
         }
     }
@@ -606,7 +606,7 @@ mod tests {
     fn the_action_border_defaults_to_three_pixels_and_has_bounds() {
         assert_eq!(Config::default().indicator.border_pixels, 3);
         // The border is seen half a second before an act and stays half a second after it.
-        assert_eq!((Config::default().indicator.border_lead_ms, Config::default().indicator.border_linger_ms), (500, 500));
+        assert_eq!((Config::default().indicator.border_lead_ms, Config::default().indicator.border_linger_ms), (500, 1500));
         let still = Config::parse("[indicator]\nborder_lead_ms = 0\nborder_linger_ms = 0\n").expect("0 is the old behaviour");
         assert_eq!((still.indicator.border_lead_ms, still.indicator.border_linger_ms), (0, 0));
         assert!(Config::parse("[indicator]\nborder_linger_ms = 2001\n").is_err());
