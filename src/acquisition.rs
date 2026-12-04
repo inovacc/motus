@@ -865,12 +865,29 @@ impl Spool {
     /// the records and the hand-off folder go; `meta.json` keeps the count and a `delivered`
     /// limitation, so the response still says what happened. Asked twice, it changes nothing.
     pub fn deliver(&mut self) -> std::io::Result<()> {
-        if self.meta["delivered"] == true {
+        self.close("delivered", "the requester confirmed delivery; Motus's copy is deleted")
+    }
+
+    /// Deletes what the spool holds when the requester never confirmed delivery within
+    /// `acquisition.spool_days` of the end, as [`Spool::deliver`] does, with an `expired` limitation.
+    /// A spool already delivered or expired is left as it is.
+    pub fn expire(&mut self, days: u32) -> std::io::Result<()> {
+        self.close("expired", &format!("no delivery was confirmed within {days} days of the end; Motus's copy is deleted"))
+    }
+
+    /// Whether the spool's content is gone (delivered or expired): a paused acquisition whose spool
+    /// is closed cannot be taken up again.
+    pub fn closed(&self) -> bool {
+        self.meta["delivered"] == true || self.meta["expired"] == true
+    }
+
+    fn close(&mut self, code: &str, detail: &str) -> std::io::Result<()> {
+        if self.closed() {
             return Ok(());
         }
         self.meta["records_total"] = json!(self.records_total());
         let mut limitations = self.limitations();
-        limitations.push(json!({ "code": "delivered", "detail": "the requester confirmed delivery; Motus's copy is deleted" }));
+        limitations.push(json!({ "code": code, "detail": detail }));
         for part in ["readings", "records", "out"] {
             match std::fs::remove_dir_all(self.dir.join(part)) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
@@ -878,7 +895,7 @@ impl Spool {
             }
         }
         write_atomic(&self.dir.join("limitations.json"), Value::Array(limitations).to_string().as_bytes())?;
-        self.meta["delivered"] = json!(true);
+        self.meta[code] = json!(true);
         write_atomic(&self.dir.join("meta.json"), self.meta.to_string().as_bytes())
     }
 
@@ -1750,6 +1767,37 @@ mod tests {
         spool.read(&blank, 0).unwrap();
         assert_eq!(spool.add(&segment("r2", 0, 0), 0).unwrap_err().code, "empty_text");
         assert_eq!(spool.limit("not_a_code").unwrap_err().code, "invalid");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A spool nobody confirmed is emptied when it expires and says so; one already delivered
+    /// keeps its `delivered` and is not expired after it.
+    #[test]
+    fn an_expired_spool_is_emptied_once_and_a_delivered_one_is_left_as_it_is() {
+        let root = spool_dir("expired");
+        let request = parse(&gmail()).unwrap();
+        let reading = Reading { tool: "windows_inspect", locator: ADDRESS.into(), lines: vec!["Hello".into()], cut: false };
+        let mut spool = Spool::create(&root, &request, &request.request_id, "exec-7", &origins_of("gmail"), true).unwrap();
+        spool.read(&reading, 0).unwrap();
+        spool.add(&segment("r1", 0, 0), 0).unwrap();
+        assert!(!spool.closed());
+        spool.expire(7).unwrap();
+        spool.expire(7).unwrap();
+        assert!(spool.closed());
+        assert_eq!((spool.records_total(), spool.records_made()), (0, 1));
+        for part in ["readings", "records", "out"] {
+            assert!(!root.join("exec-7").join(part).exists(), "{part} is gone");
+        }
+        let codes: Vec<Value> = spool.limitations().iter().map(|l| l["code"].clone()).collect();
+        assert_eq!(codes, [json!("expired")], "one limitation, however many sweeps");
+        let again = Spool::open(&root, "exec-7").unwrap();
+        assert!(again.closed(), "closed when read back from disk");
+
+        let mut delivered = Spool::create(&root, &request, &request.request_id, "exec-8", &origins_of("gmail"), true).unwrap();
+        delivered.deliver().unwrap();
+        delivered.expire(7).unwrap();
+        let codes: Vec<Value> = delivered.limitations().iter().map(|l| l["code"].clone()).collect();
+        assert_eq!(codes, [json!("delivered")]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

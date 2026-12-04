@@ -2100,6 +2100,8 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
         Ok(store) => store,
         Err(why) => return failed("operations_store_failed", why),
     };
+    // At each submit, the spools whose time ran out (design 4.5).
+    sweep_spools(&paths.dir, store, config.acquisition.spool_days, now_ms());
     let owner = caller.scope();
     if let Err(refusal) = admit_requester(store, &config.acquisition, &requester, &owner, &parsed.source) {
         return match refusal {
@@ -2212,6 +2214,9 @@ fn acquisition_resume(d: &Arc<Desktop>, caller: &Caller, execution_id: &str, cau
     let Some(spool) = crate::acquisition::Spool::open(&acquisitions_root(&paths.dir), execution_id) else {
         return refuse("spool_failed", "the execution's spool is gone".into());
     };
+    if spool.closed() {
+        return refuse("operation_state", "the acquisition's evidence was delivered or expired; it cannot be taken up again".into());
+    }
     let left = match store.acquisition_resume(&owner, execution_id, causes) {
         Ok(left) => left,
         Err(error) => return refuse(error.code(), error.to_string()),
@@ -2543,14 +2548,47 @@ pub(crate) async fn motus_cancel(d: &Arc<Desktop>, caller: &Caller, a: crate::mc
 fn operations(path: &std::path::Path) -> Result<&'static crate::operations::Store, String> {
     static STORE: std::sync::OnceLock<Result<crate::operations::Store, String>> =
         std::sync::OnceLock::new();
-    STORE
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    let store = STORE
         .get_or_init(|| {
             crate::operations::Store::open(path)
                 .map(|(store, _cut)| store)
                 .map_err(|e| format!("{}: {e}", e.code()))
         })
         .as_ref()
-        .map_err(Clone::clone)
+        .map_err(Clone::clone)?;
+    // Once per process, when the store is first opened: the spools whose time ran out while Motus
+    // was not running (design 4.5). The data folder is the store's own.
+    SWEPT.call_once(|| {
+        if let (Some(dir), Ok((_, config))) = (path.parent(), crate::engine::load()) {
+            sweep_spools(dir, store, config.acquisition.spool_days, now_ms());
+        }
+    });
+    Ok(store)
+}
+
+/// Expires the spool of every acquisition that stopped running more than `days` ago and whose
+/// requester never confirmed delivery: its readings, records and hand-off folder are deleted and its
+/// response says `expired`. Returns how many were expired now; a spool that cannot be read or
+/// deleted is left for the next sweep.
+fn sweep_spools(dir: &std::path::Path, store: &crate::operations::Store, days: u32, now_ms: i64) -> usize {
+    let Some(cutoff) = i64::from(days).checked_mul(86_400_000).and_then(|age| now_ms.checked_sub(age)) else {
+        return 0;
+    };
+    let root = acquisitions_root(dir);
+    store
+        .acquisitions_idle_since(cutoff)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| crate::acquisition::Spool::open(&root, id))
+        .filter(|spool| !spool.closed())
+        .filter_map(|mut spool| spool.expire(days).ok())
+        .count()
+}
+
+/// Now, in the database's clock (milliseconds since 1970).
+fn now_ms() -> i64 {
+    i64::try_from(crate::coordination::Now::real().unix_ms).unwrap_or(i64::MAX)
 }
 
 fn store_for(action: &'static str) -> Result<&'static crate::operations::Store, ToolOutcome> {
@@ -4375,6 +4413,34 @@ mod secret_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The sweep expires the spool of an acquisition that ended more than `days` ago, and only that
+    /// one: not one still running, not one inside its days; a second sweep changes nothing.
+    #[test]
+    fn the_sweep_expires_only_spools_whose_days_ran_out() {
+        use crate::operations::{AcquisitionClaim, Store};
+        let dir = std::env::temp_dir().join(format!("motus-sweep-{}", crate::desktop::new_id()));
+        let root = super::acquisitions_root(&dir);
+        let case = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("contract/acquisition/cases/request/valid-gmail-without-filters.json");
+        let request = crate::acquisition::parse(&serde_json::from_str(&std::fs::read_to_string(case).unwrap()).unwrap()).unwrap();
+        let store = Store::in_memory();
+        for (n, id) in ["ended", "running"].into_iter().enumerate() {
+            let claim = AcquisitionClaim { requester: "sounding", request_id: &format!("r{n}"), request_sha256: "aa", request: "{}", execution_id: id };
+            store.acquisition_begin(&claim, "local", "acquisition").unwrap();
+            crate::acquisition::Spool::create(&root, &request, &request.request_id, id, &[], true).unwrap();
+        }
+        store.finish("ended", "completed", "ok", &serde_json::Value::Null).unwrap();
+        let now = super::now_ms();
+        const DAY: i64 = 86_400_000;
+        assert_eq!(super::sweep_spools(&dir, &store, 7, now + 7 * DAY - 60_000), 0, "inside its 7 days");
+        assert_eq!(super::sweep_spools(&dir, &store, 7, now + 7 * DAY + 60_000), 1, "past them");
+        assert_eq!(super::sweep_spools(&dir, &store, 7, now + 7 * DAY + 60_000), 0, "already expired");
+        assert_eq!(super::sweep_spools(&dir, &store, 1, i64::MAX), 0, "the running one never");
+        assert_eq!(super::sweep_spools(&dir, &store, 365, i64::MIN), 0, "a cut before 1970 overflows to none");
+        assert!(crate::acquisition::Spool::open(&root, "ended").unwrap().closed());
+        assert!(!crate::acquisition::Spool::open(&root, "running").unwrap().closed());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_capture_is_saved_only_to_an_absolute_png_by_a_local_caller_and_never_over_a_file() {
         let local = Caller::local("stdio", None);

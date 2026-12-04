@@ -15,6 +15,10 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- An ended acquisition whose requester never confirmed delivery keeps its evidence on this machine for
+  `[acquisition] spool_days` (1 to 365, 7 by default); then its readings, records and hand-off folder are
+  deleted and its response says `expired`. Swept when Motus starts and at each submit. A paused acquisition
+  whose evidence is gone is not taken up again.
 - `[acquisition.origins]` in `config.toml` names where a source lives on this machine (`gmail =
   "http://127.0.0.1:8123"` for a local test site): an acquisition opens it and its origin checks follow it. A
   value that is not a scheme, a host and a port rejects the request with `source_not_configured`.

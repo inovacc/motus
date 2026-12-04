@@ -46,11 +46,15 @@ pub struct Acquisition {
     /// for a local test site. One origin per source: a scheme (`http` or `https`), a host and a port,
     /// no path. A source not named keeps its own.
     pub origins: std::collections::BTreeMap<String, String>,
+    /// How many days an ended acquisition's evidence stays on this machine when its requester never
+    /// confirmed delivery: 1 to 365, 7 by default. Then its readings, records and hand-off folder are
+    /// deleted and its response says `expired`. Swept when Motus starts and at each submit.
+    pub spool_days: u32,
 }
 
 impl Default for Acquisition {
     fn default() -> Self {
-        Self { requesters: std::collections::BTreeMap::new(), mark_read: MarkRead::Allow, origins: std::collections::BTreeMap::new() }
+        Self { requesters: std::collections::BTreeMap::new(), mark_read: MarkRead::Allow, origins: std::collections::BTreeMap::new(), spool_days: 7 }
     }
 }
 
@@ -409,6 +413,9 @@ impl Config {
         if self.indicator.border_lead_ms > 2000 || self.indicator.border_linger_ms > 2000 {
             return Err(ConfigError::Invalid("indicator.border_lead_ms and indicator.border_linger_ms are 0 to 2000".into()));
         }
+        if !(1..=365).contains(&self.acquisition.spool_days) {
+            return Err(ConfigError::Invalid("acquisition.spool_days must be 1 to 365".into()));
+        }
         if self.server.port == 0 {
             return Err(ConfigError::Invalid("server.port must not be 0".into()));
         }
@@ -750,5 +757,21 @@ mod tests {
         assert!(none.origins.is_empty());
         let here = Config::parse("[acquisition.origins]\ngmail = \"http://127.0.0.1:8123\"\n").expect("an origin");
         assert_eq!(here.acquisition.origins["gmail"], "http://127.0.0.1:8123");
+        assert_eq!(none.spool_days, 7);
+        assert_eq!(Config::parse("[acquisition]
+spool_days = 1
+").expect("one day").acquisition.spool_days, 1);
+        assert_eq!(Config::parse("[acquisition]
+spool_days = 365
+").expect("a year").acquisition.spool_days, 365);
+        assert!(Config::parse("[acquisition]
+spool_days = 0
+").is_err());
+        assert!(Config::parse("[acquisition]
+spool_days = 366
+").is_err());
+        assert!(Config::parse("[acquisition]
+spool_days = -1
+").is_err());
     }
 }
