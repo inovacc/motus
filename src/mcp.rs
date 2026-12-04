@@ -1540,8 +1540,8 @@ impl MotusMcp {
     )]
     async fn motus_operation(&self, Parameters(a): Parameters<StoredOperationArgs>) -> String {
         self.tools
-            .gated("motus_operation", &self.caller(), |_d, c| async move {
-                tools::motus_operation(&c, a).await
+            .gated("motus_operation", &self.caller(), |d, c| async move {
+                tools::motus_operation(&d, &c, a).await
             })
             .await
             .text()
@@ -1714,7 +1714,7 @@ impl ServerHandler for MotusMcp {
         let caller = Caller::local(self.session.clone(), declared_client(&context).as_deref());
         let outcome = self
             .tools
-            .gated("motus_operation", &caller, |_d, c| async move { tools::motus_operation(&c, args).await })
+            .gated("motus_operation", &caller, |d, c| async move { tools::motus_operation(&d, &c, args).await })
             .await;
         evidence_resources(outcome)
     }
@@ -1731,7 +1731,7 @@ impl ServerHandler for MotusMcp {
         let caller = Caller::local(self.session.clone(), declared_client(&context).as_deref());
         let outcome = self
             .tools
-            .gated("motus_operation", &caller, |_d, c| async move { tools::motus_operation(&c, args).await })
+            .gated("motus_operation", &caller, |d, c| async move { tools::motus_operation(&d, &c, args).await })
             .await;
         evidence_contents(outcome, uri)
     }

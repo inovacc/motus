@@ -38,6 +38,20 @@ impl Caller {
         }
     }
 
+    /// The caller a stored operation's owner names, to act for it later (an acquisition that
+    /// waited its turn). The inverse of [`Self::scope`]; a local owner gets the session `queue`,
+    /// which is not part of the scope. `None` for a scope it never writes.
+    pub fn of_scope(scope: &str) -> Option<Self> {
+        if scope == "local" {
+            return Some(Self::Local { session: "queue".to_owned(), client: None });
+        }
+        if let Some(name) = scope.strip_prefix("peer:").filter(|n| !n.is_empty()) {
+            return Some(Self::Peer { name: name.to_owned() });
+        }
+        let (peer, task_id) = scope.strip_prefix("task:")?.split_once('/')?;
+        (!peer.is_empty() && !task_id.is_empty()).then(|| Self::Task { peer: peer.to_owned(), task_id: task_id.to_owned() })
+    }
+
     /// The rate-limit bucket: one per local session, one per peer shared with its tasks.
     #[cfg_attr(
         not(feature = "server"),
@@ -196,6 +210,17 @@ fn connection_kind(session: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_owner_names_the_caller_it_was_and_nothing_else() {
+        for caller in [local("stdio"), Caller::Peer { name: "laptop".into() }, Caller::Task { peer: "laptop".into(), task_id: "t/1".into() }] {
+            let again = Caller::of_scope(&caller.scope()).expect("its own scope");
+            assert_eq!(again.scope(), caller.scope(), "{caller:?}");
+        }
+        for bad in ["", "Local", "peer:", "task:", "task:laptop", "task:/t1", "task:laptop/", "other:x"] {
+            assert_eq!(Caller::of_scope(bad), None, "{bad:?}");
+        }
+    }
 
     fn local(session: &str) -> Caller {
         Caller::local(session, None)

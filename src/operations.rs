@@ -460,6 +460,55 @@ impl Store {
         Ok(report.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null))
     }
 
+    /// Whether an operation other than `id` is running: an objective or an acquisition holds the
+    /// desktop (design 4.4, one at a time).
+    pub fn running_besides(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM operations WHERE state = ?1 AND id != ?2)",
+            params![RUNNING, id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// How many acquisitions of `requester` wait their turn (`interrupted`, `queued`).
+    pub fn acquisitions_waiting(&self, requester: &str) -> Result<usize, StoreError> {
+        let n: i64 = self.db().query_row(
+            "SELECT COUNT(*) FROM operations o JOIN acquisitions a ON a.execution_id = o.id
+             WHERE a.requester = ?1 AND o.state = ?2 AND o.code = 'queued'",
+            params![requester, INTERRUPTED],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
+    /// Takes up the acquisition that has waited longest, when nothing is running: it becomes
+    /// `running`, in one transaction with that check, so two processes never start two. Returns
+    /// its id and owner, or `None` when something runs or nothing waits.
+    pub fn acquisition_take_next(&self) -> Result<Option<(String, String)>, StoreError> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let busy: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM operations WHERE state = ?1)", [RUNNING], |r| r.get(0))?;
+        if busy {
+            return Ok(None);
+        }
+        let next: Option<(String, String)> = tx
+            .query_row(
+                "SELECT o.id, o.owner FROM operations o JOIN acquisitions a ON a.execution_id = o.id
+                 WHERE o.state = ?1 AND o.code = 'queued' ORDER BY a.created_ms, o.id LIMIT 1",
+                [INTERRUPTED],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, _)) = &next {
+            tx.execute(
+                "UPDATE operations SET state = ?2, code = NULL, report = NULL, updated_ms = ?3 WHERE id = ?1",
+                params![id, RUNNING, now_ms()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(next)
+    }
+
     /// The checkpoint: step `n` of a running operation, as it ended.
     pub fn step(&self, id: &str, n: usize, body: &Value) -> Result<(), StoreError> {
         let db = self.db();
@@ -1368,6 +1417,44 @@ mod tests {
         assert_eq!(state("paused"), (INTERRUPTED.to_owned(), "human_paused".to_owned()));
         assert_eq!(state("o1"), (INTERRUPTED.to_owned(), "needs_person".to_owned()), "an objective is not an acquisition");
         assert_eq!(store.acquisitions_end_person_waits(101).unwrap(), 0, "once");
+    }
+
+    /// One at a time: while anything runs nothing is taken up; then the acquisition that waited
+    /// longest starts, once, and the count of a requester's waiting ones goes down with it.
+    #[test]
+    fn the_acquisition_that_waited_longest_starts_when_nothing_runs() {
+        let store = Store::in_memory();
+        for (n, (id, requester)) in [("late", "sounding"), ("early", "sounding"), ("other", "casement")].into_iter().enumerate() {
+            let claim = AcquisitionClaim { requester, request_id: &format!("r{n}"), request_sha256: "aa", request: "{}", execution_id: id };
+            store.acquisition_begin(&claim, "local", "acquisition").unwrap();
+            store.finish(id, INTERRUPTED, "queued", &Value::Null).unwrap();
+        }
+        let born = |id: &str, ms: i64| store.db().execute("UPDATE acquisitions SET created_ms = ?2 WHERE execution_id = ?1", params![id, ms]).unwrap();
+        born("late", 300);
+        born("early", 100);
+        born("other", 200);
+        assert_eq!(store.acquisitions_waiting("sounding").unwrap(), 2);
+        assert_eq!(store.acquisitions_waiting("casement").unwrap(), 1);
+        assert_eq!(store.acquisitions_waiting("nobody").unwrap(), 0);
+        // An objective runs: nothing starts.
+        store.begin("o1", "local", "an objective").unwrap();
+        assert!(store.running_besides("x").unwrap());
+        assert!(!store.running_besides("o1").unwrap(), "itself is not another");
+        assert_eq!(store.acquisition_take_next().unwrap(), None);
+        store.finish("o1", "completed", "ok", &Value::Null).unwrap();
+        assert!(!store.running_besides("x").unwrap());
+        // In the order they were submitted, one at a time.
+        assert_eq!(store.acquisition_take_next().unwrap(), Some(("early".to_owned(), "local".to_owned())));
+        assert_eq!(store.get("local", "early").unwrap()["state"], RUNNING);
+        assert_eq!(store.acquisition_take_next().unwrap(), None, "early runs now");
+        assert_eq!(store.acquisitions_waiting("sounding").unwrap(), 1);
+        store.finish("early", "completed", "ok", &Value::Null).unwrap();
+        assert_eq!(store.acquisition_take_next().unwrap(), Some(("other".to_owned(), "local".to_owned())));
+        store.finish("other", INTERRUPTED, "human_paused", &Value::Null).unwrap();
+        // A pause of the person is not a place in the queue.
+        assert_eq!(store.acquisition_take_next().unwrap(), Some(("late".to_owned(), "local".to_owned())));
+        store.finish("late", "completed", "ok", &Value::Null).unwrap();
+        assert_eq!(store.acquisition_take_next().unwrap(), None, "none waits");
     }
 
     #[test]
