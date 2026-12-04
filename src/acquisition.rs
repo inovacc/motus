@@ -455,6 +455,7 @@ pub fn status_of(state: &str, code: Option<&str>, records: usize) -> &'static st
         ("completed", _) => "completed",
         ("failed", _) if records > 0 => "partial",
         ("failed", _) => "failed",
+        ("interrupted", Some("queued")) => "accepted",
         ("interrupted", Some("needs_person")) => "waiting_for_person",
         ("interrupted", _) => "paused",
         ("cancelled", _) => "cancelled",
@@ -473,9 +474,11 @@ pub fn response(execution: &Execution<'_>) -> Value {
     }
     let ended = matches!(status, "completed" | "partial" | "failed" | "cancelled");
     let started = format_time(execution.created_ms);
+    // Waiting its turn, it has not started: its one transition is being accepted.
+    let first = if status == "accepted" { "accepted" } else { "executing" };
     let mut transitions =
-        vec![json!({ "status": "executing", "at": started, "cause": "submitted" })];
-    if status != "executing" {
+        vec![json!({ "status": first, "at": started, "cause": "submitted" })];
+    if status != first {
         transitions.push(json!({
             "status": status,
             "at": format_time(execution.updated_ms),
@@ -500,7 +503,7 @@ pub fn response(execution: &Execution<'_>) -> Value {
         "errors": errors,
         "limitations": limitations,
         "transitions": transitions,
-        "started_at": started,
+        "started_at": if status == "accepted" { Value::Null } else { json!(started) },
         "completed_at": if ended { json!(format_time(execution.updated_ms)) } else { Value::Null },
     })
 }
@@ -1538,6 +1541,7 @@ mod tests {
             ("failed", Some("max_items_reached"), 2),
             ("interrupted", Some("paused"), 0),
             ("interrupted", Some("needs_person"), 1),
+            ("interrupted", Some("queued"), 0),
             ("cancelled", Some("cancelled"), 0),
             ("failed", Some("Not A Code!"), 0),
         ] {
@@ -1569,6 +1573,9 @@ mod tests {
         assert_eq!(short["status"], "partial");
         let delivered = ended(vec![json!({ "code": "delivered", "detail": "x" })]);
         assert_eq!(delivered["status"], "completed");
+        let waiting = written.iter().find(|r| r["status"] == "accepted").expect("the queued one");
+        assert_eq!(waiting["transitions"], json!([{ "status": "accepted", "at": "2025-12-04T04:00:00Z", "cause": "submitted" }]));
+        assert_eq!((waiting["started_at"].clone(), waiting["completed_at"].clone()), (Value::Null, Value::Null));
         written.extend([short, delivered]);
         for answer in written {
             let why: Vec<String> = validator
@@ -1592,6 +1599,7 @@ mod tests {
             status_of("interrupted", Some("stopped_by_person"), 0),
             "paused"
         );
+        assert_eq!(status_of("interrupted", Some("queued"), 0), "accepted");
         assert_eq!(status_of("cancelled", None, 0), "cancelled");
     }
 

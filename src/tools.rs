@@ -158,8 +158,8 @@ static TABLE: [Entry; 56] = [
     tool!("motus_cancel", false, |d, c, a: crate::mcp::CancelArgs| {
         motus_cancel(&d, &c, a)
     }),
-    tool!("motus_operation", false, |_d, c, a: crate::mcp::StoredOperationArgs| {
-        motus_operation(&c, a)
+    tool!("motus_operation", false, |d, c, a: crate::mcp::StoredOperationArgs| {
+        motus_operation(&d, &c, a)
     }),
     tool!("motus_execute", false, |d, c, a: crate::mcp::ExecuteArgs| {
         motus_execute(&d, &c, a)
@@ -2126,6 +2126,16 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
         execution_id: &execution_id,
     };
     let objective = format!("acquisition {request_id} {}", parsed.source);
+    // One at a time (design 4.4): while another operation drives the desktop, at most 3 wait per
+    // requester. A desktop the person holds (their input, the lock, the stop) is no turn to wait for.
+    let taken = store.running_besides("").unwrap_or(true);
+    if taken && store.acquisitions_waiting(&requester).unwrap_or(0) >= ACQUISITIONS_WAITING_MOST {
+        return reject(
+            "too_many_waiting",
+            None,
+            format!("{requester} already has {ACQUISITIONS_WAITING_MOST} acquisitions waiting for the desktop; send this one when one has started"),
+        );
+    }
     let execution_id = match store.acquisition_begin(&claim, &owner, &objective) {
         Ok(crate::operations::Claimed::New) => {
             // Its spool exists from the start: what it reads and keeps goes there and nowhere else.
@@ -2137,8 +2147,14 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
                     return failed("spool_failed", error.to_string());
                 }
             };
+            // Another operation drives the desktop: it waits its turn, `accepted`.
+            let taken = store.running_besides(&execution_id).unwrap_or(true);
+            if taken {
+                if let Err(error) = store.finish(&execution_id, crate::operations::INTERRUPTED, "queued", &Value::Null) {
+                    return failed(error.code(), error.to_string());
+                }
             // What keeps it from starting is its end, with the reason.
-            if let Err((code, detail)) = start_acquirer(d, caller, &paths, &config, store, spool, &parsed, &execution_id, None) {
+            } else if let Err((code, detail)) = start_acquirer(d, caller, &paths, &config, store, spool, &parsed, &execution_id, None) {
                 let report = json!({ "status": crate::operations::FAILED, "code": code, "detail": detail });
                 if let Err(error) = store.finish(&execution_id, crate::operations::FAILED, code, &report) {
                     return failed(error.code(), error.to_string());
@@ -2156,6 +2172,8 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
         }
         Err(error) => return failed(error.code(), error.to_string()),
     };
+    // A waiting one, this or an earlier, starts if the desktop is free now.
+    start_next_acquisition(d);
     match acquisition_response(store, &paths.dir, &owner, &execution_id) {
         Ok(Some(response)) => acquisition_answer("motus_submit", response),
         Ok(None) => failed("operation_unknown", "the execution was not found".into()),
@@ -2243,6 +2261,42 @@ fn acquisition_resume(d: &Arc<Desktop>, caller: &Caller, execution_id: &str, cau
     }
 }
 
+/// How many acquisitions one requester may have waiting for the desktop (design 4.4).
+const ACQUISITIONS_WAITING_MOST: usize = 3;
+
+/// Starts the acquisition that has waited longest for the desktop, when the desktop is free for
+/// Motus and no operation runs (design 4.4, one at a time). The store takes it up in one
+/// transaction with that check. One that cannot start ends with its reason, and the next is tried.
+fn start_next_acquisition(d: &Arc<Desktop>) {
+    if !matches!(d.state(), crate::desktop::State::Available) {
+        return;
+    }
+    let Ok((paths, config)) = crate::engine::load() else { return };
+    let Ok(store) = operations(&paths.operations) else { return };
+    while let Ok(Some((id, owner))) = store.acquisition_take_next() {
+        let started = (|| {
+            let caller = crate::caller::Caller::of_scope(&owner).ok_or(("owner_unknown", format!("the stored owner {owner} names no caller")))?;
+            let request = store
+                .acquisition_request(&id)
+                .ok()
+                .flatten()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|value| crate::acquisition::parse(&value).ok())
+                .ok_or(("request_unreadable", "the stored request cannot be read".to_owned()))?;
+            let spool = crate::acquisition::Spool::open(&acquisitions_root(&paths.dir), &id)
+                .ok_or(("spool_failed", "the execution's spool is gone".to_owned()))?;
+            start_acquirer(d, &caller, &paths, &config, store, spool, &request, &id, None)
+        })();
+        match started {
+            Ok(()) => return,
+            Err((code, detail)) => {
+                let report = json!({ "status": crate::operations::FAILED, "code": code, "detail": detail });
+                let _ = store.finish(&id, crate::operations::FAILED, code, &report);
+            }
+        }
+    }
+}
+
 /// Starts an accepted acquisition on the desktop (`docs/designs/observable-evidence.md` 4.1): Motus
 /// opens a new Edge window on the source's origin (the model never types an address), binds the
 /// execution to that window, and runs the loop in acquisition mode with the platform's model and
@@ -2270,6 +2324,7 @@ fn start_acquirer(
     let model = LiveModel(Arc::new(crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https)));
     let (spent_ms, told) = resumed.map_or((0, String::new()), |r| (r.spent_ms, r.told));
     let desktop = Arc::clone(d);
+    let next = Arc::clone(d);
     let tools = LiveTools {
         desktop: Arc::clone(d),
         caller: caller.clone(),
@@ -2338,6 +2393,8 @@ fn start_acquirer(
             let text = crate::notices::of_sign_in(&id, &source);
             crate::notices::notices().post(crate::notices::PERSON, "critical", "operation", &text, now_ms());
         }
+        // The desktop is given back: the acquisition that waited longest may start now.
+        start_next_acquisition(&next);
     });
     Ok(())
 }
@@ -3320,7 +3377,7 @@ fn day_ago_ms() -> i64 {
 
 /// Reads the caller's operations from the database: one with its steps, or the latest 20 with
 /// what the caller's operations used.
-pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperationArgs) -> ToolOutcome {
+pub(crate) async fn motus_operation(d: &Arc<Desktop>, caller: &Caller, a: crate::mcp::StoredOperationArgs) -> ToolOutcome {
     let refuse = |code: &'static str, detail: String| {
         ToolOutcome::of(code::refusal("motus_operation", code, detail))
     };
@@ -3335,6 +3392,8 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
     };
     // A requester polling a sign-in nobody answered sees it end at 30 minutes.
     end_person_waits(store, now_ms());
+    // And an acquisition waiting its turn starts once the desktop is free again.
+    start_next_acquisition(d);
     let owner = caller.scope().to_string();
     let level = a.detail.as_deref().unwrap_or("diagnostic");
     if !DETAIL_LEVELS.contains(&level) {
