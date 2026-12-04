@@ -1393,7 +1393,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let caller = crate::Caller::local("loop-form-test", None);
         let world = crate::tools::live_tools_for_test(&hand.desktop, &caller);
         let model = FillsForm { turn: std::sync::Mutex::new(0), window: std::sync::Mutex::new(0) };
-        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 14, max_time: std::time::Duration::from_secs(150), max_tokens: 10_000, min_checks: 0 };
+        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 14, max_time: std::time::Duration::from_secs(150), max_tokens: 10_000, min_checks: 0, acquisition: false };
         let brief = crate::agent::Brief { tools: Some(crate::agents::DESKTOP_TOOLS.iter().map(|t| (*t).to_owned()).collect()), ..Default::default() };
         let report = runtime.block_on(crate::agent::run_as(
             &brief,
@@ -1720,7 +1720,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let caller = crate::Caller::local("loop-pointer-test", None);
         let world = crate::tools::live_tools_for_test(&hand.desktop, &caller);
         let model = ReadsReports { line: LINE, turn: std::sync::Mutex::new(0), found: std::sync::Mutex::new((0, String::new())) };
-        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 8, max_time: std::time::Duration::from_secs(120), max_tokens: 10_000, min_checks: 0 };
+        let limits = crate::agent::Limits { allow_mutations: true, max_model_calls: 8, max_time: std::time::Duration::from_secs(120), max_tokens: 10_000, min_checks: 0, acquisition: false };
         // As the built-in agent `desktop`: the tools an objective is offered when it names no agent.
         let brief = crate::agent::Brief { tools: Some(crate::agents::DESKTOP_TOOLS.iter().map(|t| (*t).to_owned()).collect()), ..Default::default() };
         let report = runtime.block_on(crate::agent::run_as(

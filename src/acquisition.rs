@@ -433,6 +433,9 @@ pub struct Execution<'a> {
     pub created_ms: i64,
     pub updated_ms: i64,
     pub records_total: usize,
+    /// The execution's own limitations (`{code, detail?}`): what it could not acquire, or that its
+    /// records were delivered or expired.
+    pub limitations: Vec<Value>,
 }
 
 /// A code as the contract writes one (snake case, at most 64 characters), else `ended`.
@@ -461,7 +464,12 @@ pub fn status_of(state: &str, code: Option<&str>, records: usize) -> &'static st
 
 /// The response for an execution, without records.
 pub fn response(execution: &Execution<'_>) -> Value {
-    let status = status_of(execution.state, execution.code, execution.records_total);
+    let mut status = status_of(execution.state, execution.code, execution.records_total);
+    // Completed with something it could not acquire: partial. A delivery is not such a thing.
+    let missing = execution.limitations.iter().any(|l| l["code"] != "delivered" && l["code"] != "expired");
+    if status == "completed" && missing {
+        status = "partial";
+    }
     let ended = matches!(status, "completed" | "partial" | "failed" | "cancelled");
     let started = format_time(execution.created_ms);
     let mut transitions =
@@ -477,10 +485,11 @@ pub fn response(execution: &Execution<'_>) -> Value {
         ("failed", code) => vec![json!({ "code": as_code(code.unwrap_or("failed")) })],
         _ => Vec::new(),
     };
-    let limitations: Vec<Value> = match (status, execution.code) {
-        ("partial", code) => vec![json!({ "code": as_code(code.unwrap_or("partial")) })],
+    let mut limitations: Vec<Value> = match (status, execution.state, execution.code) {
+        ("partial", "failed", code) => vec![json!({ "code": as_code(code.unwrap_or("partial")) })],
         _ => Vec::new(),
     };
+    limitations.extend(execution.limitations.iter().cloned());
     json!({
         "protocol_version": PROTOCOL,
         "request_id": execution.request_id,
@@ -493,6 +502,491 @@ pub fn response(execution: &Execution<'_>) -> Value {
         "started_at": started,
         "completed_at": if ended { json!(format_time(execution.updated_ms)) } else { Value::Null },
     })
+}
+
+// ---- The spool: what an execution read and the records it built ----------------------------------
+
+/// The most lines one reading keeps, and the most segments a record joins.
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+const READING_LINES_MOST: usize = 5000;
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+const SEGMENTS_MOST: usize = 50;
+
+/// The codes `evidence_limit` takes: why some evidence could not be acquired.
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+pub const LIMIT_CODES: [&str; 7] = [
+    "page_not_loaded",
+    "attachment_not_acquired",
+    "transcript_not_shown",
+    "item_not_found",
+    "content_collapsed",
+    "results_cut",
+    "other",
+];
+
+/// The folder of one execution under Motus's data folder: `readings/` (every text the execution read,
+/// line by line), `records/` (the evidence records built from them), `out/` (the hand-off folder for
+/// artifacts) and `meta.json`. Files are written under a temporary name and renamed.
+#[derive(Debug, Clone)]
+pub struct Spool {
+    dir: std::path::PathBuf,
+    meta: Value,
+}
+
+/// One text an execution read: from a window's map (`windows_inspect`) or its picture (`screen_text`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+pub struct Reading {
+    pub tool: &'static str,
+    /// Where the text was: the browser's address bar when the map showed one, else the window's title.
+    pub locator: String,
+    pub lines: Vec<String>,
+    /// Whether the reading stopped before the window's whole text (a cap of the reader).
+    pub cut: bool,
+}
+
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(&temporary, path)
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+fn spool_fault(code: &'static str, message: impl Into<String>) -> Fault {
+    Fault { code, field: None, message: message.into() }
+}
+
+/// A UUID of version 4 from 16 random bytes in hex (`crate::desktop::new_id`).
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+fn uuid_v4(hex: &str) -> String {
+    let mut digits: Vec<char> = hex.chars().filter(char::is_ascii_hexdigit).take(32).collect();
+    digits.resize(32, '0');
+    digits[12] = '4';
+    digits[16] = ['8', '9', 'a', 'b'][digits[16].to_digit(16).unwrap_or(0) as usize % 4];
+    let text: String = digits.into_iter().collect();
+    format!("{}-{}-{}-{}-{}", &text[..8], &text[8..12], &text[12..16], &text[16..20], &text[20..])
+}
+
+impl Spool {
+    /// The spool of a new execution, under `root` (`<home>/acquisitions`).
+    pub fn create(root: &std::path::Path, request: &Request, request_id: &str, execution_id: &str) -> std::io::Result<Self> {
+        let dir = root.join(execution_id);
+        for part in ["readings", "records", "out"] {
+            std::fs::create_dir_all(dir.join(part))?;
+        }
+        let meta = json!({
+            "request_id": request_id,
+            "execution_id": execution_id,
+            "source": request.source,
+            "max_items": request.execution_limits.max_items,
+            "max_bytes": request.execution_limits.max_bytes,
+        });
+        write_atomic(&dir.join("meta.json"), meta.to_string().as_bytes())?;
+        Ok(Self { dir, meta })
+    }
+
+    /// The spool of an execution, if it has one.
+    pub fn open(root: &std::path::Path, execution_id: &str) -> Option<Self> {
+        let dir = root.join(execution_id);
+        let meta = serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).ok()?).ok()?;
+        Some(Self { dir, meta })
+    }
+
+    /// The hand-off folder of this execution.
+    pub fn handoff_dir(&self) -> std::path::PathBuf {
+        self.dir.join("out")
+    }
+
+    fn names(&self, part: &str) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.dir.join(part))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".json"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Keeps a reading and answers its id (`r1`, `r2`, ...). Lines that carry the shape of a
+    /// credential are kept as `[redacted]`; the answer says how many.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+    pub fn read(&self, reading: &Reading, at_ms: i64) -> std::io::Result<(String, usize)> {
+        let mut redacted = 0;
+        let lines: Vec<String> = reading
+            .lines
+            .iter()
+            .take(READING_LINES_MOST)
+            .map(|line| {
+                if crate::tools::holds_a_secret(line) {
+                    redacted += 1;
+                    "[redacted]".to_owned()
+                } else {
+                    line.clone()
+                }
+            })
+            .collect();
+        let cut = reading.cut || reading.lines.len() > READING_LINES_MOST;
+        let id = format!("r{}", self.names("readings").len() + 1);
+        let body = json!({ "id": id, "tool": reading.tool, "at_ms": at_ms, "locator": reading.locator,
+            "lines": lines, "cut": cut, "redacted": redacted });
+        write_atomic(&self.dir.join("readings").join(format!("{id}.json")), body.to_string().as_bytes())?;
+        Ok((id, redacted))
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+    fn reading(&self, id: &str) -> Option<Value> {
+        if !id.starts_with('r') || !id[1..].bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        serde_json::from_str(&std::fs::read_to_string(self.dir.join("readings").join(format!("{id}.json"))).ok()?).ok()
+    }
+
+    /// How many records the execution kept.
+    pub fn records_total(&self) -> usize {
+        self.names("records").len()
+    }
+
+    /// A page of the records, in the order they were made.
+    pub fn records(&self, from: usize, limit: usize) -> Vec<Value> {
+        self.names("records")
+            .iter()
+            .skip(from)
+            .take(limit)
+            .filter_map(|name| std::fs::read_to_string(self.dir.join("records").join(name)).ok())
+            .filter_map(|text| serde_json::from_str(&text).ok())
+            .collect()
+    }
+
+    /// The execution's own limitations (`evidence_limit`), as the response lists them.
+    pub fn limitations(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.join("limitations.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// `evidence_limit`: why some evidence could not be acquired, by a code of [`LIMIT_CODES`].
+    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+    pub fn limit(&self, code: &str) -> Result<usize, Fault> {
+        let Some(code) = LIMIT_CODES.iter().find(|c| **c == code) else {
+            return Err(spool_fault("invalid", format!("code is one of {}", LIMIT_CODES.join(", "))));
+        };
+        let mut all = self.limitations();
+        if !all.iter().any(|l| l["code"] == *code) {
+            all.push(json!({ "code": code }));
+        }
+        write_atomic(&self.dir.join("limitations.json"), Value::Array(all.clone()).to_string().as_bytes())
+            .map_err(|e| spool_fault("spool_failed", e.to_string()))?;
+        Ok(all.len())
+    }
+
+    /// `evidence_add`: a record whose text is lines of readings this execution kept, copied, never
+    /// written by the model. The model may name what it read off the screen beside the text (title,
+    /// author, participants, event_at, related_entities, project_context): each one it gives is
+    /// listed in `derived_fields`. The same segments twice answer the same record.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+    pub fn add(&self, arguments: &Value, now_ms: i64) -> Result<Value, Fault> {
+        let Some(segments) = arguments["segments"].as_array().filter(|s| !s.is_empty() && s.len() <= SEGMENTS_MOST) else {
+            return Err(spool_fault("invalid", format!("segments is 1 to {SEGMENTS_MOST} items")));
+        };
+        let mut lines: Vec<String> = Vec::new();
+        let mut steps: Vec<String> = Vec::new();
+        let mut limitations: Vec<String> = Vec::new();
+        let mut first: Option<Value> = None;
+        let mut ocr = false;
+        for segment in segments {
+            let (Some(id), Some(from), Some(to)) =
+                (segment["reading_id"].as_str(), segment["from_line"].as_u64(), segment["to_line"].as_u64())
+            else {
+                return Err(spool_fault("invalid", "a segment is reading_id, from_line and to_line"));
+            };
+            let Some(reading) = self.reading(id) else {
+                return Err(spool_fault("reading_unknown", format!("no reading {id} in this execution")));
+            };
+            let kept = reading["lines"].as_array().map_or(0, Vec::len);
+            let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
+                return Err(spool_fault("invalid", "a line number is too large"));
+            };
+            if from > to || to >= kept {
+                return Err(spool_fault("line_out_of_range", format!("reading {id} has lines 0 to {}", kept.saturating_sub(1))));
+            }
+            let mut redacted = false;
+            for line in &reading["lines"].as_array().expect("lines")[from..=to] {
+                let line = line.as_str().unwrap_or_default();
+                redacted |= line == "[redacted]";
+                lines.push(line.to_owned());
+            }
+            if redacted {
+                limitations.push(format!("reading {id} had lines with the shape of a credential, kept as [redacted]"));
+            }
+            if reading["tool"] == "screen_text" {
+                ocr = true;
+            }
+            if reading["cut"] == true {
+                limitations.push(format!("reading {id} stopped before the window's whole text"));
+            }
+            steps.push(format!("read {} ({id}), lines {from} to {to}", reading["tool"].as_str().unwrap_or("a window")));
+            first.get_or_insert(reading);
+        }
+        let first = first.expect("one segment at least");
+        let text = lines.join("\n");
+        if text.trim().is_empty() {
+            return Err(spool_fault("empty_text", "the lines named hold no text"));
+        }
+        if ocr {
+            limitations.push("recognised by OCR from the screen's pixels; may contain errors".into());
+        }
+        limitations.dedup();
+        let key = win32::sha256_hex(format!("{}\n{}", first["locator"], Value::Array(segments.clone())).as_bytes());
+        if let Some(name) = self.names("records").into_iter().find(|name| name.contains(&key[..16])) {
+            return std::fs::read_to_string(self.dir.join("records").join(name))
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .ok_or_else(|| spool_fault("spool_failed", "a kept record could not be read"));
+        }
+        let max_items = usize::try_from(self.meta["max_items"].as_u64().unwrap_or(1)).unwrap_or(usize::MAX);
+        let made = self.records_total();
+        if made >= max_items {
+            return Err(spool_fault("max_items_reached", format!("the request allows {max_items} records")));
+        }
+        let mut derived: Vec<&str> = Vec::new();
+        let mut record = json!({
+            "protocol_version": PROTOCOL,
+            "evidence_id": uuid_v4(&crate::desktop::new_id()),
+            "request_id": self.meta["request_id"],
+            "execution_id": self.meta["execution_id"],
+            "source": self.meta["source"],
+            "source_locator": first["locator"].as_str().filter(|l| !l.is_empty()).unwrap_or("(no locator shown)").chars().take(2000).collect::<String>(),
+            "event_at": Value::Null,
+            "acquired_at": format_time(first["at_ms"].as_i64().unwrap_or(now_ms)),
+            "content": { "kind": "text", "text": text, "media_type": "text/plain" },
+            "content_sha256": win32::sha256_hex(text.as_bytes()),
+            "acquisition_method": if ocr { "ui_ocr" } else { "ui_text_selection" },
+            "provenance": { "acquirer": "motus", "acquirer_version": env!("CARGO_PKG_VERSION"), "steps": steps },
+            "sensitivity": "unknown",
+            "completeness": if limitations.is_empty() { "complete" } else { "partial" },
+            "limitations": limitations,
+        });
+        let text_field = |name: &str, most: usize| -> Result<Option<String>, Fault> {
+            match &arguments[name] {
+                Value::Null => Ok(None),
+                Value::String(s) if !s.trim().is_empty() && s.chars().count() <= most => Ok(Some(s.clone())),
+                _ => Err(spool_fault("invalid", format!("{name} is a text of 1 to {most} characters"))),
+            }
+        };
+        let person = |value: &Value| -> Result<Value, Fault> {
+            let name = value["display_name"].as_str().filter(|n| !n.trim().is_empty() && n.chars().count() <= 200);
+            let address = &value["address"];
+            match (name, address) {
+                (Some(name), Value::Null) => Ok(json!({ "display_name": name })),
+                (Some(name), Value::String(a)) if a.chars().count() <= 320 => Ok(json!({ "display_name": name, "address": a })),
+                _ => Err(spool_fault("invalid", "a person is display_name (1 to 200 characters) and an optional address")),
+            }
+        };
+        if let Some(title) = text_field("title", 500)? {
+            record["title"] = json!(title);
+            derived.push("title");
+        }
+        if let Some(context) = text_field("project_context", 300)? {
+            record["project_context"] = json!(context);
+            derived.push("project_context");
+        }
+        if !arguments["author"].is_null() {
+            record["author"] = person(&arguments["author"])?;
+            derived.push("author");
+        }
+        if let Some(list) = arguments["participants"].as_array() {
+            record["participants"] = Value::Array(list.iter().take(500).map(person).collect::<Result<_, _>>()?);
+            derived.push("participants");
+        }
+        if let Some(at) = arguments["event_at"].as_str() {
+            let Some(ms) = parse_time(at) else {
+                return Err(spool_fault("invalid", "event_at is an RFC 3339 time with a zone"));
+            };
+            record["event_at"] = json!(format_time(ms));
+            derived.push("event_at");
+        }
+        if let Some(list) = arguments["related_entities"].as_array() {
+            const KINDS: [&str; 7] = ["jira_issue", "repository", "person", "project", "document", "meeting", "other"];
+            let entities: Result<Vec<Value>, Fault> = list
+                .iter()
+                .take(500)
+                .map(|e| match (e["kind"].as_str(), e["value"].as_str()) {
+                    (Some(kind), Some(value)) if KINDS.contains(&kind) && !value.is_empty() && value.chars().count() <= 300 => {
+                        Ok(json!({ "kind": kind, "value": value }))
+                    }
+                    _ => Err(spool_fault("invalid", format!("an entity is a kind of {} and a value", KINDS.join(", ")))),
+                })
+                .collect();
+            record["related_entities"] = Value::Array(entities?);
+            derived.push("related_entities");
+        }
+        if !derived.is_empty() {
+            record["derived_fields"] = json!(derived);
+        }
+        let name = format!("{:05}-{}.json", made + 1, &key[..16]);
+        write_atomic(&self.dir.join("records").join(name), record.to_string().as_bytes())
+            .map_err(|e| spool_fault("spool_failed", e.to_string()))?;
+        Ok(record)
+    }
+
+    /// Deletes what the spool holds once the requester confirmed it took the records: the readings,
+    /// the records and the hand-off folder go; `meta.json` keeps the count and a `delivered`
+    /// limitation, so the response still says what happened. Asked twice, it changes nothing.
+    pub fn deliver(&mut self) -> std::io::Result<()> {
+        if self.meta["delivered"] == true {
+            return Ok(());
+        }
+        self.meta["records_total"] = json!(self.records_total());
+        let mut limitations = self.limitations();
+        limitations.push(json!({ "code": "delivered", "detail": "the requester confirmed delivery; Motus's copy is deleted" }));
+        for part in ["readings", "records", "out"] {
+            match std::fs::remove_dir_all(self.dir.join(part)) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        write_atomic(&self.dir.join("limitations.json"), Value::Array(limitations).to_string().as_bytes())?;
+        self.meta["delivered"] = json!(true);
+        write_atomic(&self.dir.join("meta.json"), self.meta.to_string().as_bytes())
+    }
+
+    /// How many records the execution made, the delivered ones included.
+    pub fn records_made(&self) -> usize {
+        self.meta["records_total"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or_else(|| self.records_total())
+    }
+}
+
+/// The lines of a window's map, as a reading keeps them: each accessibility element's name, then its
+/// value when it differs, in the order the map lists them; then each classic control's text. Each
+/// element is told the line its name is on (`line`). The locator is the browser's address bar when
+/// the map shows one (an edit whose value starts with `http`), else the window's title.
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+pub fn map_reading(report: &mut Value) -> Reading {
+    let mut lines: Vec<String> = Vec::new();
+    let mut address: Option<String> = None;
+    for element in report["elements"].as_array_mut().into_iter().flatten() {
+        let name = element["name"].as_str().unwrap_or_default().trim().to_owned();
+        let value = element["value"].as_str().unwrap_or_default().trim().to_owned();
+        if element["kind"] == "edit" && value.starts_with("http") && address.is_none() {
+            address = Some(value.clone());
+        }
+        if !name.is_empty() {
+            element["line"] = json!(lines.len());
+            lines.push(name.clone());
+        }
+        if !value.is_empty() && value != name {
+            element["value_line"] = json!(lines.len());
+            lines.push(value);
+        }
+    }
+    for control in report["controls"].as_array_mut().into_iter().flatten() {
+        if let Some(text) = control["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned) {
+            control["line"] = json!(lines.len());
+            lines.push(text);
+        }
+    }
+    let title = report["window"]["title"].as_str().unwrap_or_default().to_owned();
+    Reading {
+        tool: "windows_inspect",
+        locator: address.unwrap_or(title),
+        lines,
+        cut: report["truncated"] == true || report["elements_truncated"] == true,
+    }
+}
+
+/// The lines of a window's picture read as text (`screen_capture` with `read_text`); each line is
+/// told its number (`n`).
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+pub fn text_reading(report: &mut Value) -> Reading {
+    let title = report["window"]["title"].as_str().unwrap_or_default().to_owned();
+    let mut lines = Vec::new();
+    for (n, line) in report["text"]["lines"].as_array_mut().into_iter().flatten().enumerate() {
+        lines.push(line["text"].as_str().unwrap_or_default().to_owned());
+        line["n"] = json!(n);
+    }
+    Reading { tool: "screen_text", locator: title, lines, cut: report["text"]["truncated"] == true }
+}
+
+/// The tools an execution's loop calls, with its spool between them and the desktop: every reading
+/// is kept and given an id, and `evidence_add` / `evidence_limit` are answered from the spool.
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+pub struct Acquiring<'a, W> {
+    pub inner: &'a W,
+    pub spool: Spool,
+    pub now_ms: fn() -> i64,
+}
+
+impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
+    async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+        let refused = |fault: Fault| json!({ "status": "refused", "code": fault.code, "detail": fault.message });
+        let keep = |report: &mut Value, reading: Reading| match self.spool.read(&reading, (self.now_ms)()) {
+            Ok((id, redacted)) => {
+                report["reading_id"] = json!(id);
+                report["reading_lines"] = json!(reading.lines.len());
+                if redacted > 0 {
+                    report["reading_redacted_lines"] = json!(redacted);
+                }
+            }
+            Err(error) => report["reading_error"] = json!(error.to_string()),
+        };
+        match tool {
+            "windows_inspect" => {
+                let mut report = self.inner.call(tool, arguments).await;
+                if report["status"] == "completed" {
+                    let reading = map_reading(&mut report);
+                    keep(&mut report, reading);
+                }
+                report
+            }
+            "screen_capture" if arguments["read_text"] == true => {
+                let mut report = self.inner.call(tool, arguments).await;
+                if report["status"] == "completed" && report["text"]["lines"].is_array() {
+                    let reading = text_reading(&mut report);
+                    keep(&mut report, reading);
+                }
+                report
+            }
+            "evidence_add" => match self.spool.add(&arguments, (self.now_ms)()) {
+                Ok(record) => json!({ "status": "completed", "code": "ok", "evidence_id": record["evidence_id"],
+                    "completeness": record["completeness"], "records_so_far": self.spool.records_total() }),
+                Err(fault) => refused(fault),
+            },
+            "evidence_limit" => match self.spool.limit(arguments["code"].as_str().unwrap_or_default()) {
+                Ok(n) => json!({ "status": "completed", "code": "ok", "limitations": n }),
+                Err(fault) => refused(fault),
+            },
+            _ => self.inner.call(tool, arguments).await,
+        }
+    }
+}
+
+/// The acquirer's brief: what it is for, and the tools it is offered (it reads, keeps evidence and
+/// ends; no tool here changes the desktop).
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+pub fn brief() -> crate::agent::Brief {
+    crate::agent::Brief {
+        mission: "You acquire evidence for a requester, as the request says: read the windows and keep, with \
+                  evidence_add, each item that answers the request as line ranges of readings (each \
+                  windows_inspect and screen_text answer gives a reading_id; elements carry `line`, text lines \
+                  carry `n`). Never write the evidence yourself: Motus copies the lines. Name what the screen \
+                  shows beside the item (title, author, participants, event_at, related entities) only when you \
+                  read it there. When something the request wants cannot be acquired, call evidence_limit with \
+                  a code. Call finish when the request is answered as far as the windows allow; no checks are \
+                  needed."
+            .to_owned(),
+        tools: Some(
+            ["windows_list", "windows_inspect", "screen_text", "screen_changed", "evidence_add", "evidence_limit"]
+                .map(str::to_owned)
+                .to_vec(),
+        ),
+        output_keys: Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -667,8 +1161,27 @@ mod tests {
                 created_ms: 1_764_820_800_000,
                 updated_ms: 1_764_820_860_000,
                 records_total: records,
+                limitations: Vec::new(),
             }));
         }
+        // Completed with something it could not acquire is partial; a delivery is not such a thing.
+        let ended = |limitations: Vec<Value>| {
+            response(&Execution {
+                request_id: id,
+                execution_id: "e1",
+                state: "completed",
+                code: Some("answered"),
+                created_ms: 1_764_820_800_000,
+                updated_ms: 1_764_820_860_000,
+                records_total: 2,
+                limitations,
+            })
+        };
+        let short = ended(vec![json!({ "code": "item_not_found" })]);
+        assert_eq!(short["status"], "partial");
+        let delivered = ended(vec![json!({ "code": "delivered", "detail": "x" })]);
+        assert_eq!(delivered["status"], "completed");
+        written.extend([short, delivered]);
         for answer in written {
             let why: Vec<String> = validator
                 .iter_errors(&answer)
@@ -692,5 +1205,209 @@ mod tests {
             "paused"
         );
         assert_eq!(status_of("cancelled", None, 0), "cancelled");
+    }
+
+    // ---- The acquirer's loop over a stand-in model and a stand-in inbox --------------------------
+
+    const BODY: [&str; 2] = [
+        "Decision: the acceptance window for the new tokenization rule starts on 2027-04-01.",
+        "Owner: payments team.",
+    ];
+    const BODY_SHA256: &str = "fda2e7e2a9da074b7347f7011c83d70f0fee365b8c36af7910696edfffd5a37c";
+    const OCR_LINE: &str = "Mandate timeline confirmed by the network on 14 October.";
+    const OCR_SHA256: &str = "bb4a20230b89e4168e89125ce5cf1155f983c7ce838eaa5aabacf8a6842afb18";
+    const ADDRESS: &str = "https://mail.google.com/mail/u/0/#inbox/FMfcgz";
+
+    /// A model that answers from a script, one turn per request.
+    struct Script(std::sync::Mutex<Vec<Vec<(&'static str, Value)>>>);
+
+    impl crate::agent::Model for Script {
+        async fn ask(&self, id: String, _: Vec<Value>, _: Vec<Value>) -> Result<crate::ai::Answer, crate::ai::AiError> {
+            let calls = self.0.lock().unwrap().pop().unwrap_or_default();
+            Ok(crate::ai::Answer {
+                text: None,
+                tool_calls: calls
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, (name, arguments))| crate::ai::ToolCall { id: format!("{id}-{n}"), name: name.into(), arguments })
+                    .collect(),
+                finish_reason: "tool_calls".into(),
+                input_tokens: 10,
+                output_tokens: 1,
+                model: None,
+                route: None,
+                message: json!({ "role": "assistant", "content": null }),
+            })
+        }
+    }
+
+    /// An open message in a browser: its map has the address bar, the subject and the body; its
+    /// picture read as text has one line.
+    struct Inbox;
+
+    impl crate::agent::World for Inbox {
+        async fn call(&self, tool: &'static str, _: Value) -> Value {
+            let element = |kind: &str, name: &str, value: &str| json!({ "reader": "uia", "kind": kind, "name": name, "value": value });
+            match tool {
+                "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                    "window": { "id": 7, "title": "Inbox - Gmail - Edge" }, "controls": [],
+                    "elements": [
+                        element("edit", "Address and search bar", ADDRESS),
+                        element("text", "Re: Tokenization mandate timeline", ""),
+                        element("text", BODY[0], ""),
+                        element("text", BODY[1], ""),
+                        element("text", "password = hunter2", ""),
+                    ] }),
+                "screen_capture" => json!({ "status": "completed", "code": "ok",
+                    "window": { "id": 7, "title": "Inbox - Gmail - Edge" },
+                    "text": { "lines": [ { "text": OCR_LINE, "x": 1, "y": 1 } ], "truncated": false } }),
+                _ => json!({ "status": "refused", "code": "not_in_this_test" }),
+            }
+        }
+    }
+
+    fn spool_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("motus-acq-{name}-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn record_validator() -> jsonschema::Validator {
+        let schema = read(&root().join("schema").join("evidence-record.v1.schema.json"));
+        jsonschema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .should_validate_formats(true)
+            .offline()
+            .build(&schema)
+            .unwrap()
+    }
+
+    async fn acquire(root: &std::path::Path, turns: Vec<Vec<(&'static str, Value)>>, max_items: u64) -> (Value, Spool) {
+        let mut request = parse(&gmail()).unwrap();
+        request.execution_limits.max_items = max_items;
+        let spool = Spool::create(root, &request, &request.request_id, "exec-1").unwrap();
+        let world = Acquiring { inner: &Inbox, spool: spool.clone(), now_ms: || 1_764_820_800_000 };
+        let limits = crate::agent::Limits {
+            allow_mutations: false,
+            max_model_calls: 12,
+            max_time: std::time::Duration::from_secs(30),
+            max_tokens: 100_000,
+            min_checks: 0,
+            acquisition: true,
+        };
+        let script = Script(std::sync::Mutex::new(turns.into_iter().rev().collect()));
+        let report = crate::agent::run_as(&brief(), "acquire", limits, "exec-1", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
+        (report, spool)
+    }
+
+    fn segment(reading: &str, from: u64, to: u64) -> Value {
+        json!({ "segments": [{ "reading_id": reading, "from_line": from, "to_line": to }] })
+    }
+
+    #[tokio::test]
+    async fn a_record_holds_the_lines_read_not_the_models_words_and_the_hash_of_them() {
+        let root = spool_dir("loop");
+        let mut with_names = segment("r1", 3, 4);
+        with_names["title"] = json!("Re: Tokenization mandate timeline");
+        with_names["event_at"] = json!("2026-10-14T15:02:00-03:00");
+        with_names["text"] = json!("words the model wrote, which no field takes");
+        let (report, spool) = acquire(&root, vec![
+            vec![("windows_inspect", json!({ "window": 7 }))],
+            vec![("evidence_add", with_names.clone()), ("evidence_add", with_names)],
+            vec![("screen_text", json!({ "window": 7 }))],
+            vec![("evidence_add", segment("r2", 0, 0)), ("evidence_add", segment("r1", 3, 9)), ("evidence_add", segment("r9", 0, 0))],
+            vec![("evidence_limit", json!({ "code": "attachment_not_acquired" }))],
+            vec![("finish", json!({ "summary": "two items" }))],
+        ], 25).await;
+        assert_eq!((report["status"].as_str(), report["code"].as_str()), (Some("completed"), Some("answered")), "{report}");
+        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        assert_eq!(codes, ["ok", "ok", "ok", "ok", "ok", "line_out_of_range", "reading_unknown", "ok", "answered"], "{report}");
+
+        // Nothing read on the screen reaches the report: not the text, not what the model named.
+        let said = report.to_string();
+        for canary in [BODY[0], OCR_LINE, "Re: Tokenization", "hunter2", "2026-10-14"] {
+            assert!(!said.contains(canary), "{canary} in {said}");
+        }
+        let records = spool.records(0, 10);
+        assert_eq!(records.len(), 2, "the same segments twice made one record");
+        let validator = record_validator();
+        for record in &records {
+            let why: Vec<String> = validator.iter_errors(record).map(|e| e.to_string()).collect();
+            assert!(why.is_empty(), "{record}: {why:?}");
+        }
+        let (mail, ocr) = (&records[0], &records[1]);
+        assert_eq!(mail["content"]["text"], BODY.join("\n"));
+        assert_eq!(mail["content_sha256"], BODY_SHA256);
+        assert_eq!(mail["source_locator"], ADDRESS, "the locator is the address bar, never the model's");
+        assert_eq!(mail["acquisition_method"], "ui_text_selection");
+        assert_eq!(mail["completeness"], "complete");
+        assert_eq!(mail["event_at"], "2026-10-14T18:02:00Z");
+        assert_eq!(mail["derived_fields"], json!(["title", "event_at"]));
+        assert_eq!(ocr["content"]["text"], OCR_LINE);
+        assert_eq!(ocr["content_sha256"], OCR_SHA256);
+        assert_eq!((&ocr["acquisition_method"], &ocr["completeness"]), (&json!("ui_ocr"), &json!("partial")));
+        assert!(ocr.get("derived_fields").is_none());
+        // The reading kept the credential-shaped line as [redacted], and the answer said so.
+        let reading = std::fs::read_to_string(root.join("exec-1").join("readings").join("r1.json")).unwrap();
+        assert!(!reading.contains("hunter2") && reading.contains("[redacted]"), "{reading}");
+        assert_eq!(spool.limitations(), vec![json!({ "code": "attachment_not_acquired" })]);
+
+        let mut spool = spool;
+        spool.deliver().unwrap();
+        spool.deliver().unwrap();
+        assert_eq!((spool.records_total(), spool.records_made()), (0, 2));
+        assert!(!root.join("exec-1").join("readings").exists());
+        let codes: Vec<Value> = spool.limitations().iter().map(|l| l["code"].clone()).collect();
+        assert_eq!(codes, [json!("attachment_not_acquired"), json!("delivered")]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_item_limit_ends_the_run_and_ten_refusals_end_it() {
+        let root = spool_dir("limits");
+        let (report, spool) = acquire(&root, vec![
+            vec![("windows_inspect", json!({ "window": 7 }))],
+            vec![("evidence_add", segment("r1", 2, 2)), ("evidence_add", segment("r1", 3, 3))],
+            vec![("finish", json!({ "summary": "not reached" }))],
+        ], 1).await;
+        assert_eq!(report["code"], "max_items_reached", "{report}");
+        assert_eq!(spool.records_total(), 1);
+
+        let refusals: Vec<Vec<(&'static str, Value)>> = (0..10).map(|n| vec![("evidence_add", segment("r1", 90 + n, 90 + n))]).collect();
+        let mut turns = vec![vec![("windows_inspect", json!({ "window": 7 }))]];
+        turns.extend(refusals);
+        let other = spool_dir("refusals");
+        let (report, _) = acquire(&other, turns, 25).await;
+        assert_eq!(report["code"], "refusal_limit", "{report}");
+        // A tool the acquirer is not offered is not there, whatever the model asks.
+        let third = spool_dir("offered");
+        let (report, _) = acquire(&third, vec![
+            vec![("keyboard_type_text", json!({ "text": "x" })), ("command_run", json!({ "program": "cmd" }))],
+            vec![("finish", json!({ "summary": "s" }))],
+        ], 25).await;
+        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        assert_eq!(codes, ["unknown_tool", "unknown_tool", "answered"], "{report}");
+        for dir in [root, other, third] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_line_with_the_shape_of_a_credential_is_kept_redacted_and_its_record_is_partial() {
+        let root = spool_dir("redacted");
+        let request = parse(&gmail()).unwrap();
+        let spool = Spool::create(&root, &request, &request.request_id, "exec-2").unwrap();
+        let reading = Reading { tool: "windows_inspect", locator: ADDRESS.into(), lines: vec!["Hello".into(), "password = hunter2".into()], cut: false };
+        assert_eq!(spool.read(&reading, 0).unwrap(), ("r1".into(), 1));
+        let clean = spool.add(&segment("r1", 0, 0), 0).unwrap();
+        assert_eq!((&clean["completeness"], &clean["limitations"]), (&json!("complete"), &json!([])));
+        let over = spool.add(&segment("r1", 0, 1), 0).unwrap();
+        assert_eq!((&over["completeness"], &over["content"]["text"]), (&json!("partial"), &json!("Hello\n[redacted]")));
+        // A line that is empty in every segment named is no record.
+        let blank = Reading { tool: "screen_text", locator: String::new(), lines: vec!["  ".into()], cut: true };
+        spool.read(&blank, 0).unwrap();
+        assert_eq!(spool.add(&segment("r2", 0, 0), 0).unwrap_err().code, "empty_text");
+        assert_eq!(spool.limit("not_a_code").unwrap_err().code, "invalid");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

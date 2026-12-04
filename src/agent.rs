@@ -87,7 +87,14 @@ pub struct Limits {
     pub max_tokens: u64,
     /// The checks `finish` must carry, when a skill in use asks a number; 0 asks none.
     pub min_checks: u32,
+    /// The run acquires evidence (contract `acquisition/1`): `finish` needs no checks, and the run
+    /// ends after [`ACQUISITION_REFUSALS_MOST`] refusals instead of the same refusal twice, or when
+    /// the request's item limit is reached.
+    pub acquisition: bool,
 }
+
+/// The refusals an acquisition's loop meets before it ends.
+const ACQUISITION_REFUSALS_MOST: usize = 10;
 
 const SYSTEM: &str = "You operate a Windows desktop through Motus's tools to reach the objective \
 the user gives. Work only through the tools. Read a window with windows_inspect before acting on \
@@ -128,14 +135,55 @@ fn text_seen(window: i64, capture: &Value) -> Value {
             fits
         })
         .collect();
-    json!({ "status": "completed", "code": "ok", "window": window, "truncated": text["truncated"] == true || kept.len() < lines.len(), "lines": kept })
+    let mut seen = json!({ "status": "completed", "code": "ok", "window": window, "truncated": text["truncated"] == true || kept.len() < lines.len(), "lines": kept });
+    // An acquisition keeps the whole reading under an id; the model names its lines by it.
+    if let Some(id) = capture["reading_id"].as_str() {
+        seen["reading_id"] = json!(id);
+    }
+    seen
 }
 
 /// The tools only an agent whose definition lists them is offered: the file organiser's and the keyboard.
 fn offered_by_definition() -> Vec<Value> {
     let folder = json!({ "type": "string", "description": "The full path of a folder." });
     let plan = json!({ "type": "string", "description": "The plan_id files_plan answered." });
+    let person = json!({ "type": "object", "properties": {
+        "display_name": { "type": "string" }, "address": { "type": "string" } }, "required": ["display_name"] });
     vec![
+        tool(
+            "evidence_add",
+            "Keep one item of evidence: its text is the lines you name of readings of this run (each \
+             windows_inspect or screen_text answer has a reading_id; an element's `line` and \
+             `value_line`, a text line's `n`). Several segments, in order, join one item read over \
+             several looks. Motus copies the lines; you never write the text. Give title, author, \
+             participants, event_at (RFC 3339), related_entities ({kind, value}) or project_context \
+             only as the screen shows them.",
+            json!({
+                "segments": { "type": "array", "items": { "type": "object", "properties": {
+                    "reading_id": { "type": "string" },
+                    "from_line": { "type": "integer" },
+                    "to_line": { "type": "integer" },
+                }, "required": ["reading_id", "from_line", "to_line"] } },
+                "title": { "type": "string" },
+                "author": person,
+                "participants": { "type": "array", "items": person },
+                "event_at": { "type": "string" },
+                "related_entities": { "type": "array", "items": { "type": "object", "properties": {
+                    "kind": { "type": "string", "description": "jira_issue, repository, person, project, document, meeting or other" },
+                    "value": { "type": "string" },
+                }, "required": ["kind", "value"] } },
+                "project_context": { "type": "string" },
+            }),
+            &["segments"],
+        ),
+        tool(
+            "evidence_limit",
+            "Say why some evidence the request wants could not be acquired, by a code: page_not_loaded, \
+             attachment_not_acquired, transcript_not_shown, item_not_found, content_collapsed, \
+             results_cut or other.",
+            json!({ "code": { "type": "string" } }),
+            &["code"],
+        ),
         tool(
             "agent_run",
             "Give one part of the work to another agent, by its name, with an objective of its own, \
@@ -803,7 +851,9 @@ fn origin_of(row: &Value, client: Option<(i64, i64)>) -> Option<(i64, i64)> {
     if row["on_screen"] == true { Some((0, 0)) } else { client }
 }
 
-/// The arguments of a step as kept in the report: a `value` is replaced by its length.
+/// The arguments of a step as kept in the report: a `value` is replaced by its length, and what a
+/// model read off the screen into an evidence record (title, author, participants, event_at,
+/// project_context, related_entities) by whether it was given.
 fn recorded(arguments: &Value) -> Value {
     let mut kept = arguments.clone();
     for field in ["value", "text", "stdin"] {
@@ -812,6 +862,13 @@ fn recorded(arguments: &Value) -> Value {
             if let Some(map) = kept.as_object_mut() {
                 map.remove(field);
             }
+        }
+    }
+    for field in ["title", "author", "participants", "event_at", "project_context", "related_entities"] {
+        if let Some(map) = kept.as_object_mut()
+            && map.remove(field).is_some()
+        {
+            map.insert(format!("{field}_given"), json!(true));
         }
     }
     kept
@@ -1092,6 +1149,14 @@ pub async fn run_as<M: Model, W: World>(
                     files_moved |= report["status"] == "completed";
                     report
                 }
+                "evidence_add" => world.call("evidence_add", call.arguments.clone()).await,
+                "evidence_limit" => world.call("evidence_limit", call.arguments.clone()).await,
+                // An acquisition changes nothing: its end is the evidence it kept, not a check.
+                "finish" if limits.acquisition => {
+                    let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
+                    state.note(json!({ "tool": "finish", "status": "completed", "code": "answered" }));
+                    break 'run ("completed", "answered".into(), summary, Vec::new());
+                }
                 "finish" => match state.verify(&call.arguments).await {
                     Ok(held) => {
                         let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
@@ -1137,7 +1202,20 @@ pub async fn run_as<M: Model, W: World>(
                     Vec::new(),
                 );
             }
-            if code != "ok" {
+            if limits.acquisition && code == "max_items_reached" {
+                break 'run ("failed", code, "the request's item limit is reached".into(), Vec::new());
+            }
+            if limits.acquisition && code != "ok" {
+                refusals.push((call.name.clone(), call.arguments.to_string(), code.clone()));
+                if refusals.len() >= ACQUISITION_REFUSALS_MOST {
+                    break 'run (
+                        "failed",
+                        "refusal_limit".into(),
+                        format!("{} steps were refused", refusals.len()),
+                        Vec::new(),
+                    );
+                }
+            } else if code != "ok" {
                 let seen = (call.name.clone(), call.arguments.to_string(), code.clone());
                 if refusals.contains(&seen) {
                     break 'run (
@@ -1369,6 +1447,7 @@ mod tests {
             max_time: Duration::from_secs(60),
             max_tokens: 1_000_000,
             min_checks: 0,
+            acquisition: false,
         }
     }
 

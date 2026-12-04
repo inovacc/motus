@@ -281,7 +281,7 @@ impl Store {
                      requester TEXT NOT NULL, request_id TEXT NOT NULL,
                      request_sha256 TEXT NOT NULL, request TEXT NOT NULL,
                      execution_id TEXT NOT NULL UNIQUE REFERENCES operations (id),
-                     records INTEGER NOT NULL DEFAULT 0, created_ms INTEGER NOT NULL,
+                     created_ms INTEGER NOT NULL,
                      PRIMARY KEY (requester, request_id));
                  PRAGMA user_version = 12;
                  COMMIT;",
@@ -352,15 +352,15 @@ impl Store {
         Ok(Claimed::New)
     }
 
-    /// The acquisition an operation executes: (requester, request id, records kept), or `None`
+    /// The acquisition an operation executes: (requester, request id), or `None`
     /// for an operation that is not one.
-    pub fn acquisition_of(&self, execution_id: &str) -> Result<Option<(String, String, usize)>, StoreError> {
+    pub fn acquisition_of(&self, execution_id: &str) -> Result<Option<(String, String)>, StoreError> {
         Ok(self
             .db()
             .query_row(
-                "SELECT requester, request_id, records FROM acquisitions WHERE execution_id = ?1",
+                "SELECT requester, request_id FROM acquisitions WHERE execution_id = ?1",
                 [execution_id],
-                |r| Ok((r.get(0)?, r.get(1)?, usize::try_from(r.get::<_, i64>(2)?).unwrap_or(0))),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
     }
@@ -1192,7 +1192,7 @@ mod tests {
         assert_eq!(store.get("local", "e1").unwrap()["state"], RUNNING);
         assert_eq!(store.get("local", "e2").unwrap_err().code(), "operation_unknown", "no second operation");
         assert_eq!(store.get("local", "e3").unwrap_err().code(), "operation_unknown");
-        assert_eq!(store.acquisition_of("e1").unwrap(), Some(("sounding".into(), "r1".into(), 0)));
+        assert_eq!(store.acquisition_of("e1").unwrap(), Some(("sounding".into(), "r1".into())));
         assert_eq!(store.acquisition_of("e4").unwrap().map(|a| a.0), Some("lumi".into()));
         assert_eq!(store.acquisition_of("nope").unwrap(), None);
     }

@@ -21,6 +21,12 @@ program attached to the release is built from that tag. `motus --version` prints
   `motus_operation` reads an acquisition again, for its requester only, with `records_from` / `records_limit`.
   Motus does not read a source yet: an accepted request's execution ends `failed` with `acquirer_not_built`.
   The operations database moves to schema 12 (table `acquisitions`).
+- An acquisition keeps what it reads and the records it builds in a spool of its own, `acquisitions/<execution_id>/`
+  under the data folder (`handoff_dir` in the response). `motus_operation` pages its records; `motus_cancel` with
+  `delivered: true` deletes Motus's copy once the requester took them (limitation `delivered`). The agent loop has
+  an acquisition mode (tools `evidence_add`, `evidence_limit`): a record's text is lines Motus read, copied, never
+  written by the model, with `content_sha256` over them; fields the model names are listed in `derived_fields`
+  and kept out of the step history. The loop is not started on the desktop yet (slice A4).
 
 ## 0.1.1 - 2026-12-03
 

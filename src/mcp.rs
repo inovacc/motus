@@ -652,6 +652,10 @@ pub struct CancelArgs {
     /// true: a pause, not a cancel. The operation stops between two steps and ends `interrupted`
     /// with code `paused`; give its id as `resume_of` to motus_execute or motus_submit to go on.
     pub pause: Option<bool>,
+    /// true, for an acquisition that has ended: you took its records and checked their hashes, so
+    /// Motus deletes its copy. The answer is the response, with `evidence_records` empty from then
+    /// on and the limitation `delivered`. Asked again, the same answer.
+    pub delivered: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

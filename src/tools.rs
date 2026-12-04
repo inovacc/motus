@@ -1392,6 +1392,7 @@ fn prepare(
         ),
         max_tokens: a.max_tokens.unwrap_or(200_000).clamp(1_000, 2_000_000).min(agent.max_tokens.unwrap_or(2_000_000)),
         min_checks: skill_checks,
+        acquisition: false,
     };
     let id = crate::desktop::new_id();
     // The record: begun before the first step, a checkpoint per step, the end with the report.
@@ -2026,7 +2027,8 @@ fn acquisition_answer(action: &str, response: Value) -> ToolOutcome {
 
 /// motus_submit with an evidence request of the contract `acquisition/1`.
 ///
-/// Until the acquirer reads a source (slices A3 and A4 of `docs/designs/observable-evidence.md`),
+/// Its spool is made when it is accepted. Until the acquirer is started on the desktop (slice A4 of
+/// `docs/designs/observable-evidence.md`, with the requester allow-list),
 /// an accepted request's execution ends at once `failed` with `acquirer_not_built`.
 fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Value) -> ToolOutcome {
     use crate::acquisition::{self as acq, Fault};
@@ -2089,6 +2091,12 @@ fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Va
     let objective = format!("acquisition {request_id} {}", parsed.source);
     let execution_id = match store.acquisition_begin(&claim, &owner, &objective) {
         Ok(crate::operations::Claimed::New) => {
+            // Its spool exists from the start: what it reads and keeps goes there and nowhere else.
+            if let Err(error) = acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id) {
+                let report = json!({ "status": crate::operations::FAILED, "code": "spool_failed" });
+                let _ = store.finish(&execution_id, crate::operations::FAILED, "spool_failed", &report);
+                return failed("spool_failed", error.to_string());
+            }
             let report = json!({
                 "status": crate::operations::FAILED,
                 "code": "acquirer_not_built",
@@ -2109,32 +2117,76 @@ fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Va
         }
         Err(error) => return failed(error.code(), error.to_string()),
     };
-    match acquisition_response(store, &owner, &execution_id) {
+    match acquisition_response(store, &paths.dir, &owner, &execution_id) {
         Ok(Some(response)) => acquisition_answer("motus_submit", response),
         Ok(None) => failed("operation_unknown", "the execution was not found".into()),
         Err(error) => failed(error.code(), error.to_string()),
     }
 }
 
-/// The contract's response for an operation that executes an acquisition, else `None`.
+/// Where the spools of acquisitions are: `<data folder>/acquisitions`.
+fn acquisitions_root(data: &std::path::Path) -> std::path::PathBuf {
+    data.join("acquisitions")
+}
+
+/// The contract's response for an operation that executes an acquisition, else `None`: its status
+/// from the operation, its records and limitations from its spool, `handoff_dir` while the spool
+/// keeps one.
 fn acquisition_response(
     store: &crate::operations::Store,
+    data: &std::path::Path,
     owner: &str,
     execution_id: &str,
 ) -> Result<Option<Value>, crate::operations::StoreError> {
-    let Some((_, request_id, records)) = store.acquisition_of(execution_id)? else {
+    let Some((_, request_id)) = store.acquisition_of(execution_id)? else {
         return Ok(None);
     };
     let stored = store.get(owner, execution_id)?;
-    Ok(Some(crate::acquisition::response(&crate::acquisition::Execution {
+    let spool = crate::acquisition::Spool::open(&acquisitions_root(data), execution_id);
+    let mut response = crate::acquisition::response(&crate::acquisition::Execution {
         request_id: &request_id,
         execution_id,
         state: stored["state"].as_str().unwrap_or_default(),
         code: stored["code"].as_str(),
         created_ms: stored["created_ms"].as_i64().unwrap_or_default(),
         updated_ms: stored["updated_ms"].as_i64().unwrap_or_default(),
-        records_total: records,
-    })))
+        records_total: spool.as_ref().map_or(0, crate::acquisition::Spool::records_made),
+        limitations: spool.as_ref().map(crate::acquisition::Spool::limitations).unwrap_or_default(),
+    });
+    if let Some(dir) = spool.as_ref().map(crate::acquisition::Spool::handoff_dir).filter(|dir| dir.is_dir()) {
+        response["handoff_dir"] = json!(dir.to_string_lossy());
+    }
+    Ok(Some(response))
+}
+
+/// `motus_cancel {delivered: true}`: the requester took the records of an ended acquisition, so
+/// Motus deletes its copy. Asked again, the same answer.
+fn acquisition_delivered(
+    store: &crate::operations::Store,
+    data: &std::path::Path,
+    caller: &Caller,
+    id: &str,
+) -> ToolOutcome {
+    let refuse = |code: &'static str, detail: String| ToolOutcome::of(code::refusal("motus_cancel", code, detail));
+    let owner = caller.scope();
+    let response = match acquisition_response(store, data, &owner, id) {
+        Ok(Some(response)) => response,
+        Ok(None) => return refuse(code::INVALID, "delivered is for an acquisition".into()),
+        Err(error) => return refuse(error.code(), error.to_string()),
+    };
+    if response["completed_at"].is_null() {
+        return refuse("operation_state", format!("the acquisition is {}", response["status"].as_str().unwrap_or("not ended")));
+    }
+    if let Some(mut spool) = crate::acquisition::Spool::open(&acquisitions_root(data), id)
+        && let Err(error) = spool.deliver()
+    {
+        return refuse("spool_failed", error.to_string());
+    }
+    match acquisition_response(store, data, &owner, id) {
+        Ok(Some(response)) => acquisition_answer("motus_cancel", response),
+        Ok(None) => refuse("operation_unknown", "the execution was not found".into()),
+        Err(error) => refuse(error.code(), error.to_string()),
+    }
 }
 
 /// Whether `caller` may read operation `id`: an acquisition answers only the requester that
@@ -2171,6 +2223,9 @@ pub(crate) async fn motus_cancel(caller: &Caller, a: crate::mcp::CancelArgs) -> 
     // requester's.
     if let Err(error) = acquisition_reader(store, caller, &a.operation_id) {
         return refuse(error.code(), error.to_string());
+    }
+    if a.delivered == Some(true) {
+        return acquisition_delivered(store, &paths.dir, caller, &a.operation_id);
     }
     let stored = match store.get(&caller.scope().to_string(), &a.operation_id) {
         Ok(stored) => stored,
@@ -2986,11 +3041,14 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
     let read = match &a.operation_id {
         Some(id) => store.get(&owner, id).and_then(|operation| {
             let mut answer = json!({ "operation": at_level(&operation, level), "detail": level });
-            if let Some(mut response) = acquisition_response(store, &owner, id)? {
-                if a.records_limit.is_some() {
-                    // No record is kept yet (slice A3): every page is empty.
-                    response["records_from"] = json!(a.records_from.unwrap_or(0));
-                    response["evidence_records"] = json!([]);
+            if let Some(mut response) = acquisition_response(store, &paths.dir, &owner, id)? {
+                if let Some(limit) = a.records_limit {
+                    let from = a.records_from.unwrap_or(0);
+                    let page = crate::acquisition::Spool::open(&acquisitions_root(&paths.dir), id)
+                        .map(|spool| spool.records(from as usize, limit as usize))
+                        .unwrap_or_default();
+                    response["records_from"] = json!(from);
+                    response["evidence_records"] = Value::Array(page);
                 }
                 answer["acquisition"] = response;
             }

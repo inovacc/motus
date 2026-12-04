@@ -1,7 +1,8 @@
-//! Slice A2 of `docs/designs/observable-evidence.md`, end to end through `motus mcp stdio`: an
+//! Slices A2 and A3 of `docs/designs/observable-evidence.md`, end to end through `motus mcp stdio`: an
 //! evidence request of the contract `acquisition/1` is taken by `motus_submit`, keyed by its
 //! requester (the client's declared name) and `request_id`, and answered with the contract's
-//! response under `acquisition`; `motus_operation` reads it again for that requester only.
+//! response under `acquisition`; `motus_operation` reads it again for that requester only, and
+//! `motus_cancel {delivered: true}` deletes its spool.
 //!
 //! Every program runs with `MOTUS_HOME` in a temp folder and the emergency stop on. Nothing here
 //! sends input or reads the screen: until the acquirer is built an accepted request's execution
@@ -218,6 +219,35 @@ fn a_request_is_taken_once_per_requester_and_answered_with_the_contracts_respons
     assert_eq!(read["acquisition"]["status"], "failed", "{read}");
     assert_eq!(read["acquisition"]["records_from"], 0, "{read}");
     assert_eq!(read["acquisition"]["evidence_records"], json!([]), "{read}");
+    // Its spool is under the data folder, named by the execution; the hand-off folder is in it.
+    let spool = data.path().join("acquisitions").join(&execution);
+    assert!(spool.join("readings").is_dir() && spool.join("records").is_dir(), "{read}");
+    assert_eq!(
+        read["acquisition"]["handoff_dir"].as_str().map(Path::new),
+        Some(spool.join("out").as_path()),
+        "{read}"
+    );
+
+    // Delivered: Motus deletes its copy and says so; asked again, the same answer.
+    let delivered = sounding.call(
+        "motus_cancel",
+        json!({ "operation_id": execution, "delivered": true }),
+    );
+    assert_eq!(delivered["code"], "ok", "{delivered}");
+    let codes = |answer: &Value| -> Vec<Value> {
+        answer["acquisition"]["limitations"]
+            .as_array()
+            .map(|l| l.iter().map(|x| x["code"].clone()).collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(codes(&delivered), [json!("delivered")], "{delivered}");
+    assert!(delivered["acquisition"].get("handoff_dir").is_none(), "{delivered}");
+    assert!(!spool.join("readings").exists() && !spool.join("out").exists());
+    let twice = sounding.call(
+        "motus_cancel",
+        json!({ "operation_id": execution, "delivered": true }),
+    );
+    assert_eq!(codes(&twice), [json!("delivered")], "{twice}");
     drop(sounding);
 
     // Another client is not its requester: the execution is unknown to it, and it cannot cancel it.
@@ -226,6 +256,11 @@ fn a_request_is_taken_once_per_requester_and_answered_with_the_contracts_respons
     assert_eq!(hidden["code"], "operation_unknown", "{hidden}");
     let cancel = other.call("motus_cancel", json!({ "operation_id": execution }));
     assert_eq!(cancel["code"], "operation_unknown", "{cancel}");
+    let deliver = other.call(
+        "motus_cancel",
+        json!({ "operation_id": execution, "delivered": true }),
+    );
+    assert_eq!(deliver["code"], "operation_unknown", "{deliver}");
     // Its own request with the same id is its own execution.
     let own = other.call("motus_submit", json!({ "acquisition": gmail }));
     assert_ne!(
