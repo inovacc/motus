@@ -299,6 +299,22 @@ pub fn ai_key_set(lines: Lines, input: &mut dyn std::io::Read) -> Outcome {
 }
 
 #[cfg(feature = "server")]
+/// Stores the key typed or pasted at this process's console: `aik_` and the next four characters
+/// are shown, every other one as `*`, Enter stores it, Ctrl+C stores nothing. `Ok(0)` stored,
+/// `Ok(2)` not a key or cancelled.
+pub fn ai_key_type(lines: Lines) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::ai_key_type(&lines)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lines;
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
 /// `motus ai models`: the routes Motus may ask for and what each was used for here; no call
 /// to the platform.
 pub fn ai_models(lines: Lines) -> Outcome {
