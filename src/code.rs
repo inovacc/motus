@@ -9,6 +9,9 @@ use crate::desktop::{State, Status};
 
 /// Every event was delivered.
 pub const OK: &str = "ok";
+/// The client name `motus acquisitions resume` connects with: the person's own command on this machine,
+/// which may lift a pause the person caused.
+pub const PERSON_CLIENT: &str = "motus-acquisitions";
 /// The person's own input stopped or blocked the action.
 pub const HUMAN_PAUSED: &str = "human_paused";
 /// The running operation was cancelled for its caller.
