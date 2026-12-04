@@ -399,6 +399,18 @@ impl Store {
             .optional()?)
     }
 
+    /// The acquisitions that stopped running before `cutoff_ms` (any state but `running`, by the
+    /// time their operation last changed), oldest first: those whose spool may expire.
+    pub fn acquisitions_idle_since(&self, cutoff_ms: i64) -> Result<Vec<String>, StoreError> {
+        let db = self.db();
+        let mut query = db.prepare(
+            "SELECT o.id FROM operations o JOIN acquisitions a ON a.execution_id = o.id
+             WHERE o.state != ?1 AND o.updated_ms < ?2 ORDER BY o.updated_ms",
+        )?;
+        let ids = query.query_map(params![RUNNING, cutoff_ms], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        Ok(ids)
+    }
+
     /// The request an acquisition was submitted with, as it was stored; `None` for an operation
     /// that is not an acquisition.
     pub fn acquisition_request(&self, execution_id: &str) -> Result<Option<String>, StoreError> {
@@ -1288,6 +1300,30 @@ mod tests {
         store.finish("o1", INTERRUPTED, "human_paused", &Value::Null).unwrap();
         assert_eq!(store.acquisition_resume("local", "o1", &person).unwrap_err().code(), "operation_unknown");
         assert_eq!(store.acquisition_request("o1").unwrap(), None);
+    }
+
+    /// Only acquisitions that stopped running before the cut are offered to the sweep, oldest first;
+    /// one that changed exactly at the cut is not.
+    #[test]
+    fn only_acquisitions_that_stopped_before_the_cut_may_expire() {
+        let store = Store::in_memory();
+        for (n, id) in ["e1", "e2", "e3"].into_iter().enumerate() {
+            let claim = AcquisitionClaim { requester: "sounding", request_id: &format!("r{n}"), request_sha256: "aa", request: "{}", execution_id: id };
+            store.acquisition_begin(&claim, "local", "acquisition").unwrap();
+        }
+        store.finish("e2", "completed", "ok", &Value::Null).unwrap();
+        store.finish("e3", INTERRUPTED, "human_paused", &Value::Null).unwrap();
+        store.begin("o1", "local", "an objective").unwrap();
+        store.finish("o1", "completed", "ok", &Value::Null).unwrap();
+        let at = |id: &str, ms: i64| store.db().execute("UPDATE operations SET updated_ms = ?2 WHERE id = ?1", params![id, ms]).unwrap();
+        at("e1", 100);
+        at("e2", 300);
+        at("e3", 200);
+        at("o1", 100);
+        assert_eq!(store.acquisitions_idle_since(1_000).unwrap(), ["e3", "e2"], "running e1 and the objective o1 are never offered");
+        assert_eq!(store.acquisitions_idle_since(300).unwrap(), ["e3"], "changed at the cut: kept");
+        assert_eq!(store.acquisitions_idle_since(301).unwrap(), ["e3", "e2"]);
+        assert!(store.acquisitions_idle_since(0).unwrap().is_empty());
     }
 
     #[test]
