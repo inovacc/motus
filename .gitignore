@@ -9,3 +9,9 @@
 /docs/designs/motus-one-product.review.md
 /docs/designs/window-map-and-control-actions.md
 /docs/specs
+# What `task build:vm:acquisition` stages and Planchet writes into the task folder.
+/vm/acquisition/bin
+/vm/acquisition/.crates.toml
+/vm/acquisition/.crates2.json
+/vm/acquisition/task.files
+/vm/acquisition/task.sig

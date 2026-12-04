@@ -330,6 +330,12 @@ fn document(title: &str, body: &str) -> String {
     format!("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{} - Mail</title></head><body>{body}</body></html>", escape(title))
 }
 
+/// `ms` as RFC 3339 in UTC, to the second (`2026-12-04T12:00:00Z`), as a request's time range is written.
+pub fn rfc3339(ms: i64) -> String {
+    let text = date_text(ms);
+    format!("{}T{}:{:02}Z", &text[..10], &text[11..16], ms.rem_euclid(60_000) / 1000)
+}
+
 /// `YYYY-MM-DD HH:MM UTC`.
 fn date_text(ms: i64) -> String {
     let days = ms.div_euclid(DAY_MS);
@@ -451,6 +457,7 @@ mod tests {
         assert_eq!(day_ms("1970/01/01"), Some(0));
         assert_eq!(day_ms("2026/12/04"), Some(NOW - 12 * 3_600_000));
         assert_eq!(date_text(NOW), "2026-12-04 12:00 UTC");
+        assert_eq!(rfc3339(NOW + 61_000), "2026-12-04T12:01:01Z");
         assert_eq!(date_text(day_ms("2024/02/29").unwrap()), "2024-02-29 00:00 UTC");
         assert_eq!(date_text(day_ms("2025/12/31").unwrap() + DAY_MS), "2026-01-01 00:00 UTC");
         for wrong in ["", "2026", "2026/13/01", "2026/00/10", "2026/12/32", "2026/12/04/1", "a/b/c"] {

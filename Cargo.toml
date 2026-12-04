@@ -33,6 +33,9 @@ server = ["dep:rmcp", "dep:hyper", "dep:hyper-util", "dep:http", "dep:http-body-
 # Screen capture as an engine operation (`Desktop::capture`, `Hand::capture`): the PNG encoder and
 # nothing of the server, so a program that embeds only the engine can capture too.
 capture = []
+# The local mail site and the guest's side of the test VM (`mail_fixture`, `vm_guest`), for the program
+# `crates/cli/examples/vm_acquisition.rs`; no dependency, never part of the product.
+fixtures = []
 
 [dependencies]
 # MCP over Streamable HTTP; `server` + `macros` for the tool router. Same SDK the monorepo's
