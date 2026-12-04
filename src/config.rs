@@ -54,7 +54,12 @@ pub struct Acquisition {
 
 impl Default for Acquisition {
     fn default() -> Self {
-        Self { requesters: std::collections::BTreeMap::new(), mark_read: MarkRead::Allow, origins: std::collections::BTreeMap::new(), spool_days: 7 }
+        Self {
+            requesters: std::collections::BTreeMap::new(),
+            mark_read: MarkRead::Allow,
+            origins: std::collections::BTreeMap::new(),
+            spool_days: 7,
+        }
     }
 }
 
@@ -129,9 +134,18 @@ pub struct Price {
 
 impl Price {
     /// What these tokens cost, in millionths of the currency, rounded up.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn cost_micros(&self, input_tokens: u64, output_tokens: u64) -> u64 {
-        let part = |tokens: u64, price: u64| (u128::from(tokens) * u128::from(price)).div_ceil(1_000_000);
-        u64::try_from(part(input_tokens, self.input_micros_per_million) + part(output_tokens, self.output_micros_per_million)).unwrap_or(u64::MAX)
+        let part =
+            |tokens: u64, price: u64| (u128::from(tokens) * u128::from(price)).div_ceil(1_000_000);
+        u64::try_from(
+            part(input_tokens, self.input_micros_per_million)
+                + part(output_tokens, self.output_micros_per_million),
+        )
+        .unwrap_or(u64::MAX)
     }
 }
 
@@ -305,8 +319,16 @@ pub struct Paths {
     /// (DPAPI): `ai_key.dpapi`. Written by `motus ai key set`.
     pub ai_key: PathBuf,
     /// The operations Motus carried out for an objective: `operations.sqlite`.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub operations: PathBuf,
     /// The trail of the policy's decisions, one JSON object per line.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub audit: PathBuf,
     #[cfg_attr(
         not(feature = "server"),
@@ -411,10 +433,14 @@ impl Config {
             )));
         }
         if self.indicator.border_lead_ms > 2000 || self.indicator.border_linger_ms > 2000 {
-            return Err(ConfigError::Invalid("indicator.border_lead_ms and indicator.border_linger_ms are 0 to 2000".into()));
+            return Err(ConfigError::Invalid(
+                "indicator.border_lead_ms and indicator.border_linger_ms are 0 to 2000".into(),
+            ));
         }
         if !(1..=365).contains(&self.acquisition.spool_days) {
-            return Err(ConfigError::Invalid("acquisition.spool_days must be 1 to 365".into()));
+            return Err(ConfigError::Invalid(
+                "acquisition.spool_days must be 1 to 365".into(),
+            ));
         }
         if self.server.port == 0 {
             return Err(ConfigError::Invalid("server.port must not be 0".into()));
@@ -646,9 +672,22 @@ mod tests {
     fn the_action_border_defaults_to_three_pixels_and_has_bounds() {
         assert_eq!(Config::default().indicator.border_pixels, 3);
         // The border is seen half a second before an act and stays half a second after it.
-        assert_eq!((Config::default().indicator.border_lead_ms, Config::default().indicator.border_linger_ms), (500, 1500));
-        let still = Config::parse("[indicator]\nborder_lead_ms = 0\nborder_linger_ms = 0\n").expect("0 is the old behaviour");
-        assert_eq!((still.indicator.border_lead_ms, still.indicator.border_linger_ms), (0, 0));
+        assert_eq!(
+            (
+                Config::default().indicator.border_lead_ms,
+                Config::default().indicator.border_linger_ms
+            ),
+            (500, 1500)
+        );
+        let still = Config::parse("[indicator]\nborder_lead_ms = 0\nborder_linger_ms = 0\n")
+            .expect("0 is the old behaviour");
+        assert_eq!(
+            (
+                still.indicator.border_lead_ms,
+                still.indicator.border_linger_ms
+            ),
+            (0, 0)
+        );
         assert!(Config::parse("[indicator]\nborder_linger_ms = 2001\n").is_err());
         let off = Config::parse("[indicator]\nborder_pixels = 0\n").expect("0 is off");
         assert_eq!(off.indicator.border_pixels, 0);
@@ -755,23 +794,55 @@ mod tests {
         assert_eq!(set.acquisition.requesters["sounding"], ["gmail"]);
         assert!(Config::parse("[acquisition]\nmark_read = \"sometimes\"\n").is_err());
         assert!(none.origins.is_empty());
-        let here = Config::parse("[acquisition.origins]\ngmail = \"http://127.0.0.1:8123\"\n").expect("an origin");
+        let here = Config::parse("[acquisition.origins]\ngmail = \"http://127.0.0.1:8123\"\n")
+            .expect("an origin");
         assert_eq!(here.acquisition.origins["gmail"], "http://127.0.0.1:8123");
         assert_eq!(none.spool_days, 7);
-        assert_eq!(Config::parse("[acquisition]
+        assert_eq!(
+            Config::parse(
+                "[acquisition]
 spool_days = 1
-").expect("one day").acquisition.spool_days, 1);
-        assert_eq!(Config::parse("[acquisition]
+"
+            )
+            .expect("one day")
+            .acquisition
+            .spool_days,
+            1
+        );
+        assert_eq!(
+            Config::parse(
+                "[acquisition]
 spool_days = 365
-").expect("a year").acquisition.spool_days, 365);
-        assert!(Config::parse("[acquisition]
+"
+            )
+            .expect("a year")
+            .acquisition
+            .spool_days,
+            365
+        );
+        assert!(
+            Config::parse(
+                "[acquisition]
 spool_days = 0
-").is_err());
-        assert!(Config::parse("[acquisition]
+"
+            )
+            .is_err()
+        );
+        assert!(
+            Config::parse(
+                "[acquisition]
 spool_days = 366
-").is_err());
-        assert!(Config::parse("[acquisition]
+"
+            )
+            .is_err()
+        );
+        assert!(
+            Config::parse(
+                "[acquisition]
 spool_days = -1
-").is_err());
+"
+            )
+            .is_err()
+        );
     }
 }

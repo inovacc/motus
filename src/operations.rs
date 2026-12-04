@@ -19,7 +19,14 @@ const SCHEMA: i64 = 13;
 pub const APP_KINDS: [&str; 5] = ["window", "control", "success", "error", "note"];
 
 /// The kinds of a memory record.
-pub const MEMORY_KINDS: [&str; 6] = ["preference", "application", "procedural", "semantic", "episodic", "operational"];
+pub const MEMORY_KINDS: [&str; 6] = [
+    "preference",
+    "application",
+    "procedural",
+    "semantic",
+    "episodic",
+    "operational",
+];
 
 /// How long a request waits for the person, and how long an approval waits to be used.
 pub const ASK_MS: i64 = 30 * 60 * 1000;
@@ -126,7 +133,9 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) fn in_memory() -> Self {
-        Self::prepare(Connection::open_in_memory().expect("sqlite")).expect("schema").0
+        Self::prepare(Connection::open_in_memory().expect("sqlite"))
+            .expect("schema")
+            .0
     }
 
     /// Opens the database of a Motus that may be running, to read it and to decide approvals:
@@ -310,7 +319,9 @@ impl Store {
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// A new operation, `running`.
@@ -378,7 +389,13 @@ impl Store {
     }
 
     /// Admits `requester` to read `source` from now on, under the person's approval `approval_id`.
-    pub fn requester_admit(&self, requester: &str, source: &str, approval_id: &str, now: i64) -> Result<(), StoreError> {
+    pub fn requester_admit(
+        &self,
+        requester: &str,
+        source: &str,
+        approval_id: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
         self.db().execute(
             "INSERT OR IGNORE INTO acquisition_requesters (requester, source, approval_id, admitted_ms) VALUES (?1, ?2, ?3, ?4)",
             params![requester, source, approval_id, now],
@@ -388,7 +405,10 @@ impl Store {
 
     /// The acquisition an operation executes: (requester, request id), or `None`
     /// for an operation that is not one.
-    pub fn acquisition_of(&self, execution_id: &str) -> Result<Option<(String, String)>, StoreError> {
+    pub fn acquisition_of(
+        &self,
+        execution_id: &str,
+    ) -> Result<Option<(String, String)>, StoreError> {
         Ok(self
             .db()
             .query_row(
@@ -407,7 +427,9 @@ impl Store {
             "SELECT o.id FROM operations o JOIN acquisitions a ON a.execution_id = o.id
              WHERE o.state != ?1 AND o.updated_ms < ?2 ORDER BY o.updated_ms",
         )?;
-        let ids = query.query_map(params![RUNNING, cutoff_ms], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+        let ids = query
+            .query_map(params![RUNNING, cutoff_ms], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
         Ok(ids)
     }
 
@@ -428,14 +450,23 @@ impl Store {
     pub fn acquisition_request(&self, execution_id: &str) -> Result<Option<String>, StoreError> {
         Ok(self
             .db()
-            .query_row("SELECT request FROM acquisitions WHERE execution_id = ?1", [execution_id], |r| r.get(0))
+            .query_row(
+                "SELECT request FROM acquisitions WHERE execution_id = ?1",
+                [execution_id],
+                |r| r.get(0),
+            )
             .optional()?)
     }
 
     /// Takes up a paused acquisition of `owner`: an operation `interrupted` with one of `codes`
     /// becomes `running` again, in one transaction, so two resumes of one pause cannot both start
     /// it. Returns the report its pause left.
-    pub fn acquisition_resume(&self, owner: &str, execution_id: &str, codes: &[&str]) -> Result<Value, StoreError> {
+    pub fn acquisition_resume(
+        &self,
+        owner: &str,
+        execution_id: &str,
+        codes: &[&str],
+    ) -> Result<Value, StoreError> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let found: Option<(String, Option<String>, Option<String>)> = tx
@@ -449,15 +480,24 @@ impl Store {
         let (state, code, report) = found.ok_or(StoreError::Unknown)?;
         let code = code.unwrap_or_default();
         if state != INTERRUPTED || !codes.contains(&code.as_str()) {
-            let from = if code.is_empty() { state } else { format!("{state} ({code})") };
-            return Err(StoreError::State { from, to: RUNNING.to_owned() });
+            let from = if code.is_empty() {
+                state
+            } else {
+                format!("{state} ({code})")
+            };
+            return Err(StoreError::State {
+                from,
+                to: RUNNING.to_owned(),
+            });
         }
         tx.execute(
             "UPDATE operations SET state = ?2, code = NULL, report = NULL, updated_ms = ?3 WHERE id = ?1",
             params![execution_id, RUNNING, now_ms()],
         )?;
         tx.commit()?;
-        Ok(report.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null))
+        Ok(report
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null))
     }
 
     /// Whether an operation other than `id` is running: an objective or an acquisition holds the
@@ -487,7 +527,11 @@ impl Store {
     pub fn acquisition_take_next(&self) -> Result<Option<(String, String)>, StoreError> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let busy: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM operations WHERE state = ?1)", [RUNNING], |r| r.get(0))?;
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM operations WHERE state = ?1)",
+            [RUNNING],
+            |r| r.get(0),
+        )?;
         if busy {
             return Ok(None);
         }
@@ -513,7 +557,9 @@ impl Store {
     pub fn step(&self, id: &str, n: usize, body: &Value) -> Result<(), StoreError> {
         let db = self.db();
         let state: Option<String> = db
-            .query_row("SELECT state FROM operations WHERE id = ?1", [id], |r| r.get(0))
+            .query_row("SELECT state FROM operations WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
             .optional()?;
         match state.as_deref() {
             None => return Err(StoreError::Unknown),
@@ -528,9 +574,17 @@ impl Store {
         let now = now_ms();
         db.execute(
             "INSERT INTO steps (operation_id, n, at_ms, body) VALUES (?1, ?2, ?3, ?4)",
-            params![id, i64::try_from(n).unwrap_or(i64::MAX), now, body.to_string()],
+            params![
+                id,
+                i64::try_from(n).unwrap_or(i64::MAX),
+                now,
+                body.to_string()
+            ],
         )?;
-        db.execute("UPDATE operations SET updated_ms = ?2 WHERE id = ?1", params![id, now])?;
+        db.execute(
+            "UPDATE operations SET updated_ms = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
         Ok(())
     }
 
@@ -538,7 +592,9 @@ impl Store {
     pub fn finish(&self, id: &str, to: &str, code: &str, report: &Value) -> Result<(), StoreError> {
         let db = self.db();
         let from: Option<String> = db
-            .query_row("SELECT state FROM operations WHERE id = ?1", [id], |r| r.get(0))
+            .query_row("SELECT state FROM operations WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
             .optional()?;
         let from = from.ok_or(StoreError::Unknown)?;
         if !may(&from, to) {
@@ -561,7 +617,11 @@ impl Store {
             "UPDATE operations SET report = json_set(report, '$.then', json(?2)) WHERE id = ?1 AND report IS NOT NULL",
             params![id, then.to_string()],
         )?;
-        if changed == 0 { Err(StoreError::Unknown) } else { Ok(()) }
+        if changed == 0 {
+            Err(StoreError::Unknown)
+        } else {
+            Ok(())
+        }
     }
 
     /// One operation of `owner` with its steps. Another owner's operation is unknown.
@@ -584,11 +644,17 @@ impl Store {
                 },
             )
             .optional()?;
-        let (objective, state, code, created, updated, report) = found.ok_or(StoreError::Unknown)?;
-        let mut read = db.prepare("SELECT n, at_ms, body FROM steps WHERE operation_id = ?1 ORDER BY n")?;
+        let (objective, state, code, created, updated, report) =
+            found.ok_or(StoreError::Unknown)?;
+        let mut read =
+            db.prepare("SELECT n, at_ms, body FROM steps WHERE operation_id = ?1 ORDER BY n")?;
         let steps: Vec<Value> = read
             .query_map([id], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
             })?
             .filter_map(Result::ok)
             .map(|(n, at, body)| {
@@ -635,7 +701,15 @@ impl Store {
 impl Store {
     /// The request of `owner` to call `tool`, waiting for the person: the one already waiting, or
     /// a new one named `id`. Returns its id.
-    pub fn approval_ask(&self, id: &str, owner: &str, tool: &str, impact: &str, level: u8, now: i64) -> Result<String, StoreError> {
+    pub fn approval_ask(
+        &self,
+        id: &str,
+        owner: &str,
+        tool: &str,
+        impact: &str,
+        level: u8,
+        now: i64,
+    ) -> Result<String, StoreError> {
         let db = self.db();
         let waiting: Option<String> = db
             .query_row(
@@ -657,7 +731,12 @@ impl Store {
 
     /// Uses the approval the person gave `owner` for `tool`, if one is waiting to be used: one
     /// approval admits one call. Returns its id.
-    pub fn approval_use(&self, owner: &str, tool: &str, now: i64) -> Result<Option<String>, StoreError> {
+    pub fn approval_use(
+        &self,
+        owner: &str,
+        tool: &str,
+        now: i64,
+    ) -> Result<Option<String>, StoreError> {
         let db = self.db();
         let id: Option<String> = db
             .query_row(
@@ -668,7 +747,10 @@ impl Store {
             )
             .optional()?;
         let Some(id) = id else { return Ok(None) };
-        let used = db.execute("UPDATE approvals SET state = 'used' WHERE id = ?1 AND state = 'approved'", params![id])?;
+        let used = db.execute(
+            "UPDATE approvals SET state = 'used' WHERE id = ?1 AND state = 'approved'",
+            params![id],
+        )?;
         Ok((used == 1).then_some(id))
     }
 
@@ -677,16 +759,30 @@ impl Store {
         let db = self.db();
         let to = if approve { "approved" } else { "denied" };
         let found: Option<(String, i64, String, String)> = db
-            .query_row("SELECT state, created_ms, owner, tool FROM approvals WHERE id = ?1", params![id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            .query_row(
+                "SELECT state, created_ms, owner, tool FROM approvals WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
             .optional()?;
-        let Some((state, created, owner, tool)) = found else { return Err(StoreError::Unknown) };
+        let Some((state, created, owner, tool)) = found else {
+            return Err(StoreError::Unknown);
+        };
         if state != "pending" || created < now - ASK_MS {
-            let from = if state == "pending" { "expired".to_owned() } else { state };
-            return Err(StoreError::State { from, to: to.to_owned() });
+            let from = if state == "pending" {
+                "expired".to_owned()
+            } else {
+                state
+            };
+            return Err(StoreError::State {
+                from,
+                to: to.to_owned(),
+            });
         }
-        db.execute("UPDATE approvals SET state = ?2, decided_ms = ?3 WHERE id = ?1", params![id, to, now])?;
+        db.execute(
+            "UPDATE approvals SET state = ?2, decided_ms = ?3 WHERE id = ?1",
+            params![id, to, now],
+        )?;
         Ok(json!({ "approval_id": id, "caller": owner, "tool": tool, "state": to }))
     }
 
@@ -720,10 +816,20 @@ impl Store {
     /// A skill as it is on disk now. Returns its state: `proposed` when it is new or its content
     /// is not the one registered (the person's answer was for the other content), else the state
     /// the person gave it.
-    pub fn skill_seen(&self, name: &str, version: u32, hash: &str, now: i64) -> Result<String, StoreError> {
+    pub fn skill_seen(
+        &self,
+        name: &str,
+        version: u32,
+        hash: &str,
+        now: i64,
+    ) -> Result<String, StoreError> {
         let db = self.db();
         let known: Option<(String, String)> = db
-            .query_row("SELECT hash, state FROM skills WHERE name = ?1", params![name], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT hash, state FROM skills WHERE name = ?1",
+                params![name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
         match known {
             Some((registered, state)) if registered == hash => Ok(state),
@@ -747,7 +853,10 @@ impl Store {
     /// The person's answer for the content registered: `active` or `disabled`.
     pub fn skill_decide(&self, name: &str, approve: bool, now: i64) -> Result<Value, StoreError> {
         let state = if approve { "active" } else { "disabled" };
-        let changed = self.db().execute("UPDATE skills SET state = ?2, decided_ms = ?3 WHERE name = ?1", params![name, state, now])?;
+        let changed = self.db().execute(
+            "UPDATE skills SET state = ?2, decided_ms = ?3 WHERE name = ?1",
+            params![name, state, now],
+        )?;
         if changed == 0 {
             return Err(StoreError::Unknown);
         }
@@ -756,7 +865,10 @@ impl Store {
 
     /// An objective was given this skill.
     pub fn skill_used(&self, name: &str) -> Result<(), StoreError> {
-        self.db().execute("UPDATE skills SET uses = uses + 1 WHERE name = ?1", params![name])?;
+        self.db().execute(
+            "UPDATE skills SET uses = uses + 1 WHERE name = ?1",
+            params![name],
+        )?;
         Ok(())
     }
 
@@ -782,15 +894,29 @@ impl Store {
     /// Something an operation of `owner` showed. The same key is one learning: a new operation
     /// adds to its count and its evidence (the last ten operations), and at `propose_at`
     /// operations an observed one becomes proposed. Returns its state.
-    pub fn learning_observe(&self, owner: &str, key: &str, text: &str, operation: &str, propose_at: i64, now: i64) -> Result<String, StoreError> {
+    pub fn learning_observe(
+        &self,
+        owner: &str,
+        key: &str,
+        text: &str,
+        operation: &str,
+        propose_at: i64,
+        now: i64,
+    ) -> Result<String, StoreError> {
         let db = self.db();
         let known: Option<(i64, String, i64, String)> = db
-            .query_row("SELECT id, state, count, evidence FROM learnings WHERE owner = ?1 AND key = ?2", params![owner, key], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            .query_row(
+                "SELECT id, state, count, evidence FROM learnings WHERE owner = ?1 AND key = ?2",
+                params![owner, key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
             .optional()?;
         let Some((id, state, count, evidence)) = known else {
-            let state = if propose_at <= 1 { "proposed" } else { "observed" };
+            let state = if propose_at <= 1 {
+                "proposed"
+            } else {
+                "observed"
+            };
             db.execute(
                 "INSERT INTO learnings (owner, key, text, state, count, evidence, first_ms, last_ms) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?6)",
                 params![owner, key, text, state, json!([operation]).to_string(), now],
@@ -804,7 +930,11 @@ impl Store {
         operations.push(operation.to_owned());
         let from = operations.len().saturating_sub(10);
         let count = count + 1;
-        let state = if state == "observed" && count >= propose_at { "proposed".to_owned() } else { state };
+        let state = if state == "observed" && count >= propose_at {
+            "proposed".to_owned()
+        } else {
+            state
+        };
         db.execute(
             "UPDATE learnings SET count = ?2, evidence = ?3, state = ?4, last_ms = ?5 WHERE id = ?1",
             params![id, count, json!(operations[from..]).to_string(), state, now],
@@ -838,13 +968,28 @@ impl Store {
     /// active. Any other change is refused with the state it is in.
     pub fn learning_set(&self, id: i64, to: &str, now: i64) -> Result<Value, StoreError> {
         let db = self.db();
-        let from: Option<String> = db.query_row("SELECT state FROM learnings WHERE id = ?1", params![id], |r| r.get(0)).optional()?;
+        let from: Option<String> = db
+            .query_row(
+                "SELECT state FROM learnings WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
         let from = from.ok_or(StoreError::Unknown)?;
-        let allowed = matches!((from.as_str(), to), ("proposed", "active" | "rejected") | ("active", "revoked"));
+        let allowed = matches!(
+            (from.as_str(), to),
+            ("proposed", "active" | "rejected") | ("active", "revoked")
+        );
         if !allowed {
-            return Err(StoreError::State { from, to: to.into() });
+            return Err(StoreError::State {
+                from,
+                to: to.into(),
+            });
         }
-        db.execute("UPDATE learnings SET state = ?2, decided_ms = ?3 WHERE id = ?1", params![id, to, now])?;
+        db.execute(
+            "UPDATE learnings SET state = ?2, decided_ms = ?3 WHERE id = ?1",
+            params![id, to, now],
+        )?;
         Ok(json!({ "learning_id": id, "state": to }))
     }
 
@@ -858,11 +1003,18 @@ impl Store {
     }
 
     /// What the person validated for `owner`, the most seen first, at most `most`.
-    pub fn learning_active(&self, owner: &str, most: usize) -> Result<Vec<(i64, String)>, StoreError> {
+    pub fn learning_active(
+        &self,
+        owner: &str,
+        most: usize,
+    ) -> Result<Vec<(i64, String)>, StoreError> {
         let db = self.db();
         let mut read = db.prepare("SELECT id, text FROM learnings WHERE owner = ?1 AND state = 'active' ORDER BY count DESC, id LIMIT ?2")?;
         let rows = read
-            .query_map(params![owner, i64::try_from(most).unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(
+                params![owner, i64::try_from(most).unwrap_or(i64::MAX)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?
             .filter_map(Result::ok)
             .collect();
         Ok(rows)
@@ -872,7 +1024,18 @@ impl Store {
 impl Store {
     /// A note of `owner` about the application `app`, written for `version` of it.
     #[expect(clippy::too_many_arguments, reason = "one value per column of the row")]
-    pub fn app_note_add(&self, id: &str, app: &str, version: Option<&str>, publisher: Option<&str>, kind: &str, text: &str, owner: &str, origin: &str, now: i64) -> Result<(), StoreError> {
+    pub fn app_note_add(
+        &self,
+        id: &str,
+        app: &str,
+        version: Option<&str>,
+        publisher: Option<&str>,
+        kind: &str,
+        text: &str,
+        owner: &str,
+        origin: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
         self.db().execute(
             "INSERT INTO app_notes (id, app, version, publisher, kind, text, owner, origin, created_ms, checked_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
@@ -883,7 +1046,12 @@ impl Store {
 
     /// The notes about `app` (every application when none is given) of `owner` (every owner when
     /// none is given), newest first, at most 200.
-    pub fn app_notes(&self, app: Option<&str>, owner: Option<&str>, revoked_too: bool) -> Result<Vec<Value>, StoreError> {
+    pub fn app_notes(
+        &self,
+        app: Option<&str>,
+        owner: Option<&str>,
+        revoked_too: bool,
+    ) -> Result<Vec<Value>, StoreError> {
         let db = self.db();
         let mut read = db.prepare(
             "SELECT id, app, version, publisher, kind, text, owner, origin, created_ms, checked_ms, revoked_ms FROM app_notes
@@ -907,21 +1075,40 @@ impl Store {
 
     /// The owner saw that a valid note of theirs holds for `version`: it is a note for that
     /// version from now on.
-    pub fn app_note_confirm(&self, owner: &str, id: &str, version: Option<&str>, now: i64) -> Result<(), StoreError> {
+    pub fn app_note_confirm(
+        &self,
+        owner: &str,
+        id: &str,
+        version: Option<&str>,
+        now: i64,
+    ) -> Result<(), StoreError> {
         let changed = self.db().execute(
             "UPDATE app_notes SET version = ?3, checked_ms = ?4 WHERE id = ?1 AND owner = ?2 AND revoked_ms IS NULL",
             params![id, owner, version, now],
         )?;
-        if changed == 0 { Err(StoreError::Unknown) } else { Ok(()) }
+        if changed == 0 {
+            Err(StoreError::Unknown)
+        } else {
+            Ok(())
+        }
     }
 
     /// Revokes a valid note. With an owner only that owner's; without one, any (the person).
-    pub fn app_note_revoke(&self, owner: Option<&str>, id: &str, now: i64) -> Result<(), StoreError> {
+    pub fn app_note_revoke(
+        &self,
+        owner: Option<&str>,
+        id: &str,
+        now: i64,
+    ) -> Result<(), StoreError> {
         let changed = self.db().execute(
             "UPDATE app_notes SET revoked_ms = ?3 WHERE id = ?1 AND (?2 IS NULL OR owner = ?2) AND revoked_ms IS NULL",
             params![id, owner, now],
         )?;
-        if changed == 0 { Err(StoreError::Unknown) } else { Ok(()) }
+        if changed == 0 {
+            Err(StoreError::Unknown)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -943,20 +1130,43 @@ impl Store {
     /// is revoked in the same step and the new one is its next version: a correction keeps the
     /// history.
     #[expect(clippy::too_many_arguments, reason = "one value per column of the row")]
-    pub fn memory_add(&self, id: &str, owner: &str, kind: &str, subject: &str, text: &str, origin: &str, evidence: Option<&str>, replaces: Option<&str>, now: i64) -> Result<i64, StoreError> {
+    pub fn memory_add(
+        &self,
+        id: &str,
+        owner: &str,
+        kind: &str,
+        subject: &str,
+        text: &str,
+        origin: &str,
+        evidence: Option<&str>,
+        replaces: Option<&str>,
+        now: i64,
+    ) -> Result<i64, StoreError> {
         let mut db = self.db();
         let tx = db.transaction()?;
         let version = match replaces {
             None => 1,
             Some(old) => {
                 let found: Option<(i64, Option<i64>)> = tx
-                    .query_row("SELECT version, revoked_ms FROM memory WHERE id = ?1 AND owner = ?2", params![old, owner], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .query_row(
+                        "SELECT version, revoked_ms FROM memory WHERE id = ?1 AND owner = ?2",
+                        params![old, owner],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
                     .optional()?;
                 match found {
                     None => return Err(StoreError::Unknown),
-                    Some((_, Some(_))) => return Err(StoreError::State { from: "revoked".into(), to: "replaced".into() }),
+                    Some((_, Some(_))) => {
+                        return Err(StoreError::State {
+                            from: "revoked".into(),
+                            to: "replaced".into(),
+                        });
+                    }
                     Some((version, None)) => {
-                        tx.execute("UPDATE memory SET revoked_ms = ?2 WHERE id = ?1", params![old, now])?;
+                        tx.execute(
+                            "UPDATE memory SET revoked_ms = ?2 WHERE id = ?1",
+                            params![old, now],
+                        )?;
                         version + 1
                     }
                 }
@@ -973,7 +1183,10 @@ impl Store {
 
     /// Makes a record stop being valid at a time (the clock of this machine, in milliseconds).
     pub fn memory_expires(&self, id: &str, at_ms: i64) -> Result<(), StoreError> {
-        match self.db().execute("UPDATE memory SET expires_ms = ?2 WHERE id = ?1", params![id, at_ms])? {
+        match self.db().execute(
+            "UPDATE memory SET expires_ms = ?2 WHERE id = ?1",
+            params![id, at_ms],
+        )? {
             0 => Err(StoreError::Unknown),
             _ => Ok(()),
         }
@@ -982,9 +1195,19 @@ impl Store {
     /// The records of `owner` (every owner when none is given: the person's own view), newest
     /// first, at most 200: of a kind, holding every word of `query` in their subject or text (any
     /// order, any case), with the revoked and the expired ones when asked.
-    pub fn memory_list(&self, owner: Option<&str>, kind: Option<&str>, query: Option<&str>, revoked_too: bool) -> Result<Vec<Value>, StoreError> {
+    pub fn memory_list(
+        &self,
+        owner: Option<&str>,
+        kind: Option<&str>,
+        query: Option<&str>,
+        revoked_too: bool,
+    ) -> Result<Vec<Value>, StoreError> {
         let db = self.db();
-        let words: Vec<String> = query.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect();
+        let words: Vec<String> = query
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
         let mut read = db.prepare(&format!(
             "SELECT {MEMORY_COLUMNS} FROM memory
              WHERE (?1 IS NULL OR owner = ?1) AND (?2 IS NULL OR kind = ?2)
@@ -996,7 +1219,12 @@ impl Store {
             .query_map(params![owner, kind, revoked_too], memory_row)?
             .filter_map(Result::ok)
             .filter(|row| {
-                let held = format!("{} {}", row["subject"].as_str().unwrap_or_default(), row["text"].as_str().unwrap_or_default()).to_lowercase();
+                let held = format!(
+                    "{} {}",
+                    row["subject"].as_str().unwrap_or_default(),
+                    row["text"].as_str().unwrap_or_default()
+                )
+                .to_lowercase();
                 words.iter().all(|word| held.contains(word.as_str()))
             })
             .collect();
@@ -1005,7 +1233,12 @@ impl Store {
         if !words.is_empty() {
             rows.sort_by_cached_key(|row| {
                 let subject = row["subject"].as_str().unwrap_or_default().to_lowercase();
-                std::cmp::Reverse(words.iter().filter(|word| subject.contains(word.as_str())).count())
+                std::cmp::Reverse(
+                    words
+                        .iter()
+                        .filter(|word| subject.contains(word.as_str()))
+                        .count(),
+                )
             });
         }
         rows.truncate(200);
@@ -1016,13 +1249,23 @@ impl Store {
     pub fn memory_revoke(&self, owner: Option<&str>, id: &str, now: i64) -> Result<(), StoreError> {
         let db = self.db();
         let found: Option<Option<i64>> = db
-            .query_row("SELECT revoked_ms FROM memory WHERE id = ?1 AND (?2 IS NULL OR owner = ?2)", params![id, owner], |r| r.get(0))
+            .query_row(
+                "SELECT revoked_ms FROM memory WHERE id = ?1 AND (?2 IS NULL OR owner = ?2)",
+                params![id, owner],
+                |r| r.get(0),
+            )
             .optional()?;
         match found {
             None => Err(StoreError::Unknown),
-            Some(Some(_)) => Err(StoreError::State { from: "revoked".into(), to: "revoked".into() }),
+            Some(Some(_)) => Err(StoreError::State {
+                from: "revoked".into(),
+                to: "revoked".into(),
+            }),
             Some(None) => {
-                db.execute("UPDATE memory SET revoked_ms = ?2 WHERE id = ?1", params![id, now])?;
+                db.execute(
+                    "UPDATE memory SET revoked_ms = ?2 WHERE id = ?1",
+                    params![id, now],
+                )?;
                 Ok(())
             }
         }
@@ -1030,7 +1273,10 @@ impl Store {
 
     /// Removes a record for good: the person's act, not a caller's.
     pub fn memory_delete(&self, id: &str) -> Result<(), StoreError> {
-        match self.db().execute("DELETE FROM memory WHERE id = ?1", params![id])? {
+        match self
+            .db()
+            .execute("DELETE FROM memory WHERE id = ?1", params![id])?
+        {
             0 => Err(StoreError::Unknown),
             _ => Ok(()),
         }
@@ -1038,21 +1284,35 @@ impl Store {
 
     /// The valid records of `owner` whose subject the objective names (every word of the subject
     /// is in it), the most used and newest first, at most `most`; each is counted as used.
-    pub fn memory_for(&self, owner: &str, objective: &str, most: usize) -> Result<Vec<Value>, StoreError> {
+    pub fn memory_for(
+        &self,
+        owner: &str,
+        objective: &str,
+        most: usize,
+    ) -> Result<Vec<Value>, StoreError> {
         let objective = objective.to_lowercase();
         let mut found: Vec<Value> = self
             .memory_list(Some(owner), None, None, false)?
             .into_iter()
             .filter(|record| {
-                let subject = record["subject"].as_str().unwrap_or_default().to_lowercase();
-                !subject.trim().is_empty() && subject.split_whitespace().all(|word| objective.contains(word))
+                let subject = record["subject"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase();
+                !subject.trim().is_empty()
+                    && subject
+                        .split_whitespace()
+                        .all(|word| objective.contains(word))
             })
             .collect();
         found.sort_by_key(|record| std::cmp::Reverse(record["uses"].as_i64().unwrap_or(0)));
         found.truncate(most);
         let db = self.db();
         for record in &found {
-            db.execute("UPDATE memory SET uses = uses + 1 WHERE id = ?1", params![record["memory_id"].as_str()])?;
+            db.execute(
+                "UPDATE memory SET uses = uses + 1 WHERE id = ?1",
+                params![record["memory_id"].as_str()],
+            )?;
         }
         Ok(found)
     }
@@ -1076,7 +1336,17 @@ impl Store {
     /// A new job, `active`: first due at `first_ms`, then every `every_ms` when given, `runs` times
     /// in all.
     #[expect(clippy::too_many_arguments, reason = "one value per column of the row")]
-    pub fn job_add(&self, id: &str, owner: &str, objective: &str, arguments: &Value, first_ms: i64, every_ms: Option<i64>, runs: u32, now: i64) -> Result<(), StoreError> {
+    pub fn job_add(
+        &self,
+        id: &str,
+        owner: &str,
+        objective: &str,
+        arguments: &Value,
+        first_ms: i64,
+        every_ms: Option<i64>,
+        runs: u32,
+        now: i64,
+    ) -> Result<(), StoreError> {
         self.db().execute(
             "INSERT INTO jobs (id, owner, objective, arguments, next_ms, every_ms, runs_left, state, created_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -1087,7 +1357,10 @@ impl Store {
 
     /// How many times a failed run of the job may be made again.
     pub fn job_retries(&self, id: &str, retries: u32) -> Result<(), StoreError> {
-        match self.db().execute("UPDATE jobs SET retries_left = ?2 WHERE id = ?1", params![id, retries])? {
+        match self.db().execute(
+            "UPDATE jobs SET retries_left = ?2 WHERE id = ?1",
+            params![id, retries],
+        )? {
             0 => Err(StoreError::Unknown),
             _ => Ok(()),
         }
@@ -1100,9 +1373,15 @@ impl Store {
     pub fn job_retry(&self, id: &str, now: i64) -> Result<Option<i64>, StoreError> {
         let db = self.db();
         let found: Option<(i64, i64, String)> = db
-            .query_row("SELECT retries_left, retried, state FROM jobs WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_row(
+                "SELECT retries_left, retried, state FROM jobs WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .optional()?;
-        let Some((left, retried, state)) = found else { return Err(StoreError::Unknown) };
+        let Some((left, retried, state)) = found else {
+            return Err(StoreError::Unknown);
+        };
         if left <= 0 || !matches!(state.as_str(), ACTIVE | DONE) {
             return Ok(None);
         }
@@ -1117,7 +1396,10 @@ impl Store {
 
     /// Gives a job a deadline: past it, no run of it begins and it ends `expired`.
     pub fn job_deadline(&self, id: &str, at_ms: i64) -> Result<(), StoreError> {
-        match self.db().execute("UPDATE jobs SET deadline_ms = ?2 WHERE id = ?1", params![id, at_ms])? {
+        match self.db().execute(
+            "UPDATE jobs SET deadline_ms = ?2 WHERE id = ?1",
+            params![id, at_ms],
+        )? {
             0 => Err(StoreError::Unknown),
             _ => Ok(()),
         }
@@ -1152,15 +1434,25 @@ impl Store {
     pub fn job_cancel(&self, owner: &str, id: &str) -> Result<(), StoreError> {
         let db = self.db();
         let state: Option<String> = db
-            .query_row("SELECT state FROM jobs WHERE id = ?1 AND owner = ?2", params![id, owner], |r| r.get(0))
+            .query_row(
+                "SELECT state FROM jobs WHERE id = ?1 AND owner = ?2",
+                params![id, owner],
+                |r| r.get(0),
+            )
             .optional()?;
         match state.as_deref() {
             None => Err(StoreError::Unknown),
             Some(ACTIVE) => {
-                db.execute("UPDATE jobs SET state = ?1 WHERE id = ?2", params![CANCELLED, id])?;
+                db.execute(
+                    "UPDATE jobs SET state = ?1 WHERE id = ?2",
+                    params![CANCELLED, id],
+                )?;
                 Ok(())
             }
-            Some(from) => Err(StoreError::State { from: from.to_owned(), to: CANCELLED.to_owned() }),
+            Some(from) => Err(StoreError::State {
+                from: from.to_owned(),
+                to: CANCELLED.to_owned(),
+            }),
         }
     }
 
@@ -1186,7 +1478,10 @@ impl Store {
             let free = i64::from(running_programs + running_objectives == 0);
             (free, free)
         } else {
-            (i64::from(running_programs < programs.min(8)), i64::from(running_objectives == 0))
+            (
+                i64::from(running_programs < programs.min(8)),
+                i64::from(running_objectives == 0),
+            )
         };
         if program_free + objective_free == 0 {
             return Ok(None);
@@ -1217,7 +1512,10 @@ impl Store {
     /// The job is not run now and is looked at again at `at`: what it waits for has not happened.
     /// No run is used.
     pub fn job_wait(&self, id: &str, at: i64) -> Result<(), StoreError> {
-        self.db().execute("UPDATE jobs SET next_ms = ?2, last_code = 'waiting' WHERE id = ?1 AND running = 0", params![id, at])?;
+        self.db().execute(
+            "UPDATE jobs SET next_ms = ?2, last_code = 'waiting' WHERE id = ?1 AND running = 0",
+            params![id, at],
+        )?;
         Ok(())
     }
 
@@ -1238,7 +1536,12 @@ impl Store {
 
     /// The run ended (or was refused before it began): which operation it was, if one began, and
     /// the code it ended with.
-    pub fn job_ended(&self, id: &str, operation: Option<&str>, code: &str) -> Result<(), StoreError> {
+    pub fn job_ended(
+        &self,
+        id: &str,
+        operation: Option<&str>,
+        code: &str,
+    ) -> Result<(), StoreError> {
         self.db().execute(
             "UPDATE jobs SET running = 0, last_operation = ?2, last_code = ?3 WHERE id = ?1",
             params![id, operation, code],
@@ -1279,7 +1582,8 @@ impl Store {
 
     pub fn usage(&self, owner: &str, since_ms: i64) -> Result<Value, StoreError> {
         let db = self.db();
-        let sum = |field: &str| format!("COALESCE(SUM(json_extract(report, '$.usage.{field}')), 0)");
+        let sum =
+            |field: &str| format!("COALESCE(SUM(json_extract(report, '$.usage.{field}')), 0)");
         let row = db.query_row(
             &format!(
                 "SELECT COUNT(*), {}, {}, {},
@@ -1296,7 +1600,11 @@ impl Store {
                 sum("output_tokens")
             ),
             params![owner, since_ms],
-            |r| (0..11).map(|at| r.get::<_, i64>(at)).collect::<Result<Vec<i64>, _>>(),
+            |r| {
+                (0..11)
+                    .map(|at| r.get::<_, i64>(at))
+                    .collect::<Result<Vec<i64>, _>>()
+            },
         )?;
         // An operation recorded before the numbers existed counts 0 tool calls.
         let mut usage = json!({
@@ -1327,17 +1635,37 @@ mod tests {
             request: "{}",
             execution_id,
         };
-        let begin = |c: AcquisitionClaim<'_>| store.acquisition_begin(&c, "local", "acquisition r1 gmail").unwrap();
+        let begin = |c: AcquisitionClaim<'_>| {
+            store
+                .acquisition_begin(&c, "local", "acquisition r1 gmail")
+                .unwrap()
+        };
         assert_eq!(begin(claim("sounding", "r1", "aa", "e1")), Claimed::New);
-        assert_eq!(begin(claim("sounding", "r1", "aa", "e2")), Claimed::Same("e1".into()));
+        assert_eq!(
+            begin(claim("sounding", "r1", "aa", "e2")),
+            Claimed::Same("e1".into())
+        );
         assert_eq!(begin(claim("sounding", "r1", "bb", "e3")), Claimed::Reused);
         // The key is the requester's: another requester may use the same id.
         assert_eq!(begin(claim("lumi", "r1", "bb", "e4")), Claimed::New);
         assert_eq!(store.get("local", "e1").unwrap()["state"], RUNNING);
-        assert_eq!(store.get("local", "e2").unwrap_err().code(), "operation_unknown", "no second operation");
-        assert_eq!(store.get("local", "e3").unwrap_err().code(), "operation_unknown");
-        assert_eq!(store.acquisition_of("e1").unwrap(), Some(("sounding".into(), "r1".into())));
-        assert_eq!(store.acquisition_of("e4").unwrap().map(|a| a.0), Some("lumi".into()));
+        assert_eq!(
+            store.get("local", "e2").unwrap_err().code(),
+            "operation_unknown",
+            "no second operation"
+        );
+        assert_eq!(
+            store.get("local", "e3").unwrap_err().code(),
+            "operation_unknown"
+        );
+        assert_eq!(
+            store.acquisition_of("e1").unwrap(),
+            Some(("sounding".into(), "r1".into()))
+        );
+        assert_eq!(
+            store.acquisition_of("e4").unwrap().map(|a| a.0),
+            Some("lumi".into())
+        );
         assert_eq!(store.acquisition_of("nope").unwrap(), None);
     }
 
@@ -1347,19 +1675,68 @@ mod tests {
     #[test]
     fn a_paused_acquisition_is_taken_up_once_and_only_for_the_causes_given() {
         let store = Store::in_memory();
-        let claim = AcquisitionClaim { requester: "sounding", request_id: "r1", request_sha256: "aa", request: "{\"x\":1}", execution_id: "e1" };
-        store.acquisition_begin(&claim, "local", "acquisition r1 gmail").unwrap();
-        assert_eq!(store.acquisition_request("e1").unwrap().as_deref(), Some("{\"x\":1}"));
-        store.finish("e1", INTERRUPTED, "human_paused", &serde_json::json!({ "executed_ms": 1200 })).unwrap();
+        let claim = AcquisitionClaim {
+            requester: "sounding",
+            request_id: "r1",
+            request_sha256: "aa",
+            request: "{\"x\":1}",
+            execution_id: "e1",
+        };
+        store
+            .acquisition_begin(&claim, "local", "acquisition r1 gmail")
+            .unwrap();
+        assert_eq!(
+            store.acquisition_request("e1").unwrap().as_deref(),
+            Some("{\"x\":1}")
+        );
+        store
+            .finish(
+                "e1",
+                INTERRUPTED,
+                "human_paused",
+                &serde_json::json!({ "executed_ms": 1200 }),
+            )
+            .unwrap();
         let person = ["paused", "human_paused", "session_locked", "emergency_stop"];
-        assert_eq!(store.acquisition_resume("local", "e1", &["paused"]).unwrap_err().code(), "operation_state", "the requester's own pause only");
-        assert_eq!(store.acquisition_resume("peer:x", "e1", &person).unwrap_err().code(), "operation_unknown");
-        assert_eq!(store.acquisition_resume("local", "e1", &person).unwrap()["executed_ms"], 1200);
+        assert_eq!(
+            store
+                .acquisition_resume("local", "e1", &["paused"])
+                .unwrap_err()
+                .code(),
+            "operation_state",
+            "the requester's own pause only"
+        );
+        assert_eq!(
+            store
+                .acquisition_resume("peer:x", "e1", &person)
+                .unwrap_err()
+                .code(),
+            "operation_unknown"
+        );
+        assert_eq!(
+            store.acquisition_resume("local", "e1", &person).unwrap()["executed_ms"],
+            1200
+        );
         assert_eq!(store.get("local", "e1").unwrap()["state"], RUNNING);
-        assert_eq!(store.acquisition_resume("local", "e1", &person).unwrap_err().code(), "operation_state", "one resume per pause");
+        assert_eq!(
+            store
+                .acquisition_resume("local", "e1", &person)
+                .unwrap_err()
+                .code(),
+            "operation_state",
+            "one resume per pause"
+        );
         store.begin("o1", "local", "an objective").unwrap();
-        store.finish("o1", INTERRUPTED, "human_paused", &Value::Null).unwrap();
-        assert_eq!(store.acquisition_resume("local", "o1", &person).unwrap_err().code(), "operation_unknown");
+        store
+            .finish("o1", INTERRUPTED, "human_paused", &Value::Null)
+            .unwrap();
+        assert_eq!(
+            store
+                .acquisition_resume("local", "o1", &person)
+                .unwrap_err()
+                .code(),
+            "operation_unknown"
+        );
         assert_eq!(store.acquisition_request("o1").unwrap(), None);
     }
 
@@ -1369,20 +1746,46 @@ mod tests {
     fn only_acquisitions_that_stopped_before_the_cut_may_expire() {
         let store = Store::in_memory();
         for (n, id) in ["e1", "e2", "e3"].into_iter().enumerate() {
-            let claim = AcquisitionClaim { requester: "sounding", request_id: &format!("r{n}"), request_sha256: "aa", request: "{}", execution_id: id };
-            store.acquisition_begin(&claim, "local", "acquisition").unwrap();
+            let claim = AcquisitionClaim {
+                requester: "sounding",
+                request_id: &format!("r{n}"),
+                request_sha256: "aa",
+                request: "{}",
+                execution_id: id,
+            };
+            store
+                .acquisition_begin(&claim, "local", "acquisition")
+                .unwrap();
         }
         store.finish("e2", "completed", "ok", &Value::Null).unwrap();
-        store.finish("e3", INTERRUPTED, "human_paused", &Value::Null).unwrap();
+        store
+            .finish("e3", INTERRUPTED, "human_paused", &Value::Null)
+            .unwrap();
         store.begin("o1", "local", "an objective").unwrap();
         store.finish("o1", "completed", "ok", &Value::Null).unwrap();
-        let at = |id: &str, ms: i64| store.db().execute("UPDATE operations SET updated_ms = ?2 WHERE id = ?1", params![id, ms]).unwrap();
+        let at = |id: &str, ms: i64| {
+            store
+                .db()
+                .execute(
+                    "UPDATE operations SET updated_ms = ?2 WHERE id = ?1",
+                    params![id, ms],
+                )
+                .unwrap()
+        };
         at("e1", 100);
         at("e2", 300);
         at("e3", 200);
         at("o1", 100);
-        assert_eq!(store.acquisitions_idle_since(1_000).unwrap(), ["e3", "e2"], "running e1 and the objective o1 are never offered");
-        assert_eq!(store.acquisitions_idle_since(300).unwrap(), ["e3"], "changed at the cut: kept");
+        assert_eq!(
+            store.acquisitions_idle_since(1_000).unwrap(),
+            ["e3", "e2"],
+            "running e1 and the objective o1 are never offered"
+        );
+        assert_eq!(
+            store.acquisitions_idle_since(300).unwrap(),
+            ["e3"],
+            "changed at the cut: kept"
+        );
         assert_eq!(store.acquisitions_idle_since(301).unwrap(), ["e3", "e2"]);
         assert!(store.acquisitions_idle_since(0).unwrap().is_empty());
     }
@@ -1393,29 +1796,73 @@ mod tests {
     fn a_sign_in_nobody_answered_ends_and_other_pauses_stay() {
         let store = Store::in_memory();
         for (n, id) in ["old", "new", "paused"].into_iter().enumerate() {
-            let claim = AcquisitionClaim { requester: "sounding", request_id: &format!("r{n}"), request_sha256: "aa", request: "{}", execution_id: id };
-            store.acquisition_begin(&claim, "local", "acquisition").unwrap();
+            let claim = AcquisitionClaim {
+                requester: "sounding",
+                request_id: &format!("r{n}"),
+                request_sha256: "aa",
+                request: "{}",
+                execution_id: id,
+            };
+            store
+                .acquisition_begin(&claim, "local", "acquisition")
+                .unwrap();
         }
-        store.finish("old", INTERRUPTED, "needs_person", &Value::Null).unwrap();
-        store.finish("new", INTERRUPTED, "needs_person", &Value::Null).unwrap();
-        store.finish("paused", INTERRUPTED, "human_paused", &Value::Null).unwrap();
+        store
+            .finish("old", INTERRUPTED, "needs_person", &Value::Null)
+            .unwrap();
+        store
+            .finish("new", INTERRUPTED, "needs_person", &Value::Null)
+            .unwrap();
+        store
+            .finish("paused", INTERRUPTED, "human_paused", &Value::Null)
+            .unwrap();
         store.begin("o1", "local", "an objective").unwrap();
-        store.finish("o1", INTERRUPTED, "needs_person", &Value::Null).unwrap();
-        let at = |id: &str, ms: i64| store.db().execute("UPDATE operations SET updated_ms = ?2 WHERE id = ?1", params![id, ms]).unwrap();
+        store
+            .finish("o1", INTERRUPTED, "needs_person", &Value::Null)
+            .unwrap();
+        let at = |id: &str, ms: i64| {
+            store
+                .db()
+                .execute(
+                    "UPDATE operations SET updated_ms = ?2 WHERE id = ?1",
+                    params![id, ms],
+                )
+                .unwrap()
+        };
         for id in ["old", "paused", "o1"] {
             at(id, 100);
         }
         at("new", 500);
-        assert_eq!(store.acquisitions_end_person_waits(100).unwrap(), 0, "a wait changed exactly at the cut stays");
+        assert_eq!(
+            store.acquisitions_end_person_waits(100).unwrap(),
+            0,
+            "a wait changed exactly at the cut stays"
+        );
         assert_eq!(store.acquisitions_end_person_waits(101).unwrap(), 1);
         let state = |id: &str| {
             let op = store.get("local", id).unwrap();
-            (op["state"].as_str().unwrap().to_owned(), op["code"].as_str().unwrap_or("").to_owned())
+            (
+                op["state"].as_str().unwrap().to_owned(),
+                op["code"].as_str().unwrap_or("").to_owned(),
+            )
         };
-        assert_eq!(state("old"), (FAILED.to_owned(), "person_not_available".to_owned()));
-        assert_eq!(state("new"), (INTERRUPTED.to_owned(), "needs_person".to_owned()));
-        assert_eq!(state("paused"), (INTERRUPTED.to_owned(), "human_paused".to_owned()));
-        assert_eq!(state("o1"), (INTERRUPTED.to_owned(), "needs_person".to_owned()), "an objective is not an acquisition");
+        assert_eq!(
+            state("old"),
+            (FAILED.to_owned(), "person_not_available".to_owned())
+        );
+        assert_eq!(
+            state("new"),
+            (INTERRUPTED.to_owned(), "needs_person".to_owned())
+        );
+        assert_eq!(
+            state("paused"),
+            (INTERRUPTED.to_owned(), "human_paused".to_owned())
+        );
+        assert_eq!(
+            state("o1"),
+            (INTERRUPTED.to_owned(), "needs_person".to_owned()),
+            "an objective is not an acquisition"
+        );
         assert_eq!(store.acquisitions_end_person_waits(101).unwrap(), 0, "once");
     }
 
@@ -1424,12 +1871,37 @@ mod tests {
     #[test]
     fn the_acquisition_that_waited_longest_starts_when_nothing_runs() {
         let store = Store::in_memory();
-        for (n, (id, requester)) in [("late", "sounding"), ("early", "sounding"), ("other", "casement")].into_iter().enumerate() {
-            let claim = AcquisitionClaim { requester, request_id: &format!("r{n}"), request_sha256: "aa", request: "{}", execution_id: id };
-            store.acquisition_begin(&claim, "local", "acquisition").unwrap();
-            store.finish(id, INTERRUPTED, "queued", &Value::Null).unwrap();
+        for (n, (id, requester)) in [
+            ("late", "sounding"),
+            ("early", "sounding"),
+            ("other", "casement"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let claim = AcquisitionClaim {
+                requester,
+                request_id: &format!("r{n}"),
+                request_sha256: "aa",
+                request: "{}",
+                execution_id: id,
+            };
+            store
+                .acquisition_begin(&claim, "local", "acquisition")
+                .unwrap();
+            store
+                .finish(id, INTERRUPTED, "queued", &Value::Null)
+                .unwrap();
         }
-        let born = |id: &str, ms: i64| store.db().execute("UPDATE acquisitions SET created_ms = ?2 WHERE execution_id = ?1", params![id, ms]).unwrap();
+        let born = |id: &str, ms: i64| {
+            store
+                .db()
+                .execute(
+                    "UPDATE acquisitions SET created_ms = ?2 WHERE execution_id = ?1",
+                    params![id, ms],
+                )
+                .unwrap()
+        };
         born("late", 300);
         born("early", 100);
         born("other", 200);
@@ -1439,88 +1911,221 @@ mod tests {
         // An objective runs: nothing starts.
         store.begin("o1", "local", "an objective").unwrap();
         assert!(store.running_besides("x").unwrap());
-        assert!(!store.running_besides("o1").unwrap(), "itself is not another");
+        assert!(
+            !store.running_besides("o1").unwrap(),
+            "itself is not another"
+        );
         assert_eq!(store.acquisition_take_next().unwrap(), None);
         store.finish("o1", "completed", "ok", &Value::Null).unwrap();
         assert!(!store.running_besides("x").unwrap());
         // In the order they were submitted, one at a time.
-        assert_eq!(store.acquisition_take_next().unwrap(), Some(("early".to_owned(), "local".to_owned())));
+        assert_eq!(
+            store.acquisition_take_next().unwrap(),
+            Some(("early".to_owned(), "local".to_owned()))
+        );
         assert_eq!(store.get("local", "early").unwrap()["state"], RUNNING);
-        assert_eq!(store.acquisition_take_next().unwrap(), None, "early runs now");
+        assert_eq!(
+            store.acquisition_take_next().unwrap(),
+            None,
+            "early runs now"
+        );
         assert_eq!(store.acquisitions_waiting("sounding").unwrap(), 1);
-        store.finish("early", "completed", "ok", &Value::Null).unwrap();
-        assert_eq!(store.acquisition_take_next().unwrap(), Some(("other".to_owned(), "local".to_owned())));
-        store.finish("other", INTERRUPTED, "human_paused", &Value::Null).unwrap();
+        store
+            .finish("early", "completed", "ok", &Value::Null)
+            .unwrap();
+        assert_eq!(
+            store.acquisition_take_next().unwrap(),
+            Some(("other".to_owned(), "local".to_owned()))
+        );
+        store
+            .finish("other", INTERRUPTED, "human_paused", &Value::Null)
+            .unwrap();
         // A pause of the person is not a place in the queue.
-        assert_eq!(store.acquisition_take_next().unwrap(), Some(("late".to_owned(), "local".to_owned())));
-        store.finish("late", "completed", "ok", &Value::Null).unwrap();
+        assert_eq!(
+            store.acquisition_take_next().unwrap(),
+            Some(("late".to_owned(), "local".to_owned()))
+        );
+        store
+            .finish("late", "completed", "ok", &Value::Null)
+            .unwrap();
         assert_eq!(store.acquisition_take_next().unwrap(), None, "none waits");
     }
 
     #[test]
     fn a_failed_run_is_made_again_after_a_wait_that_doubles_until_the_retries_are_used() {
         let store = Store::in_memory();
-        store.job_add("j1", "local", "once", &Value::Null, 1_000, None, 1, 0).unwrap();
+        store
+            .job_add("j1", "local", "once", &Value::Null, 1_000, None, 1, 0)
+            .unwrap();
         store.job_retries("j1", 2).unwrap();
         let state = || {
             let jobs = store.jobs("local").unwrap();
-            let job = jobs.iter().find(|job| job["job_id"] == "j1").unwrap().clone();
-            (job["state"].as_str().unwrap().to_owned(), job["runs_left"].as_i64().unwrap(), job["retries_left"].as_i64().unwrap(), job["next_ms"].as_i64().unwrap())
+            let job = jobs
+                .iter()
+                .find(|job| job["job_id"] == "j1")
+                .unwrap()
+                .clone();
+            (
+                job["state"].as_str().unwrap().to_owned(),
+                job["runs_left"].as_i64().unwrap(),
+                job["retries_left"].as_i64().unwrap(),
+                job["next_ms"].as_i64().unwrap(),
+            )
         };
         store.job_began("j1", 1_000).unwrap();
-        store.job_ended("j1", Some("op-1"), "model_unavailable").unwrap();
-        assert_eq!(state().0, "done", "a job of one run is done once the run began");
-        assert_eq!(store.job_retry("j1", 10_000).unwrap(), Some(70_000), "the first retry is 60 s after the failure");
+        store
+            .job_ended("j1", Some("op-1"), "model_unavailable")
+            .unwrap();
+        assert_eq!(
+            state().0,
+            "done",
+            "a job of one run is done once the run began"
+        );
+        assert_eq!(
+            store.job_retry("j1", 10_000).unwrap(),
+            Some(70_000),
+            "the first retry is 60 s after the failure"
+        );
         assert_eq!(state(), ("active".to_owned(), 1, 1, 70_000));
         assert_eq!(store.job_due(69_999).unwrap().map(|due| due.id), None);
-        assert_eq!(store.job_due(70_000).unwrap().map(|due| due.id).as_deref(), Some("j1"));
+        assert_eq!(
+            store.job_due(70_000).unwrap().map(|due| due.id).as_deref(),
+            Some("j1")
+        );
         store.job_began("j1", 70_000).unwrap();
-        store.job_ended("j1", Some("op-2"), "model_unavailable").unwrap();
-        assert_eq!(store.job_retry("j1", 80_000).unwrap(), Some(200_000), "the second is 120 s after");
+        store
+            .job_ended("j1", Some("op-2"), "model_unavailable")
+            .unwrap();
+        assert_eq!(
+            store.job_retry("j1", 80_000).unwrap(),
+            Some(200_000),
+            "the second is 120 s after"
+        );
         store.job_began("j1", 200_000).unwrap();
-        store.job_ended("j1", Some("op-3"), "model_unavailable").unwrap();
-        assert_eq!(store.job_retry("j1", 210_000).unwrap(), None, "no retry is left");
+        store
+            .job_ended("j1", Some("op-3"), "model_unavailable")
+            .unwrap();
+        assert_eq!(
+            store.job_retry("j1", 210_000).unwrap(),
+            None,
+            "no retry is left"
+        );
         assert_eq!(state().0, "done");
         // A cancelled job is not brought back by a retry.
-        store.job_add("j2", "local", "often", &Value::Null, 1_000, Some(60_000), 3, 0).unwrap();
+        store
+            .job_add(
+                "j2",
+                "local",
+                "often",
+                &Value::Null,
+                1_000,
+                Some(60_000),
+                3,
+                0,
+            )
+            .unwrap();
         store.job_retries("j2", 1).unwrap();
         store.job_began("j2", 1_000).unwrap();
         store.job_cancel("local", "j2").unwrap();
-        store.job_ended("j2", Some("op-4"), "model_unavailable").unwrap();
+        store
+            .job_ended("j2", Some("op-4"), "model_unavailable")
+            .unwrap();
         assert_eq!(store.job_retry("j2", 2_000).unwrap(), None);
-        assert_eq!(store.job_retry("nope", 1).unwrap_err().code(), "operation_unknown");
+        assert_eq!(
+            store.job_retry("nope", 1).unwrap_err().code(),
+            "operation_unknown"
+        );
     }
 
     #[test]
     fn a_job_past_its_deadline_ends_expired_and_no_run_of_it_begins() {
         let store = Store::in_memory();
-        store.job_add("j1", "local", "look", &Value::Null, 1_000, Some(60_000), 5, 0).unwrap();
+        store
+            .job_add(
+                "j1",
+                "local",
+                "look",
+                &Value::Null,
+                1_000,
+                Some(60_000),
+                5,
+                0,
+            )
+            .unwrap();
         store.job_deadline("j1", 100_000).unwrap();
-        store.job_add("j2", "local", "other", &Value::Null, 150_000, None, 1, 0).unwrap();
-        assert_eq!(store.job_deadline("nope", 1).unwrap_err().code(), "operation_unknown");
-        let due = store.job_due(5_000).unwrap().expect("due before the deadline");
+        store
+            .job_add("j2", "local", "other", &Value::Null, 150_000, None, 1, 0)
+            .unwrap();
+        assert_eq!(
+            store.job_deadline("nope", 1).unwrap_err().code(),
+            "operation_unknown"
+        );
+        let due = store
+            .job_due(5_000)
+            .unwrap()
+            .expect("due before the deadline");
         assert_eq!(due.id, "j1");
         store.job_began("j1", 5_000).unwrap();
         store.job_ended("j1", Some("op-1"), "done").unwrap();
-        assert_eq!(store.job_due(120_000).unwrap().map(|due| due.id), None, "j1 is past its deadline, j2 not yet due");
+        assert_eq!(
+            store.job_due(120_000).unwrap().map(|due| due.id),
+            None,
+            "j1 is past its deadline, j2 not yet due"
+        );
         let jobs = store.jobs("local").unwrap();
         let j1 = jobs.iter().find(|job| job["job_id"] == "j1").unwrap();
-        assert_eq!((j1["state"].as_str(), j1["last_code"].as_str(), j1["deadline_ms"].as_i64()), (Some("expired"), Some("deadline_passed"), Some(100_000)));
+        assert_eq!(
+            (
+                j1["state"].as_str(),
+                j1["last_code"].as_str(),
+                j1["deadline_ms"].as_i64()
+            ),
+            (Some("expired"), Some("deadline_passed"), Some(100_000))
+        );
         assert_eq!(j1["runs_left"], 4, "the runs it did not make are not made");
-        assert_eq!(store.job_due(150_000).unwrap().map(|due| due.id).as_deref(), Some("j2"), "a job without a deadline is as before");
-        assert_eq!(store.job_cancel("local", "j1").unwrap_err().code(), "operation_state", "an expired job is ended");
+        assert_eq!(
+            store.job_due(150_000).unwrap().map(|due| due.id).as_deref(),
+            Some("j2"),
+            "a job without a deadline is as before"
+        );
+        assert_eq!(
+            store.job_cancel("local", "j1").unwrap_err().code(),
+            "operation_state",
+            "an expired job is ended"
+        );
     }
 
     #[test]
-    fn a_job_runs_when_due_one_at_a_time_and_ends_after_its_last_run_without_making_up_missed_ones() {
+    fn a_job_runs_when_due_one_at_a_time_and_ends_after_its_last_run_without_making_up_missed_ones()
+    {
         let store = Store::in_memory();
-        store.job_add("j1", "local", "look", &json!({"max_steps": 3}), 1_000, Some(60_000), 2, 0).unwrap();
-        store.job_add("j2", "local", "once", &Value::Null, 2_000, None, 1, 0).unwrap();
+        store
+            .job_add(
+                "j1",
+                "local",
+                "look",
+                &json!({"max_steps": 3}),
+                1_000,
+                Some(60_000),
+                2,
+                0,
+            )
+            .unwrap();
+        store
+            .job_add("j2", "local", "once", &Value::Null, 2_000, None, 1, 0)
+            .unwrap();
         assert_eq!(store.job_due(999).unwrap(), None, "nothing is due yet");
         let due = store.job_due(5_000).unwrap().expect("the oldest due job");
-        assert_eq!((due.id.as_str(), due.owner.as_str(), &due.arguments), ("j1", "local", &json!({"max_steps": 3})));
+        assert_eq!(
+            (due.id.as_str(), due.owner.as_str(), &due.arguments),
+            ("j1", "local", &json!({"max_steps": 3}))
+        );
         store.job_began("j1", 5_000).unwrap();
-        assert_eq!(store.job_due(5_000).unwrap(), None, "j2 is due, but a job is running");
+        assert_eq!(
+            store.job_due(5_000).unwrap(),
+            None,
+            "j2 is due, but a job is running"
+        );
         store.job_ended("j1", Some("op-1"), "done").unwrap();
         assert_eq!(store.job_due(5_000).unwrap().unwrap().id, "j2");
         store.job_began("j2", 5_000).unwrap();
@@ -1535,21 +2140,55 @@ mod tests {
         let jobs = store.jobs("local").unwrap();
         assert_eq!(jobs.len(), 2);
         let j1 = jobs.iter().find(|j| j["job_id"] == "j1").unwrap();
-        assert_eq!((&j1["state"], &j1["runs_left"], &j1["last_operation"], &j1["last_code"]), (&json!("done"), &json!(0), &json!("op-2"), &json!("step_limit")));
+        assert_eq!(
+            (
+                &j1["state"],
+                &j1["runs_left"],
+                &j1["last_operation"],
+                &j1["last_code"]
+            ),
+            (
+                &json!("done"),
+                &json!(0),
+                &json!("op-2"),
+                &json!("step_limit")
+            )
+        );
         let j2 = jobs.iter().find(|j| j["job_id"] == "j2").unwrap();
-        assert_eq!((&j2["state"], &j2["last_operation"], &j2["last_code"]), (&json!("done"), &Value::Null, &json!("ai_key_missing")));
-        assert!(store.jobs("peer:x").unwrap().is_empty(), "another owner sees none");
+        assert_eq!(
+            (&j2["state"], &j2["last_operation"], &j2["last_code"]),
+            (&json!("done"), &Value::Null, &json!("ai_key_missing"))
+        );
+        assert!(
+            store.jobs("peer:x").unwrap().is_empty(),
+            "another owner sees none"
+        );
     }
 
     #[test]
     fn only_the_owner_cancels_a_job_and_only_while_it_is_active() {
         let store = Store::in_memory();
-        store.job_add("j", "local", "look", &Value::Null, 0, Some(60_000), 5, 0).unwrap();
-        assert_eq!(store.job_cancel("peer:x", "j").unwrap_err().code(), "operation_unknown");
+        store
+            .job_add("j", "local", "look", &Value::Null, 0, Some(60_000), 5, 0)
+            .unwrap();
+        assert_eq!(
+            store.job_cancel("peer:x", "j").unwrap_err().code(),
+            "operation_unknown"
+        );
         store.job_cancel("local", "j").unwrap();
-        assert_eq!(store.job_due(i64::MAX).unwrap(), None, "a cancelled job is never due");
-        assert_eq!(store.job_cancel("local", "j").unwrap_err().code(), "operation_state");
-        assert_eq!(store.job_cancel("local", "nope").unwrap_err().code(), "operation_unknown");
+        assert_eq!(
+            store.job_due(i64::MAX).unwrap(),
+            None,
+            "a cancelled job is never due"
+        );
+        assert_eq!(
+            store.job_cancel("local", "j").unwrap_err().code(),
+            "operation_state"
+        );
+        assert_eq!(
+            store.job_cancel("local", "nope").unwrap_err().code(),
+            "operation_unknown"
+        );
     }
 
     #[test]
@@ -1568,52 +2207,153 @@ mod tests {
         let (store, cut) = Store::prepare(db).expect("migrated");
         assert_eq!(cut, 0);
         assert_eq!(store.get("local", "old").unwrap()["objective"], "kept");
-        store.job_add("j", "local", "look", &Value::Null, 0, None, 1, 0).unwrap();
-        let version: i64 = store.db().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        store
+            .job_add("j", "local", "look", &Value::Null, 0, None, 1, 0)
+            .unwrap();
+        let version: i64 = store
+            .db()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(version, SCHEMA);
     }
 
     #[test]
-    fn a_learning_is_one_per_owner_and_key_is_proposed_at_two_operations_and_only_the_person_moves_it_on() {
+    fn a_learning_is_one_per_owner_and_key_is_proposed_at_two_operations_and_only_the_person_moves_it_on()
+     {
         let store = Store::in_memory();
-        let see = |owner: &str, operation: &str, now: i64| store.learning_observe(owner, "recovered:act:inspect_first", "Inspect first.", operation, 2, now).unwrap();
+        let see = |owner: &str, operation: &str, now: i64| {
+            store
+                .learning_observe(
+                    owner,
+                    "recovered:act:inspect_first",
+                    "Inspect first.",
+                    operation,
+                    2,
+                    now,
+                )
+                .unwrap()
+        };
         assert_eq!(see("local", "op-1", 1), "observed");
-        assert_eq!(see("local", "op-1", 2), "observed", "the same operation is not seen twice");
-        assert_eq!(see("peer:x", "op-9", 3), "observed", "another owner has its own");
+        assert_eq!(
+            see("local", "op-1", 2),
+            "observed",
+            "the same operation is not seen twice"
+        );
+        assert_eq!(
+            see("peer:x", "op-9", 3),
+            "observed",
+            "another owner has its own"
+        );
         assert!(store.learning_active("local", 5).unwrap().is_empty());
-        assert_eq!(store.learning_set(1, "active", 4).unwrap_err().code(), "operation_state", "an observed one is not validated");
+        assert_eq!(
+            store.learning_set(1, "active", 4).unwrap_err().code(),
+            "operation_state",
+            "an observed one is not validated"
+        );
         assert_eq!(see("local", "op-2", 5), "proposed");
         let mine = store.learnings(Some("local")).unwrap();
-        assert_eq!((mine.len(), &mine[0]["operations"], &mine[0]["evidence"]), (1, &json!(2), &json!(["op-1", "op-2"])));
+        assert_eq!(
+            (mine.len(), &mine[0]["operations"], &mine[0]["evidence"]),
+            (1, &json!(2), &json!(["op-1", "op-2"]))
+        );
         assert_eq!(store.learnings(None).unwrap().len(), 2);
-        assert_eq!(store.learning_set(1, "active", 6).unwrap()["state"], "active");
-        assert_eq!(store.learning_active("local", 5).unwrap(), [(1, "Inspect first.".to_owned())]);
+        assert_eq!(
+            store.learning_set(1, "active", 6).unwrap()["state"],
+            "active"
+        );
+        assert_eq!(
+            store.learning_active("local", 5).unwrap(),
+            [(1, "Inspect first.".to_owned())]
+        );
         assert!(store.learning_active("peer:x", 5).unwrap().is_empty());
-        assert_eq!(see("local", "op-3", 7), "active", "seen again: it stays what the person made it");
-        assert_eq!(store.learning_set(1, "rejected", 8).unwrap_err().code(), "operation_state");
-        assert_eq!(store.learning_set(1, "revoked", 9).unwrap()["state"], "revoked");
+        assert_eq!(
+            see("local", "op-3", 7),
+            "active",
+            "seen again: it stays what the person made it"
+        );
+        assert_eq!(
+            store.learning_set(1, "rejected", 8).unwrap_err().code(),
+            "operation_state"
+        );
+        assert_eq!(
+            store.learning_set(1, "revoked", 9).unwrap()["state"],
+            "revoked"
+        );
         assert!(store.learning_active("local", 5).unwrap().is_empty());
-        assert_eq!(see("local", "op-4", 10), "revoked", "a revoked one is not proposed again");
-        assert_eq!(store.learning_set(77, "active", 11).unwrap_err().code(), "operation_unknown");
+        assert_eq!(
+            see("local", "op-4", 10),
+            "revoked",
+            "a revoked one is not proposed again"
+        );
+        assert_eq!(
+            store.learning_set(77, "active", 11).unwrap_err().code(),
+            "operation_unknown"
+        );
     }
 
     #[test]
-    fn a_note_about_an_application_keeps_the_version_it_was_written_for_until_its_owner_confirms_another() {
+    fn a_note_about_an_application_keeps_the_version_it_was_written_for_until_its_owner_confirms_another()
+     {
         let store = Store::in_memory();
-        let add = |id: &str, owner: &str, now: i64| store.app_note_add(id, "notepad.exe", Some("10.0.1"), Some("Microsoft"), "window", "The window's class is Notepad.", owner, "caller: x", now);
+        let add = |id: &str, owner: &str, now: i64| {
+            store.app_note_add(
+                id,
+                "notepad.exe",
+                Some("10.0.1"),
+                Some("Microsoft"),
+                "window",
+                "The window's class is Notepad.",
+                owner,
+                "caller: x",
+                now,
+            )
+        };
         add("n1", "local", 1).unwrap();
         add("n2", "peer:x", 2).unwrap();
-        let mine = store.app_notes(Some("notepad.exe"), Some("local"), false).unwrap();
-        assert_eq!((mine.len(), &mine[0]["version"], &mine[0]["checked_ms"]), (1, &json!("10.0.1"), &json!(1)));
+        let mine = store
+            .app_notes(Some("notepad.exe"), Some("local"), false)
+            .unwrap();
+        assert_eq!(
+            (mine.len(), &mine[0]["version"], &mine[0]["checked_ms"]),
+            (1, &json!("10.0.1"), &json!(1))
+        );
         assert_eq!(store.app_notes(None, None, false).unwrap().len(), 2);
-        assert!(store.app_notes(Some("calc.exe"), None, true).unwrap().is_empty());
-        assert_eq!(store.app_note_confirm("peer:x", "n1", Some("10.0.2"), 3).unwrap_err().code(), "operation_unknown");
-        store.app_note_confirm("local", "n1", Some("10.0.2"), 3).unwrap();
-        let mine = store.app_notes(Some("notepad.exe"), Some("local"), false).unwrap();
-        assert_eq!((&mine[0]["version"], &mine[0]["checked_ms"]), (&json!("10.0.2"), &json!(3)));
-        assert_eq!(store.app_note_revoke(Some("local"), "n2", 4).unwrap_err().code(), "operation_unknown");
+        assert!(
+            store
+                .app_notes(Some("calc.exe"), None, true)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .app_note_confirm("peer:x", "n1", Some("10.0.2"), 3)
+                .unwrap_err()
+                .code(),
+            "operation_unknown"
+        );
+        store
+            .app_note_confirm("local", "n1", Some("10.0.2"), 3)
+            .unwrap();
+        let mine = store
+            .app_notes(Some("notepad.exe"), Some("local"), false)
+            .unwrap();
+        assert_eq!(
+            (&mine[0]["version"], &mine[0]["checked_ms"]),
+            (&json!("10.0.2"), &json!(3))
+        );
+        assert_eq!(
+            store
+                .app_note_revoke(Some("local"), "n2", 4)
+                .unwrap_err()
+                .code(),
+            "operation_unknown"
+        );
         store.app_note_revoke(None, "n2", 4).unwrap();
-        assert_eq!(store.app_note_revoke(None, "n2", 5).unwrap_err().code(), "operation_unknown", "revoked once");
+        assert_eq!(
+            store.app_note_revoke(None, "n2", 5).unwrap_err().code(),
+            "operation_unknown",
+            "revoked once"
+        );
         assert_eq!(store.app_notes(None, None, false).unwrap().len(), 1);
         assert_eq!(store.app_notes(None, None, true).unwrap().len(), 2);
     }
@@ -1621,20 +2361,47 @@ mod tests {
     #[test]
     fn an_expired_record_is_not_valid_nor_given_to_an_objective_and_stays_in_the_history() {
         let store = Store::in_memory();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
         for id in ["m1", "m2", "m3"] {
-            store.memory_add(id, "local", "operational", "Notepad", id, "caller: t", None, None, now).unwrap();
+            store
+                .memory_add(
+                    id,
+                    "local",
+                    "operational",
+                    "Notepad",
+                    id,
+                    "caller: t",
+                    None,
+                    None,
+                    now,
+                )
+                .unwrap();
         }
         store.memory_expires("m2", now - 60_000).unwrap();
         store.memory_expires("m3", now + 3_600_000).unwrap();
-        assert_eq!(store.memory_expires("nope", now).unwrap_err().code(), "operation_unknown");
+        assert_eq!(
+            store.memory_expires("nope", now).unwrap_err().code(),
+            "operation_unknown"
+        );
         let ids = |rows: Vec<Value>| {
-            let mut ids: Vec<String> = rows.iter().map(|r| r["memory_id"].as_str().unwrap().to_owned()).collect();
+            let mut ids: Vec<String> = rows
+                .iter()
+                .map(|r| r["memory_id"].as_str().unwrap().to_owned())
+                .collect();
             ids.sort();
             ids
         };
-        assert_eq!(ids(store.memory_list(Some("local"), None, None, false).unwrap()), ["m1", "m3"]);
-        assert_eq!(ids(store.memory_for("local", "open notepad", 5).unwrap()), ["m1", "m3"]);
+        assert_eq!(
+            ids(store.memory_list(Some("local"), None, None, false).unwrap()),
+            ["m1", "m3"]
+        );
+        assert_eq!(
+            ids(store.memory_for("local", "open notepad", 5).unwrap()),
+            ["m1", "m3"]
+        );
         let all = store.memory_list(Some("local"), None, None, true).unwrap();
         assert_eq!(ids(all.clone()), ["m1", "m2", "m3"]);
         let m2 = all.iter().find(|r| r["memory_id"] == "m2").unwrap();
@@ -1645,80 +2412,321 @@ mod tests {
     #[test]
     fn memory_is_searched_by_words_in_any_order_and_case_in_the_subject_or_the_text() {
         let store = Store::in_memory();
-        let add = |id: &str, subject: &str, text: &str| store.memory_add(id, "local", "operational", subject, text, "caller: t", None, None, 1).unwrap();
+        let add = |id: &str, subject: &str, text: &str| {
+            store
+                .memory_add(
+                    id,
+                    "local",
+                    "operational",
+                    subject,
+                    text,
+                    "caller: t",
+                    None,
+                    None,
+                    1,
+                )
+                .unwrap()
+        };
         add("m1", "Printer", "The printer on floor 2 is out of order.");
         add("m2", "Scanner", "On floor 3; 100% of the trays work.");
         let found = |query: &str| {
-            let mut ids: Vec<String> = store.memory_list(Some("local"), None, Some(query), false).unwrap().iter().map(|r| r["memory_id"].as_str().unwrap().to_owned()).collect();
+            let mut ids: Vec<String> = store
+                .memory_list(Some("local"), None, Some(query), false)
+                .unwrap()
+                .iter()
+                .map(|r| r["memory_id"].as_str().unwrap().to_owned())
+                .collect();
             ids.sort();
             ids
         };
-        assert_eq!(found("floor PRINTER"), ["m1"], "words in another order and case");
+        assert_eq!(
+            found("floor PRINTER"),
+            ["m1"],
+            "words in another order and case"
+        );
         assert_eq!(found("floor"), ["m1", "m2"]);
-        assert_eq!(found("scanner trays"), ["m2"], "one word in the subject, one in the text");
-        assert_eq!(found("printer trays"), Vec::<String>::new(), "every word must be there");
-        assert_eq!(found("100%"), ["m2"], "a percent sign is a character, not a wildcard");
+        assert_eq!(
+            found("scanner trays"),
+            ["m2"],
+            "one word in the subject, one in the text"
+        );
+        assert_eq!(
+            found("printer trays"),
+            Vec::<String>::new(),
+            "every word must be there"
+        );
+        assert_eq!(
+            found("100%"),
+            ["m2"],
+            "a percent sign is a character, not a wildcard"
+        );
         assert_eq!(found("  "), ["m1", "m2"], "no word: everything");
     }
 
     #[test]
     fn memory_keeps_its_owner_its_origin_and_its_history_and_gives_an_objective_what_it_names() {
         let store = Store::in_memory();
-        let add = |id: &str, owner: &str, subject: &str, text: &str, replaces: Option<&str>, now: i64| {
-            store.memory_add(id, owner, "application", subject, text, "caller: editor", Some("operation op-1"), replaces, now)
-        };
-        assert_eq!(add("m1", "local", "Notepad", "The save dialog opens with Ctrl+S.", None, 10).unwrap(), 1);
-        add("m2", "local", "Calculator", "Standard mode is the first of the menu.", None, 20).unwrap();
+        let add =
+            |id: &str, owner: &str, subject: &str, text: &str, replaces: Option<&str>, now: i64| {
+                store.memory_add(
+                    id,
+                    owner,
+                    "application",
+                    subject,
+                    text,
+                    "caller: editor",
+                    Some("operation op-1"),
+                    replaces,
+                    now,
+                )
+            };
+        assert_eq!(
+            add(
+                "m1",
+                "local",
+                "Notepad",
+                "The save dialog opens with Ctrl+S.",
+                None,
+                10
+            )
+            .unwrap(),
+            1
+        );
+        add(
+            "m2",
+            "local",
+            "Calculator",
+            "Standard mode is the first of the menu.",
+            None,
+            20,
+        )
+        .unwrap();
         add("m3", "peer:x", "Notepad", "Another owner's.", None, 30).unwrap();
         // A correction: the old record is revoked and the new one is version 2.
-        assert_eq!(add("m4", "local", "Notepad", "The save dialog opens with Ctrl+S; Save As with Ctrl+Shift+S.", Some("m1"), 40).unwrap(), 2);
-        assert_eq!(add("m5", "local", "Notepad", "x", Some("m1"), 50).unwrap_err().code(), "operation_state", "a revoked record is not corrected again");
-        assert_eq!(add("m6", "local", "Notepad", "x", Some("m3"), 50).unwrap_err().code(), "operation_unknown", "nor another owner's");
-        let ids = |rows: Vec<Value>| rows.iter().map(|r| r["memory_id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        assert_eq!(ids(store.memory_list(Some("local"), None, None, false).unwrap()), ["m4", "m2"]);
-        assert_eq!(ids(store.memory_list(Some("local"), None, None, true).unwrap()), ["m4", "m2", "m1"]);
-        assert_eq!(ids(store.memory_list(Some("local"), None, Some("ctrl+shift"), false).unwrap()), ["m4"]);
-        assert_eq!(ids(store.memory_list(Some("local"), Some("preference"), None, false).unwrap()), Vec::<String>::new());
-        assert_eq!(ids(store.memory_list(None, None, Some("100%"), true).unwrap()), Vec::<String>::new(), "a % is a character, not a wildcard");
-        assert_eq!(store.memory_list(None, None, None, true).unwrap().len(), 4, "the person sees every owner's");
-        let given = store.memory_for("local", "In Notepad, save the file as report.txt", 5).unwrap();
+        assert_eq!(
+            add(
+                "m4",
+                "local",
+                "Notepad",
+                "The save dialog opens with Ctrl+S; Save As with Ctrl+Shift+S.",
+                Some("m1"),
+                40
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            add("m5", "local", "Notepad", "x", Some("m1"), 50)
+                .unwrap_err()
+                .code(),
+            "operation_state",
+            "a revoked record is not corrected again"
+        );
+        assert_eq!(
+            add("m6", "local", "Notepad", "x", Some("m3"), 50)
+                .unwrap_err()
+                .code(),
+            "operation_unknown",
+            "nor another owner's"
+        );
+        let ids = |rows: Vec<Value>| {
+            rows.iter()
+                .map(|r| r["memory_id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(store.memory_list(Some("local"), None, None, false).unwrap()),
+            ["m4", "m2"]
+        );
+        assert_eq!(
+            ids(store.memory_list(Some("local"), None, None, true).unwrap()),
+            ["m4", "m2", "m1"]
+        );
+        assert_eq!(
+            ids(store
+                .memory_list(Some("local"), None, Some("ctrl+shift"), false)
+                .unwrap()),
+            ["m4"]
+        );
+        assert_eq!(
+            ids(store
+                .memory_list(Some("local"), Some("preference"), None, false)
+                .unwrap()),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            ids(store.memory_list(None, None, Some("100%"), true).unwrap()),
+            Vec::<String>::new(),
+            "a % is a character, not a wildcard"
+        );
+        assert_eq!(
+            store.memory_list(None, None, None, true).unwrap().len(),
+            4,
+            "the person sees every owner's"
+        );
+        let given = store
+            .memory_for("local", "In Notepad, save the file as report.txt", 5)
+            .unwrap();
         assert_eq!(ids(given.clone()), ["m4"]);
-        assert_eq!((&given[0]["version"], &given[0]["origin"], &given[0]["evidence"]), (&json!(2), &json!("caller: editor"), &json!("operation op-1")));
-        assert_eq!(store.memory_list(Some("local"), None, Some("Ctrl+Shift"), false).unwrap()[0]["uses"], 1);
-        assert!(store.memory_for("local", "Close the window", 5).unwrap().is_empty());
-        assert_eq!(store.memory_revoke(Some("peer:x"), "m2", 60).unwrap_err().code(), "operation_unknown");
+        assert_eq!(
+            (
+                &given[0]["version"],
+                &given[0]["origin"],
+                &given[0]["evidence"]
+            ),
+            (
+                &json!(2),
+                &json!("caller: editor"),
+                &json!("operation op-1")
+            )
+        );
+        assert_eq!(
+            store
+                .memory_list(Some("local"), None, Some("Ctrl+Shift"), false)
+                .unwrap()[0]["uses"],
+            1
+        );
+        assert!(
+            store
+                .memory_for("local", "Close the window", 5)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .memory_revoke(Some("peer:x"), "m2", 60)
+                .unwrap_err()
+                .code(),
+            "operation_unknown"
+        );
         store.memory_revoke(Some("local"), "m2", 60).unwrap();
-        assert_eq!(store.memory_revoke(None, "m2", 61).unwrap_err().code(), "operation_state");
-        assert!(store.memory_for("local", "Open Calculator", 5).unwrap().is_empty(), "a revoked record is not given");
+        assert_eq!(
+            store.memory_revoke(None, "m2", 61).unwrap_err().code(),
+            "operation_state"
+        );
+        assert!(
+            store
+                .memory_for("local", "Open Calculator", 5)
+                .unwrap()
+                .is_empty(),
+            "a revoked record is not given"
+        );
         store.memory_delete("m3").unwrap();
-        assert_eq!(store.memory_delete("m3").unwrap_err().code(), "operation_unknown");
+        assert_eq!(
+            store.memory_delete("m3").unwrap_err().code(),
+            "operation_unknown"
+        );
     }
 
     #[test]
     fn an_approval_is_asked_once_decided_by_the_person_and_admits_one_call_within_its_time() {
         let store = Store::in_memory();
-        assert_eq!(store.approval_use("local", "mouse_click", 0).unwrap(), None, "nothing was approved");
-        let id = store.approval_ask("a1", "local", "mouse_click", "privileged", 1, 1_000).unwrap();
+        assert_eq!(
+            store.approval_use("local", "mouse_click", 0).unwrap(),
+            None,
+            "nothing was approved"
+        );
+        let id = store
+            .approval_ask("a1", "local", "mouse_click", "privileged", 1, 1_000)
+            .unwrap();
         assert_eq!(id, "a1");
-        assert_eq!(store.approval_ask("a2", "local", "mouse_click", "privileged", 1, 2_000).unwrap(), "a1", "the same request waits");
-        assert_eq!(store.approval_ask("a3", "peer:x", "mouse_click", "privileged", 1, 2_000).unwrap(), "a3", "another caller asks for itself");
-        assert_eq!(store.approval_use("local", "mouse_click", 3_000).unwrap(), None, "asked is not approved");
-        assert_eq!(store.approval_decide("a1", true, 4_000).unwrap()["state"], "approved");
-        assert_eq!(store.approval_decide("a1", false, 5_000).unwrap_err().code(), "operation_state");
-        assert_eq!(store.approval_use("peer:x", "mouse_click", 5_000).unwrap(), None, "it is the caller's own");
-        assert_eq!(store.approval_use("local", "windows_close", 5_000).unwrap(), None, "and for that tool only");
-        assert_eq!(store.approval_use("local", "mouse_click", 5_000).unwrap().as_deref(), Some("a1"));
-        assert_eq!(store.approval_use("local", "mouse_click", 5_001).unwrap(), None, "one approval, one call");
-        assert_eq!(store.approval_decide("a3", false, 6_000).unwrap()["state"], "denied");
-        assert_eq!(store.approval_use("peer:x", "mouse_click", 6_001).unwrap(), None);
-        assert_eq!(store.approval_decide("nope", true, 0).unwrap_err().code(), "operation_unknown");
+        assert_eq!(
+            store
+                .approval_ask("a2", "local", "mouse_click", "privileged", 1, 2_000)
+                .unwrap(),
+            "a1",
+            "the same request waits"
+        );
+        assert_eq!(
+            store
+                .approval_ask("a3", "peer:x", "mouse_click", "privileged", 1, 2_000)
+                .unwrap(),
+            "a3",
+            "another caller asks for itself"
+        );
+        assert_eq!(
+            store.approval_use("local", "mouse_click", 3_000).unwrap(),
+            None,
+            "asked is not approved"
+        );
+        assert_eq!(
+            store.approval_decide("a1", true, 4_000).unwrap()["state"],
+            "approved"
+        );
+        assert_eq!(
+            store
+                .approval_decide("a1", false, 5_000)
+                .unwrap_err()
+                .code(),
+            "operation_state"
+        );
+        assert_eq!(
+            store.approval_use("peer:x", "mouse_click", 5_000).unwrap(),
+            None,
+            "it is the caller's own"
+        );
+        assert_eq!(
+            store.approval_use("local", "windows_close", 5_000).unwrap(),
+            None,
+            "and for that tool only"
+        );
+        assert_eq!(
+            store
+                .approval_use("local", "mouse_click", 5_000)
+                .unwrap()
+                .as_deref(),
+            Some("a1")
+        );
+        assert_eq!(
+            store.approval_use("local", "mouse_click", 5_001).unwrap(),
+            None,
+            "one approval, one call"
+        );
+        assert_eq!(
+            store.approval_decide("a3", false, 6_000).unwrap()["state"],
+            "denied"
+        );
+        assert_eq!(
+            store.approval_use("peer:x", "mouse_click", 6_001).unwrap(),
+            None
+        );
+        assert_eq!(
+            store.approval_decide("nope", true, 0).unwrap_err().code(),
+            "operation_unknown"
+        );
         // An approval not used in time, and a request not answered in time.
-        store.approval_ask("b1", "local", "windows_close", "irreversible", 3, 10_000).unwrap();
+        store
+            .approval_ask("b1", "local", "windows_close", "irreversible", 3, 10_000)
+            .unwrap();
         store.approval_decide("b1", true, 11_000).unwrap();
-        assert_eq!(store.approval_use("local", "windows_close", 11_000 + USE_MS + 1).unwrap(), None);
-        store.approval_ask("c1", "local", "clipboard_read", "privileged", 1, 20_000).unwrap();
-        assert_eq!(store.approval_decide("c1", true, 20_000 + ASK_MS + 1).unwrap_err().to_string(), "an operation that is expired cannot become approved");
-        let states: Vec<String> = store.approvals(20_000 + ASK_MS + 1).unwrap().iter().map(|a| format!("{}:{}", a["approval_id"].as_str().unwrap(), a["state"].as_str().unwrap())).collect();
+        assert_eq!(
+            store
+                .approval_use("local", "windows_close", 11_000 + USE_MS + 1)
+                .unwrap(),
+            None
+        );
+        store
+            .approval_ask("c1", "local", "clipboard_read", "privileged", 1, 20_000)
+            .unwrap();
+        assert_eq!(
+            store
+                .approval_decide("c1", true, 20_000 + ASK_MS + 1)
+                .unwrap_err()
+                .to_string(),
+            "an operation that is expired cannot become approved"
+        );
+        let states: Vec<String> = store
+            .approvals(20_000 + ASK_MS + 1)
+            .unwrap()
+            .iter()
+            .map(|a| {
+                format!(
+                    "{}:{}",
+                    a["approval_id"].as_str().unwrap(),
+                    a["state"].as_str().unwrap()
+                )
+            })
+            .collect();
         assert_eq!(states, ["c1:expired", "b1:expired", "a3:denied", "a1:used"]);
     }
 
@@ -1726,13 +2734,23 @@ mod tests {
     fn usage_adds_the_reports_of_one_owner_since_a_time_and_counts_an_unended_operation_as_zero() {
         let store = Store::in_memory();
         let report = |calls: u32, read: u32, written: u32| json!({"usage": {"model_calls": calls, "input_tokens": read, "output_tokens": written, "model_ms": 30}, "numbers": {"tool_calls": 4, "recovered": 1}, "elapsed_ms": 40});
-        for (id, owner, used) in [("a", "local", Some((2, 100, 10))), ("b", "local", Some((1, 50, 5))), ("c", "peer:x", Some((9, 900, 90))), ("d", "local", None)] {
+        for (id, owner, used) in [
+            ("a", "local", Some((2, 100, 10))),
+            ("b", "local", Some((1, 50, 5))),
+            ("c", "peer:x", Some((9, 900, 90))),
+            ("d", "local", None),
+        ] {
             store.begin(id, owner, "an objective").unwrap();
             if let Some((calls, read, written)) = used {
-                store.finish(id, "completed", "done", &report(calls, read, written)).unwrap();
+                store
+                    .finish(id, "completed", "done", &report(calls, read, written))
+                    .unwrap();
             }
         }
-        assert_eq!(store.usage("local", 0).unwrap(), json!({"operations": 3, "model_calls": 3, "input_tokens": 150, "output_tokens": 15, "tool_calls": 8, "recovered": 2, "model_ms": 60, "elapsed_ms": 80, "completed": 2}));
+        assert_eq!(
+            store.usage("local", 0).unwrap(),
+            json!({"operations": 3, "model_calls": 3, "input_tokens": 150, "output_tokens": 15, "tool_calls": 8, "recovered": 2, "model_ms": 60, "elapsed_ms": 80, "completed": 2})
+        );
         assert_eq!(store.usage("peer:x", 0).unwrap()["input_tokens"], 900);
         assert_eq!(store.usage("local", i64::MAX).unwrap()["operations"], 0);
         assert_eq!(store.usage("local", i64::MAX).unwrap()["tool_calls"], 0);
@@ -1750,29 +2768,78 @@ mod tests {
             store.finish(id, "completed", "done", &report).unwrap();
         }
         let usage = store.usage("local", 0).unwrap();
-        assert_eq!((&usage["operations"], &usage["cost_micros"], &usage["priced_operations"]), (&json!(3), &json!(705), &json!(2)));
-        assert!(store.usage("other", 0).unwrap().get("cost_micros").is_none());
+        assert_eq!(
+            (
+                &usage["operations"],
+                &usage["cost_micros"],
+                &usage["priced_operations"]
+            ),
+            (&json!(3), &json!(705), &json!(2))
+        );
+        assert!(
+            store
+                .usage("other", 0)
+                .unwrap()
+                .get("cost_micros")
+                .is_none()
+        );
     }
 
     #[test]
     fn an_active_learning_counts_the_objectives_it_was_given_to_and_those_that_completed() {
         let store = Store::in_memory();
-        store.learning_observe("local", "k", "press Save, then check the title", "op1", 2, 1).unwrap();
-        store.learning_observe("local", "k", "press Save, then check the title", "op2", 2, 2).unwrap();
-        let id = store.learnings(Some("local")).unwrap()[0]["learning_id"].as_i64().unwrap();
+        store
+            .learning_observe(
+                "local",
+                "k",
+                "press Save, then check the title",
+                "op1",
+                2,
+                1,
+            )
+            .unwrap();
+        store
+            .learning_observe(
+                "local",
+                "k",
+                "press Save, then check the title",
+                "op2",
+                2,
+                2,
+            )
+            .unwrap();
+        let id = store.learnings(Some("local")).unwrap()[0]["learning_id"]
+            .as_i64()
+            .unwrap();
         store.learning_set(id, "active", 3).unwrap();
         store.learning_given(&[id], true).unwrap();
         store.learning_given(&[id], false).unwrap();
         store.learning_given(&[id, 999], true).unwrap();
         let row = &store.learnings(Some("local")).unwrap()[0];
-        assert_eq!((&row["given"], &row["given_completed"], &row["state"]), (&json!(3), &json!(2), &json!("active")));
+        assert_eq!(
+            (&row["given"], &row["given_completed"], &row["state"]),
+            (&json!(3), &json!(2), &json!("active"))
+        );
     }
 
     #[test]
     fn a_job_that_waits_is_looked_at_again_later_and_uses_no_run() {
         let store = Store::in_memory();
-        store.job_add("w1", "local", "x", &json!({ "when_file": "C:/nowhere/ready.txt" }), 1_000, None, 1, 0).unwrap();
-        store.job_add("j2", "local", "y", &json!({}), 2_000, None, 1, 0).unwrap();
+        store
+            .job_add(
+                "w1",
+                "local",
+                "x",
+                &json!({ "when_file": "C:/nowhere/ready.txt" }),
+                1_000,
+                None,
+                1,
+                0,
+            )
+            .unwrap();
+        store
+            .job_add("j2", "local", "y", &json!({}), 2_000, None, 1, 0)
+            .unwrap();
         assert_eq!(store.job_due(5_000).unwrap().unwrap().id, "w1");
         store.job_wait("w1", 10_000).unwrap();
         // The job that waits lets the next one through, and is due again at its new time with its run.
@@ -1781,22 +2848,36 @@ mod tests {
         store.job_ended("j2", None, "done").unwrap();
         assert_eq!(store.job_due(9_999).unwrap(), None);
         let again = store.job_due(10_000).unwrap().unwrap();
-        assert_eq!((again.id.as_str(), &again.arguments["when_file"]), ("w1", &json!("C:/nowhere/ready.txt")));
+        assert_eq!(
+            (again.id.as_str(), &again.arguments["when_file"]),
+            ("w1", &json!("C:/nowhere/ready.txt"))
+        );
     }
 
     #[test]
     fn program_jobs_run_beside_one_objective_job_up_to_the_limit() {
         let store = Store::in_memory();
         let add = |id: &str, program: bool, at: i64| {
-            let arguments = if program { json!({ "program": "tool.exe" }) } else { json!({}) };
-            store.job_add(id, "local", "x", &arguments, at, None, 1, 0).unwrap();
+            let arguments = if program {
+                json!({ "program": "tool.exe" })
+            } else {
+                json!({})
+            };
+            store
+                .job_add(id, "local", "x", &arguments, at, None, 1, 0)
+                .unwrap();
         };
         add("o1", false, 1);
         add("p1", true, 2);
         add("p2", true, 3);
         add("p3", true, 4);
         add("o2", false, 5);
-        let next = |programs: i64| store.job_due_beside(100, programs).unwrap().map(|due| due.id);
+        let next = |programs: i64| {
+            store
+                .job_due_beside(100, programs)
+                .unwrap()
+                .map(|due| due.id)
+        };
         // As before: one run of any kind.
         assert_eq!(next(0).as_deref(), Some("o1"));
         store.job_began("o1", 100).unwrap();
@@ -1818,12 +2899,27 @@ mod tests {
     #[test]
     fn a_memory_search_puts_first_the_records_whose_subject_holds_the_words() {
         let store = Store::in_memory();
-        let add = |id: &str, subject: &str, text: &str| store.memory_add(id, "local", "semantic", subject, text, "test", None, None, 1).unwrap();
-        add("m1", "notepad", "the save dialog of the editor opens with ctrl+s");
+        let add = |id: &str, subject: &str, text: &str| {
+            store
+                .memory_add(
+                    id, "local", "semantic", subject, text, "test", None, None, 1,
+                )
+                .unwrap()
+        };
+        add(
+            "m1",
+            "notepad",
+            "the save dialog of the editor opens with ctrl+s",
+        );
         add("m2", "save dialog", "it has a file name field");
         add("m3", "editor save dialog", "the default button is Save");
         let ids = |query: &str| -> Vec<String> {
-            store.memory_list(Some("local"), None, Some(query), false).unwrap().iter().map(|r| r["memory_id"].as_str().unwrap().to_owned()).collect()
+            store
+                .memory_list(Some("local"), None, Some(query), false)
+                .unwrap()
+                .iter()
+                .map(|r| r["memory_id"].as_str().unwrap().to_owned())
+                .collect()
         };
         // Three words in the subject, then two, then none (it only mentions them).
         assert_eq!(ids("save dialog"), ["m3", "m2", "m1"]);
@@ -1836,12 +2932,34 @@ mod tests {
         let store = Store::in_memory();
         store.begin("first", "local", "an objective").unwrap();
         // An operation that has not ended has no report to add to.
-        assert!(store.then("first", &json!({ "status": "completed" })).is_err());
-        store.finish("first", "completed", "done", &json!({ "summary": "{}", "usage": { "model_calls": 1 } })).unwrap();
-        store.then("first", &json!({ "status": "failed", "code": "input_contract", "operation_id": "second" })).unwrap();
+        assert!(
+            store
+                .then("first", &json!({ "status": "completed" }))
+                .is_err()
+        );
+        store
+            .finish(
+                "first",
+                "completed",
+                "done",
+                &json!({ "summary": "{}", "usage": { "model_calls": 1 } }),
+            )
+            .unwrap();
+        store
+            .then(
+                "first",
+                &json!({ "status": "failed", "code": "input_contract", "operation_id": "second" }),
+            )
+            .unwrap();
         let read = store.get("local", "first").unwrap();
-        assert_eq!((&read["state"], &read["code"]), (&json!("completed"), &json!("done")));
-        assert_eq!(read["report"]["then"], json!({ "status": "failed", "code": "input_contract", "operation_id": "second" }));
+        assert_eq!(
+            (&read["state"], &read["code"]),
+            (&json!("completed"), &json!("done"))
+        );
+        assert_eq!(
+            read["report"]["then"],
+            json!({ "status": "failed", "code": "input_contract", "operation_id": "second" })
+        );
         assert_eq!(read["report"]["usage"]["model_calls"], 1);
         assert!(store.then("no such", &json!({})).is_err());
     }
@@ -1850,8 +2968,16 @@ mod tests {
     fn an_operation_keeps_its_steps_in_order_and_its_report() {
         let store = Store::in_memory();
         store.begin("op1", "local", "write Motus").expect("begin");
-        store.step("op1", 0, &json!({ "tool": "windows_inspect", "code": "ok" })).expect("step");
-        store.step("op1", 1, &json!({ "tool": "finish", "code": "done" })).expect("step");
+        store
+            .step(
+                "op1",
+                0,
+                &json!({ "tool": "windows_inspect", "code": "ok" }),
+            )
+            .expect("step");
+        store
+            .step("op1", 1, &json!({ "tool": "finish", "code": "done" }))
+            .expect("step");
         store
             .finish("op1", COMPLETED, "done", &json!({ "status": "completed" }))
             .expect("finish");
@@ -1870,21 +2996,43 @@ mod tests {
         assert!(!may(COMPLETED, FAILED) && !may(RUNNING, RUNNING) && !may(FAILED, RUNNING));
         let store = Store::in_memory();
         store.begin("op1", "local", "x").expect("begin");
-        store.finish("op1", FAILED, "step_limit", &json!({})).expect("finish");
-        let again = store.finish("op1", COMPLETED, "done", &json!({})).unwrap_err();
+        store
+            .finish("op1", FAILED, "step_limit", &json!({}))
+            .expect("finish");
+        let again = store
+            .finish("op1", COMPLETED, "done", &json!({}))
+            .unwrap_err();
         assert_eq!(again.code(), "operation_state");
-        assert_eq!(store.step("op1", 0, &json!({})).unwrap_err().code(), "operation_state");
-        assert_eq!(store.step("nope", 0, &json!({})).unwrap_err().code(), "operation_unknown");
-        assert_eq!(store.finish("nope", FAILED, "x", &json!({})).unwrap_err().code(), "operation_unknown");
+        assert_eq!(
+            store.step("op1", 0, &json!({})).unwrap_err().code(),
+            "operation_state"
+        );
+        assert_eq!(
+            store.step("nope", 0, &json!({})).unwrap_err().code(),
+            "operation_unknown"
+        );
+        assert_eq!(
+            store
+                .finish("nope", FAILED, "x", &json!({}))
+                .unwrap_err()
+                .code(),
+            "operation_unknown"
+        );
         // The same id twice is refused by the database.
-        assert_eq!(store.begin("op1", "local", "x").unwrap_err().code(), "operations_store_failed");
+        assert_eq!(
+            store.begin("op1", "local", "x").unwrap_err().code(),
+            "operations_store_failed"
+        );
     }
 
     #[test]
     fn one_owner_does_not_see_the_operations_of_another() {
         let store = Store::in_memory();
         store.begin("op1", "local", "x").expect("begin");
-        assert_eq!(store.get("peer:abc", "op1").unwrap_err().code(), "operation_unknown");
+        assert_eq!(
+            store.get("peer:abc", "op1").unwrap_err().code(),
+            "operation_unknown"
+        );
         assert!(store.recent("peer:abc", 5).expect("recent").is_empty());
     }
 
@@ -1896,7 +3044,9 @@ mod tests {
             let (store, cut) = Store::open(&path).expect("open");
             assert_eq!(cut, 0);
             store.begin("op1", "local", "x").expect("begin");
-            store.step("op1", 0, &json!({ "tool": "windows_inspect" })).expect("step");
+            store
+                .step("op1", 0, &json!({ "tool": "windows_inspect" }))
+                .expect("step");
             // The process ends here: no finish.
         }
         let (store, cut) = Store::open(&path).expect("open again");
@@ -1914,7 +3064,8 @@ mod tests {
     #[test]
     fn a_database_of_a_newer_motus_is_refused_and_not_touched() {
         let db = Connection::open_in_memory().expect("sqlite");
-        db.execute_batch("PRAGMA user_version = 99").expect("pragma");
+        db.execute_batch("PRAGMA user_version = 99")
+            .expect("pragma");
         let refused = Store::prepare(db).err().expect("refused");
         assert_eq!(refused.code(), "operations_store_newer");
     }

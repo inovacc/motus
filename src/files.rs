@@ -31,18 +31,37 @@ pub(crate) const PLAN_CHANGED: &str = "plan_changed";
 pub(crate) const PARTLY: &str = "partly_applied";
 
 const CATEGORIES: [(&str, &[&str]); 7] = [
-    ("Documents", &["txt", "md", "doc", "docx", "pdf", "xls", "xlsx", "ppt", "pptx", "odt", "csv", "rtf"]),
-    ("Images", &["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "tif", "tiff", "heic"]),
+    (
+        "Documents",
+        &[
+            "txt", "md", "doc", "docx", "pdf", "xls", "xlsx", "ppt", "pptx", "odt", "csv", "rtf",
+        ],
+    ),
+    (
+        "Images",
+        &[
+            "png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "tif", "tiff", "heic",
+        ],
+    ),
     ("Audio", &["mp3", "wav", "flac", "ogg", "m4a"]),
     ("Video", &["mp4", "mkv", "avi", "mov", "wmv", "webm"]),
     ("Archives", &["zip", "7z", "rar", "gz", "tar"]),
-    ("Code", &["rs", "py", "js", "ts", "go", "java", "c", "cpp", "h", "cs", "json", "toml", "yaml", "yml", "xml", "html", "css", "sh", "ps1"]),
+    (
+        "Code",
+        &[
+            "rs", "py", "js", "ts", "go", "java", "c", "cpp", "h", "cs", "json", "toml", "yaml",
+            "yml", "xml", "html", "css", "sh", "ps1",
+        ],
+    ),
     ("Programs", &["exe", "msi", "dll", "bat", "cmd"]),
 ];
 const OTHER: &str = "Other";
 
 fn by_extension(ext: &str) -> &'static str {
-    CATEGORIES.iter().find(|(_, exts)| exts.contains(&ext)).map_or(OTHER, |(name, _)| name)
+    CATEGORIES
+        .iter()
+        .find(|(_, exts)| exts.contains(&ext))
+        .map_or(OTHER, |(name, _)| name)
 }
 
 /// The category the first bytes of a file say, when they say one.
@@ -53,7 +72,11 @@ fn by_content(head: &[u8], ext: &str) -> Option<&'static str> {
     } else if is(b"\x89PNG") || is(b"\xFF\xD8\xFF") || is(b"GIF8") {
         Some("Images")
     } else if is(b"PK\x03\x04") {
-        Some(if ["docx", "xlsx", "pptx", "odt"].contains(&ext) { "Documents" } else { "Archives" })
+        Some(if ["docx", "xlsx", "pptx", "odt"].contains(&ext) {
+            "Documents"
+        } else {
+            "Archives"
+        })
     } else if is(b"7z\xBC\xAF") || is(b"Rar!") || is(b"\x1F\x8B") {
         Some("Archives")
     } else if is(b"ID3") || is(b"fLaC") || is(b"OggS") {
@@ -70,7 +93,14 @@ fn by_container(head: &[u8]) -> Option<&'static str> {
     let at = |from: usize, magic: &[u8]| head.get(from..from + magic.len()) == Some(magic);
     if at(0, b"RIFF") {
         // The form type is after the four bytes of the size.
-        return [(&b"WAVE"[..], "Audio"), (b"AVI ", "Video"), (b"WEBP", "Images")].iter().find(|(form, _)| at(8, form)).map(|(_, kind)| *kind);
+        return [
+            (&b"WAVE"[..], "Audio"),
+            (b"AVI ", "Video"),
+            (b"WEBP", "Images"),
+        ]
+        .iter()
+        .find(|(form, _)| at(8, form))
+        .map(|(_, kind)| *kind);
     }
     if at(4, b"ftyp") {
         // The major brand says what the ISO media file is for.
@@ -103,15 +133,35 @@ type Refusal = (&'static str, String);
 fn allowed(folder: &str) -> Result<PathBuf, Refusal> {
     let path = PathBuf::from(folder);
     if !path.is_absolute() || !path.is_dir() {
-        return Err((crate::code::INVALID, format!("{folder} is not the full path of a folder")));
+        return Err((
+            crate::code::INVALID,
+            format!("{folder} is not the full path of a folder"),
+        ));
     }
-    let normal = path.components().filter(|c| matches!(c, Component::Normal(_))).count();
+    let normal = path
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count();
     let lower = folder.replace('/', "\\").to_lowercase();
-    let system = ["\\windows", "\\program files", "\\program files (x86)", "\\programdata"]
-        .iter()
-        .any(|part| lower.get(2..).is_some_and(|rest| rest == *part || rest.starts_with(&format!("{part}\\"))));
+    let system = [
+        "\\windows",
+        "\\program files",
+        "\\program files (x86)",
+        "\\programdata",
+    ]
+    .iter()
+    .any(|part| {
+        lower
+            .get(2..)
+            .is_some_and(|rest| rest == *part || rest.starts_with(&format!("{part}\\")))
+    });
     if normal == 0 || system {
-        return Err((FOLDER, format!("{folder} is the root of a drive or a folder of the system; Motus does not organise it")));
+        return Err((
+            FOLDER,
+            format!(
+                "{folder} is the root of a drive or a folder of the system; Motus does not organise it"
+            ),
+        ));
     }
     Ok(path)
 }
@@ -119,9 +169,12 @@ fn allowed(folder: &str) -> Result<PathBuf, Refusal> {
 fn walk(root: &Path) -> Result<Vec<Found>, Refusal> {
     let (mut found, mut pending) = (Vec::new(), vec![root.to_path_buf()]);
     while let Some(dir) = pending.pop() {
-        let entries = std::fs::read_dir(&dir).map_err(|e| (crate::code::FAILED, format!("{}: {e}", dir.display())))?;
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|e| (crate::code::FAILED, format!("{}: {e}", dir.display())))?;
         for entry in entries.filter_map(Result::ok) {
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             // A link is not followed and not moved: what it points to is somewhere else.
             if kind.is_symlink() {
                 continue;
@@ -132,18 +185,32 @@ fn walk(root: &Path) -> Result<Vec<Found>, Refusal> {
                 continue;
             }
             if found.len() == MOST_FILES {
-                return Err((TOO_MANY, format!("more than {MOST_FILES} files; organise a folder inside it")));
+                return Err((
+                    TOO_MANY,
+                    format!("more than {MOST_FILES} files; organise a folder inside it"),
+                ));
             }
-            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
             let mut head = [0u8; 64];
-            let read = std::fs::File::open(&path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+            let read = std::fs::File::open(&path)
+                .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+                .unwrap_or(0);
             let (said, content) = (by_extension(&ext), by_content(&head[..read], &ext));
             found.push(Found {
                 rel,
                 bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
                 category: content.unwrap_or(said),
-                mismatch: content.filter(|c| *c != said && said != OTHER).map(|_| said),
+                mismatch: content
+                    .filter(|c| *c != said && said != OTHER)
+                    .map(|_| said),
             });
         }
     }
@@ -157,17 +224,21 @@ fn refusal(action: &str, (code, detail): Refusal) -> Value {
 
 /// What is in the folder. Reads; changes nothing.
 pub(crate) fn inventory(folder: &str) -> Value {
-    let (root, found) = match allowed(folder).and_then(|root| walk(&root).map(|found| (root, found))) {
-        Ok(found) => found,
-        Err(why) => return refusal("files_inventory", why),
-    };
+    let (root, found) =
+        match allowed(folder).and_then(|root| walk(&root).map(|found| (root, found))) {
+            Ok(found) => found,
+            Err(why) => return refusal("files_inventory", why),
+        };
     let mut categories = BTreeMap::<&str, (u64, u64)>::new();
     let mut extensions = BTreeMap::<String, u64>::new();
     let mut sizes = BTreeMap::<u64, Vec<&Found>>::new();
     for file in &found {
         let row = categories.entry(file.category).or_default();
         *row = (row.0 + 1, row.1 + file.bytes);
-        let ext = Path::new(&file.rel).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let ext = Path::new(&file.rel)
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
         *extensions.entry(ext).or_default() += 1;
         if file.bytes > 0 {
             sizes.entry(file.bytes).or_default().push(file);
@@ -178,16 +249,32 @@ pub(crate) fn inventory(folder: &str) -> Value {
     for (bytes, files) in sizes.iter().filter(|(_, files)| files.len() > 1) {
         for file in files {
             if let Ok(hash) = win32::sha256_file(&root.join(&file.rel)) {
-                same.entry(hash).or_insert((*bytes, Vec::new())).1.push(&file.rel);
+                same.entry(hash)
+                    .or_insert((*bytes, Vec::new()))
+                    .1
+                    .push(&file.rel);
             }
         }
     }
-    let groups: Vec<(&String, &(u64, Vec<&str>))> = same.iter().filter(|(_, (_, files))| files.len() > 1).collect();
-    let spare: u64 = groups.iter().map(|(_, (bytes, files))| bytes * (files.len() as u64 - 1)).sum();
+    let groups: Vec<(&String, &(u64, Vec<&str>))> = same
+        .iter()
+        .filter(|(_, (_, files))| files.len() > 1)
+        .collect();
+    let spare: u64 = groups
+        .iter()
+        .map(|(_, (bytes, files))| bytes * (files.len() as u64 - 1))
+        .sum();
     let mut top: Vec<(String, u64)> = extensions.into_iter().collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let categories: serde_json::Map<String, Value> =
-        categories.iter().map(|(name, (files, bytes))| ((*name).to_owned(), json!({ "files": files, "bytes": bytes }))).collect();
+    let categories: serde_json::Map<String, Value> = categories
+        .iter()
+        .map(|(name, (files, bytes))| {
+            (
+                (*name).to_owned(),
+                json!({ "files": files, "bytes": bytes }),
+            )
+        })
+        .collect();
     json!({
         "action": "files_inventory", "status": "completed", "code": crate::code::OK, "folder": root,
         "files": found.len(), "bytes": found.iter().map(|f| f.bytes).sum::<u64>(),
@@ -208,17 +295,29 @@ fn plan_file(dir: &Path, id: &str) -> PathBuf {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// `Documents/name.txt`, or `Documents/name (2).txt` when that is taken on disk or in the plan.
 fn target(root: &Path, category: &str, rel: &str, taken: &mut HashSet<String>) -> String {
     let name = Path::new(rel);
-    let stem = name.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = name.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let stem = name
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = name
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
     let mut n = 1u32;
     loop {
-        let candidate = if n == 1 { format!("{category}/{stem}{ext}") } else { format!("{category}/{stem} ({n}){ext}") };
+        let candidate = if n == 1 {
+            format!("{category}/{stem}{ext}")
+        } else {
+            format!("{category}/{stem} ({n}){ext}")
+        };
         if !root.join(&candidate).exists() && taken.insert(candidate.to_lowercase()) {
             return candidate;
         }
@@ -229,12 +328,17 @@ fn target(root: &Path, category: &str, rel: &str, taken: &mut HashSet<String>) -
 /// The exact moves that would organise the folder, kept in `dir` as `<id>.plan.json`. Nothing
 /// moves. A file already in the folder of its category stays where it is.
 pub(crate) fn plan(folder: &str, dir: &Path, id: &str) -> Value {
-    let (root, found) = match allowed(folder).and_then(|root| walk(&root).map(|found| (root, found))) {
-        Ok(found) => found,
-        Err(why) => return refusal("files_plan", why),
-    };
+    let (root, found) =
+        match allowed(folder).and_then(|root| walk(&root).map(|found| (root, found))) {
+            Ok(found) => found,
+            Err(why) => return refusal("files_plan", why),
+        };
     let (mut taken, mut moves, mut unreadable) = (HashSet::new(), Vec::new(), Vec::new());
-    let in_place = |file: &Found| file.rel.split_once('/').is_some_and(|(top, _)| top.eq_ignore_ascii_case(file.category));
+    let in_place = |file: &Found| {
+        file.rel
+            .split_once('/')
+            .is_some_and(|(top, _)| top.eq_ignore_ascii_case(file.category))
+    };
     for file in found.iter().filter(|file| !in_place(file)) {
         match win32::sha256_file(&root.join(&file.rel)) {
             Ok(hash) => moves.push(json!({
@@ -245,12 +349,26 @@ pub(crate) fn plan(folder: &str, dir: &Path, id: &str) -> Value {
     }
     let mut per = BTreeMap::<String, u64>::new();
     for step in &moves {
-        *per.entry(step["to"].as_str().unwrap_or_default().split('/').next().unwrap_or_default().to_owned()).or_default() += 1;
+        *per.entry(
+            step["to"]
+                .as_str()
+                .unwrap_or_default()
+                .split('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+        .or_default() += 1;
     }
     let kept = json!({ "plan_id": id, "folder": root, "created_ms": now_ms(), "moves": moves });
     let path = plan_file(dir, id);
-    if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, kept.to_string())) {
-        return refusal("files_plan", (crate::code::FAILED, format!("{}: {e}", path.display())));
+    if let Err(e) =
+        std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, kept.to_string()))
+    {
+        return refusal(
+            "files_plan",
+            (crate::code::FAILED, format!("{}: {e}", path.display())),
+        );
     }
     json!({
         "action": "files_plan", "status": "completed", "code": crate::code::OK, "dry_run": true,
@@ -276,32 +394,57 @@ fn load(dir: &Path, id: &str) -> Result<Plan, Refusal> {
         return Err(unknown());
     }
     let bytes = std::fs::read(plan_file(dir, id)).map_err(|_| unknown())?;
-    let kept: Value = serde_json::from_slice(&bytes).map_err(|e| (PLAN_CHANGED, format!("the plan file is not a plan: {e}")))?;
+    let kept: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| (PLAN_CHANGED, format!("the plan file is not a plan: {e}")))?;
     let text = |v: &Value| v.as_str().map(str::to_owned);
-    let inside = |rel: &str| !rel.is_empty() && Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)));
+    let inside = |rel: &str| {
+        !rel.is_empty()
+            && Path::new(rel)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+    };
     let moves: Option<Vec<(String, String, String)>> = kept["moves"].as_array().and_then(|moves| {
         moves
             .iter()
-            .map(|m| Some((text(&m["from"])?, text(&m["to"])?, text(&m["sha256"])?)).filter(|(from, to, _)| inside(from) && inside(to)))
+            .map(|m| {
+                Some((text(&m["from"])?, text(&m["to"])?, text(&m["sha256"])?))
+                    .filter(|(from, to, _)| inside(from) && inside(to))
+            })
             .collect()
     });
     match (text(&kept["folder"]), moves) {
-        (Some(root), Some(moves)) => Ok(Plan { root: PathBuf::from(root), moves, hash: win32::sha256_hex(&bytes) }),
-        _ => Err((PLAN_CHANGED, "the plan file is not a plan: a move leaves the folder or lacks a part".into())),
+        (Some(root), Some(moves)) => Ok(Plan {
+            root: PathBuf::from(root),
+            moves,
+            hash: win32::sha256_hex(&bytes),
+        }),
+        _ => Err((
+            PLAN_CHANGED,
+            "the plan file is not a plan: a move leaves the folder or lacks a part".into(),
+        )),
     }
 }
 
 /// The person's approval of the plan as its file is now. Returns the number of its moves.
 pub(crate) fn approve(dir: &Path, id: &str) -> Result<usize, (&'static str, String)> {
     let plan = load(dir, id)?;
-    std::fs::write(dir.join(format!("{id}.approved")), &plan.hash).map_err(|e| (crate::code::FAILED, e.to_string()))?;
+    std::fs::write(dir.join(format!("{id}.approved")), &plan.hash)
+        .map_err(|e| (crate::code::FAILED, e.to_string()))?;
     Ok(plan.moves.len())
 }
 
 fn approved(dir: &Path, id: &str, plan: &Plan) -> Result<(), Refusal> {
     match std::fs::read_to_string(dir.join(format!("{id}.approved"))) {
-        Err(_) => Err((NOT_APPROVED, format!("the person has not approved this plan; they do it with: motus files approve {id}"))),
-        Ok(hash) if hash.trim() != plan.hash => Err((PLAN_CHANGED, "the plan file is not the one the person approved".into())),
+        Err(_) => Err((
+            NOT_APPROVED,
+            format!(
+                "the person has not approved this plan; they do it with: motus files approve {id}"
+            ),
+        )),
+        Ok(hash) if hash.trim() != plan.hash => Err((
+            PLAN_CHANGED,
+            "the plan file is not the one the person approved".into(),
+        )),
         Ok(_) => Ok(()),
     }
 }
@@ -319,7 +462,12 @@ impl Journal {
             .unwrap_or_default()
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter_map(|line| Some((usize::try_from(line["move"].as_u64()?).ok()?, line["state"].as_str()?.to_owned())))
+            .filter_map(|line| {
+                Some((
+                    usize::try_from(line["move"].as_u64()?).ok()?,
+                    line["state"].as_str()?.to_owned(),
+                ))
+            })
             .collect();
         Self { file, last }
     }
@@ -371,7 +519,11 @@ pub(crate) fn apply(dir: &Path, id: &str) -> Value {
                 skipped.push(json!({ "from": from, "to": to, "why": why }));
                 continue;
             }
-            let ready = dest.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| e.to_string()).and_then(|()| journal.note(n, "begun"));
+            let ready = dest
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .map_err(|e| e.to_string())
+                .and_then(|()| journal.note(n, "begun"));
             if let Err(why) = ready {
                 return refusal("files_apply", (crate::code::FAILED, why));
             }
@@ -381,7 +533,8 @@ pub(crate) fn apply(dir: &Path, id: &str) -> Value {
             }
             if !is(&dest) {
                 let _ = std::fs::rename(&dest, &source);
-                skipped.push(json!({ "from": from, "to": to, "why": "hash_differs_after_the_move" }));
+                skipped
+                    .push(json!({ "from": from, "to": to, "why": "hash_differs_after_the_move" }));
                 continue;
             }
         }
@@ -415,7 +568,12 @@ pub(crate) fn rollback(dir: &Path, id: &str) -> Value {
         } else if !win32::sha256_file(&dest).is_ok_and(|found| found == *hash) {
             Some("the file is no longer the one that was moved".to_owned())
         } else {
-            source.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::rename(&dest, &source)).err().map(|e| e.to_string())
+            source
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::rename(&dest, &source))
+                .err()
+                .map(|e| e.to_string())
         };
         if let Some(why) = why {
             kept.push(json!({ "file": to, "why": why }));
@@ -442,7 +600,13 @@ pub(crate) fn plans(dir: &Path) -> Vec<Value> {
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().to_string_lossy().strip_suffix(".plan.json").map(str::to_owned))
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .strip_suffix(".plan.json")
+                .map(str::to_owned)
+        })
         .collect();
     ids.sort();
     ids.iter()
@@ -507,14 +671,30 @@ mod tests {
     fn the_inventory_counts_puts_content_before_extension_and_names_the_files_that_are_the_same() {
         let (root, _) = tree("inventory");
         let report = inventory(&root.to_string_lossy());
-        assert_eq!((&report["code"], &report["files"]), (&json!("ok"), &json!(6)), "{report}");
+        assert_eq!(
+            (&report["code"], &report["files"]),
+            (&json!("ok"), &json!(6)),
+            "{report}"
+        );
         assert_eq!(report["categories"]["Documents"]["files"], 3);
         assert_eq!(report["categories"]["Images"]["files"], 1);
-        assert_eq!(report["categories"]["Programs"]["files"], 1, "a .txt that is a program");
+        assert_eq!(
+            report["categories"]["Programs"]["files"], 1,
+            "a .txt that is a program"
+        );
         assert_eq!(report["categories"]["Other"]["files"], 1);
-        assert_eq!(report["content_says_otherwise"][0], json!({ "file": "notes.txt", "extension_says": "Documents", "content_says": "Programs" }));
-        assert_eq!((&report["duplicate_groups"], &report["duplicate_bytes"]), (&json!(1), &json!(13)));
-        assert_eq!(report["duplicates"][0]["files"], json!(["a.txt", "sub/a.txt"]));
+        assert_eq!(
+            report["content_says_otherwise"][0],
+            json!({ "file": "notes.txt", "extension_says": "Documents", "content_says": "Programs" })
+        );
+        assert_eq!(
+            (&report["duplicate_groups"], &report["duplicate_bytes"]),
+            (&json!(1), &json!(13))
+        );
+        assert_eq!(
+            report["duplicates"][0]["files"],
+            json!(["a.txt", "sub/a.txt"])
+        );
         assert_eq!(inventory("C:\\")["code"], FOLDER);
         assert_eq!(inventory("C:\\Windows\\System32")["code"], FOLDER);
         assert_eq!(inventory("relative\\folder")["code"], "invalid");
@@ -526,40 +706,93 @@ mod tests {
         let (root, dir) = tree("plan");
         let before = all(&root);
         let planned = plan(&root.to_string_lossy(), &dir, "p1");
-        assert_eq!((&planned["code"], &planned["moves"], &planned["stay"]), (&json!("ok"), &json!(5), &json!(1)), "{planned}");
+        assert_eq!(
+            (&planned["code"], &planned["moves"], &planned["stay"]),
+            (&json!("ok"), &json!(5), &json!(1)),
+            "{planned}"
+        );
         assert_eq!(all(&root), before, "a plan is a dry run");
         let moves: Vec<(String, String)> = plans(&dir)[0]["list"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|m| (m["from"].as_str().unwrap().to_owned(), m["to"].as_str().unwrap().to_owned()))
+            .map(|m| {
+                (
+                    m["from"].as_str().unwrap().to_owned(),
+                    m["to"].as_str().unwrap().to_owned(),
+                )
+            })
             .collect();
         let to = |from: &str| moves.iter().find(|(f, _)| f == from).unwrap().1.clone();
         assert_eq!(to("a.txt"), "Documents/a.txt");
-        assert_eq!(to("sub/a.txt"), "Documents/a (2).txt", "the same name: another name, never written over");
-        assert_eq!((to("b.PNG"), to("notes.txt"), to("thing.zzz")), ("Images/b.PNG".into(), "Programs/notes.txt".into(), "Other/thing.zzz".into()));
+        assert_eq!(
+            to("sub/a.txt"),
+            "Documents/a (2).txt",
+            "the same name: another name, never written over"
+        );
+        assert_eq!(
+            (to("b.PNG"), to("notes.txt"), to("thing.zzz")),
+            (
+                "Images/b.PNG".into(),
+                "Programs/notes.txt".into(),
+                "Other/thing.zzz".into()
+            )
+        );
         assert_eq!(apply(&dir, "p1")["code"], NOT_APPROVED);
         assert_eq!(all(&root), before);
         assert_eq!(approve(&dir, "p1").unwrap(), 5);
         // The file changes after the approval: it is not the plan that was approved.
         let file = plan_file(&dir, "p1");
         let kept = std::fs::read_to_string(&file).unwrap();
-        std::fs::write(&file, kept.replace("Other/thing.zzz", "Documents/thing.zzz")).unwrap();
+        std::fs::write(
+            &file,
+            kept.replace("Other/thing.zzz", "Documents/thing.zzz"),
+        )
+        .unwrap();
         assert_eq!(apply(&dir, "p1")["code"], PLAN_CHANGED);
         std::fs::write(&file, &kept).unwrap();
         // One file changes after the plan: it stays, the rest moves.
         std::fs::write(root.join("thing.zzz"), "edited since").unwrap();
         let applied = apply(&dir, "p1");
-        assert_eq!((&applied["code"], &applied["moved"], &applied["deleted"]), (&json!(PARTLY), &json!(4), &json!(0)), "{applied}");
+        assert_eq!(
+            (&applied["code"], &applied["moved"], &applied["deleted"]),
+            (&json!(PARTLY), &json!(4), &json!(0)),
+            "{applied}"
+        );
         assert_eq!(applied["skipped"][0]["why"], "source_changed");
-        assert_eq!(all(&root), ["Documents/a (2).txt", "Documents/a.txt", "Documents/kept.txt", "Images/b.PNG", "Programs/notes.txt", "thing.zzz"]);
-        assert_eq!(std::fs::read_to_string(root.join("Documents").join("a (2).txt")).unwrap(), "the same text", "a duplicate is kept");
+        assert_eq!(
+            all(&root),
+            [
+                "Documents/a (2).txt",
+                "Documents/a.txt",
+                "Documents/kept.txt",
+                "Images/b.PNG",
+                "Programs/notes.txt",
+                "thing.zzz"
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("Documents").join("a (2).txt")).unwrap(),
+            "the same text",
+            "a duplicate is kept"
+        );
         let again = apply(&dir, "p1");
-        assert_eq!((&again["moved"], &again["already_moved"]), (&json!(0), &json!(4)), "a second run moves nothing twice");
+        assert_eq!(
+            (&again["moved"], &again["already_moved"]),
+            (&json!(0), &json!(4)),
+            "a second run moves nothing twice"
+        );
         let back = rollback(&dir, "p1");
-        assert_eq!((&back["code"], &back["undone"]), (&json!("ok"), &json!(4)), "{back}");
+        assert_eq!(
+            (&back["code"], &back["undone"]),
+            (&json!("ok"), &json!(4)),
+            "{back}"
+        );
         assert_eq!(all(&root), before);
-        assert!(root.join("Documents").is_dir() && !root.join("Images").exists(), "a folder the moves made goes; one that held a file stays");
+        assert!(
+            root.join("Documents").is_dir() && !root.join("Images").exists(),
+            "a folder the moves made goes; one that held a file stays"
+        );
         assert_eq!(rollback(&dir, "p1")["undone"], 0);
         assert_eq!(apply(&dir, "nope")["code"], PLAN_UNKNOWN);
         assert_eq!(apply(&dir, "..\\p1")["code"], PLAN_UNKNOWN);
@@ -567,18 +800,26 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_stopped_before_it_wrote_the_end_goes_on_and_a_plan_that_leaves_the_folder_is_not_one() {
+    fn a_run_that_stopped_before_it_wrote_the_end_goes_on_and_a_plan_that_leaves_the_folder_is_not_one()
+     {
         let (root, dir) = tree("resume");
         plan(&root.to_string_lossy(), &dir, "p2");
         approve(&dir, "p2").unwrap();
         // Move 0 was begun and made, and the process ended before it wrote "done".
         let first = plans(&dir)[0]["list"][0].clone();
-        let (from, to) = (root.join(first["from"].as_str().unwrap()), root.join(first["to"].as_str().unwrap()));
+        let (from, to) = (
+            root.join(first["from"].as_str().unwrap()),
+            root.join(first["to"].as_str().unwrap()),
+        );
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::rename(&from, &to).unwrap();
         Journal::open(&dir, "p2").note(0, "begun").unwrap();
         let applied = apply(&dir, "p2");
-        assert_eq!((&applied["code"], &applied["moved"]), (&json!("ok"), &json!(5)), "{applied}");
+        assert_eq!(
+            (&applied["code"], &applied["moved"]),
+            (&json!("ok"), &json!(5)),
+            "{applied}"
+        );
         assert_eq!(plans(&dir)[0]["made"], 5);
         std::fs::write(plan_file(&dir, "p3"), json!({ "folder": root, "moves": [{ "from": "a.txt", "to": "../out.txt", "sha256": "x" }] }).to_string()).unwrap();
         assert_eq!(approve(&dir, "p3").unwrap_err().0, PLAN_CHANGED);

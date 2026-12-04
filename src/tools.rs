@@ -127,43 +127,111 @@ macro_rules! tool {
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
 static TABLE: [Entry; 56] = [
-    tool!("app_identify", false, |_d, c, a: crate::mcp::AppIdentifyArgs| { app_identify(&c, a) }),
-    tool!("app_remember", false, |_d, c, a: crate::mcp::AppRememberArgs| { app_remember(&c, a) }),
-    tool!("app_knowledge", false, |_d, c, a: crate::mcp::AppKnowledgeArgs| { app_knowledge(&c, a) }),
-    tool!("files_inventory", false, |_d, _c, a: crate::mcp::FilesFolderArgs| { files_inventory(a) }),
-    tool!("files_plan", false, |_d, _c, a: crate::mcp::FilesFolderArgs| { files_plan(a) }),
-    tool!("files_apply", false, |_d, _c, a: crate::mcp::FilesPlanIdArgs| { files_apply(a) }),
-    tool!("files_rollback", false, |_d, _c, a: crate::mcp::FilesPlanIdArgs| { files_rollback(a) }),
-    tool!("motus_learning", false, |_d, c, a: crate::mcp::LearningArgs| { motus_learning(&c, a) }),
-    tool!("motus_remember", false, |_d, c, a: crate::mcp::RememberArgs| { motus_remember(&c, a) }),
-    tool!("motus_memory", false, |_d, c, a: crate::mcp::MemoryArgs| { motus_memory(&c, a) }),
-    tool!("motus_skills", false, |_d, _c, a: crate::mcp::SkillsArgs| { motus_skills(a) }),
-    tool!("motus_agents", false, |_d, _c, a: crate::mcp::AgentsArgs| { motus_agents(a) }),
-    tool!("motus_capabilities", false, |_d, _c, a: crate::mcp::CapabilitiesArgs| {
-        motus_capabilities(a)
+    tool!(
+        "app_identify",
+        false,
+        |_d, c, a: crate::mcp::AppIdentifyArgs| { app_identify(&c, a) }
+    ),
+    tool!(
+        "app_remember",
+        false,
+        |_d, c, a: crate::mcp::AppRememberArgs| { app_remember(&c, a) }
+    ),
+    tool!(
+        "app_knowledge",
+        false,
+        |_d, c, a: crate::mcp::AppKnowledgeArgs| { app_knowledge(&c, a) }
+    ),
+    tool!(
+        "files_inventory",
+        false,
+        |_d, _c, a: crate::mcp::FilesFolderArgs| { files_inventory(a) }
+    ),
+    tool!(
+        "files_plan",
+        false,
+        |_d, _c, a: crate::mcp::FilesFolderArgs| { files_plan(a) }
+    ),
+    tool!(
+        "files_apply",
+        false,
+        |_d, _c, a: crate::mcp::FilesPlanIdArgs| { files_apply(a) }
+    ),
+    tool!(
+        "files_rollback",
+        false,
+        |_d, _c, a: crate::mcp::FilesPlanIdArgs| { files_rollback(a) }
+    ),
+    tool!(
+        "motus_learning",
+        false,
+        |_d, c, a: crate::mcp::LearningArgs| { motus_learning(&c, a) }
+    ),
+    tool!(
+        "motus_remember",
+        false,
+        |_d, c, a: crate::mcp::RememberArgs| { motus_remember(&c, a) }
+    ),
+    tool!("motus_memory", false, |_d, c, a: crate::mcp::MemoryArgs| {
+        motus_memory(&c, a)
     }),
-    tool!("motus_callers", false, |_d, _c, a: crate::mcp::CallersArgs| { motus_callers(a) }),
-    tool!("motus_notices", false, |_d, c, a: crate::mcp::NoticesArgs| { motus_notices(&c, a) }),
-    tool!("motus_trail", false, |_d, c, a: crate::mcp::TrailArgs| { motus_trail(&c, a) }),
-    tool!("motus_schedule", false, |_d, c, a: crate::mcp::ScheduleArgs| {
-        motus_schedule(&c, a)
+    tool!(
+        "motus_skills",
+        false,
+        |_d, _c, a: crate::mcp::SkillsArgs| { motus_skills(a) }
+    ),
+    tool!(
+        "motus_agents",
+        false,
+        |_d, _c, a: crate::mcp::AgentsArgs| { motus_agents(a) }
+    ),
+    tool!(
+        "motus_capabilities",
+        false,
+        |_d, _c, a: crate::mcp::CapabilitiesArgs| { motus_capabilities(a) }
+    ),
+    tool!(
+        "motus_callers",
+        false,
+        |_d, _c, a: crate::mcp::CallersArgs| { motus_callers(a) }
+    ),
+    tool!(
+        "motus_notices",
+        false,
+        |_d, c, a: crate::mcp::NoticesArgs| { motus_notices(&c, a) }
+    ),
+    tool!("motus_trail", false, |_d, c, a: crate::mcp::TrailArgs| {
+        motus_trail(&c, a)
     }),
-    tool!("motus_jobs", false, |_d, c, a: crate::mcp::JobsArgs| { motus_jobs(&c, a) }),
-    tool!("command_run", false, |_d, c, a: crate::mcp::CommandRunArgs| {
-        command_run(&c, a)
+    tool!(
+        "motus_schedule",
+        false,
+        |_d, c, a: crate::mcp::ScheduleArgs| { motus_schedule(&c, a) }
+    ),
+    tool!("motus_jobs", false, |_d, c, a: crate::mcp::JobsArgs| {
+        motus_jobs(&c, a)
     }),
+    tool!(
+        "command_run",
+        false,
+        |_d, c, a: crate::mcp::CommandRunArgs| { command_run(&c, a) }
+    ),
     tool!("motus_submit", false, |d, c, a: crate::mcp::ExecuteArgs| {
         motus_submit(&d, &c, a)
     }),
     tool!("motus_cancel", false, |d, c, a: crate::mcp::CancelArgs| {
         motus_cancel(&d, &c, a)
     }),
-    tool!("motus_operation", false, |d, c, a: crate::mcp::StoredOperationArgs| {
-        motus_operation(&d, &c, a)
-    }),
-    tool!("motus_execute", false, |d, c, a: crate::mcp::ExecuteArgs| {
-        motus_execute(&d, &c, a)
-    }),
+    tool!(
+        "motus_operation",
+        false,
+        |d, c, a: crate::mcp::StoredOperationArgs| { motus_operation(&d, &c, a) }
+    ),
+    tool!(
+        "motus_execute",
+        false,
+        |d, c, a: crate::mcp::ExecuteArgs| { motus_execute(&d, &c, a) }
+    ),
     tool!("status", true, |d, c, _a: NoArgs| status(&d, &c)),
     tool!("windows_list", true, |_d, _c, a: WindowsListArgs| {
         windows_list(a)
@@ -173,13 +241,19 @@ static TABLE: [Entry; 56] = [
         false,
         |_d, _c, a: ControlTextArgs| { windows_control_text(a) }
     ),
-    tool!("windows_inspect", false, |_d, _c, a: crate::mcp::InspectArgs| {
-        windows_inspect(a)
-    }),
+    tool!(
+        "windows_inspect",
+        false,
+        |_d, _c, a: crate::mcp::InspectArgs| { windows_inspect(a) }
+    ),
     tool!("screen_capture", true, |d, c, a: CaptureArgs| {
         screen_capture(&d, &c, a)
     }),
-    tool!("screen_compare", false, |_d, c, a: crate::mcp::CompareArgs| { screen_compare(&c, a) }),
+    tool!(
+        "screen_compare",
+        false,
+        |_d, c, a: crate::mcp::CompareArgs| { screen_compare(&c, a) }
+    ),
     tool!("mouse_move", true, |d, c, a: PointArgs| mouse_move(
         &d, &c, a
     )),
@@ -233,9 +307,11 @@ static TABLE: [Entry; 56] = [
     tool!("windows_move", false, |d, c, a: MoveWindowArgs| {
         windows_move(&d, &c, a)
     }),
-    tool!("windows_control_act", false, |d, c, a: crate::mcp::ControlActArgs| {
-        windows_control_act(&d, &c, a)
-    }),
+    tool!(
+        "windows_control_act",
+        false,
+        |d, c, a: crate::mcp::ControlActArgs| { windows_control_act(&d, &c, a) }
+    ),
     tool!("windows_close", false, |d, c, a: CloseWindowArgs| {
         windows_close(&d, &c, a)
     }),
@@ -433,12 +509,19 @@ impl Tools {
                 format!("{name} is not a tool a peer may call"),
             ));
         }
-        if let Err(denied) =
-            self.guard.decide_call(&caller.scope(), name, arguments, crate::coordination::Now::real().unix_ms)
-        {
+        if let Err(denied) = self.guard.decide_call(
+            &caller.scope(),
+            name,
+            arguments,
+            crate::coordination::Now::real().unix_ms,
+        ) {
             let scope = caller.scope();
             let unix = day_ago_ms() + 86_400_000;
-            let store = self.guard.approvals.as_deref().and_then(|path| operations(path).ok());
+            let store = self
+                .guard
+                .approvals
+                .as_deref()
+                .and_then(|path| operations(path).ok());
             match store.map(|store| store.approval_use(&scope, name, unix)) {
                 // The person approved this caller's next call of this tool: it goes on.
                 Some(Ok(Some(approval))) => self.guard.write(&json!({
@@ -513,7 +596,13 @@ impl Tools {
 
     /// As [`Self::gated`], for a tool whose class depends on what the call asks for: `arguments`
     /// holds the arguments the policy reads.
-    pub(crate) async fn gated_call<F, Fut>(&self, name: &str, arguments: &Value, caller: &Caller, body: F) -> ToolOutcome
+    pub(crate) async fn gated_call<F, Fut>(
+        &self,
+        name: &str,
+        arguments: &Value,
+        caller: &Caller,
+        body: F,
+    ) -> ToolOutcome
     where
         F: FnOnce(Arc<Desktop>, Caller) -> Fut,
         Fut: Future<Output = ToolOutcome>,
@@ -703,7 +792,9 @@ pub(crate) async fn windows_list(args: WindowsListArgs) -> ToolOutcome {
 pub(crate) async fn windows_control_text(args: ControlTextArgs) -> ToolOutcome {
     let (window, selector) = (args.window, args.selector.clone());
     // A configuration that cannot be read routes as before there was a choice.
-    let order = crate::engine::load().map(|(_, config)| config.providers.control_text).unwrap_or_default();
+    let order = crate::engine::load()
+        .map(|(_, config)| config.providers.control_text)
+        .unwrap_or_default();
     let result = tokio::task::spawn_blocking(move || {
         let id = win32::window::WindowId(args.window);
         routed(
@@ -711,7 +802,12 @@ pub(crate) async fn windows_control_text(args: ControlTextArgs) -> ToolOutcome {
             || win32::autoitx::control_text(id, &args.selector),
             || win32::control::control_text(id, &args.selector),
             // The AutoItX DLL is not usable on this machine (BACKLOG M-25, capability control.text).
-            |legacy| legacy.as_ref().err().is_some_and(|error| error.code().starts_with("autoitx_")),
+            |legacy| {
+                legacy
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| error.code().starts_with("autoitx_"))
+            },
         )
     })
     .await;
@@ -814,10 +910,14 @@ pub(crate) fn inspect_outcome(
         None => json!({ "listed": false }),
     };
     let facts = &listed.window;
-    answer["window"]["client_size"] =
-        json!(facts.client_size.map(|[width, height]| json!({ "width": width, "height": height })));
+    answer["window"]["client_size"] = json!(
+        facts
+            .client_size
+            .map(|[width, height]| json!({ "width": width, "height": height }))
+    );
     // Where a control's `position` is counted from, in screen pixels.
-    answer["window"]["client_origin"] = json!(facts.client_origin.map(|[x, y]| json!({ "x": x, "y": y })));
+    answer["window"]["client_origin"] =
+        json!(facts.client_origin.map(|[x, y]| json!({ "x": x, "y": y })));
     // What the frame allows; `windows_set_state`, `windows_minimize` and `windows_close` do them.
     answer["window"]["frame_actions"] = json!(facts.frame_actions);
     answer["window"]["focus"] = json!(facts.focus);
@@ -830,7 +930,11 @@ pub(crate) fn inspect_outcome(
         .iter()
         .map(|c| crate::evidence::control_row(c, facts.dialog))
         .collect();
-    answer["elements"] = elements.elements.iter().map(crate::evidence::element_row).collect();
+    answer["elements"] = elements
+        .elements
+        .iter()
+        .map(crate::evidence::element_row)
+        .collect();
     let answer = serde_json::to_string_pretty(&answer)
         .unwrap_or_else(|e| json!({ "error": e.to_string() }).to_string());
     ToolOutcome::with_response_text(report, answer)
@@ -878,7 +982,11 @@ pub(crate) fn control_text_outcome(
             ToolOutcome::with_response_text(report, answer)
         }
         Err(error) => {
-            let status = if error.before_the_read() { "refused" } else { "failed" };
+            let status = if error.before_the_read() {
+                "refused"
+            } else {
+                "failed"
+            };
             ToolOutcome::of(control_text_report(
                 window,
                 selector,
@@ -1041,17 +1149,26 @@ pub(crate) type StandIn = Arc<dyn Fn(&str, &[Value]) -> crate::ai::Answer + Send
 #[cfg(test)]
 pub(crate) fn stand_in_model() -> std::sync::MutexGuard<'static, Option<StandIn>> {
     static STAND_IN: Mutex<Option<StandIn>> = Mutex::new(None);
-    STAND_IN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    STAND_IN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The tools an objective runs, for a test that drives them with a stand-in for the model: the
 /// default policy, no trail, no approvals.
 #[cfg(test)]
-pub(crate) fn live_tools_for_test(desktop: &Arc<Desktop>, caller: &Caller) -> impl crate::agent::World {
+pub(crate) fn live_tools_for_test(
+    desktop: &Arc<Desktop>,
+    caller: &Caller,
+) -> impl crate::agent::World {
     LiveTools {
         desktop: Arc::clone(desktop),
         caller: caller.clone(),
-        guard: crate::policy::Guard { policy: crate::policy::Policy::default(), trail: None, approvals: None },
+        guard: crate::policy::Guard {
+            policy: crate::policy::Policy::default(),
+            trail: None,
+            approvals: None,
+        },
         depth: 0,
     }
 }
@@ -1070,18 +1187,34 @@ impl LiveTools {
     /// The run of another agent an objective's agent asked for (`agent_run`): an objective of its
     /// own for the same caller, prepared and carried out as any other, and waited for. Boxed: it
     /// is the loop inside the loop.
-    fn start_agent(&self, arguments: Value) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + '_>> {
+    fn start_agent(
+        &self,
+        arguments: Value,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send + '_>> {
         Box::pin(async move {
             if self.depth >= 1 {
-                return code::refusal("agent_run", "agent_depth", "an agent started by an agent starts none".into());
+                return code::refusal(
+                    "agent_run",
+                    "agent_depth",
+                    "an agent started by an agent starts none".into(),
+                );
             }
             // It amounts to giving an objective: that tool's gate, for the same caller.
             let now = crate::coordination::Now::real().unix_ms;
-            if let Err(denied) = self.guard.decide_call(&self.caller.scope(), "motus_execute", &Value::Null, now) {
+            if let Err(denied) =
+                self.guard
+                    .decide_call(&self.caller.scope(), "motus_execute", &Value::Null, now)
+            {
                 return code::refusal("agent_run", code::POLICY_DENIED, denied.detail("agent_run"));
             }
-            let (Some(agent), Some(objective)) = (arguments["agent"].as_str(), arguments["objective"].as_str()) else {
-                return code::refusal("agent_run", code::INVALID, "agent and objective are required".into());
+            let (Some(agent), Some(objective)) =
+                (arguments["agent"].as_str(), arguments["objective"].as_str())
+            else {
+                return code::refusal(
+                    "agent_run",
+                    code::INVALID,
+                    "agent and objective are required".into(),
+                );
             };
             let asked = crate::mcp::ExecuteArgs {
                 acquisition: None,
@@ -1128,7 +1261,10 @@ impl crate::agent::World for LiveTools {
         }
         let now = crate::coordination::Now::real().unix_ms;
         let window = arguments["window"].as_i64();
-        if let Err(denied) = self.guard.decide_call(&self.caller.scope(), tool, &arguments, now) {
+        if let Err(denied) = self
+            .guard
+            .decide_call(&self.caller.scope(), tool, &arguments, now)
+        {
             return code::refusal(tool, code::POLICY_DENIED, denied.detail(tool));
         }
         let outcome = match tool {
@@ -1144,11 +1280,13 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => windows_control_act(&self.desktop, &self.caller, a).await,
                 Err(refused) => refused,
             },
-            "files_inventory" | "files_plan" => match parse::<crate::mcp::FilesFolderArgs>(tool, arguments) {
-                Ok(a) if tool == "files_plan" => files_plan(a).await,
-                Ok(a) => files_inventory(a).await,
-                Err(refused) => refused,
-            },
+            "files_inventory" | "files_plan" => {
+                match parse::<crate::mcp::FilesFolderArgs>(tool, arguments) {
+                    Ok(a) if tool == "files_plan" => files_plan(a).await,
+                    Ok(a) => files_inventory(a).await,
+                    Err(refused) => refused,
+                }
+            }
             "files_apply" => match parse::<crate::mcp::FilesPlanIdArgs>(tool, arguments) {
                 Ok(a) => files_apply(a).await,
                 Err(refused) => refused,
@@ -1162,7 +1300,15 @@ impl crate::agent::World for LiveTools {
                 Err(refused) => refused,
             },
             "mouse_click" | "mouse_double_click" => match parse::<ClickArgs>(tool, arguments) {
-                Ok(a) => mouse_click(&self.desktop, &self.caller, a, if tool == "mouse_click" { 1 } else { 2 }).await,
+                Ok(a) => {
+                    mouse_click(
+                        &self.desktop,
+                        &self.caller,
+                        a,
+                        if tool == "mouse_click" { 1 } else { 2 },
+                    )
+                    .await
+                }
                 Err(refused) => refused,
             },
             "screen_capture" => match parse::<CaptureArgs>(tool, arguments) {
@@ -1192,7 +1338,10 @@ impl crate::agent::World for LiveTools {
         let mut answer: Value = serde_json::from_str(&outcome.text()).unwrap_or(outcome.report);
         // What this caller noted about the application of the window it just read, for the
         // version that runs now (BACKLOG M-31). Data: it changes no rule of the loop.
-        if let (true, Some(window)) = (tool == "windows_inspect" && answer["code"] == code::OK, window) {
+        if let (true, Some(window)) = (
+            tool == "windows_inspect" && answer["code"] == code::OK,
+            window,
+        ) {
             let owner = self.caller.scope();
             let known = tokio::task::spawn_blocking(move || {
                 let app = win32::application::of_window(win32::window::WindowId(window))?;
@@ -1243,11 +1392,17 @@ struct Prepared {
 fn taken_up(stored: &Value, objective: &str) -> Result<(String, String), (&'static str, String)> {
     let state = stored["state"].as_str().unwrap_or_default();
     if state != crate::operations::INTERRUPTED {
-        return Err(("operation_state", format!("the operation is {state}; only an interrupted one is resumed")));
+        return Err((
+            "operation_state",
+            format!("the operation is {state}; only an interrupted one is resumed"),
+        ));
     }
     let first = stored["objective"].as_str().unwrap_or_default().trim();
     if !objective.is_empty() && objective != first {
-        return Err((code::INVALID, "objective is not the one of the operation to resume; leave it empty".into()));
+        return Err((
+            code::INVALID,
+            "objective is not the one of the operation to resume; leave it empty".into(),
+        ));
     }
     let ended: String = stored["steps"]
         .as_array()
@@ -1259,7 +1414,9 @@ fn taken_up(stored: &Value, objective: &str) -> Result<(String, String), (&'stat
             format!(
                 "\n- {} {} -> {}",
                 step["tool"].as_str().unwrap_or("?"),
-                step.get("arguments").map(Value::to_string).unwrap_or_default(),
+                step.get("arguments")
+                    .map(Value::to_string)
+                    .unwrap_or_default(),
                 step["code"].as_str().unwrap_or("?")
             )
         })
@@ -1284,7 +1441,10 @@ fn prepare(
         |code: &'static str, detail: String| ToolOutcome::of(code::refusal(action, code, detail));
     let mut objective = a.objective.trim().to_owned();
     if (objective.is_empty() && a.resume_of.is_none()) || objective.chars().count() > 4000 {
-        return Err(refuse(code::INVALID, "objective is 1 to 4000 characters".into()));
+        return Err(refuse(
+            code::INVALID,
+            "objective is 1 to 4000 characters".into(),
+        ));
     }
     let (paths, config) = crate::engine::load()
         .map_err(|e| e.to_string())
@@ -1292,13 +1452,19 @@ fn prepare(
     // Taking up an interrupted operation: its owner only, and only in that state.
     let mut resumed = (None, String::new());
     if let Some(of) = a.resume_of.as_deref().map(str::trim) {
-        let store = operations(&paths.operations).map_err(|why| refuse("operations_store_failed", why))?;
-        let stored = store.get(&caller.scope().to_string(), of).map_err(|error| refuse(error.code(), error.to_string()))?;
-        let (first, mut told) = taken_up(&stored, &objective).map_err(|(code, why)| refuse(code, why))?;
+        let store =
+            operations(&paths.operations).map_err(|why| refuse("operations_store_failed", why))?;
+        let stored = store
+            .get(&caller.scope().to_string(), of)
+            .map_err(|error| refuse(error.code(), error.to_string()))?;
+        let (first, mut told) =
+            taken_up(&stored, &objective).map_err(|(code, why)| refuse(code, why))?;
         // The step that had begun when Motus stopped: its act carried a key, so the journal says whether it ended.
         let begun = stored["steps"].as_array().map_or(0, Vec::len);
         let key = crate::agent::step_key(&format!("motus-exec-{of}"), begun);
-        told.push_str(&begun_told(d.by_key(&caller.scope().to_string(), &key).as_ref()));
+        told.push_str(&begun_told(
+            d.by_key(&caller.scope().to_string(), &key).as_ref(),
+        ));
         objective = first;
         resumed = (Some(of.to_owned()), told);
     }
@@ -1306,13 +1472,20 @@ fn prepare(
     let daily = config.ai.daily_tokens_per_caller;
     if daily > 0 {
         let used = operations(&paths.operations)
-            .and_then(|store| store.usage(&caller.scope().to_string(), day_ago_ms()).map_err(|e| e.to_string()))
+            .and_then(|store| {
+                store
+                    .usage(&caller.scope().to_string(), day_ago_ms())
+                    .map_err(|e| e.to_string())
+            })
             .map_err(|why| refuse("operations_store_failed", why))?;
-        let tokens = used["input_tokens"].as_u64().unwrap_or(0) + used["output_tokens"].as_u64().unwrap_or(0);
+        let tokens = used["input_tokens"].as_u64().unwrap_or(0)
+            + used["output_tokens"].as_u64().unwrap_or(0);
         if tokens >= daily {
             return Err(refuse(
                 "budget_limit",
-                format!("this caller's objectives used {tokens} tokens in the last 24 hours; ai.daily_tokens_per_caller is {daily}"),
+                format!(
+                    "this caller's objectives used {tokens} tokens in the last 24 hours; ai.daily_tokens_per_caller is {daily}"
+                ),
             ));
         }
     }
@@ -1322,14 +1495,23 @@ fn prepare(
         .clone();
     // The agent's contract for what it is given: checked before anything is spent. The input
     // follows the mission of this run's copy of the agent.
-    let given = agent.input_given(a.input.as_ref()).map_err(|why| refuse("input_contract", why))?;
+    let given = agent
+        .input_given(a.input.as_ref())
+        .map_err(|why| refuse("input_contract", why))?;
     agent.mission.push_str(&given);
     // The skills the person approved whose keywords the objective holds. A register that cannot
     // be read gives none: a skill is never used on trust.
     let now = day_ago_ms() + 86_400_000;
     let (skills, skill_checks, skill_input) = operations(&paths.operations)
         .ok()
-        .and_then(|store| crate::skills::sync(store, &crate::skills::load(&paths.dir.join("skills")).0, now).ok())
+        .and_then(|store| {
+            crate::skills::sync(
+                store,
+                &crate::skills::load(&paths.dir.join("skills")).0,
+                now,
+            )
+            .ok()
+        })
         .map(|states| {
             let picked = crate::skills::pick(&states, &objective);
             // With two skills, the larger number of checks holds.
@@ -1337,7 +1519,17 @@ fn prepare(
             // The answer's keys: this run's copy of the agent asks its own and the skills' together.
             agent.output_keys = crate::skills::output_keys(&agent.output_keys, &picked);
             let missing = crate::skills::input_missing(&picked, a.input.as_ref());
-            ((picked.iter().map(|s| (s.name.clone(), s.version)).collect::<Vec<_>>(), crate::skills::guidance(&picked)), checks, missing)
+            (
+                (
+                    picked
+                        .iter()
+                        .map(|s| (s.name.clone(), s.version))
+                        .collect::<Vec<_>>(),
+                    crate::skills::guidance(&picked),
+                ),
+                checks,
+                missing,
+            )
         })
         .unwrap_or_default();
     // A skill's contract for the input, like the agent's: refused before anything is spent.
@@ -1376,7 +1568,10 @@ fn prepare(
     let key = crate::ai::Key::load(&paths, crate::app::open_ai_key)
         .map_err(|error| refuse(error.code(), error.to_string()))?;
     // The route asked: the agent's, else the configuration's. The report says it.
-    let route = agent.route.clone().unwrap_or_else(|| config.ai.model.clone());
+    let route = agent
+        .route
+        .clone()
+        .unwrap_or_else(|| config.ai.model.clone());
     let model = LiveModel(Arc::new(crate::ai::Client::new(
         &config.ai.base_url,
         &route,
@@ -1386,11 +1581,19 @@ fn prepare(
     let limits = crate::agent::Limits {
         // An agent narrows what the caller allows and never widens it.
         allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
-        max_model_calls: a.max_steps.unwrap_or(12).clamp(1, 40).min(agent.max_steps.unwrap_or(40)),
+        max_model_calls: a
+            .max_steps
+            .unwrap_or(12)
+            .clamp(1, 40)
+            .min(agent.max_steps.unwrap_or(40)),
         max_time: std::time::Duration::from_millis(
             a.timeout_ms.unwrap_or(180_000).clamp(1_000, 600_000),
         ),
-        max_tokens: a.max_tokens.unwrap_or(200_000).clamp(1_000, 2_000_000).min(agent.max_tokens.unwrap_or(2_000_000)),
+        max_tokens: a
+            .max_tokens
+            .unwrap_or(200_000)
+            .clamp(1_000, 2_000_000)
+            .min(agent.max_tokens.unwrap_or(2_000_000)),
         min_checks: skill_checks,
         acquisition: false,
     };
@@ -1408,11 +1611,18 @@ fn prepare(
         world: LiveTools {
             desktop: Arc::clone(d),
             caller: caller.clone(),
-            guard: crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: None },
+            guard: crate::policy::Guard {
+                policy: config.policy.clone(),
+                trail: Some(paths.audit.clone()),
+                approvals: None,
+            },
             depth: 0,
         },
         limits,
-        agent: crate::agents::Definition { route: Some(route), ..agent },
+        agent: crate::agents::Definition {
+            route: Some(route),
+            ..agent
+        },
         memory,
         learned,
         skills,
@@ -1442,15 +1652,22 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         if let Ok(store) = &store
             && let Err(error) = store.step(&id, n, step)
         {
-            *lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.to_string());
+            *lost
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.to_string());
         }
     };
     let operation = format!("motus-exec-{id}");
     // The person's limit comes last and only narrows: tools no objective is offered (BACKLOG M-26).
-    let denied = crate::engine::load().map(|(_, config)| config.ai.objective_tools_denied).unwrap_or_default();
+    let denied = crate::engine::load()
+        .map(|(_, config)| config.ai.objective_tools_denied)
+        .unwrap_or_default();
     let (tools, taken) = crate::agents::within(agent.own_tools().as_deref(), &denied);
     let brief = crate::agent::Brief {
-        mission: format!("{}{}{}{}{}", agent.mission, skills.1, memory.1, learned.1, resumed.1),
+        mission: format!(
+            "{}{}{}{}{}",
+            agent.mission, skills.1, memory.1, learned.1, resumed.1
+        ),
         tools,
         output_keys: agent.output_keys.clone(),
     };
@@ -1494,27 +1711,55 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         let noted: Vec<Value> = crate::learning::observations(&report)
             .into_iter()
             .filter_map(|(key, text)| {
-                let state = store.learning_observe(&owner, &key, &text, &id, crate::learning::PROPOSE_AT, now).ok()?;
+                let state = store
+                    .learning_observe(&owner, &key, &text, &id, crate::learning::PROPOSE_AT, now)
+                    .ok()?;
                 Some(json!({ "key": key, "state": state }))
             })
             .collect();
         report["learning_noted"] = json!(noted);
         // What happened, kept as an episodic record of the caller (BACKLOG M-28).
         if let Some((subject, text)) = episode(&id, &report, &objective) {
-            let memory_id = crate::desktop::new_id().chars().take(10).collect::<String>();
+            let memory_id = crate::desktop::new_id()
+                .chars()
+                .take(10)
+                .collect::<String>();
             let kept = store
-                .memory_add(&memory_id, &owner, "episodic", &subject, &text, "motus: after an objective", Some(&id), None, now)
+                .memory_add(
+                    &memory_id,
+                    &owner,
+                    "episodic",
+                    &subject,
+                    &text,
+                    "motus: after an objective",
+                    Some(&id),
+                    None,
+                    now,
+                )
                 .and_then(|_| store.memory_expires(&memory_id, now + EPISODE_DAYS * 86_400_000));
             if kept.is_ok() {
                 report["memory_noted"] = json!(memory_id);
             }
         }
     }
-    report["skills"] = json!(skills.0.iter().map(|(name, version)| json!({ "name": name, "version": version })).collect::<Vec<_>>());
-    let lost = lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    report["skills"] = json!(
+        skills
+            .0
+            .iter()
+            .map(|(name, version)| json!({ "name": name, "version": version }))
+            .collect::<Vec<_>>()
+    );
+    let lost = lost
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     // A stop its owner asked as a pause: the operation can be taken up again (`resume_of`).
     let was_paused = paused().remove(&id);
-    let (to, code) = ended_as(report["status"].as_str().unwrap_or("failed"), report["code"].as_str().unwrap_or("failed"), was_paused);
+    let (to, code) = ended_as(
+        report["status"].as_str().unwrap_or("failed"),
+        report["code"].as_str().unwrap_or("failed"),
+        was_paused,
+    );
     if code == "paused" {
         report["code"] = json!(code);
         report["summary"] = json!("paused by its owner; resume_of takes it up");
@@ -1524,13 +1769,21 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         let _ = store.learning_given(&learned.0, to == crate::operations::COMPLETED);
     }
     let (severity, text) = crate::notices::of_operation(&id, to, &code);
-    crate::notices::notices().post(&world.caller.scope().to_string(), severity, "operation", &text, day_ago_ms() + 86_400_000);
+    crate::notices::notices().post(
+        &world.caller.scope().to_string(),
+        severity,
+        "operation",
+        &text,
+        day_ago_ms() + 86_400_000,
+    );
     let ended = match &store {
         Ok(store) => {
             // An operation that could not be recorded still answers, and says so.
             let mut stored = report.clone();
             stored["record"] = json!({ "stored": true });
-            store.finish(&id, to, &code, &stored).map_err(|e| e.to_string())
+            store
+                .finish(&id, to, &code, &stored)
+                .map_err(|e| e.to_string())
         }
         Err(why) => Err(why.clone()),
     };
@@ -1552,7 +1805,8 @@ fn resources_of(operation: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-pub(crate) const DETAIL_LEVELS: [&str; 5] = ["minimal", "summary", "standard", "detailed", "diagnostic"];
+pub(crate) const DETAIL_LEVELS: [&str; 5] =
+    ["minimal", "summary", "standard", "detailed", "diagnostic"];
 
 /// The reference of the evidence of step `n` of operation `id`.
 fn evidence_ref(id: &str, n: i64) -> String {
@@ -1561,12 +1815,34 @@ fn evidence_ref(id: &str, n: i64) -> String {
 
 /// One piece of a stored operation's evidence, named by its reference or by the step number: the record of the
 /// step's action and whether its two pictures are still kept (the folder is a ring). Paths are for the local caller.
-fn evidence_of(stored: &Value, id: &str, which: &str, local: bool) -> Result<Value, (&'static str, String)> {
-    let number = which.trim().strip_prefix(&format!("motus://operations/{id}/evidence/")).unwrap_or(which.trim());
-    let n: i64 = number.parse().map_err(|_| (code::INVALID, "evidence is a reference of this operation or a step number".to_owned()))?;
-    let row = stored["steps"].as_array().into_iter().flatten().find(|row| row["n"] == n);
-    let kept = row.map(|row| &row["step"]["evidence"]).filter(|e| !e.is_null())
-        .ok_or(("evidence_unknown", format!("step {n} of this operation left no evidence")))?;
+fn evidence_of(
+    stored: &Value,
+    id: &str,
+    which: &str,
+    local: bool,
+) -> Result<Value, (&'static str, String)> {
+    let number = which
+        .trim()
+        .strip_prefix(&format!("motus://operations/{id}/evidence/"))
+        .unwrap_or(which.trim());
+    let n: i64 = number.parse().map_err(|_| {
+        (
+            code::INVALID,
+            "evidence is a reference of this operation or a step number".to_owned(),
+        )
+    })?;
+    let row = stored["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["n"] == n);
+    let kept = row
+        .map(|row| &row["step"]["evidence"])
+        .filter(|e| !e.is_null())
+        .ok_or((
+            "evidence_unknown",
+            format!("step {n} of this operation left no evidence"),
+        ))?;
     let side = |name: &str| {
         let path = kept[name]["path"].as_str();
         let mut said = json!({ "kept": path.is_some_and(|p| std::path::Path::new(p).is_file()) });
@@ -1575,12 +1851,18 @@ fn evidence_of(stored: &Value, id: &str, which: &str, local: bool) -> Result<Val
         }
         said
     };
-    let record = kept["record"]["path"].as_str()
+    let record = kept["record"]["path"]
+        .as_str()
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     let (before, after) = (side("before"), side("after"));
     if record.is_none() && before["kept"] == false && after["kept"] == false {
-        return Err(("evidence_gone", format!("the evidence of step {n} is no longer kept: the folder holds the latest pictures only")));
+        return Err((
+            "evidence_gone",
+            format!(
+                "the evidence of step {n} is no longer kept: the folder holds the latest pictures only"
+            ),
+        ));
     }
     Ok(json!({
         "operation_id": id, "evidence": evidence_ref(id, n), "n": n,
@@ -1594,8 +1876,16 @@ fn evidence_of(stored: &Value, id: &str, which: &str, local: bool) -> Result<Val
 fn picture_stays(ai: Option<&crate::config::Ai>) -> Option<Value> {
     match ai {
         Some(ai) if ai.pictures_to_model => None,
-        Some(_) => Some(code::refusal("screen_capture", "picture_may_not_leave", "the setting [ai] pictures_to_model is false: no picture is given to the model".into())),
-        None => Some(code::refusal("screen_capture", "picture_may_not_leave", "the configuration could not be read, so no picture is given to the model".into())),
+        Some(_) => Some(code::refusal(
+            "screen_capture",
+            "picture_may_not_leave",
+            "the setting [ai] pictures_to_model is false: no picture is given to the model".into(),
+        )),
+        None => Some(code::refusal(
+            "screen_capture",
+            "picture_may_not_leave",
+            "the configuration could not be read, so no picture is given to the model".into(),
+        )),
     }
 }
 
@@ -1626,8 +1916,13 @@ fn routed<T>(
 fn cost_of(ai: &crate::config::Ai, route: Option<&str>, usage: &Value) -> Option<Value> {
     let route = route.unwrap_or(&ai.model);
     let price = ai.prices.get(route)?;
-    let micros = price.cost_micros(usage["input_tokens"].as_u64().unwrap_or(0), usage["output_tokens"].as_u64().unwrap_or(0));
-    Some(json!({ "micros": micros, "currency": ai.currency, "route": route, "from": "the prices in the configuration" }))
+    let micros = price.cost_micros(
+        usage["input_tokens"].as_u64().unwrap_or(0),
+        usage["output_tokens"].as_u64().unwrap_or(0),
+    );
+    Some(
+        json!({ "micros": micros, "currency": ai.currency, "route": route, "from": "the prices in the configuration" }),
+    )
 }
 
 /// One picture (`before` or `after`) of the evidence a step left, as the PNG that was kept.
@@ -1635,17 +1930,34 @@ fn evidence_picture(stored: &Value, n: i64, side: &str) -> Result<Vec<u8>, (&'st
     if !["before", "after"].contains(&side) {
         return Err((code::INVALID, "picture is before or after".to_owned()));
     }
-    let gone = || ("evidence_gone", format!("the {side} picture of step {n} is no longer kept: the folder holds the latest pictures only"));
-    let path = stored["steps"].as_array().into_iter().flatten().find(|row| row["n"] == n)
+    let gone = || {
+        (
+            "evidence_gone",
+            format!(
+                "the {side} picture of step {n} is no longer kept: the folder holds the latest pictures only"
+            ),
+        )
+    };
+    let path = stored["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["n"] == n)
         .and_then(|row| row["step"]["evidence"][side]["path"].as_str())
         .ok_or_else(gone)?;
     let size = std::fs::metadata(path).map_err(|_| gone())?.len();
     if size > 16 * 1024 * 1024 {
-        return Err((code::FAILED, format!("the {side} picture of step {n} is {size} bytes, over what an answer carries")));
+        return Err((
+            code::FAILED,
+            format!("the {side} picture of step {n} is {size} bytes, over what an answer carries"),
+        ));
     }
     let bytes = std::fs::read(path).map_err(|_| gone())?;
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err((code::FAILED, format!("the {side} picture of step {n} is not a PNG")));
+        return Err((
+            code::FAILED,
+            format!("the {side} picture of step {n} is not a PNG"),
+        ));
     }
     Ok(bytes)
 }
@@ -1658,7 +1970,14 @@ fn at_level(operation: &Value, level: &str) -> Value {
     }
     let empty = Vec::new();
     let steps = operation["steps"].as_array().unwrap_or(&empty);
-    let not_ok: Vec<&Value> = steps.iter().filter(|row| row["step"]["code"].as_str().is_some_and(|c| !["ok", "done", "answered"].contains(&c))).collect();
+    let not_ok: Vec<&Value> = steps
+        .iter()
+        .filter(|row| {
+            row["step"]["code"]
+                .as_str()
+                .is_some_and(|c| !["ok", "done", "answered"].contains(&c))
+        })
+        .collect();
     let report = &operation["report"];
     let mut out = json!({
         "operation_id": operation["operation_id"], "state": operation["state"], "code": operation["code"],
@@ -1685,7 +2004,12 @@ fn at_level(operation: &Value, level: &str) -> Value {
     }
     // The evidence the steps left, by reference: `motus_operation` with `evidence` answers one.
     let id = operation["operation_id"].as_str().unwrap_or_default();
-    let refs: Vec<String> = steps.iter().filter(|row| !row["step"]["evidence"].is_null()).filter_map(|row| row["n"].as_i64()).map(|n| evidence_ref(id, n)).collect();
+    let refs: Vec<String> = steps
+        .iter()
+        .filter(|row| !row["step"]["evidence"].is_null())
+        .filter_map(|row| row["n"].as_i64())
+        .map(|n| evidence_ref(id, n))
+        .collect();
     if !refs.is_empty() {
         out["evidence"] = json!(refs);
     }
@@ -1723,7 +2047,15 @@ The journal has no act for the step that had begun then: none ran to an end.".to
 }
 
 /// The tools a job may call with no model: the pointer, the keyboard, an act on a control.
-const JOB_TOOLS: [&str; 7] = ["mouse_click", "mouse_double_click", "mouse_scroll", "mouse_drag", "keyboard_press_keys", "keyboard_type_text", "windows_control_act"];
+const JOB_TOOLS: [&str; 7] = [
+    "mouse_click",
+    "mouse_double_click",
+    "mouse_scroll",
+    "mouse_drag",
+    "keyboard_press_keys",
+    "keyboard_type_text",
+    "windows_control_act",
+];
 
 /// The tool of [`JOB_TOOLS`] with this name.
 fn job_tool(name: &str) -> Option<&'static str> {
@@ -1733,10 +2065,20 @@ fn job_tool(name: &str) -> Option<&'static str> {
 /// How a job's call of a tool is recorded, from the tool's report: completed only when the report is.
 fn tool_run_end(report: &Value) -> (&'static str, String) {
     let code = report["code"].as_str().unwrap_or("failed");
-    if report["status"].as_str().is_some_and(|status| status.eq_ignore_ascii_case("completed")) {
+    if report["status"]
+        .as_str()
+        .is_some_and(|status| status.eq_ignore_ascii_case("completed"))
+    {
         (crate::operations::COMPLETED, code.to_owned())
     } else {
-        (crate::operations::FAILED, if code == "ok" { "failed".to_owned() } else { code.to_owned() })
+        (
+            crate::operations::FAILED,
+            if code == "ok" {
+                "failed".to_owned()
+            } else {
+                code.to_owned()
+            },
+        )
     }
 }
 
@@ -1762,7 +2104,8 @@ fn ended_as(status: &str, code: &str, paused: bool) -> (&'static str, String) {
 
 /// The operations of this process whose owner asked a pause, by operation id.
 fn paused() -> std::sync::MutexGuard<'static, std::collections::HashSet<String>> {
-    static PAUSED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    static PAUSED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
     PAUSED
         .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
         .lock()
@@ -1779,15 +2122,31 @@ fn episode(id: &str, report: &Value, objective: &str) -> Option<(String, String)
         return None;
     }
     let short: String = id.chars().take(8).collect();
-    let said: String = objective.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(1500).collect();
-    let (status, code) = (report["status"].as_str().unwrap_or("failed"), report["code"].as_str().unwrap_or("failed"));
-    Some((format!("objective {short}"), format!("{status} ({code}): {said}")))
+    let said: String = objective
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(1500)
+        .collect();
+    let (status, code) = (
+        report["status"].as_str().unwrap_or("failed"),
+        report["code"].as_str().unwrap_or("failed"),
+    );
+    Some((
+        format!("objective {short}"),
+        format!("{status} ({code}): {said}"),
+    ))
 }
 
 /// The stop flags of the operations running in this process, by operation id.
-fn running() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>> {
-    static RUNNING: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>> =
-        std::sync::OnceLock::new();
+fn running() -> std::sync::MutexGuard<
+    'static,
+    std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
+> {
+    static RUNNING: std::sync::OnceLock<
+        Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    > = std::sync::OnceLock::new();
     RUNNING
         .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
         .lock()
@@ -1808,8 +2167,18 @@ pub(crate) async fn motus_execute(
             "an acquisition is sent with motus_submit".to_owned(),
         ));
     }
-    if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref(), a.then_inputs.as_deref())) {
-        return ToolOutcome::of(code::refusal("motus_execute", code::INVALID, why.to_owned()));
+    if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| {
+        hops_invalid(
+            a.then_agent.as_deref(),
+            a.then_objectives.as_deref(),
+            a.then_inputs.as_deref(),
+        )
+    }) {
+        return ToolOutcome::of(code::refusal(
+            "motus_execute",
+            code::INVALID,
+            why.to_owned(),
+        ));
     }
     let follow = follow_of(&a);
     let prepared = match prepare("motus_execute", d, caller, a) {
@@ -1821,7 +2190,10 @@ pub(crate) async fn motus_execute(
     running().insert(id.clone(), Arc::clone(&cancel));
     let report = carry_out(prepared, cancel).await;
     running().remove(&id);
-    let report = then_run(report, follow, |next| second_run("motus_execute", d, caller, next)).await;
+    let report = then_run(report, follow, |next| {
+        second_run("motus_execute", d, caller, next)
+    })
+    .await;
     keep_then(&id, &report);
     ToolOutcome::of(report)
 }
@@ -1833,15 +2205,26 @@ const CHAIN_MOST: usize = 3;
 /// each 1 to 64 characters. `None`: it is one, or there is none.
 fn chain_invalid(then_agent: Option<&str>) -> Option<&'static str> {
     let names: Vec<&str> = then_agent?.split(',').map(str::trim).collect();
-    (names.len() > CHAIN_MOST || names.iter().any(|name| name.is_empty() || name.chars().count() > 64))
-        .then_some("then_agent names 1 to 3 agents, separated by commas, each 1 to 64 characters")
+    (names.len() > CHAIN_MOST
+        || names
+            .iter()
+            .any(|name| name.is_empty() || name.chars().count() > 64))
+    .then_some("then_agent names 1 to 3 agents, separated by commas, each 1 to 64 characters")
 }
 
 /// Why the objectives given for the hops of a chain are refused; none when they are in order.
-fn hops_invalid(then_agent: Option<&str>, then_objectives: Option<&[String]>, then_inputs: Option<&[Value]>) -> Option<&'static str> {
+fn hops_invalid(
+    then_agent: Option<&str>,
+    then_objectives: Option<&[String]>,
+    then_inputs: Option<&[Value]>,
+) -> Option<&'static str> {
     let names = then_agent.map_or(0, |named| named.split(',').count());
-    if then_objectives.is_some_and(|objectives| objectives.len() > names || objectives.iter().any(|text| text.chars().count() > 4000)) {
-        return Some("then_objectives has at most one text for each agent then_agent names, each at most 4000 characters");
+    if then_objectives.is_some_and(|objectives| {
+        objectives.len() > names || objectives.iter().any(|text| text.chars().count() > 4000)
+    }) {
+        return Some(
+            "then_objectives has at most one text for each agent then_agent names, each at most 4000 characters",
+        );
     }
     then_inputs
         .is_some_and(|inputs| inputs.len() > names || inputs.iter().any(|input| !(input.is_null() || input.is_object()) || input.to_string().chars().count() > 4000))
@@ -1855,7 +2238,9 @@ pub(crate) fn approvals_waiting() -> usize {
         .ok()
         .and_then(|(paths, _)| operations(&paths.operations).ok())
         .and_then(|store| store.approvals(now).ok())
-        .map_or(0, |rows| rows.iter().filter(|row| row["state"] == "pending").count())
+        .map_or(0, |rows| {
+            rows.iter().filter(|row| row["state"] == "pending").count()
+        })
 }
 
 /// The next run of a chain, read from the arguments before the run takes them: the same limits,
@@ -1869,12 +2254,18 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         None => (named.trim(), None),
     };
     let (own, later) = match a.then_objectives.as_deref() {
-        Some([own, later @ ..]) => (Some(own.trim()).filter(|text| !text.is_empty()), (!later.is_empty()).then(|| later.to_vec())),
+        Some([own, later @ ..]) => (
+            Some(own.trim()).filter(|text| !text.is_empty()),
+            (!later.is_empty()).then(|| later.to_vec()),
+        ),
         _ => (None, None),
     };
     // The values given for this hop wait in `input` until the answer before it is known.
     let (own_input, later_inputs) = match a.then_inputs.as_deref() {
-        Some([own, later @ ..]) => (Some(own.clone()).filter(Value::is_object), (!later.is_empty()).then(|| later.to_vec())),
+        Some([own, later @ ..]) => (
+            Some(own.clone()).filter(Value::is_object),
+            (!later.is_empty()).then(|| later.to_vec()),
+        ),
         _ => (None, None),
     };
     Some(crate::mcp::ExecuteArgs {
@@ -1912,7 +2303,8 @@ fn second_run<'a>(
                 running().insert(id.clone(), Arc::clone(&cancel));
                 let report = carry_out(prepared, cancel).await;
                 running().remove(&id);
-                let report = then_run(report, follow, |after| second_run(action, d, caller, after)).await;
+                let report =
+                    then_run(report, follow, |after| second_run(action, d, caller, after)).await;
                 keep_then(&id, &report);
                 report
             }
@@ -1923,7 +2315,9 @@ fn second_run<'a>(
 /// Keeps `then` in the stored report of the first operation of a chain, so it is read later. A
 /// store that cannot be written loses the link, not the runs.
 fn keep_then(id: &str, report: &Value) {
-    let Some(then) = report.get("then") else { return };
+    let Some(then) = report.get("then") else {
+        return;
+    };
     if let Ok((paths, _)) = crate::engine::load()
         && let Ok(store) = operations(&paths.operations)
     {
@@ -1934,7 +2328,11 @@ fn keep_then(id: &str, report: &Value) {
 /// The chain of two runs: when there is a second (`follow`), `report` (the first run's) gets
 /// `then`: the report of the second run, made by `run` with the first's answer as its input, or
 /// why there was no second run.
-async fn then_run<F, Fut>(mut report: Value, follow: Option<crate::mcp::ExecuteArgs>, run: F) -> Value
+async fn then_run<F, Fut>(
+    mut report: Value,
+    follow: Option<crate::mcp::ExecuteArgs>,
+    run: F,
+) -> Value
 where
     F: FnOnce(crate::mcp::ExecuteArgs) -> Fut,
     Fut: Future<Output = Value>,
@@ -1944,7 +2342,9 @@ where
             Err(why) => json!({ "status": "skipped", "code": why }),
             Ok(mut input) => {
                 // What the caller gave for this hop is laid over the answer before it.
-                if let (Some(Value::Object(given)), Some(answer)) = (next.input.take(), input.as_object_mut()) {
+                if let (Some(Value::Object(given)), Some(answer)) =
+                    (next.input.take(), input.as_object_mut())
+                {
                     answer.extend(given);
                 }
                 next.input = Some(input);
@@ -1976,7 +2376,13 @@ pub(crate) async fn motus_submit(
     if let Some(request) = &a.acquisition {
         return acquisition_submit(d, caller, &a, request);
     }
-    if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref(), a.then_inputs.as_deref())) {
+    if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| {
+        hops_invalid(
+            a.then_agent.as_deref(),
+            a.then_objectives.as_deref(),
+            a.then_inputs.as_deref(),
+        )
+    }) {
         return ToolOutcome::of(code::refusal("motus_submit", code::INVALID, why.to_owned()));
     }
     let follow = follow_of(&a);
@@ -2003,7 +2409,10 @@ pub(crate) async fn motus_submit(
             running().remove(&id);
             // The second run of a chain starts when the first has ended; its report is kept in
             // the first operation's.
-            let report = then_run(report, follow, |next| second_run("motus_submit", &d, &caller, next)).await;
+            let report = then_run(report, follow, |next| {
+                second_run("motus_submit", &d, &caller, next)
+            })
+            .await;
             keep_then(&id, &report);
         }
     });
@@ -2035,13 +2444,25 @@ fn acquisition_answer(action: &str, response: Value) -> ToolOutcome {
 /// `[acquisition.requesters]` or admitted by the person (`requester_not_admitted` leaves the approval
 /// request). Its spool is made when it is accepted, and the acquirer starts on the desktop
 /// (`start_acquirer`); what keeps it from starting ends the execution `failed` with the reason.
-fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Value) -> ToolOutcome {
+fn acquisition_submit(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: &crate::mcp::ExecuteArgs,
+    request: &Value,
+) -> ToolOutcome {
     use crate::acquisition::{self as acq, Fault};
     let given_id = request["request_id"].as_str();
     let reject = |code: &'static str, field: Option<&str>, message: String| {
         acquisition_answer(
             "motus_submit",
-            acq::rejected(given_id, &Fault { code, field: field.map(str::to_owned), message }),
+            acq::rejected(
+                given_id,
+                &Fault {
+                    code,
+                    field: field.map(str::to_owned),
+                    message,
+                },
+            ),
         )
     };
     let others = [
@@ -2058,14 +2479,30 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
         ("then_inputs", a.then_inputs.is_some()),
     ];
     if let Some((name, _)) = others.iter().find(|(_, given)| *given) {
-        return reject("field_not_allowed", None, format!("{name} is not given with acquisition"));
+        return reject(
+            "field_not_allowed",
+            None,
+            format!("{name} is not given with acquisition"),
+        );
     }
     let requester = match caller {
-        Caller::Local { client: Some(name), .. } => name.clone(),
+        Caller::Local {
+            client: Some(name), ..
+        } => name.clone(),
         Caller::Local { .. } => {
-            return reject("requester_unnamed", None, "the MCP client declared no name (clientInfo.name)".into());
+            return reject(
+                "requester_unnamed",
+                None,
+                "the MCP client declared no name (clientInfo.name)".into(),
+            );
         }
-        _ => return reject("not_for_this_caller", None, "only a program on this machine sends an acquisition".into()),
+        _ => {
+            return reject(
+                "not_for_this_caller",
+                None,
+                "only a program on this machine sends an acquisition".into(),
+            );
+        }
     };
     let parsed = match acq::parse(request) {
         Ok(parsed) => parsed,
@@ -2074,7 +2511,8 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
     if let Err(fault) = acq::admit(&parsed) {
         return acquisition_answer("motus_submit", acq::rejected(given_id, &fault));
     }
-    let failed = |code: &'static str, why: String| ToolOutcome::of(code::refusal("motus_submit", code, why));
+    let failed =
+        |code: &'static str, why: String| ToolOutcome::of(code::refusal("motus_submit", code, why));
     let (paths, config) = match crate::engine::load() {
         Ok(loaded) => loaded,
         Err(why) => return failed(code::FAILED, why.to_string()),
@@ -2093,7 +2531,8 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
         return reject(
             "action_not_allowed",
             Some(&format!("/allowed_actions/{i}")),
-            "opening a message marks it read, and this machine's acquisition.mark_read is deny".into(),
+            "opening a message marks it read, and this machine's acquisition.mark_read is deny"
+                .into(),
         );
     }
     let store = match operations(&paths.operations) {
@@ -2104,7 +2543,13 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
     sweep_spools(&paths.dir, store, config.acquisition.spool_days, now_ms());
     end_person_waits(store, now_ms());
     let owner = caller.scope();
-    if let Err(refusal) = admit_requester(store, &config.acquisition, &requester, &owner, &parsed.source) {
+    if let Err(refusal) = admit_requester(
+        store,
+        &config.acquisition,
+        &requester,
+        &owner,
+        &parsed.source,
+    ) {
         return match refusal {
             Ok((code, why)) => reject(code, None, why),
             Err(error) => failed(error.code(), error.to_string()),
@@ -2133,30 +2578,63 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
         return reject(
             "too_many_waiting",
             None,
-            format!("{requester} already has {ACQUISITIONS_WAITING_MOST} acquisitions waiting for the desktop; send this one when one has started"),
+            format!(
+                "{requester} already has {ACQUISITIONS_WAITING_MOST} acquisitions waiting for the desktop; send this one when one has started"
+            ),
         );
     }
     let execution_id = match store.acquisition_begin(&claim, &owner, &objective) {
         Ok(crate::operations::Claimed::New) => {
             // Its spool exists from the start: what it reads and keeps goes there and nowhere else.
-            let spool = match acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id, &origins, may_open) {
+            let spool = match acq::Spool::create(
+                &acquisitions_root(&paths.dir),
+                &parsed,
+                &request_id,
+                &execution_id,
+                &origins,
+                may_open,
+            ) {
                 Ok(spool) => spool,
                 Err(error) => {
-                    let report = json!({ "status": crate::operations::FAILED, "code": "spool_failed" });
-                    let _ = store.finish(&execution_id, crate::operations::FAILED, "spool_failed", &report);
+                    let report =
+                        json!({ "status": crate::operations::FAILED, "code": "spool_failed" });
+                    let _ = store.finish(
+                        &execution_id,
+                        crate::operations::FAILED,
+                        "spool_failed",
+                        &report,
+                    );
                     return failed("spool_failed", error.to_string());
                 }
             };
             // Another operation drives the desktop: it waits its turn, `accepted`.
             let taken = store.running_besides(&execution_id).unwrap_or(true);
             if taken {
-                if let Err(error) = store.finish(&execution_id, crate::operations::INTERRUPTED, "queued", &Value::Null) {
+                if let Err(error) = store.finish(
+                    &execution_id,
+                    crate::operations::INTERRUPTED,
+                    "queued",
+                    &Value::Null,
+                ) {
                     return failed(error.code(), error.to_string());
                 }
             // What keeps it from starting is its end, with the reason.
-            } else if let Err((code, detail)) = start_acquirer(d, caller, &paths, &config, store, spool, &parsed, &execution_id, None) {
-                let report = json!({ "status": crate::operations::FAILED, "code": code, "detail": detail });
-                if let Err(error) = store.finish(&execution_id, crate::operations::FAILED, code, &report) {
+            } else if let Err((code, detail)) = start_acquirer(
+                d,
+                caller,
+                &paths,
+                &config,
+                store,
+                spool,
+                &parsed,
+                &execution_id,
+                None,
+            ) {
+                let report =
+                    json!({ "status": crate::operations::FAILED, "code": code, "detail": detail });
+                if let Err(error) =
+                    store.finish(&execution_id, crate::operations::FAILED, code, &report)
+                {
                     return failed(error.code(), error.to_string());
                 }
             }
@@ -2190,13 +2668,26 @@ struct Resumed {
 
 /// The pauses the person lifts (`motus acquisitions resume`): their own input, the session lock,
 /// the emergency stop, a sign-in the acquisition waits for, and a pause the requester asked.
-const PERSON_PAUSES: [&str; 5] = ["paused", "human_paused", "session_locked", "emergency_stop", "needs_person"];
+const PERSON_PAUSES: [&str; 5] = [
+    "paused",
+    "human_paused",
+    "session_locked",
+    "emergency_stop",
+    "needs_person",
+];
 
 /// Takes up a paused acquisition (`docs/designs/observable-evidence.md` 4.4): only while the
 /// desktop is free for Motus, once per pause, under the same execution id, with the executing time
 /// of its earlier runs counted against its duration. `causes` are the pauses this caller may lift.
-fn acquisition_resume(d: &Arc<Desktop>, caller: &Caller, execution_id: &str, causes: &[&str]) -> ToolOutcome {
-    let refuse = |code: &'static str, detail: String| ToolOutcome::of(code::refusal("motus_cancel", code, detail));
+fn acquisition_resume(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    execution_id: &str,
+    causes: &[&str],
+) -> ToolOutcome {
+    let refuse = |code: &'static str, detail: String| {
+        ToolOutcome::of(code::refusal("motus_cancel", code, detail))
+    };
     let (paths, config) = match crate::engine::load() {
         Ok(loaded) => loaded,
         Err(error) => return refuse(code::FAILED, error.to_string()),
@@ -2208,11 +2699,18 @@ fn acquisition_resume(d: &Arc<Desktop>, caller: &Caller, execution_id: &str, cau
     let owner = caller.scope();
     // A pause this caller may lift, read first; the take-up below checks it again in one transaction.
     match store.get(&owner, execution_id) {
-        Ok(stored) if stored["state"] == crate::operations::INTERRUPTED && causes.iter().any(|c| stored["code"] == *c) => {}
+        Ok(stored)
+            if stored["state"] == crate::operations::INTERRUPTED
+                && causes.iter().any(|c| stored["code"] == *c) => {}
         Ok(stored) => {
             return refuse(
                 "operation_state",
-                format!("the acquisition is {} ({}); this caller may lift a pause of {}", stored["state"].as_str().unwrap_or("?"), stored["code"].as_str().unwrap_or("-"), causes.join(", ")),
+                format!(
+                    "the acquisition is {} ({}); this caller may lift a pause of {}",
+                    stored["state"].as_str().unwrap_or("?"),
+                    stored["code"].as_str().unwrap_or("-"),
+                    causes.join(", ")
+                ),
             );
         }
         Err(error) => return refuse(error.code(), error.to_string()),
@@ -2220,21 +2718,32 @@ fn acquisition_resume(d: &Arc<Desktop>, caller: &Caller, execution_id: &str, cau
     // Then the desktop: a resume refused here leaves the pause as it was.
     let state = d.state();
     if !matches!(state, crate::desktop::State::Available) {
-        return refuse("desktop_not_available", format!("the desktop is {}", json!(state)));
+        return refuse(
+            "desktop_not_available",
+            format!("the desktop is {}", json!(state)),
+        );
     }
     let parsed = match store.acquisition_request(execution_id) {
-        Ok(Some(text)) => match serde_json::from_str::<Value>(&text).ok().and_then(|v| crate::acquisition::parse(&v).ok()) {
+        Ok(Some(text)) => match serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| crate::acquisition::parse(&v).ok())
+        {
             Some(parsed) => parsed,
             None => return refuse(code::FAILED, "the stored request cannot be read".into()),
         },
         Ok(None) => return refuse("operation_unknown", "no acquisition has that id".into()),
         Err(error) => return refuse(error.code(), error.to_string()),
     };
-    let Some(spool) = crate::acquisition::Spool::open(&acquisitions_root(&paths.dir), execution_id) else {
+    let Some(spool) = crate::acquisition::Spool::open(&acquisitions_root(&paths.dir), execution_id)
+    else {
         return refuse("spool_failed", "the execution's spool is gone".into());
     };
     if spool.closed() {
-        return refuse("operation_state", "the acquisition's evidence was delivered or expired; it cannot be taken up again".into());
+        return refuse(
+            "operation_state",
+            "the acquisition's evidence was delivered or expired; it cannot be taken up again"
+                .into(),
+        );
     }
     let left = match store.acquisition_resume(&owner, execution_id, causes) {
         Ok(left) => left,
@@ -2245,11 +2754,25 @@ fn acquisition_resume(d: &Arc<Desktop>, caller: &Caller, execution_id: &str, cau
          add them again. The desktop may have changed since: read the window again before any act.",
         spool.records_total()
     );
-    let resumed = Resumed { spent_ms: left["executed_ms"].as_u64().unwrap_or(0), told };
-    if let Err((code, detail)) = start_acquirer(d, caller, &paths, &config, store, spool, &parsed, execution_id, Some(resumed)) {
+    let resumed = Resumed {
+        spent_ms: left["executed_ms"].as_u64().unwrap_or(0),
+        told,
+    };
+    if let Err((code, detail)) = start_acquirer(
+        d,
+        caller,
+        &paths,
+        &config,
+        store,
+        spool,
+        &parsed,
+        execution_id,
+        Some(resumed),
+    ) {
         // It did not start: the pause stays as it was, and the caller is told why.
         let cause = left["code"].as_str().unwrap_or("paused");
-        if let Err(error) = store.finish(execution_id, crate::operations::INTERRUPTED, cause, &left) {
+        if let Err(error) = store.finish(execution_id, crate::operations::INTERRUPTED, cause, &left)
+        {
             return refuse(error.code(), error.to_string());
         }
         return refuse(code, detail);
@@ -2271,26 +2794,39 @@ fn start_next_acquisition(d: &Arc<Desktop>) {
     if !matches!(d.state(), crate::desktop::State::Available) {
         return;
     }
-    let Ok((paths, config)) = crate::engine::load() else { return };
-    let Ok(store) = operations(&paths.operations) else { return };
+    let Ok((paths, config)) = crate::engine::load() else {
+        return;
+    };
+    let Ok(store) = operations(&paths.operations) else {
+        return;
+    };
     while let Ok(Some((id, owner))) = store.acquisition_take_next() {
         let started = (|| {
-            let caller = crate::caller::Caller::of_scope(&owner).ok_or(("owner_unknown", format!("the stored owner {owner} names no caller")))?;
+            let caller = crate::caller::Caller::of_scope(&owner).ok_or((
+                "owner_unknown",
+                format!("the stored owner {owner} names no caller"),
+            ))?;
             let request = store
                 .acquisition_request(&id)
                 .ok()
                 .flatten()
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok())
                 .and_then(|value| crate::acquisition::parse(&value).ok())
-                .ok_or(("request_unreadable", "the stored request cannot be read".to_owned()))?;
+                .ok_or((
+                    "request_unreadable",
+                    "the stored request cannot be read".to_owned(),
+                ))?;
             let spool = crate::acquisition::Spool::open(&acquisitions_root(&paths.dir), &id)
                 .ok_or(("spool_failed", "the execution's spool is gone".to_owned()))?;
-            start_acquirer(d, &caller, &paths, &config, store, spool, &request, &id, None)
+            start_acquirer(
+                d, &caller, &paths, &config, store, spool, &request, &id, None,
+            )
         })();
         match started {
             Ok(()) => return,
             Err((code, detail)) => {
-                let report = json!({ "status": crate::operations::FAILED, "code": code, "detail": detail });
+                let report =
+                    json!({ "status": crate::operations::FAILED, "code": code, "detail": detail });
                 let _ = store.finish(&id, crate::operations::FAILED, code, &report);
             }
         }
@@ -2302,7 +2838,10 @@ fn start_next_acquisition(d: &Arc<Desktop>) {
 /// execution to that window, and runs the loop in acquisition mode with the platform's model and
 /// the configuration's own route. It runs in the background; its end is written to the store and
 /// read by `motus_operation`. What keeps it from starting is returned as (code, detail).
-#[allow(clippy::too_many_arguments, reason = "each is one thing the start needs, from the submit")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is one thing the start needs, from the submit"
+)]
 fn start_acquirer(
     d: &Arc<Desktop>,
     caller: &Caller,
@@ -2316,12 +2855,27 @@ fn start_acquirer(
 ) -> Result<(), (&'static str, String)> {
     let state = d.state();
     if !matches!(state, crate::desktop::State::Available) {
-        return Err(("desktop_not_available", format!("the desktop is {}", json!(state))));
+        return Err((
+            "desktop_not_available",
+            format!("the desktop is {}", json!(state)),
+        ));
     }
-    let edge = edge_path().ok_or(("browser_not_found", "Microsoft Edge is not where Motus looks for it".to_owned()))?;
-    let origin = spool.origins().into_iter().next().ok_or(("source_not_supported", "the source has no origin".to_owned()))?;
-    let key = crate::ai::Key::load(paths, crate::app::open_ai_key).map_err(|error| (error.code(), error.to_string()))?;
-    let model = LiveModel(Arc::new(crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https)));
+    let edge = edge_path().ok_or((
+        "browser_not_found",
+        "Microsoft Edge is not where Motus looks for it".to_owned(),
+    ))?;
+    let origin = spool.origins().into_iter().next().ok_or((
+        "source_not_supported",
+        "the source has no origin".to_owned(),
+    ))?;
+    let key = crate::ai::Key::load(paths, crate::app::open_ai_key)
+        .map_err(|error| (error.code(), error.to_string()))?;
+    let model = LiveModel(Arc::new(crate::ai::Client::new(
+        &config.ai.base_url,
+        &config.ai.model,
+        key,
+        crate::ai::Https,
+    )));
     let (spent_ms, told) = resumed.map_or((0, String::new()), |r| (r.spent_ms, r.told));
     let desktop = Arc::clone(d);
     let next = Arc::clone(d);
@@ -2330,7 +2884,11 @@ fn start_acquirer(
         caller: caller.clone(),
         // The acts are checked by the acquisition's own rules, not by the caller's level; the
         // trail still records them. Depth 1: it starts no other run.
-        guard: crate::policy::Guard { policy: crate::policy::Policy::default(), trail: Some(paths.audit.clone()), approvals: None },
+        guard: crate::policy::Guard {
+            policy: crate::policy::Policy::default(),
+            trail: Some(paths.audit.clone()),
+            approvals: None,
+        },
         depth: 1,
     };
     let limits = crate::agent::Limits {
@@ -2338,7 +2896,11 @@ fn start_acquirer(
         max_model_calls: 60,
         // The duration counts executing time only: a resumed run has what the paused ones left.
         max_time: std::time::Duration::from_millis(
-            request.execution_limits.max_duration_seconds.saturating_mul(1000).saturating_sub(spent_ms),
+            request
+                .execution_limits
+                .max_duration_seconds
+                .saturating_mul(1000)
+                .saturating_sub(spent_ms),
         ),
         max_tokens: 2_000_000,
         min_checks: 0,
@@ -2358,16 +2920,32 @@ fn start_acquirer(
                 let world = crate::acquisition::Acquiring {
                     inner: &tools,
                     spool,
-                    now_ms: || i64::try_from(crate::coordination::Now::real().unix_ms).unwrap_or(i64::MAX),
+                    now_ms: || {
+                        i64::try_from(crate::coordination::Now::real().unix_ms).unwrap_or(i64::MAX)
+                    },
                     window: Some(window),
                     front: || win32::window::foreground().map(|front| front.id.0),
                     pause: &|| desktop.pause_code(),
                 };
                 let operation = format!("motus-acq-{id}");
-                crate::agent::run_as(&brief, &objective, limits, &operation, &model, &world, &|_, _| {}, &cancel).await
+                crate::agent::run_as(
+                    &brief,
+                    &objective,
+                    limits,
+                    &operation,
+                    &model,
+                    &world,
+                    &|_, _| {},
+                    &cancel,
+                )
+                .await
             }
-            Ok(Err(why)) => json!({ "status": "failed", "code": "window_not_opened", "detail": why }),
-            Err(error) => json!({ "status": "failed", "code": "window_not_opened", "detail": error.to_string() }),
+            Ok(Err(why)) => {
+                json!({ "status": "failed", "code": "window_not_opened", "detail": why })
+            }
+            Err(error) => {
+                json!({ "status": "failed", "code": "window_not_opened", "detail": error.to_string() })
+            }
         };
         running().remove(&id);
         let asked_pause = paused().remove(&id);
@@ -2378,20 +2956,32 @@ fn start_acquirer(
             (crate::operations::COMPLETED, "ok".to_owned())
         } else if report["status"] == "interrupted" {
             // Paused by the person, the session lock or the stop: resumed by the person.
-            (crate::operations::INTERRUPTED, report["code"].as_str().unwrap_or("interrupted").to_owned())
+            (
+                crate::operations::INTERRUPTED,
+                report["code"].as_str().unwrap_or("interrupted").to_owned(),
+            )
         } else if cancel.load(std::sync::atomic::Ordering::Acquire) && asked_pause {
             // The requester asked a pause (motus_cancel pause): it takes it up itself.
             (crate::operations::INTERRUPTED, "paused".to_owned())
         } else if cancel.load(std::sync::atomic::Ordering::Acquire) {
             (crate::operations::CANCELLED, "cancelled".to_owned())
         } else {
-            (crate::operations::FAILED, report["code"].as_str().unwrap_or("failed").to_owned())
+            (
+                crate::operations::FAILED,
+                report["code"].as_str().unwrap_or("failed").to_owned(),
+            )
         };
         let _ = store.finish(&id, to, &code, &report);
         if code == "needs_person" {
             // A fixed text, no screen content: the person signs in, then resumes it.
             let text = crate::notices::of_sign_in(&id, &source);
-            crate::notices::notices().post(crate::notices::PERSON, "critical", "operation", &text, now_ms());
+            crate::notices::notices().post(
+                crate::notices::PERSON,
+                "critical",
+                "operation",
+                &text,
+                now_ms(),
+            );
         }
         // The desktop is given back: the acquisition that waited longest may start now.
         start_next_acquisition(&next);
@@ -2401,10 +2991,13 @@ fn start_acquirer(
 
 /// Microsoft Edge's program, where Windows installs it.
 fn edge_path() -> Option<std::path::PathBuf> {
-    ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
-        .into_iter()
-        .map(std::path::PathBuf::from)
-        .find(|path| path.exists())
+    [
+        "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+        "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+    ]
+    .into_iter()
+    .map(std::path::PathBuf::from)
+    .find(|path| path.exists())
 }
 
 /// Opens a new Edge window on `origin` and returns its id: the Edge window that was not there
@@ -2414,7 +3007,11 @@ fn open_source_window(edge: &std::path::Path, origin: &str) -> Result<i64, Strin
         let all = win32::window::list_windows().map_err(|error| error.to_string())?;
         Ok(all
             .into_iter()
-            .filter(|w| w.process.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("msedge.exe")))
+            .filter(|w| {
+                w.process
+                    .as_deref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case("msedge.exe"))
+            })
             .map(|w| w.id.0)
             .collect())
     };
@@ -2443,7 +3040,10 @@ fn admit_requester(
     owner: &str,
     source: &str,
 ) -> Result<(), Result<(&'static str, String), crate::operations::StoreError>> {
-    let listed = settings.requesters.get(requester).is_some_and(|sources| sources.iter().any(|s| s == source));
+    let listed = settings
+        .requesters
+        .get(requester)
+        .is_some_and(|sources| sources.iter().any(|s| s == source));
     if listed || store.requester_admitted(requester, source).map_err(Err)? {
         return Ok(());
     }
@@ -2452,12 +3052,30 @@ fn admit_requester(
     let tool = format!("acquisition:{source}:{requester}");
     let now = day_ago_ms() + 86_400_000;
     if let Some(approval) = store.approval_use(owner, &tool, now).map_err(Err)? {
-        return store.requester_admit(requester, source, &approval, now).map_err(Err);
+        return store
+            .requester_admit(requester, source, &approval, now)
+            .map_err(Err);
     }
     let id = crate::desktop::new_id().chars().take(8).collect::<String>();
-    let id = store.approval_ask(&id, owner, &tool, crate::policy::Impact::External.name(), 2, now).map_err(Err)?;
-    let text = crate::notices::of_approval(&id, owner, &tool, crate::policy::Impact::External.name());
-    crate::notices::notices().post(crate::notices::PERSON, "critical", crate::notices::APPROVAL, &text, now);
+    let id = store
+        .approval_ask(
+            &id,
+            owner,
+            &tool,
+            crate::policy::Impact::External.name(),
+            2,
+            now,
+        )
+        .map_err(Err)?;
+    let text =
+        crate::notices::of_approval(&id, owner, &tool, crate::policy::Impact::External.name());
+    crate::notices::notices().post(
+        crate::notices::PERSON,
+        "critical",
+        crate::notices::APPROVAL,
+        &text,
+        now,
+    );
     Err(Ok((
         "requester_not_admitted",
         format!(
@@ -2492,10 +3110,19 @@ fn acquisition_response(
         code: stored["code"].as_str(),
         created_ms: stored["created_ms"].as_i64().unwrap_or_default(),
         updated_ms: stored["updated_ms"].as_i64().unwrap_or_default(),
-        records_total: spool.as_ref().map_or(0, crate::acquisition::Spool::records_made),
-        limitations: spool.as_ref().map(crate::acquisition::Spool::limitations).unwrap_or_default(),
+        records_total: spool
+            .as_ref()
+            .map_or(0, crate::acquisition::Spool::records_made),
+        limitations: spool
+            .as_ref()
+            .map(crate::acquisition::Spool::limitations)
+            .unwrap_or_default(),
     });
-    if let Some(dir) = spool.as_ref().map(crate::acquisition::Spool::handoff_dir).filter(|dir| dir.is_dir()) {
+    if let Some(dir) = spool
+        .as_ref()
+        .map(crate::acquisition::Spool::handoff_dir)
+        .filter(|dir| dir.is_dir())
+    {
         response["handoff_dir"] = json!(dir.to_string_lossy());
     }
     Ok(Some(response))
@@ -2509,7 +3136,9 @@ fn acquisition_delivered(
     caller: &Caller,
     id: &str,
 ) -> ToolOutcome {
-    let refuse = |code: &'static str, detail: String| ToolOutcome::of(code::refusal("motus_cancel", code, detail));
+    let refuse = |code: &'static str, detail: String| {
+        ToolOutcome::of(code::refusal("motus_cancel", code, detail))
+    };
     let owner = caller.scope();
     let response = match acquisition_response(store, data, &owner, id) {
         Ok(Some(response)) => response,
@@ -2517,7 +3146,13 @@ fn acquisition_delivered(
         Err(error) => return refuse(error.code(), error.to_string()),
     };
     if response["completed_at"].is_null() {
-        return refuse("operation_state", format!("the acquisition is {}", response["status"].as_str().unwrap_or("not ended")));
+        return refuse(
+            "operation_state",
+            format!(
+                "the acquisition is {}",
+                response["status"].as_str().unwrap_or("not ended")
+            ),
+        );
     }
     if let Some(mut spool) = crate::acquisition::Spool::open(&acquisitions_root(data), id)
         && let Err(error) = spool.deliver()
@@ -2540,7 +3175,9 @@ fn acquisition_reader(
 ) -> Result<(), crate::operations::StoreError> {
     match store.acquisition_of(id)? {
         Some((requester, ..)) => match caller {
-            Caller::Local { client: Some(name), .. } if *name == requester => Ok(()),
+            Caller::Local {
+                client: Some(name), ..
+            } if *name == requester => Ok(()),
             _ => Err(crate::operations::StoreError::Unknown),
         },
         None => Ok(()),
@@ -2548,7 +3185,11 @@ fn acquisition_reader(
 }
 
 /// Asks one of the caller's running operations to stop.
-pub(crate) async fn motus_cancel(d: &Arc<Desktop>, caller: &Caller, a: crate::mcp::CancelArgs) -> ToolOutcome {
+pub(crate) async fn motus_cancel(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: crate::mcp::CancelArgs,
+) -> ToolOutcome {
     let refuse = |code: &'static str, detail: String| {
         ToolOutcome::of(code::refusal("motus_cancel", code, detail))
     };
@@ -2564,7 +3205,9 @@ pub(crate) async fn motus_cancel(d: &Arc<Desktop>, caller: &Caller, a: crate::mc
     // Taking up a paused acquisition: the person lifts any pause; a requester only one it asked.
     if a.resume == Some(true) {
         let causes: &[&str] = match caller {
-            Caller::Local { client: Some(name), .. } if name == code::PERSON_CLIENT => &PERSON_PAUSES,
+            Caller::Local {
+                client: Some(name), ..
+            } if name == code::PERSON_CLIENT => &PERSON_PAUSES,
             _ => match acquisition_reader(store, caller, &a.operation_id) {
                 Ok(()) => &["paused"],
                 Err(error) => return refuse(error.code(), error.to_string()),
@@ -2603,7 +3246,10 @@ pub(crate) async fn motus_cancel(d: &Arc<Desktop>, caller: &Caller, a: crate::mc
         }
         _ => refuse(
             "operation_state",
-            format!("the operation is {}", stored["state"].as_str().unwrap_or("ended")),
+            format!(
+                "the operation is {}",
+                stored["state"].as_str().unwrap_or("ended")
+            ),
         ),
     }
 }
@@ -2638,15 +3284,25 @@ const PERSON_WAIT_MS: i64 = 30 * 60_000;
 /// Ends the acquisitions that waited for the person to sign in longer than [`PERSON_WAIT_MS`]
 /// (`person_not_available`). Returns how many ended now.
 fn end_person_waits(store: &crate::operations::Store, now_ms: i64) -> usize {
-    now_ms.checked_sub(PERSON_WAIT_MS).map_or(0, |cutoff| store.acquisitions_end_person_waits(cutoff).unwrap_or(0))
+    now_ms.checked_sub(PERSON_WAIT_MS).map_or(0, |cutoff| {
+        store.acquisitions_end_person_waits(cutoff).unwrap_or(0)
+    })
 }
 
 /// Expires the spool of every acquisition that stopped running more than `days` ago and whose
 /// requester never confirmed delivery: its readings, records and hand-off folder are deleted and its
 /// response says `expired`. Returns how many were expired now; a spool that cannot be read or
 /// deleted is left for the next sweep.
-fn sweep_spools(dir: &std::path::Path, store: &crate::operations::Store, days: u32, now_ms: i64) -> usize {
-    let Some(cutoff) = i64::from(days).checked_mul(86_400_000).and_then(|age| now_ms.checked_sub(age)) else {
+fn sweep_spools(
+    dir: &std::path::Path,
+    store: &crate::operations::Store,
+    days: u32,
+    now_ms: i64,
+) -> usize {
+    let Some(cutoff) = i64::from(days)
+        .checked_mul(86_400_000)
+        .and_then(|age| now_ms.checked_sub(age))
+    else {
         return 0;
     };
     let root = acquisitions_root(dir);
@@ -2676,8 +3332,14 @@ fn store_for(action: &'static str) -> Result<&'static crate::operations::Store, 
 /// Keeps an objective to be carried out later (BACKLOG M-20). Nothing runs here: the engine's
 /// ticker starts it when it is due.
 pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs) -> ToolOutcome {
-    let invalid = |why: &str| ToolOutcome::of(code::refusal("motus_schedule", code::INVALID, why.into()));
-    let program = a.program.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned);
+    let invalid =
+        |why: &str| ToolOutcome::of(code::refusal("motus_schedule", code::INVALID, why.into()));
+    let program = a
+        .program
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned);
     if program.is_some() && !a.objective.trim().is_empty() {
         return invalid("give an objective or a program, not both");
     }
@@ -2687,7 +3349,11 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     let tool = match a.tool.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(name) => match job_tool(name) {
             Some(tool) => Some(tool),
-            None => return invalid("tool is one of mouse_click, mouse_double_click, mouse_scroll, mouse_drag, keyboard_press_keys, keyboard_type_text, windows_control_act"),
+            None => {
+                return invalid(
+                    "tool is one of mouse_click, mouse_double_click, mouse_scroll, mouse_drag, keyboard_press_keys, keyboard_type_text, windows_control_act",
+                );
+            }
         },
         None => None,
     };
@@ -2696,7 +3362,9 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     }
     match (&tool, &a.tool_arguments) {
         (None, Some(_)) => return invalid("tool_arguments go with tool"),
-        (Some(_), Some(arguments)) if !arguments.is_object() || arguments.to_string().chars().count() > 4000 => {
+        (Some(_), Some(arguments))
+            if !arguments.is_object() || arguments.to_string().chars().count() > 4000 =>
+        {
             return invalid("tool_arguments is one JSON object, at most 4000 characters");
         }
         _ => {}
@@ -2724,7 +3392,9 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     if wait > 2_592_000 {
         return invalid("in_seconds is 0 to 2592000");
     }
-    if a.every_seconds.is_some_and(|every| !(60..=604_800).contains(&every)) {
+    if a.every_seconds
+        .is_some_and(|every| !(60..=604_800).contains(&every))
+    {
         return invalid("every_seconds is 60 to 604800");
     }
     let runs = a.runs.unwrap_or(1);
@@ -2734,17 +3404,28 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     if a.retries.is_some_and(|retries| retries > 5) {
         return invalid("retries is 0 to 5");
     }
-    if a.until_seconds.is_some_and(|until| !(60..=2_678_400).contains(&until) || until <= wait) {
+    if a.until_seconds
+        .is_some_and(|until| !(60..=2_678_400).contains(&until) || until <= wait)
+    {
         return invalid("until_seconds is 60 to 2678400 and after in_seconds");
     }
-    if a.when_file.as_ref().is_some_and(|file| file.chars().count() > 1000 || !std::path::Path::new(file).is_absolute()) {
+    if a.when_file.as_ref().is_some_and(|file| {
+        file.chars().count() > 1000 || !std::path::Path::new(file).is_absolute()
+    }) {
         return invalid("when_file is the full path of a file, at most 1000 characters");
     }
-    if a.when_window.as_ref().is_some_and(|text| text.trim().is_empty() || text.chars().count() > 200) {
+    if a.when_window
+        .as_ref()
+        .is_some_and(|text| text.trim().is_empty() || text.chars().count() > 200)
+    {
         return invalid("when_window is 1 to 200 characters");
     }
-    if a.when_process.as_ref().is_some_and(|name| name.trim().is_empty() || name.chars().count() > 100 || name.contains(['/', '\\', ':'])) {
-        return invalid("when_process is a program's file name, 1 to 100 characters, with no folder");
+    if a.when_process.as_ref().is_some_and(|name| {
+        name.trim().is_empty() || name.chars().count() > 100 || name.contains(['/', '\\', ':'])
+    }) {
+        return invalid(
+            "when_process is a program's file name, 1 to 100 characters, with no folder",
+        );
     }
     let store = match store_for("motus_schedule") {
         Ok(store) => store,
@@ -2757,7 +3438,11 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
         return invalid(why);
     }
     let now = day_ago_ms() + 86_400_000;
-    let ms = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX).saturating_mul(1000);
+    let ms = |seconds: u64| {
+        i64::try_from(seconds)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1000)
+    };
     let id = crate::desktop::new_id();
     let arguments = json!({
         "then_agent": a.then_agent,
@@ -2771,15 +3456,32 @@ pub(crate) async fn motus_schedule(caller: &Caller, a: crate::mcp::ScheduleArgs)
     let first = now.saturating_add(ms(wait));
     let deadline = a.until_seconds.map(|until| now.saturating_add(ms(until)));
     let added = store
-        .job_add(&id, &caller.scope().to_string(), &objective, &arguments, first, a.every_seconds.map(ms), runs, now)
+        .job_add(
+            &id,
+            &caller.scope().to_string(),
+            &objective,
+            &arguments,
+            first,
+            a.every_seconds.map(ms),
+            runs,
+            now,
+        )
         .and_then(|()| deadline.map_or(Ok(()), |at| store.job_deadline(&id, at)))
-        .and_then(|()| a.retries.filter(|retries| *retries > 0).map_or(Ok(()), |retries| store.job_retries(&id, retries)));
+        .and_then(|()| {
+            a.retries
+                .filter(|retries| *retries > 0)
+                .map_or(Ok(()), |retries| store.job_retries(&id, retries))
+        });
     match added {
         Ok(()) => ToolOutcome::of(json!({
             "action": "motus_schedule", "status": "completed", "code": code::OK,
             "job_id": id, "first_run_ms": first, "runs": runs, "deadline_ms": deadline, "retries": a.retries.unwrap_or(0),
         })),
-        Err(error) => ToolOutcome::of(code::refusal("motus_schedule", error.code(), error.to_string())),
+        Err(error) => ToolOutcome::of(code::refusal(
+            "motus_schedule",
+            error.code(),
+            error.to_string(),
+        )),
     }
 }
 
@@ -2791,7 +3493,18 @@ fn application_row(app: &win32::application::Application) -> Value {
 }
 
 /// The words that name a credential, in the languages Motus's people write.
-const SECRET_WORDS: [&str; 10] = ["password", "passwd", "pwd", "contraseña", "senha", "token", "secret", "api key", "apikey", "api_key"];
+const SECRET_WORDS: [&str; 10] = [
+    "password",
+    "passwd",
+    "pwd",
+    "contraseña",
+    "senha",
+    "token",
+    "secret",
+    "api key",
+    "apikey",
+    "api_key",
+];
 
 /// Whether a text carries the shape of a credential's VALUE: a credential's name followed by
 /// `:` or `=` and something, a prefix that keys of well-known services begin with, or a run of
@@ -2803,15 +3516,34 @@ pub(crate) fn holds_a_secret(text: &str) -> bool {
     let named = SECRET_WORDS.iter().any(|word| {
         lower.match_indices(word).any(|(at, _)| {
             let rest = lower[at + word.len()..].trim_start();
-            rest.strip_prefix([':', '=']).is_some_and(|value| !value.trim().is_empty())
+            rest.strip_prefix([':', '='])
+                .is_some_and(|value| !value.trim().is_empty())
         })
     });
     // Built from pieces so that no credential-shaped literal stands in the source.
-    let prefixes = [["sk", "-"].concat(), ["ghp", "_"].concat(), ["gho", "_"].concat(), ["xox", "b-"].concat(), ["AK", "IA"].concat(), ["ey", "J"].concat(), ["-----", "BEGIN"].concat()];
-    let prefixed = text.split_whitespace().any(|word| prefixes.iter().any(|prefix| word.starts_with(prefix.as_str()) && word.len() >= prefix.len() + 8));
+    let prefixes = [
+        ["sk", "-"].concat(),
+        ["ghp", "_"].concat(),
+        ["gho", "_"].concat(),
+        ["xox", "b-"].concat(),
+        ["AK", "IA"].concat(),
+        ["ey", "J"].concat(),
+        ["-----", "BEGIN"].concat(),
+    ];
+    let prefixed = text.split_whitespace().any(|word| {
+        prefixes
+            .iter()
+            .any(|prefix| word.starts_with(prefix.as_str()) && word.len() >= prefix.len() + 8)
+    });
     let long_run = text
         .split(|c: char| !(c.is_ascii_alphanumeric() || "-_+/".contains(c)))
-        .any(|run| run.len() >= 24 && run.chars().any(|c| c.is_ascii_digit()) && run.chars().any(|c| c.is_ascii_alphabetic()) && !run.contains('/') && !run.chars().all(|c| c.is_ascii_hexdigit()));
+        .any(|run| {
+            run.len() >= 24
+                && run.chars().any(|c| c.is_ascii_digit())
+                && run.chars().any(|c| c.is_ascii_alphabetic())
+                && !run.contains('/')
+                && !run.chars().all(|c| c.is_ascii_hexdigit())
+        });
     named || prefixed || long_run
 }
 
@@ -2821,15 +3553,38 @@ fn looks_like_a_secret(text: &str) -> bool {
         return true;
     }
     let text = text.to_lowercase();
-    ["password", "passwd", "contraseña", "senha", "token", "secret", "api key", "apikey", "api_key"].iter().any(|word| text.contains(word))
+    [
+        "password",
+        "passwd",
+        "contraseña",
+        "senha",
+        "token",
+        "secret",
+        "api key",
+        "apikey",
+        "api_key",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
 }
 
-async fn application_of(action: &'static str, window: i64) -> Result<win32::application::Application, ToolOutcome> {
-    tokio::task::spawn_blocking(move || win32::application::of_window(win32::window::WindowId(window)))
-        .await
-        .ok()
-        .flatten()
-        .ok_or_else(|| ToolOutcome::of(code::refusal(action, "window_not_found", format!("no window {window}, or its process cannot be read"))))
+async fn application_of(
+    action: &'static str,
+    window: i64,
+) -> Result<win32::application::Application, ToolOutcome> {
+    tokio::task::spawn_blocking(move || {
+        win32::application::of_window(win32::window::WindowId(window))
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| {
+        ToolOutcome::of(code::refusal(
+            action,
+            "window_not_found",
+            format!("no window {window}, or its process cannot be read"),
+        ))
+    })
 }
 
 /// The application of a window and what the caller noted about it (BACKLOG M-31).
@@ -2842,7 +3597,9 @@ pub(crate) async fn app_identify(caller: &Caller, a: crate::mcp::AppIdentifyArgs
         Ok(store) => store,
         Err(refused) => return refused,
     };
-    let mut notes = store.app_notes(Some(&app.name), Some(&caller.scope()), false).unwrap_or_default();
+    let mut notes = store
+        .app_notes(Some(&app.name), Some(&caller.scope()), false)
+        .unwrap_or_default();
     for note in &mut notes {
         note["stale"] = json!(note["version"].as_str() != app.version.as_deref());
     }
@@ -2857,14 +3614,16 @@ pub(crate) async fn app_identify(caller: &Caller, a: crate::mcp::AppIdentifyArgs
 
 /// Keeps, confirms or revokes a note of the caller about an application.
 pub(crate) async fn app_remember(caller: &Caller, a: crate::mcp::AppRememberArgs) -> ToolOutcome {
-    let refuse = |code: &'static str, why: String| ToolOutcome::of(code::refusal("app_remember", code, why));
+    let refuse =
+        |code: &'static str, why: String| ToolOutcome::of(code::refusal("app_remember", code, why));
     let store = match store_for("app_remember") {
         Ok(store) => store,
         Err(refused) => return refused,
     };
     let (owner, now) = (caller.scope(), day_ago_ms() + 86_400_000);
     let done = |what: Value| {
-        let mut report = json!({ "action": "app_remember", "status": "completed", "code": code::OK });
+        let mut report =
+            json!({ "action": "app_remember", "status": "completed", "code": code::OK });
         for (key, value) in what.as_object().into_iter().flatten() {
             report[key] = value.clone();
         }
@@ -2877,7 +3636,10 @@ pub(crate) async fn app_remember(caller: &Caller, a: crate::mcp::AppRememberArgs
         };
     }
     let Some(window) = a.window else {
-        return refuse(code::INVALID, "window is needed to write a note or to confirm one".into());
+        return refuse(
+            code::INVALID,
+            "window is needed to write a note or to confirm one".into(),
+        );
     };
     let app = match application_of("app_remember", window).await {
         Ok(app) => app,
@@ -2885,13 +3647,21 @@ pub(crate) async fn app_remember(caller: &Caller, a: crate::mcp::AppRememberArgs
     };
     if let Some(id) = &a.confirms {
         return match store.app_note_confirm(&owner, id, app.version.as_deref(), now) {
-            Ok(()) => done(json!({ "confirmed": id, "application": app.name, "version": app.version })),
+            Ok(()) => {
+                done(json!({ "confirmed": id, "application": app.name, "version": app.version }))
+            }
             Err(_) => refuse("note_unknown", format!("no valid note {id} of yours")),
         };
     }
-    let (kind, text) = (a.kind.as_deref().unwrap_or("note").trim().to_owned(), a.text.as_deref().unwrap_or_default().trim().to_owned());
+    let (kind, text) = (
+        a.kind.as_deref().unwrap_or("note").trim().to_owned(),
+        a.text.as_deref().unwrap_or_default().trim().to_owned(),
+    );
     if !crate::operations::APP_KINDS.contains(&kind.as_str()) {
-        return refuse(code::INVALID, "kind is one of window, control, success, error, note".into());
+        return refuse(
+            code::INVALID,
+            "kind is one of window, control, success, error, note".into(),
+        );
     }
     if text.is_empty() || text.chars().count() > 1000 {
         return refuse(code::INVALID, "text is 1 to 1000 characters".into());
@@ -2899,9 +3669,23 @@ pub(crate) async fn app_remember(caller: &Caller, a: crate::mcp::AppRememberArgs
     if looks_like_a_secret(&text) {
         return refuse("looks_like_a_secret", "the text names a password, a key or a token; a note about an application never holds one".into());
     }
-    let id: String = crate::desktop::new_id().chars().filter(char::is_ascii_alphanumeric).take(10).collect();
+    let id: String = crate::desktop::new_id()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(10)
+        .collect();
     let origin = format!("caller: {}", caller.label());
-    match store.app_note_add(&id, &app.name, app.version.as_deref(), app.publisher.as_deref(), &kind, &text, &owner, &origin, now) {
+    match store.app_note_add(
+        &id,
+        &app.name,
+        app.version.as_deref(),
+        app.publisher.as_deref(),
+        &kind,
+        &text,
+        &owner,
+        &origin,
+        now,
+    ) {
         Ok(()) => done(json!({ "note_id": id, "application": app.name, "version": app.version })),
         Err(error) => refuse(error.code(), error.to_string()),
     }
@@ -2913,38 +3697,74 @@ pub(crate) async fn app_knowledge(caller: &Caller, a: crate::mcp::AppKnowledgeAr
         Ok(store) => store,
         Err(refused) => return refused,
     };
-    let app = a.application.as_deref().map(|name| name.trim().to_lowercase());
-    match store.app_notes(app.as_deref(), Some(&caller.scope()), a.include_revoked.unwrap_or(false)) {
-        Ok(notes) => ToolOutcome::of(json!({ "action": "app_knowledge", "status": "completed", "code": code::OK, "notes": notes })),
-        Err(error) => ToolOutcome::of(code::refusal("app_knowledge", error.code(), error.to_string())),
+    let app = a
+        .application
+        .as_deref()
+        .map(|name| name.trim().to_lowercase());
+    match store.app_notes(
+        app.as_deref(),
+        Some(&caller.scope()),
+        a.include_revoked.unwrap_or(false),
+    ) {
+        Ok(notes) => ToolOutcome::of(
+            json!({ "action": "app_knowledge", "status": "completed", "code": code::OK, "notes": notes }),
+        ),
+        Err(error) => ToolOutcome::of(code::refusal(
+            "app_knowledge",
+            error.code(),
+            error.to_string(),
+        )),
     }
 }
 
 /// Runs one step of the file organiser off the async threads, with Motus's `files` folder.
-async fn files_step(action: &'static str, step: impl FnOnce(std::path::PathBuf) -> Value + Send + 'static) -> ToolOutcome {
+async fn files_step(
+    action: &'static str,
+    step: impl FnOnce(std::path::PathBuf) -> Value + Send + 'static,
+) -> ToolOutcome {
     let dir = match crate::engine::load() {
         Ok((paths, _)) => paths.dir.join("files"),
         Err(e) => return ToolOutcome::of(code::refusal(action, code::FAILED, e.to_string())),
     };
     let report = tokio::task::spawn_blocking(move || step(dir)).await;
-    ToolOutcome::of(report.unwrap_or_else(|e| code::refusal(action, code::FAILED, format!("it did not finish: {e}"))))
+    ToolOutcome::of(
+        report.unwrap_or_else(|e| {
+            code::refusal(action, code::FAILED, format!("it did not finish: {e}"))
+        }),
+    )
 }
 
 pub(crate) async fn files_inventory(a: crate::mcp::FilesFolderArgs) -> ToolOutcome {
-    files_step("files_inventory", move |_| crate::files::inventory(&a.folder)).await
+    files_step("files_inventory", move |_| {
+        crate::files::inventory(&a.folder)
+    })
+    .await
 }
 
 pub(crate) async fn files_plan(a: crate::mcp::FilesFolderArgs) -> ToolOutcome {
-    let id: String = crate::desktop::new_id().chars().filter(char::is_ascii_alphanumeric).take(10).collect();
-    files_step("files_plan", move |dir| crate::files::plan(&a.folder, &dir, &id)).await
+    let id: String = crate::desktop::new_id()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(10)
+        .collect();
+    files_step("files_plan", move |dir| {
+        crate::files::plan(&a.folder, &dir, &id)
+    })
+    .await
 }
 
 pub(crate) async fn files_apply(a: crate::mcp::FilesPlanIdArgs) -> ToolOutcome {
-    files_step("files_apply", move |dir| crate::files::apply(&dir, &a.plan_id)).await
+    files_step("files_apply", move |dir| {
+        crate::files::apply(&dir, &a.plan_id)
+    })
+    .await
 }
 
 pub(crate) async fn files_rollback(a: crate::mcp::FilesPlanIdArgs) -> ToolOutcome {
-    files_step("files_rollback", move |dir| crate::files::rollback(&dir, &a.plan_id)).await
+    files_step("files_rollback", move |dir| {
+        crate::files::rollback(&dir, &a.plan_id)
+    })
+    .await
 }
 
 /// The caller's learnings (BACKLOG M-29).
@@ -2958,16 +3778,23 @@ pub(crate) async fn motus_learning(caller: &Caller, _a: crate::mcp::LearningArgs
             "action": "motus_learning", "status": "completed", "code": code::OK,
             "proposed_at_operations": crate::learning::PROPOSE_AT, "learnings": learnings,
         })),
-        Err(error) => ToolOutcome::of(code::refusal("motus_learning", error.code(), error.to_string())),
+        Err(error) => ToolOutcome::of(code::refusal(
+            "motus_learning",
+            error.code(),
+            error.to_string(),
+        )),
     }
 }
 
 /// Keeps a record for the caller (BACKLOG M-28).
 pub(crate) async fn motus_remember(caller: &Caller, a: crate::mcp::RememberArgs) -> ToolOutcome {
-    let invalid = |why: &str| ToolOutcome::of(code::refusal("motus_remember", code::INVALID, why.into()));
+    let invalid =
+        |why: &str| ToolOutcome::of(code::refusal("motus_remember", code::INVALID, why.into()));
     let (kind, subject, text) = (a.kind.trim(), a.subject.trim(), a.text.trim());
     if !crate::operations::MEMORY_KINDS.contains(&kind) {
-        return invalid("kind is one of preference, application, procedural, semantic, episodic, operational");
+        return invalid(
+            "kind is one of preference, application, procedural, semantic, episodic, operational",
+        );
     }
     if subject.is_empty() || subject.chars().count() > 80 {
         return invalid("subject is 1 to 80 characters");
@@ -2975,15 +3802,22 @@ pub(crate) async fn motus_remember(caller: &Caller, a: crate::mcp::RememberArgs)
     if text.is_empty() || text.chars().count() > 2000 {
         return invalid("text is 1 to 2000 characters");
     }
-    if a.evidence.as_deref().is_some_and(|e| e.chars().count() > 300) {
+    if a.evidence
+        .as_deref()
+        .is_some_and(|e| e.chars().count() > 300)
+    {
         return invalid("evidence is at most 300 characters");
     }
     // Memory never holds a credential (BACKLOG M-28): the shape of one is refused, unread.
-    if [subject, text, a.evidence.as_deref().unwrap_or("")].iter().any(|part| holds_a_secret(part)) {
+    if [subject, text, a.evidence.as_deref().unwrap_or("")]
+        .iter()
+        .any(|part| holds_a_secret(part))
+    {
         return ToolOutcome::of(code::refusal(
             "motus_remember",
             "looks_like_a_secret",
-            "the record carries the shape of a password, a key or a token; memory never holds one".into(),
+            "the record carries the shape of a password, a key or a token; memory never holds one"
+                .into(),
         ));
     }
     if a.valid_days.is_some_and(|days| !(1..=3650).contains(&days)) {
@@ -2993,20 +3827,39 @@ pub(crate) async fn motus_remember(caller: &Caller, a: crate::mcp::RememberArgs)
         Ok(store) => store,
         Err(refused) => return refused,
     };
-    let id = crate::desktop::new_id().chars().take(10).collect::<String>();
+    let id = crate::desktop::new_id()
+        .chars()
+        .take(10)
+        .collect::<String>();
     let origin = format!("caller: {}", caller.label());
     let now = day_ago_ms() + 86_400_000;
     let expires_ms = a.valid_days.map(|days| now + i64::from(days) * 86_400_000);
-    let added = store.memory_add(&id, &caller.scope(), kind, subject, text, &origin, a.evidence.as_deref(), a.replaces.as_deref(), now).and_then(|version| {
-        expires_ms.map_or(Ok(()), |at| store.memory_expires(&id, at))?;
-        Ok(version)
-    });
+    let added = store
+        .memory_add(
+            &id,
+            &caller.scope(),
+            kind,
+            subject,
+            text,
+            &origin,
+            a.evidence.as_deref(),
+            a.replaces.as_deref(),
+            now,
+        )
+        .and_then(|version| {
+            expires_ms.map_or(Ok(()), |at| store.memory_expires(&id, at))?;
+            Ok(version)
+        });
     match added {
         Ok(version) => ToolOutcome::of(json!({
             "action": "motus_remember", "status": "completed", "code": code::OK,
             "memory_id": id, "version": version, "replaced": a.replaces, "expires_ms": expires_ms,
         })),
-        Err(error) => ToolOutcome::of(code::refusal("motus_remember", error.code(), error.to_string().replace("operation", "record"))),
+        Err(error) => ToolOutcome::of(code::refusal(
+            "motus_remember",
+            error.code(),
+            error.to_string().replace("operation", "record"),
+        )),
     }
 }
 
@@ -3018,9 +3871,16 @@ pub(crate) async fn motus_memory(caller: &Caller, a: crate::mcp::MemoryArgs) -> 
     };
     let owner = caller.scope();
     let done = match &a.forget {
-        Some(id) => store.memory_revoke(Some(&owner), id, day_ago_ms() + 86_400_000).map(|()| json!({ "forgotten": id })),
+        Some(id) => store
+            .memory_revoke(Some(&owner), id, day_ago_ms() + 86_400_000)
+            .map(|()| json!({ "forgotten": id })),
         None => store
-            .memory_list(Some(&owner), a.kind.as_deref(), a.query.as_deref(), a.include_revoked.unwrap_or(false))
+            .memory_list(
+                Some(&owner),
+                a.kind.as_deref(),
+                a.query.as_deref(),
+                a.include_revoked.unwrap_or(false),
+            )
             .map(|records| json!({ "records": records })),
     };
     match done {
@@ -3030,13 +3890,18 @@ pub(crate) async fn motus_memory(caller: &Caller, a: crate::mcp::MemoryArgs) -> 
             answer["code"] = json!(code::OK);
             ToolOutcome::of(answer)
         }
-        Err(error) => ToolOutcome::of(code::refusal("motus_memory", error.code(), error.to_string().replace("operation", "record"))),
+        Err(error) => ToolOutcome::of(code::refusal(
+            "motus_memory",
+            error.code(),
+            error.to_string().replace("operation", "record"),
+        )),
     }
 }
 
 /// The skills on disk with their state in the register (BACKLOG M-27).
 pub(crate) async fn motus_skills(_a: crate::mcp::SkillsArgs) -> ToolOutcome {
-    let refuse = |code: &'static str, why: String| ToolOutcome::of(code::refusal("motus_skills", code, why));
+    let refuse =
+        |code: &'static str, why: String| ToolOutcome::of(code::refusal("motus_skills", code, why));
     let paths = match crate::engine::load() {
         Ok((paths, _)) => paths,
         Err(e) => return refuse(code::FAILED, e.to_string()),
@@ -3063,7 +3928,9 @@ pub(crate) async fn motus_skills(_a: crate::mcp::SkillsArgs) -> ToolOutcome {
 pub(crate) async fn motus_agents(_a: crate::mcp::AgentsArgs) -> ToolOutcome {
     let folder = match crate::engine::load() {
         Ok((paths, _)) => paths.dir.join("agents"),
-        Err(e) => return ToolOutcome::of(code::refusal("motus_agents", code::FAILED, e.to_string())),
+        Err(e) => {
+            return ToolOutcome::of(code::refusal("motus_agents", code::FAILED, e.to_string()));
+        }
     };
     let (agents, bad) = crate::agents::load(&folder);
     ToolOutcome::of(json!({
@@ -3077,11 +3944,23 @@ pub(crate) async fn motus_agents(_a: crate::mcp::AgentsArgs) -> ToolOutcome {
 pub(crate) async fn motus_trail(caller: &Caller, a: crate::mcp::TrailArgs) -> ToolOutcome {
     let file = match crate::config::Paths::locate() {
         Ok(paths) => paths.audit,
-        Err(error) => return ToolOutcome::of(code::refusal("motus_trail", code::FAILED, error.to_string())),
+        Err(error) => {
+            return ToolOutcome::of(code::refusal(
+                "motus_trail",
+                code::FAILED,
+                error.to_string(),
+            ));
+        }
     };
     let most = a.most.unwrap_or(50).clamp(1, 200) as usize;
     let scope = caller.scope();
-    let entries = crate::policy::trail(&file, Some(&scope), a.tool.as_deref(), a.denied_only.unwrap_or(false), most);
+    let entries = crate::policy::trail(
+        &file,
+        Some(&scope),
+        a.tool.as_deref(),
+        a.denied_only.unwrap_or(false),
+        most,
+    );
     ToolOutcome::of(json!({
         "action": "motus_trail", "status": "completed", "code": code::OK,
         "caller": scope, "entries": entries,
@@ -3114,12 +3993,19 @@ pub(crate) async fn motus_notices(caller: &Caller, a: crate::mcp::NoticesArgs) -
     let least = a.severity.as_deref().unwrap_or("info");
     let most = a.most.unwrap_or(50);
     if !crate::notices::SEVERITIES.contains(&least) || !(1..=200).contains(&most) {
-        return ToolOutcome::of(code::refusal("motus_notices", code::INVALID, "severity is info, warning or critical; most is 1 to 200".into()));
+        return ToolOutcome::of(code::refusal(
+            "motus_notices",
+            code::INVALID,
+            "severity is info, warning or critical; most is 1 to 200".into(),
+        ));
     }
     let scope = caller.scope().to_string();
     let (list, requests) = {
         let notices = crate::notices::notices();
-        (notices.list(&scope, least, most as usize), notices.requests(&scope, most as usize))
+        (
+            notices.list(&scope, least, most as usize),
+            notices.requests(&scope, most as usize),
+        )
     };
     ToolOutcome::of(json!({
         "action": "motus_notices", "status": "completed", "code": code::OK,
@@ -3132,7 +4018,9 @@ pub(crate) async fn motus_notices(caller: &Caller, a: crate::mcp::NoticesArgs) -
 pub(crate) async fn motus_callers(_a: crate::mcp::CallersArgs) -> ToolOutcome {
     let mut callers = crate::users::register().list();
     let loaded = crate::engine::load().ok();
-    let store = loaded.as_ref().and_then(|(paths, _)| operations(&paths.operations).ok());
+    let store = loaded
+        .as_ref()
+        .and_then(|(paths, _)| operations(&paths.operations).ok());
     for caller in &mut callers {
         let scope = caller["scope"].as_str().unwrap_or_default().to_owned();
         if let Some((_, config)) = &loaded {
@@ -3156,7 +4044,9 @@ pub(crate) async fn motus_jobs(caller: &Caller, a: crate::mcp::JobsArgs) -> Tool
     };
     let owner = caller.scope().to_string();
     let done = match &a.cancel {
-        Some(id) => store.job_cancel(&owner, id).map(|()| json!({ "cancelled": id })),
+        Some(id) => store
+            .job_cancel(&owner, id)
+            .map(|()| json!({ "cancelled": id })),
         None => store.jobs(&owner).map(|jobs| json!({ "jobs": jobs })),
     };
     match done {
@@ -3176,31 +4066,49 @@ pub(crate) async fn motus_jobs(caller: &Caller, a: crate::mcp::JobsArgs) -> Tool
 fn awaited_process(arguments: &Value, names: impl FnOnce() -> Vec<String>) -> Option<String> {
     let wanted = arguments["when_process"].as_str()?.to_lowercase();
     let with_exe = format!("{wanted}.exe");
-    (!names().iter().any(|name| { let name = name.to_lowercase(); name == wanted || name == with_exe })).then(|| format!("process {wanted}"))
+    (!names().iter().any(|name| {
+        let name = name.to_lowercase();
+        name == wanted || name == with_exe
+    }))
+    .then(|| format!("process {wanted}"))
 }
 
 /// The seconds from `now` (seconds since local midnight) to the next time the clock says `at`
 /// (`HH:MM`): today when it is still ahead, else tomorrow. `None`: not a time of day.
 fn until_time(at: &str, now: u32) -> Option<u64> {
     let (hour, minute) = at.split_once(':')?;
-    let two = |part: &str| (part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<u32>().ok()).flatten();
+    let two = |part: &str| {
+        (part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+    };
     let (hour, minute) = (two(hour)?, two(minute)?);
     if hour > 23 || minute > 59 {
         return None;
     }
     let at = hour * 3600 + minute * 60;
-    Some(u64::from(if at > now { at - now } else { at + 86_400 - now }))
+    Some(u64::from(if at > now {
+        at - now
+    } else {
+        at + 86_400 - now
+    }))
 }
 
 /// What a job still waits for, if anything: the file its arguments name while it does not exist,
 /// or the window while no title on the desktop holds its text. `titles` gives the titles of the
 /// windows now, and is asked only when the job names a window.
 fn awaited(arguments: &Value, titles: impl FnOnce() -> Vec<String>) -> Option<String> {
-    if let Some(file) = arguments["when_file"].as_str().filter(|file| !std::path::Path::new(file).exists()) {
+    if let Some(file) = arguments["when_file"]
+        .as_str()
+        .filter(|file| !std::path::Path::new(file).exists())
+    {
         return Some(format!("file {file}"));
     }
     let text = arguments["when_window"].as_str()?.to_lowercase();
-    (!titles().iter().any(|title| title.to_lowercase().contains(&text))).then(|| format!("window {text}"))
+    (!titles()
+        .iter()
+        .any(|title| title.to_lowercase().contains(&text)))
+    .then(|| format!("window {text}"))
 }
 
 /// The engine's ticker of the scheduler: every five seconds, for as long as the engine runs, the
@@ -3218,15 +4126,29 @@ pub(crate) async fn job_ticker(desktop: Arc<Desktop>) {
 /// (it may have been lowered since the job was made), and the owner's budget applies in `prepare`.
 /// A run that is refused still uses one run of the job, with the refusal as its code.
 pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
-    let Ok((paths, config)) = crate::engine::load() else { return };
-    let Ok(store) = operations(&paths.operations) else { return };
+    let Ok((paths, config)) = crate::engine::load() else {
+        return;
+    };
+    let Ok(store) = operations(&paths.operations) else {
+        return;
+    };
     let now = day_ago_ms() + 86_400_000;
-    let Ok(Some(due)) = store.job_due_beside(now, i64::from(config.schedule.concurrent_programs)) else { return };
+    let Ok(Some(due)) = store.job_due_beside(now, i64::from(config.schedule.concurrent_programs))
+    else {
+        return;
+    };
     // A job on an event: while what it waits for has not happened it is looked at again later.
     // A list of windows that cannot be read gives no titles: the job waits.
-    let titles = || win32::window::list_windows().map(|windows| windows.into_iter().map(|w| w.title).collect()).unwrap_or_default();
+    let titles = || {
+        win32::window::list_windows()
+            .map(|windows| windows.into_iter().map(|w| w.title).collect())
+            .unwrap_or_default()
+    };
     // The same for the list of processes: an empty list is a wait.
-    if awaited(&due.arguments, titles).or_else(|| awaited_process(&due.arguments, win32::process_names)).is_some() {
+    if awaited(&due.arguments, titles)
+        .or_else(|| awaited_process(&due.arguments, win32::process_names))
+        .is_some()
+    {
         let _ = store.job_wait(&due.id, now + 5_000);
         return;
     }
@@ -3235,7 +4157,11 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     }
     // Only a local caller makes a job, so its runs are a local caller's.
     let caller = Caller::local(format!("job:{}", due.id), None);
-    let guard = crate::policy::Guard { policy: config.policy.clone(), trail: Some(paths.audit.clone()), approvals: None };
+    let guard = crate::policy::Guard {
+        policy: config.policy.clone(),
+        trail: Some(paths.audit.clone()),
+        approvals: None,
+    };
     let unix_ms = crate::coordination::Now::real().unix_ms;
     if let Err(denied) = guard.decide(&due.owner, "motus_submit", unix_ms) {
         let _ = denied;
@@ -3248,14 +4174,24 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             let _ = store.job_ended(&due.id, None, code::POLICY_DENIED);
             return;
         }
-        let args = serde_json::from_value::<Option<Vec<String>>>(due.arguments["args"].clone()).ok().flatten();
+        let args = serde_json::from_value::<Option<Vec<String>>>(due.arguments["args"].clone())
+            .ok()
+            .flatten();
         let operation = crate::desktop::new_id();
         if store.begin(&operation, &due.owner, &due.objective).is_err() {
             let _ = store.job_ended(&due.id, None, "operations_store_failed");
             return;
         }
         tokio::spawn(async move {
-            let run = crate::mcp::CommandRunArgs { program, args, cwd: None, timeout_ms: None, full: None, stdin: None, env: None };
+            let run = crate::mcp::CommandRunArgs {
+                program,
+                args,
+                cwd: None,
+                timeout_ms: None,
+                full: None,
+                stdin: None,
+                env: None,
+            };
             let report = command_run(&caller, run).await.report;
             let (to, ended) = program_run_end(&report);
             let _ = store.finish(&operation, to, &ended, &report);
@@ -3272,7 +4208,10 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             Value::Null => json!({}),
             given => given.clone(),
         };
-        if guard.decide_call(&due.owner, tool, &arguments, unix_ms).is_err() {
+        if guard
+            .decide_call(&due.owner, tool, &arguments, unix_ms)
+            .is_err()
+        {
             let _ = store.job_ended(&due.id, None, code::POLICY_DENIED);
             return;
         }
@@ -3281,7 +4220,12 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             let _ = store.job_ended(&due.id, None, "operations_store_failed");
             return;
         }
-        let world = LiveTools { desktop: Arc::clone(d), caller, guard, depth: 0 };
+        let world = LiveTools {
+            desktop: Arc::clone(d),
+            caller,
+            guard,
+            depth: 0,
+        };
         tokio::spawn(async move {
             let report = crate::agent::World::call(&world, tool, arguments).await;
             let (to, ended) = tool_run_end(&report);
@@ -3309,7 +4253,9 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
     let follow = parsed.as_ref().ok().and_then(follow_of);
     let prepared = parsed
         .map_err(|_| code::INVALID.to_owned())
-        .and_then(|a| prepare("motus_submit", d, &caller, a).map_err(|refused| refused.code().to_owned()))
+        .and_then(|a| {
+            prepare("motus_submit", d, &caller, a).map_err(|refused| refused.code().to_owned())
+        })
         .and_then(|prepared| match &prepared.store {
             Ok(_) => Ok(prepared),
             Err(_) => Err("operations_store_failed".to_owned()),
@@ -3335,7 +4281,10 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             let _ = store.job_retry(&due.id, day_ago_ms() + 86_400_000);
         }
         // The job's end is the first run's; the second run, when there is one, comes after it.
-        let report = then_run(report, follow, |next| second_run("motus_submit", &d, &caller, next)).await;
+        let report = then_run(report, follow, |next| {
+            second_run("motus_submit", &d, &caller, next)
+        })
+        .await;
         keep_then(&operation, &report);
     });
 }
@@ -3344,27 +4293,40 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
 pub(crate) async fn command_run(caller: &Caller, a: crate::mcp::CommandRunArgs) -> ToolOutcome {
     let (paths, config) = match crate::engine::load() {
         Ok(loaded) => loaded,
-        Err(e) => return ToolOutcome::of(code::refusal("command_run", code::FAILED, e.to_string())),
+        Err(e) => {
+            return ToolOutcome::of(code::refusal("command_run", code::FAILED, e.to_string()));
+        }
     };
     // The person's list of programs for this caller, when there is one (BACKLOG M-23).
     if let Err(list) = config.policy.may_run(&caller.scope(), &a.program) {
         return ToolOutcome::of(code::refusal(
             "command_run",
             crate::command::NOT_ALLOWED,
-            format!("the configuration lets this caller run only: {}; nothing was started", if list.is_empty() { "nothing".to_owned() } else { list.join(", ") }),
+            format!(
+                "the configuration lets this caller run only: {}; nothing was started",
+                if list.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    list.join(", ")
+                }
+            ),
         ));
     }
     let request = crate::command::Request {
         program: a.program,
         args: a.args.unwrap_or_default(),
         cwd: a.cwd,
-        timeout: std::time::Duration::from_millis(a.timeout_ms.unwrap_or(60_000).clamp(1_000, 600_000)),
+        timeout: std::time::Duration::from_millis(
+            a.timeout_ms.unwrap_or(60_000).clamp(1_000, 600_000),
+        ),
         full: a.full.unwrap_or(false),
         stdin: a.stdin,
         env: a.env.unwrap_or_default(),
     };
     let id = crate::desktop::new_id();
-    let report = tokio::task::spawn_blocking(move || crate::command::run(&request, &paths.evidence, &id)).await;
+    let report =
+        tokio::task::spawn_blocking(move || crate::command::run(&request, &paths.evidence, &id))
+            .await;
     ToolOutcome::of(report.unwrap_or_else(|e| {
         json!({ "action": "command_run", "status": "failed", "code": code::FAILED, "detail": format!("the command did not finish: {e}") })
     }))
@@ -3377,7 +4339,11 @@ fn day_ago_ms() -> i64 {
 
 /// Reads the caller's operations from the database: one with its steps, or the latest 20 with
 /// what the caller's operations used.
-pub(crate) async fn motus_operation(d: &Arc<Desktop>, caller: &Caller, a: crate::mcp::StoredOperationArgs) -> ToolOutcome {
+pub(crate) async fn motus_operation(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: crate::mcp::StoredOperationArgs,
+) -> ToolOutcome {
     let refuse = |code: &'static str, detail: String| {
         ToolOutcome::of(code::refusal("motus_operation", code, detail))
     };
@@ -3397,7 +4363,10 @@ pub(crate) async fn motus_operation(d: &Arc<Desktop>, caller: &Caller, a: crate:
     let owner = caller.scope().to_string();
     let level = a.detail.as_deref().unwrap_or("diagnostic");
     if !DETAIL_LEVELS.contains(&level) {
-        return refuse(code::INVALID, format!("detail is one of {}", DETAIL_LEVELS.join(", ")));
+        return refuse(
+            code::INVALID,
+            format!("detail is one of {}", DETAIL_LEVELS.join(", ")),
+        );
     }
     if let Some(id) = &a.operation_id {
         // An acquisition answers only the requester that sent it.
@@ -3650,11 +4619,16 @@ pub(crate) async fn clipboard_paste(
 
 /// What differs between two pictures on this machine (BACKLOG M-22): how much, and where.
 pub(crate) async fn screen_compare(caller: &Caller, a: crate::mcp::CompareArgs) -> ToolOutcome {
-    let refuse = |code: &'static str, why: String| ToolOutcome::of(code::refusal("screen_compare", code, why));
+    let refuse = |code: &'static str, why: String| {
+        ToolOutcome::of(code::refusal("screen_compare", code, why))
+    };
     let read = |name: &str, path: &str| -> Result<crate::image::Rgb, ToolOutcome> {
-        let path = save_path(path, caller).map_err(|why| refuse(code::INVALID, why.replace("save_to", name)))?;
-        let bytes = std::fs::read(&path).map_err(|error| refuse("picture_not_read", format!("{name}: {error}")))?;
-        crate::image::decode(&bytes).map_err(|why| refuse("picture_not_read", format!("{name}: {why}")))
+        let path = save_path(path, caller)
+            .map_err(|why| refuse(code::INVALID, why.replace("save_to", name)))?;
+        let bytes = std::fs::read(&path)
+            .map_err(|error| refuse("picture_not_read", format!("{name}: {error}")))?;
+        crate::image::decode(&bytes)
+            .map_err(|why| refuse("picture_not_read", format!("{name}: {why}")))
     };
     let (before, after) = match (read("before", &a.before), read("after", &a.after)) {
         (Ok(before), Ok(after)) => (before, after),
@@ -3663,7 +4637,10 @@ pub(crate) async fn screen_compare(caller: &Caller, a: crate::mcp::CompareArgs) 
     let Some(change) = crate::image::compare(&before, &after) else {
         return refuse(
             "pictures_differ_in_size",
-            format!("before is {} x {} and after is {} x {}; only pictures of the same size are compared", before.width, before.height, after.width, after.height),
+            format!(
+                "before is {} x {} and after is {} x {}; only pictures of the same size are compared",
+                before.width, before.height, after.width, after.height
+            ),
         );
     };
     let area = |area: &crate::image::Area| json!({ "x": area.x, "y": area.y, "width": area.width, "height": area.height });
@@ -3713,7 +4690,8 @@ async fn look(png: &[u8], question: &str) -> Result<crate::ai::Answer, crate::ai
     let loaded = crate::engine::load().map_err(|e| e.to_string());
     let (paths, config) = loaded.map_err(crate::ai::AiError::KeyUnreadable)?;
     let key = crate::ai::Key::load(&paths, crate::app::open_ai_key)?;
-    let client = crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https);
+    let client =
+        crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https);
     let picture = format!(
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(png)
@@ -3754,7 +4732,8 @@ pub(crate) async fn screen_capture(
     caller: &Caller,
     args: CaptureArgs,
 ) -> ToolOutcome {
-    let invalid = |why: String| ToolOutcome::of(code::refusal("screen_capture", code::INVALID, why));
+    let invalid =
+        |why: String| ToolOutcome::of(code::refusal("screen_capture", code::INVALID, why));
     let save_to = match args.save_to.as_deref().map(|path| save_path(path, caller)) {
         None => None,
         Some(Ok(path)) => Some(path),
@@ -3769,7 +4748,12 @@ pub(crate) async fn screen_capture(
     };
     // A picture leaves the machine only where the person's setting allows it; asked first, so none is taken.
     if ask.is_some()
-        && let Some(refused) = picture_stays(crate::engine::load().ok().map(|(_, config)| config.ai).as_ref())
+        && let Some(refused) = picture_stays(
+            crate::engine::load()
+                .ok()
+                .map(|(_, config)| config.ai)
+                .as_ref(),
+        )
     {
         return ToolOutcome::of(refused);
     }
@@ -3798,7 +4782,12 @@ pub(crate) async fn screen_capture(
     meta["hash"] = json!(hash);
     if args.unless_same_as.as_deref() == Some(hash.as_str()) {
         meta["unchanged"] = json!(true);
-        return ToolOutcome { report: meta, png: None, response_text: None, is_error: false };
+        return ToolOutcome {
+            report: meta,
+            png: None,
+            response_text: None,
+            is_error: false,
+        };
     }
     if let Some(path) = save_to {
         let written = tokio::task::spawn_blocking({
@@ -3862,7 +4851,11 @@ pub(crate) fn text_of_picture(png: &[u8]) -> Value {
     for p in rgb.pixels.as_chunks::<3>().0 {
         pixels.extend_from_slice(&[p[2], p[1], p[0], 255]);
     }
-    text_report(win32::ocr::read(&win32::capture::Bgra { width: rgb.width, height: rgb.height, pixels }))
+    text_report(win32::ocr::read(&win32::capture::Bgra {
+        width: rgb.width,
+        height: rgb.height,
+        pixels,
+    }))
 }
 
 /// What a reading is in an answer.
@@ -3875,8 +4868,12 @@ fn text_report(read: Result<(Vec<win32::ocr::Line>, bool), win32::ocr::OcrError>
         }),
         Err(OcrError::NoLanguage) => json!({ "code": "ocr_no_language",
             "detail": format!("Windows gave no OCR engine; OCR languages installed: {:?}", win32::ocr::languages()) }),
-        Err(OcrError::Size(limit)) => json!({ "code": "ocr_picture_size", "detail": format!("the picture is empty or a side is over {limit} pixels") }),
-        Err(OcrError::Os(call, said)) => json!({ "code": "ocr_failed", "detail": format!("{call}: {said}") }),
+        Err(OcrError::Size(limit)) => {
+            json!({ "code": "ocr_picture_size", "detail": format!("the picture is empty or a side is over {limit} pixels") })
+        }
+        Err(OcrError::Os(call, said)) => {
+            json!({ "code": "ocr_failed", "detail": format!("{call}: {said}") })
+        }
     }
 }
 
@@ -4025,23 +5022,51 @@ mod episode_tests {
     #[test]
     fn a_capture_read_as_text_answers_lines_or_a_known_code() {
         use win32::ocr::{Line, OcrError};
-        let read = super::text_report(Ok((vec![Line { text: "Invoice 4217".into(), place: [20, 24, 310, 70] }], false)));
-        assert_eq!(read, json!({ "lines": [{ "text": "Invoice 4217", "place": [20, 24, 310, 70] }], "truncated": false }));
-        assert_eq!(super::text_report(Err(OcrError::NoLanguage))["code"], "ocr_no_language");
-        assert_eq!(super::text_report(Err(OcrError::Size(10_000)))["code"], "ocr_picture_size");
-        assert_eq!(super::text_report(Err(OcrError::Os("RecognizeAsync", "no".into())))["detail"], "RecognizeAsync: no");
+        let read = super::text_report(Ok((
+            vec![Line {
+                text: "Invoice 4217".into(),
+                place: [20, 24, 310, 70],
+            }],
+            false,
+        )));
+        assert_eq!(
+            read,
+            json!({ "lines": [{ "text": "Invoice 4217", "place": [20, 24, 310, 70] }], "truncated": false })
+        );
+        assert_eq!(
+            super::text_report(Err(OcrError::NoLanguage))["code"],
+            "ocr_no_language"
+        );
+        assert_eq!(
+            super::text_report(Err(OcrError::Size(10_000)))["code"],
+            "ocr_picture_size"
+        );
+        assert_eq!(
+            super::text_report(Err(OcrError::Os("RecognizeAsync", "no".into())))["detail"],
+            "RecognizeAsync: no"
+        );
         // Bytes that are not a picture are an answer, not a panic.
         assert_eq!(super::text_of_picture(b"not a png")["code"], "ocr_failed");
         // A blank picture goes the whole way (PNG, pixels, the OCR of Windows) and has no lines;
         // where Windows has no OCR language the code says so.
-        let blank = crate::image::png(&crate::image::Rgb { width: 120, height: 60, pixels: vec![255; 120 * 60 * 3] }).unwrap();
+        let blank = crate::image::png(&crate::image::Rgb {
+            width: 120,
+            height: 60,
+            pixels: vec![255; 120 * 60 * 3],
+        })
+        .unwrap();
         let read = super::text_of_picture(&blank);
-        assert!(read == json!({ "lines": [], "truncated": false }) || read["code"] == "ocr_no_language", "{read}");
+        assert!(
+            read == json!({ "lines": [], "truncated": false }) || read["code"] == "ocr_no_language",
+            "{read}"
+        );
     }
 
     #[test]
     fn a_chain_gives_the_second_run_the_firsts_answer_and_keeps_its_report() {
-        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
         let follow = || crate::mcp::ExecuteArgs {
             acquisition: None,
             objective: "fill the form".into(),
@@ -4062,56 +5087,125 @@ mod episode_tests {
             json!({ "status": "completed", "agent": next.agent, "objective": next.objective, "input": next.input,
                     "max_steps": next.max_steps, "max_tokens": next.max_tokens, "allow_mutations": next.allow_mutations, "then_agent": next.then_agent })
         }));
-        assert_eq!(chained["then"], json!({ "status": "completed", "agent": "filler", "objective": "fill the form",
-            "input": { "title": "Form", "fields": 2 }, "max_steps": 7, "max_tokens": 9000, "allow_mutations": true, "then_agent": null }));
+        assert_eq!(
+            chained["then"],
+            json!({ "status": "completed", "agent": "filler", "objective": "fill the form",
+            "input": { "title": "Form", "fields": 2 }, "max_steps": 7, "max_tokens": 9000, "allow_mutations": true, "then_agent": null })
+        );
         // The first report is whole beside it.
-        assert_eq!((&chained["status"], &chained["code"], &chained["summary"]), (&first["status"], &first["code"], &first["summary"]));
+        assert_eq!(
+            (&chained["status"], &chained["code"], &chained["summary"]),
+            (&first["status"], &first["code"], &first["summary"])
+        );
         // No second run when the first did not complete or gave no object, and none without a second agent.
         let failed = json!({ "status": "failed", "code": "step_limit", "summary": "{}" });
         let never = |_: crate::mcp::ExecuteArgs| async { panic!("the second run was made") };
-        assert_eq!(runtime.block_on(super::then_run(failed, Some(follow()), never))["then"], json!({ "status": "skipped", "code": "then_not_reached" }));
+        assert_eq!(
+            runtime.block_on(super::then_run(failed, Some(follow()), never))["then"],
+            json!({ "status": "skipped", "code": "then_not_reached" })
+        );
         let words = json!({ "status": "completed", "summary": "two fields" });
-        assert_eq!(runtime.block_on(super::then_run(words, Some(follow()), never))["then"], json!({ "status": "skipped", "code": "then_no_input" }));
-        assert_eq!(runtime.block_on(super::then_run(first.clone(), None, never)), first);
+        assert_eq!(
+            runtime.block_on(super::then_run(words, Some(follow()), never))["then"],
+            json!({ "status": "skipped", "code": "then_no_input" })
+        );
+        assert_eq!(
+            runtime.block_on(super::then_run(first.clone(), None, never)),
+            first
+        );
         // What the second run refuses is its report: the first is not undone.
-        let refused = runtime.block_on(super::then_run(first, Some(follow()), |_| async { json!({ "status": "failed", "code": "input_contract" }) }));
-        assert_eq!((&refused["status"], &refused["then"]["code"]), (&json!("completed"), &json!("input_contract")));
+        let refused = runtime.block_on(super::then_run(first, Some(follow()), |_| async {
+            json!({ "status": "failed", "code": "input_contract" })
+        }));
+        assert_eq!(
+            (&refused["status"], &refused["then"]["code"]),
+            (&json!("completed"), &json!("input_contract"))
+        );
     }
 
     #[test]
     fn each_hop_of_a_chain_is_given_its_own_objective_or_the_one_before_it() {
-        let first: crate::mcp::ExecuteArgs = serde_json::from_value(json!({ "objective": "read the form", "then_agent": "filler, checker, closer",
-            "then_objectives": ["fill the form with the input", "  ", "close the window"] })).unwrap();
+        let first: crate::mcp::ExecuteArgs = serde_json::from_value(
+            json!({ "objective": "read the form", "then_agent": "filler, checker, closer",
+            "then_objectives": ["fill the form with the input", "  ", "close the window"] }),
+        )
+        .unwrap();
         let second = super::follow_of(&first).expect("a second run");
-        assert_eq!((second.objective.as_str(), second.agent.as_deref()), ("fill the form with the input", Some("filler")));
+        assert_eq!(
+            (second.objective.as_str(), second.agent.as_deref()),
+            ("fill the form with the input", Some("filler"))
+        );
         // An empty text: the objective of the run before it.
         let third = super::follow_of(&second).expect("a third run");
-        assert_eq!((third.objective.as_str(), third.agent.as_deref()), ("fill the form with the input", Some("checker")));
+        assert_eq!(
+            (third.objective.as_str(), third.agent.as_deref()),
+            ("fill the form with the input", Some("checker"))
+        );
         let fourth = super::follow_of(&third).expect("a fourth run");
-        assert_eq!((fourth.objective.as_str(), fourth.agent.as_deref(), &fourth.then_objectives), ("close the window", Some("closer"), &None));
+        assert_eq!(
+            (
+                fourth.objective.as_str(),
+                fourth.agent.as_deref(),
+                &fourth.then_objectives
+            ),
+            ("close the window", Some("closer"), &None)
+        );
         // A list shorter than the names: the hops after it keep the last objective. No list: as before.
-        let short: crate::mcp::ExecuteArgs = serde_json::from_value(json!({ "objective": "a", "then_agent": "x,y", "then_objectives": ["b"] })).unwrap();
+        let short: crate::mcp::ExecuteArgs = serde_json::from_value(
+            json!({ "objective": "a", "then_agent": "x,y", "then_objectives": ["b"] }),
+        )
+        .unwrap();
         let hop = super::follow_of(&short).expect("a second run");
-        assert_eq!((hop.objective.as_str(), super::follow_of(&hop).expect("a third run").objective.as_str()), ("b", "b"));
+        assert_eq!(
+            (
+                hop.objective.as_str(),
+                super::follow_of(&hop)
+                    .expect("a third run")
+                    .objective
+                    .as_str()
+            ),
+            ("b", "b")
+        );
         let texts = |n: usize| vec!["t".to_owned(); n];
-        assert_eq!(super::hops_invalid(Some("x,y"), Some(&texts(2)), None), None);
+        assert_eq!(
+            super::hops_invalid(Some("x,y"), Some(&texts(2)), None),
+            None
+        );
         assert_eq!(super::hops_invalid(Some("x,y"), None, None), None);
         assert!(super::hops_invalid(Some("x,y"), Some(&texts(3)), None).is_some());
         assert!(super::hops_invalid(None, Some(&texts(1)), None).is_some());
         assert!(super::hops_invalid(Some("x"), Some(&["t".repeat(4001)]), None).is_some());
         // The values per hop: an object or null each, no more than the agents named.
-        assert_eq!(super::hops_invalid(Some("x,y"), None, Some(&[json!(null), json!({ "city": "Lisboa" })])), None);
+        assert_eq!(
+            super::hops_invalid(
+                Some("x,y"),
+                None,
+                Some(&[json!(null), json!({ "city": "Lisboa" })])
+            ),
+            None
+        );
         assert!(super::hops_invalid(Some("x"), None, Some(&[json!({}), json!({})])).is_some());
         assert!(super::hops_invalid(Some("x"), None, Some(&[json!("text")])).is_some());
     }
 
     #[test]
     fn a_hop_of_a_chain_is_given_the_answer_before_it_with_its_own_values_laid_over() {
-        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
-        let first: crate::mcp::ExecuteArgs = serde_json::from_value(json!({ "objective": "read", "then_agent": "filler, checker",
-            "then_inputs": [{ "city": "Lisboa", "name": "given" }, null] })).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let first: crate::mcp::ExecuteArgs = serde_json::from_value(
+            json!({ "objective": "read", "then_agent": "filler, checker",
+            "then_inputs": [{ "city": "Lisboa", "name": "given" }, null] }),
+        )
+        .unwrap();
         let second = super::follow_of(&first).expect("a second run");
-        assert_eq!((&second.input, &second.then_inputs), (&Some(json!({ "city": "Lisboa", "name": "given" })), &Some(vec![json!(null)])));
+        assert_eq!(
+            (&second.input, &second.then_inputs),
+            (
+                &Some(json!({ "city": "Lisboa", "name": "given" })),
+                &Some(vec![json!(null)])
+            )
+        );
         // The answer before it gives name and age; the caller's name wins, the city is added.
         let answered = json!({ "status": "completed", "summary": r#"{"name":"Ana","age":"30"}"# });
         let seen = std::sync::Mutex::new(None);
@@ -4120,14 +5214,24 @@ mod episode_tests {
             async { json!({ "status": "completed" }) }
         }));
         assert_eq!(report["then"]["status"], "completed");
-        assert_eq!(*seen.lock().unwrap(), Some(json!({ "name": "given", "age": "30", "city": "Lisboa" })));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            Some(json!({ "name": "given", "age": "30", "city": "Lisboa" }))
+        );
         // A hop given null: the answer before it alone, and nothing waits in its input.
         let third = super::follow_of(&super::follow_of(&first).unwrap()).expect("a third run");
         assert_eq!((&third.input, &third.then_inputs), (&None, &None));
         // No object from the run before: the chain ends there, whatever was given for the hop.
         let silent = json!({ "status": "completed", "summary": "done" });
-        let report = runtime.block_on(super::then_run(silent, super::follow_of(&first), |_| async { json!({}) }));
-        assert_eq!(report["then"], json!({ "status": "skipped", "code": "then_no_input" }));
+        let report = runtime.block_on(super::then_run(
+            silent,
+            super::follow_of(&first),
+            |_| async { json!({}) },
+        ));
+        assert_eq!(
+            report["then"],
+            json!({ "status": "skipped", "code": "then_no_input" })
+        );
     }
 
     #[test]
@@ -4135,11 +5239,28 @@ mod episode_tests {
         let first: crate::mcp::ExecuteArgs =
             serde_json::from_value(json!({ "objective": "read, fill, check", "then_agent": "reader, filler ,checker", "max_steps": 4 })).unwrap();
         let second = super::follow_of(&first).expect("a second run");
-        assert_eq!((second.agent.as_deref(), second.then_agent.as_deref(), second.max_steps), (Some("reader"), Some("filler ,checker"), Some(4)));
+        assert_eq!(
+            (
+                second.agent.as_deref(),
+                second.then_agent.as_deref(),
+                second.max_steps
+            ),
+            (Some("reader"), Some("filler ,checker"), Some(4))
+        );
         let third = super::follow_of(&second).expect("a third run");
-        assert_eq!((third.agent.as_deref(), third.then_agent.as_deref()), (Some("filler"), Some("checker")));
+        assert_eq!(
+            (third.agent.as_deref(), third.then_agent.as_deref()),
+            (Some("filler"), Some("checker"))
+        );
         let fourth = super::follow_of(&third).expect("a fourth run");
-        assert_eq!((fourth.agent.as_deref(), fourth.then_agent.as_deref(), fourth.objective.as_str()), (Some("checker"), None, "read, fill, check"));
+        assert_eq!(
+            (
+                fourth.agent.as_deref(),
+                fourth.then_agent.as_deref(),
+                fourth.objective.as_str()
+            ),
+            (Some("checker"), None, "read, fill, check")
+        );
         assert!(super::follow_of(&fourth).is_none());
         // One to three names; more, or an empty one, is not a chain.
         for good in [None, Some("filler"), Some("a,b"), Some("a, b, c")] {
@@ -4156,22 +5277,50 @@ mod episode_tests {
         // What motus_schedule stores for a job is read back as the arguments of each run.
         let stored = json!({ "allow_mutations": true, "max_steps": 5, "timeout_ms": null, "max_tokens": null, "agent": "reader",
             "then_agent": "filler", "program": null, "args": null, "objective": "read the form" });
-        let run: crate::mcp::ExecuteArgs = serde_json::from_value(stored).expect("the arguments of a run");
+        let run: crate::mcp::ExecuteArgs =
+            serde_json::from_value(stored).expect("the arguments of a run");
         let next = super::follow_of(&run).expect("a second run");
-        assert_eq!((next.agent.as_deref(), next.objective.as_str(), next.max_steps, next.then_agent), (Some("filler"), "read the form", Some(5), None));
-        let plain: crate::mcp::ExecuteArgs = serde_json::from_value(json!({ "objective": "read the form" })).unwrap();
+        assert_eq!(
+            (
+                next.agent.as_deref(),
+                next.objective.as_str(),
+                next.max_steps,
+                next.then_agent
+            ),
+            (Some("filler"), "read the form", Some(5), None)
+        );
+        let plain: crate::mcp::ExecuteArgs =
+            serde_json::from_value(json!({ "objective": "read the form" })).unwrap();
         assert!(super::follow_of(&plain).is_none());
     }
 
     #[test]
     fn the_answer_handed_on_is_the_object_of_a_completed_run() {
-        let done = json!({ "status": "completed", "summary": " {\"title\": \"Form\", \"fields\": 2} " });
-        assert_eq!(super::handed_on(&done), Ok(json!({ "title": "Form", "fields": 2 })));
-        assert_eq!(super::handed_on(&json!({ "status": "completed", "summary": "the form has two fields" })), Err("then_no_input"));
-        assert_eq!(super::handed_on(&json!({ "status": "completed", "summary": "[1, 2]" })), Err("then_no_input"));
-        assert_eq!(super::handed_on(&json!({ "status": "completed" })), Err("then_no_input"));
+        let done =
+            json!({ "status": "completed", "summary": " {\"title\": \"Form\", \"fields\": 2} " });
+        assert_eq!(
+            super::handed_on(&done),
+            Ok(json!({ "title": "Form", "fields": 2 }))
+        );
+        assert_eq!(
+            super::handed_on(
+                &json!({ "status": "completed", "summary": "the form has two fields" })
+            ),
+            Err("then_no_input")
+        );
+        assert_eq!(
+            super::handed_on(&json!({ "status": "completed", "summary": "[1, 2]" })),
+            Err("then_no_input")
+        );
+        assert_eq!(
+            super::handed_on(&json!({ "status": "completed" })),
+            Err("then_no_input")
+        );
         // A run that did not complete hands nothing on, whatever its summary says.
-        assert_eq!(super::handed_on(&json!({ "status": "failed", "summary": "{\"title\": \"Form\"}" })), Err("then_not_reached"));
+        assert_eq!(
+            super::handed_on(&json!({ "status": "failed", "summary": "{\"title\": \"Form\"}" })),
+            Err("then_not_reached")
+        );
     }
 
     #[test]
@@ -4180,7 +5329,10 @@ mod episode_tests {
         let _ = std::fs::remove_file(&file);
         let arguments = json!({ "when_file": file.to_string_lossy() });
         let none = Vec::<String>::new;
-        assert_eq!(super::awaited(&arguments, none), Some(format!("file {}", file.to_string_lossy())));
+        assert_eq!(
+            super::awaited(&arguments, none),
+            Some(format!("file {}", file.to_string_lossy()))
+        );
         std::fs::write(&file, b"ready").unwrap();
         let there = super::awaited(&arguments, none).is_none();
         // With a window too, both must hold.
@@ -4190,22 +5342,55 @@ mod episode_tests {
         assert!(there, "the file is there: the job runs");
         assert_eq!(still.as_deref(), Some("window setup"));
         // A job that names nothing waits for nothing, and the windows are not asked.
-        assert_eq!(super::awaited(&json!({ "when_file": null }), || panic!("not asked")), None);
+        assert_eq!(
+            super::awaited(&json!({ "when_file": null }), || panic!("not asked")),
+            None
+        );
         assert_eq!(super::awaited(&json!({}), || panic!("not asked")), None);
     }
 
     #[test]
     fn a_job_waits_for_a_process_with_the_name_it_gives() {
-        let names = |list: &[&str]| { let list: Vec<String> = list.iter().map(|n| (*n).to_owned()).collect(); move || list };
+        let names = |list: &[&str]| {
+            let list: Vec<String> = list.iter().map(|n| (*n).to_owned()).collect();
+            move || list
+        };
         let job = json!({ "when_process": "Setup" });
-        assert_eq!(super::awaited_process(&job, names(&["explorer.exe", "setup-helper.exe"])).as_deref(), Some("process setup"));
-        assert_eq!(super::awaited_process(&job, names(&[])).as_deref(), Some("process setup"), "no list is a wait");
-        assert_eq!(super::awaited_process(&job, names(&["explorer.exe", "SETUP.EXE"])), None);
-        assert_eq!(super::awaited_process(&json!({ "when_process": "setup.exe" }), names(&["Setup.exe"])), None);
-        assert_eq!(super::awaited_process(&json!({}), || panic!("not asked")), None);
+        assert_eq!(
+            super::awaited_process(&job, names(&["explorer.exe", "setup-helper.exe"])).as_deref(),
+            Some("process setup")
+        );
+        assert_eq!(
+            super::awaited_process(&job, names(&[])).as_deref(),
+            Some("process setup"),
+            "no list is a wait"
+        );
+        assert_eq!(
+            super::awaited_process(&job, names(&["explorer.exe", "SETUP.EXE"])),
+            None
+        );
+        assert_eq!(
+            super::awaited_process(
+                &json!({ "when_process": "setup.exe" }),
+                names(&["Setup.exe"])
+            ),
+            None
+        );
+        assert_eq!(
+            super::awaited_process(&json!({}), || panic!("not asked")),
+            None
+        );
         // The real list holds this very test program.
-        let this = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(super::awaited_process(&json!({ "when_process": this }), win32::process_names), None);
+        let this = std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            super::awaited_process(&json!({ "when_process": this }), win32::process_names),
+            None
+        );
     }
 
     #[test]
@@ -4217,7 +5402,9 @@ mod episode_tests {
         assert_eq!(super::until_time("09:30", at(10, 0, 0)), Some(84_600));
         assert_eq!(super::until_time("00:00", at(23, 59, 59)), Some(1));
         assert_eq!(super::until_time("23:59", at(0, 0, 0)), Some(86_340));
-        for bad in ["24:00", "09:60", "9:30", "0930", "09:3", "ab:cd", "+9:30", "09:30:00", ""] {
+        for bad in [
+            "24:00", "09:60", "9:30", "0930", "09:3", "ab:cd", "+9:30", "09:30:00", "",
+        ] {
             assert_eq!(super::until_time(bad, 0), None, "{bad}");
         }
     }
@@ -4225,30 +5412,73 @@ mod episode_tests {
     #[test]
     fn a_job_waits_for_a_window_whose_title_holds_its_text() {
         let job = json!({ "when_window": "Installer" });
-        let titles = |names: &[&str]| { let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect(); move || names };
-        assert_eq!(super::awaited(&job, titles(&["Notepad", "Calculator"])).as_deref(), Some("window installer"));
-        assert_eq!(super::awaited(&job, titles(&[])).as_deref(), Some("window installer"), "no list is a wait");
-        assert_eq!(super::awaited(&job, titles(&["Notepad", "Acme INSTALLER 2.1"])), None);
+        let titles = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+            move || names
+        };
+        assert_eq!(
+            super::awaited(&job, titles(&["Notepad", "Calculator"])).as_deref(),
+            Some("window installer")
+        );
+        assert_eq!(
+            super::awaited(&job, titles(&[])).as_deref(),
+            Some("window installer"),
+            "no list is a wait"
+        );
+        assert_eq!(
+            super::awaited(&job, titles(&["Notepad", "Acme INSTALLER 2.1"])),
+            None
+        );
     }
 
     #[test]
     fn the_configuration_says_which_provider_reads_first() {
         use crate::config::Order::{LegacyFirst, RustFirst};
         let called = std::cell::Cell::new(0);
-        let legacy = |answer: &'static str| { let called = &called; move || { called.set(called.get() + 1); answer } };
+        let legacy = |answer: &'static str| {
+            let called = &called;
+            move || {
+                called.set(called.get() + 1);
+                answer
+            }
+        };
         // Legacy first: Rust only when the DLL is missing, and only for a selector it knows.
-        assert_eq!(super::routed(LegacyFirst, legacy("a"), || Some("r"), |_| false), ("a", "autoitx"));
-        assert_eq!(super::routed(LegacyFirst, legacy("dll"), || Some("r"), |read| *read == "dll"), ("r", "rust"));
-        assert_eq!(super::routed(LegacyFirst, legacy("dll"), || None, |read| *read == "dll"), ("dll", "autoitx"));
+        assert_eq!(
+            super::routed(LegacyFirst, legacy("a"), || Some("r"), |_| false),
+            ("a", "autoitx")
+        );
+        assert_eq!(
+            super::routed(
+                LegacyFirst,
+                legacy("dll"),
+                || Some("r"),
+                |read| *read == "dll"
+            ),
+            ("r", "rust")
+        );
+        assert_eq!(
+            super::routed(LegacyFirst, legacy("dll"), || None, |read| *read == "dll"),
+            ("dll", "autoitx")
+        );
         assert_eq!(called.get(), 3);
         // Rust first: AutoItX is not called when Rust read.
-        assert_eq!(super::routed(RustFirst, legacy("a"), || Some("r"), |_| false), ("r", "rust"));
+        assert_eq!(
+            super::routed(RustFirst, legacy("a"), || Some("r"), |_| false),
+            ("r", "rust")
+        );
         assert_eq!(called.get(), 3);
-        assert_eq!(super::routed(RustFirst, legacy("a"), || None, |_| false), ("a", "autoitx"));
-        let parsed: crate::config::Providers = toml::from_str("control_text = \"rust_first\"").unwrap();
+        assert_eq!(
+            super::routed(RustFirst, legacy("a"), || None, |_| false),
+            ("a", "autoitx")
+        );
+        let parsed: crate::config::Providers =
+            toml::from_str("control_text = \"rust_first\"").unwrap();
         assert_eq!(parsed.control_text, RustFirst);
         assert!(toml::from_str::<crate::config::Providers>("control_text = \"fastest\"").is_err());
-        assert_eq!(crate::config::Providers::default().control_text, LegacyFirst);
+        assert_eq!(
+            crate::config::Providers::default().control_text,
+            LegacyFirst
+        );
     }
 
     #[test]
@@ -4257,9 +5487,15 @@ mod episode_tests {
         assert_eq!(super::picture_stays(Some(&ai)), None);
         ai.pictures_to_model = false;
         let refused = super::picture_stays(Some(&ai)).unwrap();
-        assert_eq!((&refused["status"], &refused["code"]), (&json!("refused"), &json!("picture_may_not_leave")));
+        assert_eq!(
+            (&refused["status"], &refused["code"]),
+            (&json!("refused"), &json!("picture_may_not_leave"))
+        );
         // A setting that cannot be read is not a permission.
-        assert_eq!(super::picture_stays(None).unwrap()["code"], "picture_may_not_leave");
+        assert_eq!(
+            super::picture_stays(None).unwrap()["code"],
+            "picture_may_not_leave"
+        );
         let parsed: crate::config::Ai = toml::from_str("pictures_to_model = false").unwrap();
         assert!(!parsed.pictures_to_model);
     }
@@ -4270,19 +5506,47 @@ mod episode_tests {
         let usage = json!({ "input_tokens": 5888, "output_tokens": 841 });
         assert_eq!(super::cost_of(&ai, None, &usage), None);
         ai.currency = "USD".into();
-        ai.prices.insert("anthropic/fast".into(), crate::config::Price { input_micros_per_million: 1_000_000, output_micros_per_million: 5_000_000 });
+        ai.prices.insert(
+            "anthropic/fast".into(),
+            crate::config::Price {
+                input_micros_per_million: 1_000_000,
+                output_micros_per_million: 5_000_000,
+            },
+        );
         // 5888 * 1 + 841 * 5 millionths, the route being the configured one when the agent names none.
         let cost = super::cost_of(&ai, None, &usage).unwrap();
-        assert_eq!((&cost["micros"], &cost["currency"], &cost["route"]), (&json!(10093), &json!("USD"), &json!("anthropic/fast")));
+        assert_eq!(
+            (&cost["micros"], &cost["currency"], &cost["route"]),
+            (&json!(10093), &json!("USD"), &json!("anthropic/fast"))
+        );
         assert_eq!(super::cost_of(&ai, Some("anthropic/smart"), &usage), None);
         // A part of a millionth is a whole one: never less than what was spent.
-        let one = crate::config::Price { input_micros_per_million: 1, output_micros_per_million: 0 };
-        assert_eq!((one.cost_micros(1, 9), one.cost_micros(0, 9), one.cost_micros(1_000_001, 0)), (1, 0, 2));
-        let parsed: crate::config::Ai = toml::from_str("currency = \"BRL\"
+        let one = crate::config::Price {
+            input_micros_per_million: 1,
+            output_micros_per_million: 0,
+        };
+        assert_eq!(
+            (
+                one.cost_micros(1, 9),
+                one.cost_micros(0, 9),
+                one.cost_micros(1_000_001, 0)
+            ),
+            (1, 0, 2)
+        );
+        let parsed: crate::config::Ai = toml::from_str(
+            "currency = \"BRL\"
 [prices.\"anthropic/fast\"]
 input_micros_per_million = 7
-").unwrap();
-        assert_eq!(parsed.prices["anthropic/fast"], crate::config::Price { input_micros_per_million: 7, output_micros_per_million: 0 });
+",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.prices["anthropic/fast"],
+            crate::config::Price {
+                input_micros_per_million: 7,
+                output_micros_per_million: 0
+            }
+        );
     }
 
     #[test]
@@ -4290,36 +5554,84 @@ input_micros_per_million = 7
         let report = json!({ "status": "completed", "code": "done", "summary": "filled", "agent": { "name": "filler" },
             "usage": { "model_calls": 3 }, "steps": [{ "tool": "windows_inspect" }], "verification": { "checks_held": [] } });
         let told = super::started_run_report("op-9", &report);
-        assert_eq!(told, json!({ "action": "agent_run", "status": "completed", "code": "done", "summary": "filled",
-            "operation_id": "op-9", "agent": { "name": "filler" }, "usage": { "model_calls": 3 } }));
+        assert_eq!(
+            told,
+            json!({ "action": "agent_run", "status": "completed", "code": "done", "summary": "filled",
+            "operation_id": "op-9", "agent": { "name": "filler" }, "usage": { "model_calls": 3 } })
+        );
     }
 
     #[test]
     fn a_jobs_tool_call_is_completed_only_when_the_tools_report_is() {
         use crate::operations::{COMPLETED, FAILED};
-        assert_eq!(super::tool_run_end(&json!({ "status": "Completed", "code": "ok" })), (COMPLETED, "ok".to_owned()));
-        assert_eq!(super::tool_run_end(&json!({ "status": "refused", "code": "control_disabled" })), (FAILED, "control_disabled".to_owned()));
-        assert_eq!(super::tool_run_end(&json!({ "status": "failed", "code": "ok" })), (FAILED, "failed".to_owned()));
-        assert_eq!(super::tool_run_end(&json!({})), (FAILED, "failed".to_owned()));
+        assert_eq!(
+            super::tool_run_end(&json!({ "status": "Completed", "code": "ok" })),
+            (COMPLETED, "ok".to_owned())
+        );
+        assert_eq!(
+            super::tool_run_end(&json!({ "status": "refused", "code": "control_disabled" })),
+            (FAILED, "control_disabled".to_owned())
+        );
+        assert_eq!(
+            super::tool_run_end(&json!({ "status": "failed", "code": "ok" })),
+            (FAILED, "failed".to_owned())
+        );
+        assert_eq!(
+            super::tool_run_end(&json!({})),
+            (FAILED, "failed".to_owned())
+        );
         // What a job may call: the pointer, the keyboard, an act on a control; nothing that starts a program or reads.
-        assert_eq!(super::job_tool("keyboard_type_text"), Some("keyboard_type_text"));
-        assert!(["command_run", "screen_capture", "motus_execute", "files_apply", ""].iter().all(|t| super::job_tool(t).is_none()));
+        assert_eq!(
+            super::job_tool("keyboard_type_text"),
+            Some("keyboard_type_text")
+        );
+        assert!(
+            [
+                "command_run",
+                "screen_capture",
+                "motus_execute",
+                "files_apply",
+                ""
+            ]
+            .iter()
+            .all(|t| super::job_tool(t).is_none())
+        );
     }
 
     #[test]
     fn a_jobs_program_run_is_completed_only_on_exit_code_zero() {
         use crate::operations::{COMPLETED, FAILED};
-        assert_eq!(super::program_run_end(&json!({ "status": "completed", "code": "ok", "exit_code": 0 })), (COMPLETED, "ok".to_owned()));
-        assert_eq!(super::program_run_end(&json!({ "status": "completed", "code": "ok", "exit_code": 3 })), (FAILED, "exit_nonzero".to_owned()));
-        assert_eq!(super::program_run_end(&json!({ "status": "refused", "code": "program_not_allowed" })), (FAILED, "program_not_allowed".to_owned()));
-        assert_eq!(super::program_run_end(&json!({ "status": "failed", "code": "command_timeout" })), (FAILED, "command_timeout".to_owned()));
+        assert_eq!(
+            super::program_run_end(&json!({ "status": "completed", "code": "ok", "exit_code": 0 })),
+            (COMPLETED, "ok".to_owned())
+        );
+        assert_eq!(
+            super::program_run_end(&json!({ "status": "completed", "code": "ok", "exit_code": 3 })),
+            (FAILED, "exit_nonzero".to_owned())
+        );
+        assert_eq!(
+            super::program_run_end(&json!({ "status": "refused", "code": "program_not_allowed" })),
+            (FAILED, "program_not_allowed".to_owned())
+        );
+        assert_eq!(
+            super::program_run_end(&json!({ "status": "failed", "code": "command_timeout" })),
+            (FAILED, "command_timeout".to_owned())
+        );
     }
 
     #[test]
     fn a_resumed_objective_is_told_whether_the_step_that_had_begun_ended() {
-        assert_eq!(crate::agent::step_key("motus-exec-abc", 3), "motus-exec-abc-s3");
-        let ended = super::begun_told(Some(&json!({ "action": "control_act", "status": "completed", "code": "ok" })));
-        assert!(ended.contains("control_act ended completed (ok)"), "{ended}");
+        assert_eq!(
+            crate::agent::step_key("motus-exec-abc", 3),
+            "motus-exec-abc-s3"
+        );
+        let ended = super::begun_told(Some(
+            &json!({ "action": "control_act", "status": "completed", "code": "ok" }),
+        ));
+        assert!(
+            ended.contains("control_act ended completed (ok)"),
+            "{ended}"
+        );
         assert!(super::begun_told(None).contains("none ran to an end"));
     }
 
@@ -4338,17 +5650,41 @@ input_micros_per_million = 7
             { "n": 2, "step": { "tool": "keyboard_press_keys", "code": "ok",
                 "evidence": { "before": path(&dir.join("a.png")), "after": path(&dir.join("b.png")), "record": path(&dir.join("c.json")) } } },
         ] });
-        assert_eq!(super::at_level(&stored, "summary")["evidence"], json!(["motus://operations/op/evidence/1", "motus://operations/op/evidence/2"]));
+        assert_eq!(
+            super::at_level(&stored, "summary")["evidence"],
+            json!([
+                "motus://operations/op/evidence/1",
+                "motus://operations/op/evidence/2"
+            ])
+        );
         // The same addresses, as what `resources/list` gives.
-        assert_eq!(super::resources_of(&stored), [
-            json!({ "uri": "motus://operations/op/evidence/1", "operation_id": "op", "objective": null }),
-            json!({ "uri": "motus://operations/op/evidence/2", "operation_id": "op", "objective": null }),
-        ]);
+        assert_eq!(
+            super::resources_of(&stored),
+            [
+                json!({ "uri": "motus://operations/op/evidence/1", "operation_id": "op", "objective": null }),
+                json!({ "uri": "motus://operations/op/evidence/2", "operation_id": "op", "objective": null }),
+            ]
+        );
         assert!(super::resources_of(&json!({ "operation_id": "none", "steps": [] })).is_empty());
-        assert!(super::at_level(&stored, "minimal").get("evidence").is_none());
-        let one = super::evidence_of(&stored, "op", "motus://operations/op/evidence/1", true).unwrap();
-        assert_eq!((&one["record"]["action"], &one["tool"], &one["n"]), (&json!("control_act"), &json!("windows_control_act"), &json!(1)));
-        assert_eq!((&one["before"]["kept"], &one["after"]["kept"]), (&json!(true), &json!(false)));
+        assert!(
+            super::at_level(&stored, "minimal")
+                .get("evidence")
+                .is_none()
+        );
+        let one =
+            super::evidence_of(&stored, "op", "motus://operations/op/evidence/1", true).unwrap();
+        assert_eq!(
+            (&one["record"]["action"], &one["tool"], &one["n"]),
+            (
+                &json!("control_act"),
+                &json!("windows_control_act"),
+                &json!(1)
+            )
+        );
+        assert_eq!(
+            (&one["before"]["kept"], &one["after"]["kept"]),
+            (&json!(true), &json!(false))
+        );
         assert!(one["before"]["path"].is_string());
         // By number too; a caller that is not on this machine gets no path.
         let far = super::evidence_of(&stored, "op", "1", false).unwrap();
@@ -4358,15 +5694,44 @@ input_micros_per_million = 7
         std::fs::write(&after, b"\x89PNG\r\n\x1a\nrest").unwrap();
         let with = json!({ "steps": [{ "n": 1, "step": { "evidence": { "before": path(&before), "after": path(&after) } } },
             { "n": 2, "step": { "evidence": { "before": path(&dir.join("a.png")) } } }] });
-        assert_eq!(super::evidence_picture(&with, 1, "after").unwrap(), b"\x89PNG\r\n\x1a\nrest");
-        assert_eq!(super::evidence_picture(&with, 1, "before").unwrap_err().0, crate::code::FAILED);
-        assert_eq!(super::evidence_picture(&with, 2, "before").unwrap_err().0, "evidence_gone");
-        assert_eq!(super::evidence_picture(&with, 2, "after").unwrap_err().0, "evidence_gone");
-        assert_eq!(super::evidence_picture(&with, 1, "middle").unwrap_err().0, crate::code::INVALID);
-        assert_eq!(super::evidence_of(&stored, "op", "0", true).unwrap_err().0, "evidence_unknown");
-        assert_eq!(super::evidence_of(&stored, "op", "9", true).unwrap_err().0, "evidence_unknown");
-        assert_eq!(super::evidence_of(&stored, "op", "2", true).unwrap_err().0, "evidence_gone");
-        assert_eq!(super::evidence_of(&stored, "op", "motus://operations/other/evidence/1", true).unwrap_err().0, "invalid");
+        assert_eq!(
+            super::evidence_picture(&with, 1, "after").unwrap(),
+            b"\x89PNG\r\n\x1a\nrest"
+        );
+        assert_eq!(
+            super::evidence_picture(&with, 1, "before").unwrap_err().0,
+            crate::code::FAILED
+        );
+        assert_eq!(
+            super::evidence_picture(&with, 2, "before").unwrap_err().0,
+            "evidence_gone"
+        );
+        assert_eq!(
+            super::evidence_picture(&with, 2, "after").unwrap_err().0,
+            "evidence_gone"
+        );
+        assert_eq!(
+            super::evidence_picture(&with, 1, "middle").unwrap_err().0,
+            crate::code::INVALID
+        );
+        assert_eq!(
+            super::evidence_of(&stored, "op", "0", true).unwrap_err().0,
+            "evidence_unknown"
+        );
+        assert_eq!(
+            super::evidence_of(&stored, "op", "9", true).unwrap_err().0,
+            "evidence_unknown"
+        );
+        assert_eq!(
+            super::evidence_of(&stored, "op", "2", true).unwrap_err().0,
+            "evidence_gone"
+        );
+        assert_eq!(
+            super::evidence_of(&stored, "op", "motus://operations/other/evidence/1", true)
+                .unwrap_err()
+                .0,
+            "invalid"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4384,20 +5749,46 @@ input_micros_per_million = 7
         });
         let at = |level| super::at_level(&operation, level);
         assert_eq!(at("diagnostic"), operation);
-        assert_eq!(at("minimal"), json!({ "operation_id": "op", "state": "failed", "code": "needs_operator", "ended": true, "steps": 3,
-            "steps_not_ok": 2, "record": { "stored": false, "code": "operations_store_failed" } }));
+        assert_eq!(
+            at("minimal"),
+            json!({ "operation_id": "op", "state": "failed", "code": "needs_operator", "ended": true, "steps": 3,
+            "steps_not_ok": 2, "record": { "stored": false, "code": "operations_store_failed" } })
+        );
         let summary = at("summary");
-        assert_eq!(summary["not_ok"], json!([{ "n": 1, "tool": "windows_control_act", "code": "disabled" }, { "n": 2, "tool": "give_up", "code": "needs_operator" }]));
-        assert_eq!((&summary["summary"], &summary["usage"]["model_calls"], &summary["checks_held"]), (&json!("the field is disabled"), &json!(3), &json!(0)));
+        assert_eq!(
+            summary["not_ok"],
+            json!([{ "n": 1, "tool": "windows_control_act", "code": "disabled" }, { "n": 2, "tool": "give_up", "code": "needs_operator" }])
+        );
+        assert_eq!(
+            (
+                &summary["summary"],
+                &summary["usage"]["model_calls"],
+                &summary["checks_held"]
+            ),
+            (&json!("the field is disabled"), &json!(3), &json!(0))
+        );
         assert!(summary.get("step_list").is_none() && summary.get("report").is_none());
-        assert_eq!(at("standard")["step_list"][0], json!({ "n": 0, "tool": "windows_inspect", "code": "ok" }));
+        assert_eq!(
+            at("standard")["step_list"][0],
+            json!({ "n": 0, "tool": "windows_inspect", "code": "ok" })
+        );
         let detailed = at("detailed");
-        assert_eq!(detailed["step_list"][1]["step"]["arguments"]["value_chars"], 5);
-        assert!(detailed["report"].get("steps").is_none() && detailed["report"]["summary"] == "the field is disabled");
+        assert_eq!(
+            detailed["step_list"][1]["step"]["arguments"]["value_chars"],
+            5
+        );
+        assert!(
+            detailed["report"].get("steps").is_none()
+                && detailed["report"]["summary"] == "the field is disabled"
+        );
         // Each level holds what the level below it holds about the end.
         for level in super::DETAIL_LEVELS.iter().filter(|l| **l != "diagnostic") {
             let v = at(level);
-            assert_eq!((&v["state"], &v["steps_not_ok"], &v["record"]["stored"]), (&json!("failed"), &json!(2), &json!(false)), "{level}");
+            assert_eq!(
+                (&v["state"], &v["steps_not_ok"], &v["record"]["stored"]),
+                (&json!("failed"), &json!(2), &json!(false)),
+                "{level}"
+            );
         }
         let running = json!({ "operation_id": "r", "state": "running", "code": null, "steps": [], "report": null });
         assert_eq!(super::at_level(&running, "minimal")["ended"], false);
@@ -4406,11 +5797,23 @@ input_micros_per_million = 7
     #[test]
     fn a_pause_ends_an_operation_interrupted_and_a_cancel_cancelled() {
         use crate::operations::{CANCELLED, COMPLETED, FAILED, INTERRUPTED};
-        assert_eq!(super::ended_as("failed", "cancelled", true), (INTERRUPTED, "paused".to_owned()));
-        assert_eq!(super::ended_as("failed", "cancelled", false), (CANCELLED, "cancelled".to_owned()));
+        assert_eq!(
+            super::ended_as("failed", "cancelled", true),
+            (INTERRUPTED, "paused".to_owned())
+        );
+        assert_eq!(
+            super::ended_as("failed", "cancelled", false),
+            (CANCELLED, "cancelled".to_owned())
+        );
         // A pause asked too late changes nothing: what ended on its own keeps its end.
-        assert_eq!(super::ended_as("completed", "done", true), (COMPLETED, "done".to_owned()));
-        assert_eq!(super::ended_as("failed", "step_limit", true), (FAILED, "step_limit".to_owned()));
+        assert_eq!(
+            super::ended_as("completed", "done", true),
+            (COMPLETED, "done".to_owned())
+        );
+        assert_eq!(
+            super::ended_as("failed", "step_limit", true),
+            (FAILED, "step_limit".to_owned())
+        );
         // What a pause leaves is what resume_of takes up.
         let stored = json!({ "state": INTERRUPTED, "objective": "x", "steps": [] });
         assert!(super::taken_up(&stored, "").is_ok());
@@ -4425,36 +5828,80 @@ input_micros_per_million = 7
         let (objective, told) = super::taken_up(&stored, "").unwrap();
         assert_eq!(objective, "write Motus in the field");
         assert!(told.contains("\n- windows_inspect {\"window\":7} -> ok\n- windows_control_act {\"value_chars\":5,\"window_id\":7} -> ok\n"), "{told}");
-        assert!(told.contains("Read the windows again") && told.contains("as data:"), "{told}");
-        assert_eq!(super::taken_up(&stored, "write Motus in the field").unwrap().0, objective);
-        assert_eq!(super::taken_up(&stored, "something else").unwrap_err().0, "invalid");
+        assert!(
+            told.contains("Read the windows again") && told.contains("as data:"),
+            "{told}"
+        );
+        assert_eq!(
+            super::taken_up(&stored, "write Motus in the field")
+                .unwrap()
+                .0,
+            objective
+        );
+        assert_eq!(
+            super::taken_up(&stored, "something else").unwrap_err().0,
+            "invalid"
+        );
         let none = json!({ "state": "interrupted", "objective": "x", "steps": [] });
-        assert!(super::taken_up(&none, "").unwrap().1.contains("as data: none."));
+        assert!(
+            super::taken_up(&none, "")
+                .unwrap()
+                .1
+                .contains("as data: none.")
+        );
         for state in ["running", "completed", "failed", "cancelled"] {
             let other = json!({ "state": state, "objective": "x", "steps": [] });
-            assert_eq!(super::taken_up(&other, "").unwrap_err().0, "operation_state", "{state}");
+            assert_eq!(
+                super::taken_up(&other, "").unwrap_err().0,
+                "operation_state",
+                "{state}"
+            );
         }
     }
 
     #[test]
     fn an_objective_that_ended_leaves_a_record_and_one_that_carries_a_secret_leaves_none() {
         let report = json!({ "status": "failed", "code": "model_unavailable" });
-        let (subject, text) = super::episode("0123456789abcdef", &report, "open   the\nnotes and  save").unwrap();
+        let (subject, text) =
+            super::episode("0123456789abcdef", &report, "open   the\nnotes and  save").unwrap();
         assert_eq!(subject, "objective 01234567");
         assert_eq!(text, "failed (model_unavailable): open the notes and save");
         let long = "word ".repeat(1000);
-        let (_, text) = super::episode("id", &json!({ "status": "completed", "code": "ok" }), &long).unwrap();
+        let (_, text) =
+            super::episode("id", &json!({ "status": "completed", "code": "ok" }), &long).unwrap();
         assert!(text.starts_with("completed (ok): word word") && text.chars().count() <= 2000);
         let secret = ["log in with pass", "word=", "hunter2hunter2"].concat();
-        assert_eq!(super::holds_a_secret(&secret), super::episode("id", &report, &secret).is_none());
+        assert_eq!(
+            super::holds_a_secret(&secret),
+            super::episode("id", &report, &secret).is_none()
+        );
 
         // The record is the caller's, is found by a search and is not given to a later objective.
         let store = crate::operations::Store::in_memory();
-        store.memory_add("m1", "local", "episodic", &subject, "failed (model_unavailable): open the notes and save", "motus: after an objective", Some("0123456789abcdef"), None, 1).unwrap();
-        let found = store.memory_list(Some("local"), Some("episodic"), Some("notes"), false).unwrap();
+        store
+            .memory_add(
+                "m1",
+                "local",
+                "episodic",
+                &subject,
+                "failed (model_unavailable): open the notes and save",
+                "motus: after an objective",
+                Some("0123456789abcdef"),
+                None,
+                1,
+            )
+            .unwrap();
+        let found = store
+            .memory_list(Some("local"), Some("episodic"), Some("notes"), false)
+            .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["origin"], "motus: after an objective");
-        assert!(store.memory_for("local", "open the notes and save", 5).unwrap().is_empty());
+        assert!(
+            store
+                .memory_for("local", "open the notes and save", 5)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
 
@@ -4474,7 +5921,11 @@ mod secret_tests {
             "Senha = abc".to_owned(),
             format!("{}{}", ["ghp", "_"].concat(), "b2".repeat(10)),
         ] {
-            assert!(holds_a_secret(&held), "a credential's shape: {} characters", held.len());
+            assert!(
+                holds_a_secret(&held),
+                "a credential's shape: {} characters",
+                held.len()
+            );
         }
         for plain in [
             "The budget is counted in tokens per day.",
@@ -4498,24 +5949,67 @@ mod tests {
         use crate::operations::{AcquisitionClaim, Store};
         let dir = std::env::temp_dir().join(format!("motus-sweep-{}", crate::desktop::new_id()));
         let root = super::acquisitions_root(&dir);
-        let case = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("contract/acquisition/cases/request/valid-gmail-without-filters.json");
-        let request = crate::acquisition::parse(&serde_json::from_str(&std::fs::read_to_string(case).unwrap()).unwrap()).unwrap();
+        let case = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("contract/acquisition/cases/request/valid-gmail-without-filters.json");
+        let request = crate::acquisition::parse(
+            &serde_json::from_str(&std::fs::read_to_string(case).unwrap()).unwrap(),
+        )
+        .unwrap();
         let store = Store::in_memory();
         for (n, id) in ["ended", "running"].into_iter().enumerate() {
-            let claim = AcquisitionClaim { requester: "sounding", request_id: &format!("r{n}"), request_sha256: "aa", request: "{}", execution_id: id };
-            store.acquisition_begin(&claim, "local", "acquisition").unwrap();
-            crate::acquisition::Spool::create(&root, &request, &request.request_id, id, &[], true).unwrap();
+            let claim = AcquisitionClaim {
+                requester: "sounding",
+                request_id: &format!("r{n}"),
+                request_sha256: "aa",
+                request: "{}",
+                execution_id: id,
+            };
+            store
+                .acquisition_begin(&claim, "local", "acquisition")
+                .unwrap();
+            crate::acquisition::Spool::create(&root, &request, &request.request_id, id, &[], true)
+                .unwrap();
         }
-        store.finish("ended", "completed", "ok", &serde_json::Value::Null).unwrap();
+        store
+            .finish("ended", "completed", "ok", &serde_json::Value::Null)
+            .unwrap();
         let now = super::now_ms();
         const DAY: i64 = 86_400_000;
-        assert_eq!(super::sweep_spools(&dir, &store, 7, now + 7 * DAY - 60_000), 0, "inside its 7 days");
-        assert_eq!(super::sweep_spools(&dir, &store, 7, now + 7 * DAY + 60_000), 1, "past them");
-        assert_eq!(super::sweep_spools(&dir, &store, 7, now + 7 * DAY + 60_000), 0, "already expired");
-        assert_eq!(super::sweep_spools(&dir, &store, 1, i64::MAX), 0, "the running one never");
-        assert_eq!(super::sweep_spools(&dir, &store, 365, i64::MIN), 0, "a cut before 1970 overflows to none");
-        assert!(crate::acquisition::Spool::open(&root, "ended").unwrap().closed());
-        assert!(!crate::acquisition::Spool::open(&root, "running").unwrap().closed());
+        assert_eq!(
+            super::sweep_spools(&dir, &store, 7, now + 7 * DAY - 60_000),
+            0,
+            "inside its 7 days"
+        );
+        assert_eq!(
+            super::sweep_spools(&dir, &store, 7, now + 7 * DAY + 60_000),
+            1,
+            "past them"
+        );
+        assert_eq!(
+            super::sweep_spools(&dir, &store, 7, now + 7 * DAY + 60_000),
+            0,
+            "already expired"
+        );
+        assert_eq!(
+            super::sweep_spools(&dir, &store, 1, i64::MAX),
+            0,
+            "the running one never"
+        );
+        assert_eq!(
+            super::sweep_spools(&dir, &store, 365, i64::MIN),
+            0,
+            "a cut before 1970 overflows to none"
+        );
+        assert!(
+            crate::acquisition::Spool::open(&root, "ended")
+                .unwrap()
+                .closed()
+        );
+        assert!(
+            !crate::acquisition::Spool::open(&root, "running")
+                .unwrap()
+                .closed()
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -4527,9 +6021,13 @@ mod tests {
         for bad in ["a.png", r"C:\shots\a.jpg", r"C:\shots\a", ""] {
             assert!(super::save_path(bad, &local).is_err(), "{bad}");
         }
-        let file = std::env::temp_dir().join(format!("motus-shot-{}.png", crate::desktop::new_id()));
+        let file =
+            std::env::temp_dir().join(format!("motus-shot-{}.png", crate::desktop::new_id()));
         super::write_new(&file, b"one").expect("a new file");
-        assert!(super::write_new(&file, b"two").is_err(), "an existing file is not replaced");
+        assert!(
+            super::write_new(&file, b"two").is_err(),
+            "an existing file is not replaced"
+        );
         assert_eq!(std::fs::read(&file).expect("read"), b"one");
         let _ = std::fs::remove_file(&file);
     }
@@ -4585,10 +6083,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
     async fn a_control_text_tool_call_reads_a_real_classic_control() {
-        let fixture = win32::autoitx::test_support::EditControl::new(
-            "Motus dispatch reaches AutoItX",
-        )
-        .expect("create hidden Edit fixture");
+        let fixture =
+            win32::autoitx::test_support::EditControl::new("Motus dispatch reaches AutoItX")
+                .expect("create hidden Edit fixture");
         let out = testing::tools()
             .dispatch(
                 "windows_control_text",
@@ -4604,7 +6101,10 @@ mod tests {
             out.report["characters"],
             "Motus dispatch reaches AutoItX".encode_utf16().count()
         );
-        assert!(out.report.get("text").is_none(), "the text stays out of the report");
+        assert!(
+            out.report.get("text").is_none(),
+            "the text stays out of the report"
+        );
         let answer: Value = serde_json::from_str(&out.text()).expect("the answer is JSON");
         assert_eq!(answer["text"], "Motus dispatch reaches AutoItX");
         assert_eq!(answer["code"], "ok");
@@ -4640,7 +6140,10 @@ mod tests {
         assert!(!out.is_error, "{}", out.text());
         assert_eq!(out.report["code"], "ok");
         assert_eq!(out.report["control_count"], 1);
-        assert!(out.report.get("controls").is_none(), "texts stay out of the report");
+        assert!(
+            out.report.get("controls").is_none(),
+            "texts stay out of the report"
+        );
         let answer: Value = serde_json::from_str(&out.text()).expect("the answer is JSON");
         assert_eq!(answer["window"]["listed"], false, "the fixture is hidden");
         let edit = &answer["controls"][0];
@@ -4670,17 +6173,40 @@ mod tests {
         let answer: Value = serde_json::from_str(&out.text()).expect("the answer is JSON");
         let controls = answer["controls"].as_array().expect("the controls");
         assert_eq!(controls.len(), 5, "{answer}");
-        let (name, remember, password, ok, cancel) =
-            (&controls[0], &controls[1], &controls[2], &controls[3], &controls[4]);
-        assert_eq!((&name["kind"], &name["id"], &name["text"]), (&json!("edit"), &json!(100), &json!("name")));
-        assert_eq!((&remember["kind"], &remember["check"]), (&json!("check_box"), &json!("checked")));
+        let (name, remember, password, ok, cancel) = (
+            &controls[0],
+            &controls[1],
+            &controls[2],
+            &controls[3],
+            &controls[4],
+        );
+        assert_eq!(
+            (&name["kind"], &name["id"], &name["text"]),
+            (&json!("edit"), &json!(100), &json!("name"))
+        );
+        assert_eq!(
+            (&remember["kind"], &remember["check"]),
+            (&json!("check_box"), &json!("checked"))
+        );
         assert_eq!(password["kind"], "password");
         assert_eq!(password["text_withheld"], true);
-        assert!(password.get("text").is_none(), "a password is never in the answer: {password}");
-        assert_eq!((&ok["id"], &ok["default"], &ok["enabled"]), (&json!(1), &json!(true), &json!(true)));
-        assert_eq!((&cancel["id"], &cancel["enabled"]), (&json!(2), &json!(false)));
+        assert!(
+            password.get("text").is_none(),
+            "a password is never in the answer: {password}"
+        );
+        assert_eq!(
+            (&ok["id"], &ok["default"], &ok["enabled"]),
+            (&json!(1), &json!(true), &json!(true))
+        );
+        assert_eq!(
+            (&cancel["id"], &cancel["enabled"]),
+            (&json!(2), &json!(false))
+        );
         assert!(cancel.get("default").is_none());
-        assert!(!out.text().contains("secret"), "the password's text is nowhere in the answer");
+        assert!(
+            !out.text().contains("secret"),
+            "the password's text is nowhere in the answer"
+        );
     }
 
     #[tokio::test]
@@ -4697,8 +6223,17 @@ mod tests {
         assert!(!out.is_error, "{}", out.text());
         let answer: Value = serde_json::from_str(&out.text()).expect("the answer is JSON");
         let window = &answer["window"];
-        assert_eq!(window["frame_actions"], json!(["minimize", "close"]), "no maximize box: {window}");
-        assert!(window["client_size"]["width"].as_i64().is_some_and(|w| w > 0), "{window}");
+        assert_eq!(
+            window["frame_actions"],
+            json!(["minimize", "close"]),
+            "no maximize box: {window}"
+        );
+        assert!(
+            window["client_size"]["width"]
+                .as_i64()
+                .is_some_and(|w| w > 0),
+            "{window}"
+        );
         assert_eq!(window["status_bar"], json!([]));
         assert!(window.get("focus").is_some());
         assert_eq!(answer["controls"], json!([]));
@@ -4721,12 +6256,21 @@ mod tests {
         assert!(!out.is_error, "{}", out.text());
         let answer: Value = serde_json::from_str(&out.text()).expect("the answer is JSON");
         assert_eq!(answer["window"]["dialog"], true);
-        assert_eq!(answer["window"]["default_button"], "[CLASS:Button; INSTANCE:2]");
+        assert_eq!(
+            answer["window"]["default_button"],
+            "[CLASS:Button; INSTANCE:2]"
+        );
         let rows: Vec<_> = answer["controls"]
             .as_array()
             .expect("the controls")
             .iter()
-            .map(|c| (c["role"].clone(), c["actions"].clone(), c["no_action_reason"].clone()))
+            .map(|c| {
+                (
+                    c["role"].clone(),
+                    c["actions"].clone(),
+                    c["no_action_reason"].clone(),
+                )
+            })
             .collect();
         assert_eq!(
             rows,
@@ -4740,7 +6284,11 @@ mod tests {
             "{answer}"
         );
         for _ in 0..3 {
-            assert_eq!(ask().await.text(), out.text(), "the same window, the same map");
+            assert_eq!(
+                ask().await.text(),
+                out.text(),
+                "the same window, the same map"
+            );
         }
     }
 
@@ -4753,7 +6301,11 @@ mod tests {
             json!({ "window_id": 0, "selector": "Button1", "action": "check", "value": "x" }),
         ] {
             let out = testing::tools()
-                .dispatch("windows_control_act", arguments.clone(), local("control-act-test"))
+                .dispatch(
+                    "windows_control_act",
+                    arguments.clone(),
+                    local("control-act-test"),
+                )
                 .await;
             assert!(out.is_error, "{arguments}");
             assert_eq!(out.report["status"], "refused", "{arguments}");
@@ -4868,13 +6420,20 @@ mod tests {
         assert_eq!(answer["elements_code"], "window_not_visible", "{answer}");
         assert_eq!(answer["elements"], json!([]));
         // The classic controls are read either way.
-        assert!(answer["control_count"].as_u64().is_some_and(|n| n >= 2), "{answer}");
+        assert!(
+            answer["control_count"].as_u64().is_some_and(|n| n >= 2),
+            "{answer}"
+        );
     }
 
     #[tokio::test]
     async fn an_inspect_of_a_window_that_is_gone_is_refused_with_its_code() {
         let out = testing::tools()
-            .dispatch("windows_inspect", json!({ "window": 0 }), local("inspect-tool-test"))
+            .dispatch(
+                "windows_inspect",
+                json!({ "window": 0 }),
+                local("inspect-tool-test"),
+            )
             .await;
         assert!(out.is_error);
         assert_eq!(out.report["action"], "windows_inspect");
@@ -4887,7 +6446,12 @@ mod tests {
     #[test]
     fn every_ending_of_an_inspect_is_a_report_with_a_known_code() {
         use win32::autoitx::ControlTextError as E;
-        for error in [E::WindowGone, E::WindowNotResponding, E::ElevatedWindow, E::NotConfigured] {
+        for error in [
+            E::WindowGone,
+            E::WindowNotResponding,
+            E::ElevatedWindow,
+            E::NotConfigured,
+        ] {
             let code = error.code();
             let out = inspect_outcome(7, None, Err(error), None);
             assert!(out.is_error);
@@ -4927,7 +6491,10 @@ mod tests {
         assert_eq!(out.report["status"], "refused");
         assert_eq!(out.report["code"], "window_gone");
         assert_eq!(out.report["window_id"], 0);
-        assert_eq!(out.text(), serde_json::to_string_pretty(&out.report).unwrap());
+        assert_eq!(
+            out.text(),
+            serde_json::to_string_pretty(&out.report).unwrap()
+        );
     }
 
     #[test]
@@ -4936,7 +6503,10 @@ mod tests {
         let read = control_text_outcome(
             7,
             "Edit1",
-            Ok(ControlText { text: "héllo".into(), truncated: true }),
+            Ok(ControlText {
+                text: "héllo".into(),
+                truncated: true,
+            }),
         );
         assert!(!read.is_error);
         assert_eq!(read.report["code"], "ok");
@@ -4954,7 +6524,13 @@ mod tests {
             (E::NotConfigured, "refused"),
             (E::Misconfigured("x".into()), "refused"),
             (E::DllMissing("x".into()), "refused"),
-            (E::DllUntrusted { expected: "a", actual: "b".into() }, "refused"),
+            (
+                E::DllUntrusted {
+                    expected: "a",
+                    actual: "b".into(),
+                },
+                "refused",
+            ),
             (E::LoadFailed("x".into()), "refused"),
             (E::Incompatible("AU3_Init"), "refused"),
             (E::ControlNotFound, "failed"),
@@ -4966,7 +6542,10 @@ mod tests {
             assert!(out.is_error, "{code}");
             assert_eq!(out.report["status"], status, "{code}");
             assert_eq!(out.report["code"], code);
-            assert!(out.report["detail"].as_str().is_some_and(|d| !d.is_empty()), "{code}");
+            assert!(
+                out.report["detail"].as_str().is_some_and(|d| !d.is_empty()),
+                "{code}"
+            );
             assert_eq!(out.report["window_id"], 7);
         }
         // The two words this tool shares with the rest of Motus are the same words.
@@ -4985,12 +6564,19 @@ mod tests {
     #[test]
     fn every_tool_of_the_table_belongs_to_exactly_one_capability() {
         for entry in &TABLE {
-            let owners = crate::capabilities::TABLE.iter().filter(|c| c.tools.contains(&entry.name)).count();
+            let owners = crate::capabilities::TABLE
+                .iter()
+                .filter(|c| c.tools.contains(&entry.name))
+                .count();
             assert_eq!(owners, 1, "{} belongs to {owners} capabilities", entry.name);
         }
         for capability in &crate::capabilities::TABLE {
             for tool in capability.tools {
-                assert!(TABLE.iter().any(|entry| entry.name == *tool), "{} names {tool}, which is not a tool", capability.name);
+                assert!(
+                    TABLE.iter().any(|entry| entry.name == *tool),
+                    "{} names {tool}, which is not a tool",
+                    capability.name
+                );
             }
         }
     }
@@ -5008,15 +6594,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_caller_below_the_level_of_a_tool_is_refused_with_policy_denied_before_anything_runs() {
+    async fn a_caller_below_the_level_of_a_tool_is_refused_with_policy_denied_before_anything_runs()
+    {
         let guard = |level| crate::policy::Guard {
-            policy: crate::policy::Policy { level, callers: Default::default(), programs: Default::default() },
+            policy: crate::policy::Policy {
+                level,
+                callers: Default::default(),
+                programs: Default::default(),
+            },
             trail: None,
             approvals: None,
         };
         let tools = Tools::new(testing::desktop()).with_guard(guard(0));
         let refused = tools
-            .dispatch("mouse_move", json!({"x": 1, "y": 1}), Caller::local("s", None))
+            .dispatch(
+                "mouse_move",
+                json!({"x": 1, "y": 1}),
+                Caller::local("s", None),
+            )
             .await;
         assert_eq!(refused.report["status"], "refused", "{}", refused.report);
         assert_eq!(refused.report["code"], code::POLICY_DENIED);
@@ -5025,13 +6620,24 @@ mod tests {
             "mouse_move is a reversible action; this caller's autonomy level is 0, which admits up to read"
         );
         // A read is admitted at level 0, and the same tool is admitted at its own level.
-        let read = tools.dispatch("status", json!({}), Caller::local("s", None)).await;
+        let read = tools
+            .dispatch("status", json!({}), Caller::local("s", None))
+            .await;
         assert_ne!(read.report["code"], code::POLICY_DENIED, "{}", read.report);
         let tools = Tools::new(testing::desktop()).with_guard(guard(1));
         let moved = tools
-            .dispatch("mouse_move", json!({"x": 1, "y": 1}), Caller::local("s", None))
+            .dispatch(
+                "mouse_move",
+                json!({"x": 1, "y": 1}),
+                Caller::local("s", None),
+            )
             .await;
-        assert_ne!(moved.report["code"], code::POLICY_DENIED, "{}", moved.report);
+        assert_ne!(
+            moved.report["code"],
+            code::POLICY_DENIED,
+            "{}",
+            moved.report
+        );
     }
 
     #[test]

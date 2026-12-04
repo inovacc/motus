@@ -214,15 +214,24 @@ fn clients() -> Result<&'static Clients, String> {
 }
 
 /// `extra_roots` are trusted in addition to the Windows store: production passes the Mozilla roots.
-fn make_clients(proxy_value: Option<&str>, extra_roots: Vec<CertificateDer<'static>>) -> Result<Clients, String> {
+fn make_clients(
+    proxy_value: Option<&str>,
+    extra_roots: Vec<CertificateDer<'static>>,
+) -> Result<Clients, String> {
     let proxy = proxy_of(proxy_value)?;
     let explicit_proxy = proxy.is_some();
     let proxied = match proxy {
         // `no_proxy()` first: nothing but the named proxy is ever used.
-        Some(proxy) => build_client(Some(reqwest::blocking::Client::builder().no_proxy().proxy(proxy)), extra_roots.clone())?,
+        Some(proxy) => build_client(
+            Some(reqwest::blocking::Client::builder().no_proxy().proxy(proxy)),
+            extra_roots.clone(),
+        )?,
         None => build_client(None, extra_roots.clone())?,
     };
-    let direct = build_client(Some(reqwest::blocking::Client::builder().no_proxy()), extra_roots)?;
+    let direct = build_client(
+        Some(reqwest::blocking::Client::builder().no_proxy()),
+        extra_roots,
+    )?;
     Ok(Clients {
         proxied,
         direct,
@@ -264,7 +273,12 @@ fn build_client(
         .user_agent(concat!("motus/", env!("CARGO_PKG_VERSION")))
         .tls_backend_preconfigured(tls_config(extra_roots)?)
         .build()
-        .map_err(|e| format!("the HTTP client could not be built: {}", chain(&e.without_url())))
+        .map_err(|e| {
+            format!(
+                "the HTTP client could not be built: {}",
+                chain(&e.without_url())
+            )
+        })
 }
 
 /// The host's IPv4 addresses are tried before its IPv6 ones: on a machine with no IPv6 route a connect to an
@@ -302,11 +316,16 @@ fn proxy_of(value: Option<&str>) -> Result<Option<reqwest::Proxy>, String> {
     };
     let wrong = || "MOTUS_AI_PROXY must be http://host:port; no call is made without it".to_owned();
     let rest = value.strip_prefix("http://").ok_or_else(wrong)?;
-    let (host, port) = rest.trim_end_matches('/').rsplit_once(':').ok_or_else(wrong)?;
+    let (host, port) = rest
+        .trim_end_matches('/')
+        .rsplit_once(':')
+        .ok_or_else(wrong)?;
     if host.is_empty() || host.contains(['/', '@']) || port.parse::<u16>().is_err() {
         return Err(wrong());
     }
-    reqwest::Proxy::all(format!("http://{host}:{port}")).map(Some).map_err(|_| wrong())
+    reqwest::Proxy::all(format!("http://{host}:{port}"))
+        .map(Some)
+        .map_err(|_| wrong())
 }
 
 /// An error and its causes as one line.
@@ -340,10 +359,12 @@ fn classify(error: reqwest::Error, explicit_proxy: bool) -> String {
             use rustls::CertificateError as C;
             tls = Some(match found {
                 rustls::Error::InvalidCertificate(C::UnknownIssuer) => Some("unknown issuer"),
-                rustls::Error::InvalidCertificate(C::Expired | C::ExpiredContext { .. }) => Some("expired"),
-                rustls::Error::InvalidCertificate(C::NotValidForName | C::NotValidForNameContext { .. }) => {
-                    Some("name mismatch")
+                rustls::Error::InvalidCertificate(C::Expired | C::ExpiredContext { .. }) => {
+                    Some("expired")
                 }
+                rustls::Error::InvalidCertificate(
+                    C::NotValidForName | C::NotValidForNameContext { .. },
+                ) => Some("name mismatch"),
                 _ => None,
             });
         }
@@ -374,7 +395,9 @@ fn classify(error: reqwest::Error, explicit_proxy: bool) -> String {
             None => format!("tls: {text}"),
         };
     }
-    let class = if lower.contains("proxy authentication required") || lower.contains("proxy authorization required") {
+    let class = if lower.contains("proxy authentication required")
+        || lower.contains("proxy authorization required")
+    {
         return format!("proxy: 407 {text}");
     } else if lower.contains("unsuccessful tunnel") || lower.contains("proxy") {
         "proxy"
@@ -393,14 +416,30 @@ fn is_loopback(url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(url) else {
         return false;
     };
-    let host = url.host_str().unwrap_or("").trim_start_matches('[').trim_end_matches(']');
+    let host = url
+        .host_str()
+        .unwrap_or("")
+        .trim_start_matches('[')
+        .trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost")
         || host.to_ascii_lowercase().ends_with(".localhost")
-        || host.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback())
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
-fn post_via(clients: &Clients, url: &str, key: &str, operation_id: &str, body: &str) -> Result<Reply, String> {
-    let client = if is_loopback(url) { &clients.direct } else { &clients.proxied };
+fn post_via(
+    clients: &Clients,
+    url: &str,
+    key: &str,
+    operation_id: &str,
+    body: &str,
+) -> Result<Reply, String> {
+    let client = if is_loopback(url) {
+        &clients.direct
+    } else {
+        &clients.proxied
+    };
     let class = |e: reqwest::Error| classify(e, clients.explicit_proxy && !is_loopback(url));
     // Any HTTP status is a reply, as it always was; only a failure before one is an `Err`. The message names
     // the host and the cause, never a header.
@@ -412,8 +451,18 @@ fn post_via(clients: &Clients, url: &str, key: &str, operation_id: &str, body: &
         .body(body.to_owned())
         .send()
         .map_err(class)?;
-    let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
-    let (model, route, retry_after) = (header("x-model"), header("x-route-id"), header("retry-after"));
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let (model, route, retry_after) = (
+        header("x-model"),
+        header("x-route-id"),
+        header("retry-after"),
+    );
     let status = response.status().as_u16();
     let body = response.text().map_err(class)?;
     Ok(Reply {
@@ -576,9 +625,25 @@ mod tests {
     fn a_proxy_for_the_model_is_an_http_address_or_every_call_fails() {
         assert!(super::proxy_of(None).unwrap().is_none());
         assert!(super::proxy_of(Some("  ")).unwrap().is_none());
-        assert!(super::proxy_of(Some("http://192.168.35.1:8877")).unwrap().is_some());
-        assert!(super::proxy_of(Some("http://192.168.35.1:8877/")).unwrap().is_some());
-        for wrong in ["192.168.35.1:8877", "https://h:1", "socks5://h:1", "http://h", "http://h:port", "http://u:p@h:1", "http://:1"] {
+        assert!(
+            super::proxy_of(Some("http://192.168.35.1:8877"))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            super::proxy_of(Some("http://192.168.35.1:8877/"))
+                .unwrap()
+                .is_some()
+        );
+        for wrong in [
+            "192.168.35.1:8877",
+            "https://h:1",
+            "socks5://h:1",
+            "http://h",
+            "http://h:port",
+            "http://u:p@h:1",
+            "http://:1",
+        ] {
             assert!(super::proxy_of(Some(wrong)).is_err(), "{wrong}");
         }
     }
@@ -598,16 +663,28 @@ mod tests {
         // address precedes an IPv4 one.
         let looked_up = super::Ipv4First::lookup("localhost").unwrap();
         assert!(!looked_up.is_empty());
-        let first_v6 = looked_up.iter().position(|a| a.is_ipv6()).unwrap_or(looked_up.len());
+        let first_v6 = looked_up
+            .iter()
+            .position(|a| a.is_ipv6())
+            .unwrap_or(looked_up.len());
         assert!(looked_up[first_v6..].iter().all(|a| a.is_ipv6()));
     }
 
     #[test]
     fn loopback_hosts_are_never_proxied() {
-        for url in ["https://localhost/x", "https://127.0.0.1:8443/", "https://[::1]:1/", "https://a.localhost/"] {
+        for url in [
+            "https://localhost/x",
+            "https://127.0.0.1:8443/",
+            "https://[::1]:1/",
+            "https://a.localhost/",
+        ] {
             assert!(super::is_loopback(url), "{url}");
         }
-        for url in ["https://ai.example.invalid/", "https://10.0.0.1/", "not a url"] {
+        for url in [
+            "https://ai.example.invalid/",
+            "https://10.0.0.1/",
+            "not a url",
+        ] {
             assert!(!super::is_loopback(url), "{url}");
         }
     }
@@ -618,12 +695,16 @@ mod tests {
         let root_key = rcgen::KeyPair::generate().unwrap();
         let mut root_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
         root_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        root_params.distinguished_name.push(rcgen::DnType::CommonName, "motus test root");
+        root_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "motus test root");
         let root = root_params.self_signed(&root_key).unwrap();
         let root_der = root.der().clone();
         let leaf_key = rcgen::KeyPair::generate().unwrap();
         let leaf_params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
-        let leaf = leaf_params.signed_by(&leaf_key, &rcgen::Issuer::new(root_params, root_key)).unwrap();
+        let leaf = leaf_params
+            .signed_by(&leaf_key, &rcgen::Issuer::new(root_params, root_key))
+            .unwrap();
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -652,7 +733,9 @@ mod tests {
                     }
                 }
                 if !seen.is_empty() {
-                    let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                    let _ = tls.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
                     let _ = tls.flush();
                     tls.conn.send_close_notify();
                     let _ = tls.flush();
@@ -667,7 +750,8 @@ mod tests {
         let (port, root) = serve_tls();
         let url = format!("https://localhost:{port}/v1/chat/completions");
         // The normal roots: the Windows store and Mozilla's. The test root is in neither.
-        let normal = super::make_clients(None, webpki_root_certs::TLS_SERVER_ROOT_CERTS.to_vec()).unwrap();
+        let normal =
+            super::make_clients(None, webpki_root_certs::TLS_SERVER_ROOT_CERTS.to_vec()).unwrap();
         let error = super::post_via(&normal, &url, "k", "op", "{}").unwrap_err();
         assert!(error.starts_with("tls: unknown issuer"), "{error}");
         // The same builder with that root as an extra root passes.
@@ -684,21 +768,38 @@ mod tests {
     fn a_root_that_is_only_in_the_windows_store_is_trusted() {
         let (port, root) = serve_tls();
         let url = format!("https://localhost:{port}/v1/chat/completions");
-        let normal = || super::make_clients(None, webpki_root_certs::TLS_SERVER_ROOT_CERTS.to_vec()).unwrap();
+        let normal = || {
+            super::make_clients(None, webpki_root_certs::TLS_SERVER_ROOT_CERTS.to_vec()).unwrap()
+        };
         let before = super::post_via(&normal(), &url, "k", "op", "{}").unwrap_err();
         assert!(before.starts_with("tls: unknown issuer"), "{before}");
         let file = std::env::temp_dir().join(format!("motus-test-root-{port}.cer"));
         std::fs::write(&file, root.as_ref()).unwrap();
-        let certutil = |args: &[&str]| std::process::Command::new("certutil").args(args).output().unwrap();
+        let certutil = |args: &[&str]| {
+            std::process::Command::new("certutil")
+                .args(args)
+                .output()
+                .unwrap()
+        };
         let added = certutil(&["-addstore", "-f", "Root", file.to_str().unwrap()]);
-        assert!(added.status.success(), "certutil -addstore: {}", String::from_utf8_lossy(&added.stdout));
+        assert!(
+            added.status.success(),
+            "certutil -addstore: {}",
+            String::from_utf8_lossy(&added.stdout)
+        );
         let after = super::post_via(&normal(), &url, "k", "op", "{}");
         let removed = certutil(&["-delstore", "Root", "motus test root"]);
         let _ = std::fs::remove_file(&file);
         let reply = after.unwrap();
         assert_eq!((reply.status, reply.body.as_str()), (200, "{}"));
-        assert!(removed.status.success(), "certutil -delstore: {}", String::from_utf8_lossy(&removed.stdout));
-        println!("store-only root: refused before ({before}), 200 after it was in the Windows store");
+        assert!(
+            removed.status.success(),
+            "certutil -delstore: {}",
+            String::from_utf8_lossy(&removed.stdout)
+        );
+        println!(
+            "store-only root: refused before ({before}), 200 after it was in the Windows store"
+        );
     }
 
     /// A proxy that answers every request with `407`.
@@ -726,9 +827,16 @@ mod tests {
     #[test]
     fn a_proxy_that_answers_407_is_a_proxy_error() {
         let port = serve_proxy_407();
-        let clients = super::make_clients(Some(&format!("http://127.0.0.1:{port}")), Vec::new()).unwrap();
-        let error = super::post_via(&clients, "https://ai.example.invalid/v1/chat/completions", "k", "op", "{}")
-            .unwrap_err();
+        let clients =
+            super::make_clients(Some(&format!("http://127.0.0.1:{port}")), Vec::new()).unwrap();
+        let error = super::post_via(
+            &clients,
+            "https://ai.example.invalid/v1/chat/completions",
+            "k",
+            "op",
+            "{}",
+        )
+        .unwrap_err();
         assert!(error.starts_with("proxy: 407"), "{error}");
     }
 
@@ -737,7 +845,8 @@ mod tests {
     async fn the_blocking_client_runs_under_spawn_blocking() {
         let port = serve_proxy_407();
         let error = tokio::task::spawn_blocking(move || {
-            let clients = super::make_clients(Some(&format!("http://127.0.0.1:{port}")), Vec::new()).unwrap();
+            let clients =
+                super::make_clients(Some(&format!("http://127.0.0.1:{port}")), Vec::new()).unwrap();
             super::post_via(&clients, "https://ai.example.invalid/", "k", "op", "{}")
         })
         .await
@@ -806,7 +915,11 @@ mod tests {
             format!("aik_{}", "0f".repeat(31)),
             format!("aik_{}zz", "0f".repeat(31)),
         ] {
-            assert!(Key::parse(bad.as_bytes()).is_none(), "{} characters", bad.len());
+            assert!(
+                Key::parse(bad.as_bytes()).is_none(),
+                "{} characters",
+                bad.len()
+            );
         }
     }
 
@@ -826,13 +939,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("motus-ai-{}", crate::desktop::new_id()));
         let paths = Paths::under(&dir);
         let flip = |bytes: &[u8]| Ok(bytes.iter().map(|b| b ^ 0x5a).collect::<Vec<u8>>());
-        assert_eq!(Key::load(&paths, flip).unwrap_err().code(), "ai_key_missing");
+        assert_eq!(
+            Key::load(&paths, flip).unwrap_err().code(),
+            "ai_key_missing"
+        );
         key().store(&paths, flip).expect("store");
         let on_disk = std::fs::read(&paths.ai_key).expect("the sealed file");
-        assert!(!on_disk.starts_with(b"aik_"), "the file is not the plain key");
+        assert!(
+            !on_disk.starts_with(b"aik_"),
+            "the file is not the plain key"
+        );
         assert_eq!(Key::load(&paths, flip).expect("load"), key());
         let refuse = |_: &[u8]| Err::<Vec<u8>, String>("another user".into());
-        assert_eq!(Key::load(&paths, refuse).unwrap_err().code(), "ai_key_unreadable");
+        assert_eq!(
+            Key::load(&paths, refuse).unwrap_err().code(),
+            "ai_key_unreadable"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -869,7 +991,10 @@ mod tests {
         let body: Value = serde_json::from_str(body).expect("the request is JSON");
         assert_eq!(body["model"], "anthropic/fast");
         assert_eq!(body["tool_choice"], "auto");
-        assert!(body.get("stream").is_none(), "a tool request is never streamed");
+        assert!(
+            body.get("stream").is_none(),
+            "a tool request is never streamed"
+        );
     }
 
     #[test]

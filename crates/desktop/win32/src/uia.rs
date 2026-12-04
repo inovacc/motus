@@ -208,7 +208,11 @@ fn skipped_with_its_children(kind: &str) -> bool {
 
 /// Whether an element is only a container with nothing to say.
 fn says_nothing(kind: &str, name: &str) -> bool {
-    name.is_empty() && matches!(kind, "pane" | "group" | "custom" | "separator" | "thumb" | "other")
+    name.is_empty()
+        && matches!(
+            kind,
+            "pane" | "group" | "custom" | "separator" | "thumb" | "other"
+        )
 }
 
 /// What UI Automation says an owner-drawn button is, when it is a check box or a radio button.
@@ -240,11 +244,20 @@ pub fn marked(control: isize) -> Option<Marked> {
     unsafe {
         let kind = element.CurrentControlType().ok()?;
         if kind == UIA_CheckBoxControlTypeId {
-            let toggle: IUIAutomationTogglePattern = element.GetCurrentPatternAs(UIA_TogglePatternId).ok()?;
-            Some(Marked { radio: false, state: toggle.CurrentToggleState().ok()?.0 })
+            let toggle: IUIAutomationTogglePattern =
+                element.GetCurrentPatternAs(UIA_TogglePatternId).ok()?;
+            Some(Marked {
+                radio: false,
+                state: toggle.CurrentToggleState().ok()?.0,
+            })
         } else if kind == UIA_RadioButtonControlTypeId {
-            let item: IUIAutomationSelectionItemPattern = element.GetCurrentPatternAs(UIA_SelectionItemPatternId).ok()?;
-            Some(Marked { radio: true, state: i32::from(item.CurrentIsSelected().ok()?.as_bool()) })
+            let item: IUIAutomationSelectionItemPattern = element
+                .GetCurrentPatternAs(UIA_SelectionItemPatternId)
+                .ok()?;
+            Some(Marked {
+                radio: true,
+                state: i32::from(item.CurrentIsSelected().ok()?.as_bool()),
+            })
         } else {
             None
         }
@@ -259,16 +272,22 @@ pub fn mark(control: isize, on: bool) -> bool {
         IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, UIA_SelectionItemPatternId,
         UIA_TogglePatternId,
     };
-    let Some(now) = marked(control) else { return false };
+    let Some(now) = marked(control) else {
+        return false;
+    };
     if (now.state == 1) == on && now.state != 2 {
         return true;
     }
-    let Some(element) = element_of(control) else { return false };
+    let Some(element) = element_of(control) else {
+        return false;
+    };
     // SAFETY: one UIA pattern call on a live element through COM; failures are `false`.
     unsafe {
         if now.radio {
             on && element
-                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
                 .and_then(|item| item.Select())
                 .is_ok()
         } else {
@@ -278,7 +297,9 @@ pub fn mark(control: isize, on: bool) -> bool {
                     .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
                     .and_then(|toggle| toggle.Toggle())
                     .is_ok();
-                toggled && marked(control).is_some_and(|after| (after.state == 1) == on && after.state != 2)
+                toggled
+                    && marked(control)
+                        .is_some_and(|after| (after.state == 1) == on && after.state != 2)
             })
         }
     }
@@ -301,9 +322,16 @@ pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, 
     }
     // SAFETY: the calls read a live UIA tree through COM; failures are returned as errors.
     unsafe {
-        let root = uia.ElementFromHandle(hwnd).map_err(|e| Error::os("ElementFromHandle", &e))?;
-        let walker = uia.ControlViewWalker().map_err(|e| Error::os("ControlViewWalker", &e))?;
-        let mut out = Elements { window_visible: true, ..Elements::default() };
+        let root = uia
+            .ElementFromHandle(hwnd)
+            .map_err(|e| Error::os("ElementFromHandle", &e))?;
+        let walker = uia
+            .ControlViewWalker()
+            .map_err(|e| Error::os("ControlViewWalker", &e))?;
+        let mut out = Elements {
+            window_visible: true,
+            ..Elements::default()
+        };
         let until = std::time::Instant::now() + WALK_BUDGET;
         walk(&walker, &root, 1, until, &mut out);
         Ok(out)
@@ -328,9 +356,13 @@ unsafe fn walk(
             }
             let kind = kind_name(element.CurrentControlType().map(|t| t.0).unwrap_or(0));
             if !skipped_with_its_children(kind) {
-                let name = element.CurrentName().map(|b| b.to_string()).unwrap_or_default();
-                let own_window =
-                    element.CurrentNativeWindowHandle().is_ok_and(|h| !h.0.is_null());
+                let name = element
+                    .CurrentName()
+                    .map(|b| b.to_string())
+                    .unwrap_or_default();
+                let own_window = element
+                    .CurrentNativeWindowHandle()
+                    .is_ok_and(|h| !h.0.is_null());
                 if !own_window && !says_nothing(kind, &name) {
                     let password = element.CurrentIsPassword().is_ok_and(|b| b.as_bool());
                     let value = if password { None } else { read_value(&element) };
@@ -347,7 +379,10 @@ unsafe fn walk(
                             .CurrentAutomationId()
                             .map(|b| b.to_string())
                             .unwrap_or_default(),
-                        class: element.CurrentClassName().map(|b| b.to_string()).unwrap_or_default(),
+                        class: element
+                            .CurrentClassName()
+                            .map(|b| b.to_string())
+                            .unwrap_or_default(),
                         position,
                         enabled: element.CurrentIsEnabled().is_ok_and(|b| b.as_bool()),
                         offscreen: element.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()),
@@ -413,7 +448,10 @@ mod tests {
         let hidden = windowless_elements(crate::window::WindowId(fixture.window_id()))
             .expect("walk the hidden fixture");
         assert_eq!(hidden.elements, Vec::new());
-        assert!(!hidden.window_visible, "a hidden window is reported as not looked at");
+        assert!(
+            !hidden.window_visible,
+            "a hidden window is reported as not looked at"
+        );
         fixture.show().expect("the fixture is shown");
         let listed = windowless_elements(crate::window::WindowId(fixture.window_id()))
             .expect("walk the fixture");
@@ -422,9 +460,18 @@ mod tests {
         let item = named("a.txt").unwrap_or_else(|| panic!("no a.txt in {:?}", listed.elements));
         assert_eq!(item.kind, "list_item", "{item:?}");
         assert!(!item.password);
-        assert!(named("Child A").is_some() || named("Root").is_some(), "{:?}", listed.elements);
+        assert!(
+            named("Child A").is_some() || named("Root").is_some(),
+            "{:?}",
+            listed.elements
+        );
         // The list and the tree themselves have windows: AutoItX lists those, not this reader.
-        assert!(listed.elements.iter().all(|e| e.kind != "list" && e.kind != "tree"));
+        assert!(
+            listed
+                .elements
+                .iter()
+                .all(|e| e.kind != "list" && e.kind != "tree")
+        );
         // A window whose controls all have windows of their own adds nothing.
         let dialog = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
         dialog.show().expect("the fixture is shown");

@@ -468,16 +468,24 @@ pub fn response(execution: &Execution<'_>) -> Value {
     let mut status = status_of(execution.state, execution.code, execution.records_total);
     // Completed with something it could not acquire: partial. A delivery is not such a thing.
     // Marked read is something the execution did, not something it missed.
-    let missing = execution.limitations.iter().any(|l| !matches!(l["code"].as_str(), Some("delivered" | "expired" | "opening_marks_read")));
+    let missing = execution.limitations.iter().any(|l| {
+        !matches!(
+            l["code"].as_str(),
+            Some("delivered" | "expired" | "opening_marks_read")
+        )
+    });
     if status == "completed" && missing {
         status = "partial";
     }
     let ended = matches!(status, "completed" | "partial" | "failed" | "cancelled");
     let started = format_time(execution.created_ms);
     // Waiting its turn, it has not started: its one transition is being accepted.
-    let first = if status == "accepted" { "accepted" } else { "executing" };
-    let mut transitions =
-        vec![json!({ "status": first, "at": started, "cause": "submitted" })];
+    let first = if status == "accepted" {
+        "accepted"
+    } else {
+        "executing"
+    };
+    let mut transitions = vec![json!({ "status": first, "at": started, "cause": "submitted" })];
     if status != first {
         transitions.push(json!({
             "status": status,
@@ -552,17 +560,32 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn spool_fault(code: &'static str, message: impl Into<String>) -> Fault {
-    Fault { code, field: None, message: message.into() }
+    Fault {
+        code,
+        field: None,
+        message: message.into(),
+    }
 }
 
 /// A UUID of version 4 from 16 random bytes in hex (`crate::desktop::new_id`).
 fn uuid_v4(hex: &str) -> String {
-    let mut digits: Vec<char> = hex.chars().filter(char::is_ascii_hexdigit).take(32).collect();
+    let mut digits: Vec<char> = hex
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .take(32)
+        .collect();
     digits.resize(32, '0');
     digits[12] = '4';
     digits[16] = ['8', '9', 'a', 'b'][digits[16].to_digit(16).unwrap_or(0) as usize % 4];
     let text: String = digits.into_iter().collect();
-    format!("{}-{}-{}-{}-{}", &text[..8], &text[8..12], &text[12..16], &text[16..20], &text[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &text[..8],
+        &text[8..12],
+        &text[12..16],
+        &text[16..20],
+        &text[20..]
+    )
 }
 
 impl Spool {
@@ -582,11 +605,12 @@ impl Spool {
         for part in ["readings", "records", "out"] {
             std::fs::create_dir_all(dir.join(part))?;
         }
-        let query = if request.source == "gmail" && request.allowed_actions.iter().any(|a| a == "search") {
-            gmail_query(request)
-        } else {
-            String::new()
-        };
+        let query =
+            if request.source == "gmail" && request.allowed_actions.iter().any(|a| a == "search") {
+                gmail_query(request)
+            } else {
+                String::new()
+            };
         let meta = json!({
             "request_id": request_id,
             "execution_id": execution_id,
@@ -606,7 +630,8 @@ impl Spool {
     /// The spool of an execution, if it has one.
     pub fn open(root: &std::path::Path, execution_id: &str) -> Option<Self> {
         let dir = root.join(execution_id);
-        let meta = serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).ok()?).ok()?;
+        let meta =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).ok()?).ok()?;
         Some(Self { dir, meta })
     }
 
@@ -648,7 +673,10 @@ impl Spool {
         let id = format!("r{}", self.names("readings").len() + 1);
         let body = json!({ "id": id, "tool": reading.tool, "at_ms": at_ms, "locator": reading.locator,
             "lines": lines, "cut": cut, "redacted": redacted });
-        write_atomic(&self.dir.join("readings").join(format!("{id}.json")), body.to_string().as_bytes())?;
+        write_atomic(
+            &self.dir.join("readings").join(format!("{id}.json")),
+            body.to_string().as_bytes(),
+        )?;
         Ok((id, redacted))
     }
 
@@ -656,7 +684,10 @@ impl Spool {
         if !id.starts_with('r') || !id[1..].bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        serde_json::from_str(&std::fs::read_to_string(self.dir.join("readings").join(format!("{id}.json"))).ok()?).ok()
+        serde_json::from_str(
+            &std::fs::read_to_string(self.dir.join("readings").join(format!("{id}.json"))).ok()?,
+        )
+        .ok()
     }
 
     /// How many records the execution kept.
@@ -686,7 +717,10 @@ impl Spool {
     /// `evidence_limit`: why some evidence could not be acquired, by a code of [`LIMIT_CODES`].
     pub fn limit(&self, code: &str) -> Result<usize, Fault> {
         let Some(code) = LIMIT_CODES.iter().find(|c| **c == code) else {
-            return Err(spool_fault("invalid", format!("code is one of {}", LIMIT_CODES.join(", "))));
+            return Err(spool_fault(
+                "invalid",
+                format!("code is one of {}", LIMIT_CODES.join(", ")),
+            ));
         };
         self.note(code, None)
     }
@@ -701,14 +735,22 @@ impl Spool {
             }
             all.push(row);
         }
-        write_atomic(&self.dir.join("limitations.json"), Value::Array(all.clone()).to_string().as_bytes())
-            .map_err(|e| spool_fault("spool_failed", e.to_string()))?;
+        write_atomic(
+            &self.dir.join("limitations.json"),
+            Value::Array(all.clone()).to_string().as_bytes(),
+        )
+        .map_err(|e| spool_fault("spool_failed", e.to_string()))?;
         Ok(all.len())
     }
 
     /// Where this execution may act, and the query it may type.
     pub fn origins(&self) -> Vec<String> {
-        self.meta["origins"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_owned)).collect()
+        self.meta["origins"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.as_str().map(str::to_owned))
+            .collect()
     }
 
     pub fn query(&self) -> &str {
@@ -720,8 +762,14 @@ impl Spool {
     /// author, participants, event_at, related_entities, project_context): each one it gives is
     /// listed in `derived_fields`. The same segments twice answer the same record.
     pub fn add(&self, arguments: &Value, now_ms: i64) -> Result<Value, Fault> {
-        let Some(segments) = arguments["segments"].as_array().filter(|s| !s.is_empty() && s.len() <= SEGMENTS_MOST) else {
-            return Err(spool_fault("invalid", format!("segments is 1 to {SEGMENTS_MOST} items")));
+        let Some(segments) = arguments["segments"]
+            .as_array()
+            .filter(|s| !s.is_empty() && s.len() <= SEGMENTS_MOST)
+        else {
+            return Err(spool_fault(
+                "invalid",
+                format!("segments is 1 to {SEGMENTS_MOST} items"),
+            ));
         };
         let mut lines: Vec<String> = Vec::new();
         let mut steps: Vec<String> = Vec::new();
@@ -729,20 +777,31 @@ impl Spool {
         let mut first: Option<Value> = None;
         let mut ocr = false;
         for segment in segments {
-            let (Some(id), Some(from), Some(to)) =
-                (segment["reading_id"].as_str(), segment["from_line"].as_u64(), segment["to_line"].as_u64())
-            else {
-                return Err(spool_fault("invalid", "a segment is reading_id, from_line and to_line"));
+            let (Some(id), Some(from), Some(to)) = (
+                segment["reading_id"].as_str(),
+                segment["from_line"].as_u64(),
+                segment["to_line"].as_u64(),
+            ) else {
+                return Err(spool_fault(
+                    "invalid",
+                    "a segment is reading_id, from_line and to_line",
+                ));
             };
             let Some(reading) = self.reading(id) else {
-                return Err(spool_fault("reading_unknown", format!("no reading {id} in this execution")));
+                return Err(spool_fault(
+                    "reading_unknown",
+                    format!("no reading {id} in this execution"),
+                ));
             };
             let kept = reading["lines"].as_array().map_or(0, Vec::len);
             let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
                 return Err(spool_fault("invalid", "a line number is too large"));
             };
             if from > to || to >= kept {
-                return Err(spool_fault("line_out_of_range", format!("reading {id} has lines 0 to {}", kept.saturating_sub(1))));
+                return Err(spool_fault(
+                    "line_out_of_range",
+                    format!("reading {id} has lines 0 to {}", kept.saturating_sub(1)),
+                ));
             }
             let mut redacted = false;
             for line in &reading["lines"].as_array().expect("lines")[from..=to] {
@@ -751,15 +810,22 @@ impl Spool {
                 lines.push(line.to_owned());
             }
             if redacted {
-                limitations.push(format!("reading {id} had lines with the shape of a credential, kept as [redacted]"));
+                limitations.push(format!(
+                    "reading {id} had lines with the shape of a credential, kept as [redacted]"
+                ));
             }
             if reading["tool"] == "screen_text" {
                 ocr = true;
             }
             if reading["cut"] == true {
-                limitations.push(format!("reading {id} stopped before the window's whole text"));
+                limitations.push(format!(
+                    "reading {id} stopped before the window's whole text"
+                ));
             }
-            steps.push(format!("read {} ({id}), lines {from} to {to}", reading["tool"].as_str().unwrap_or("a window")));
+            steps.push(format!(
+                "read {} ({id}), lines {from} to {to}",
+                reading["tool"].as_str().unwrap_or("a window")
+            ));
             first.get_or_insert(reading);
         }
         let first = first.expect("one segment at least");
@@ -768,20 +834,31 @@ impl Spool {
             return Err(spool_fault("empty_text", "the lines named hold no text"));
         }
         if ocr {
-            limitations.push("recognised by OCR from the screen's pixels; may contain errors".into());
+            limitations
+                .push("recognised by OCR from the screen's pixels; may contain errors".into());
         }
         limitations.dedup();
-        let key = win32::sha256_hex(format!("{}\n{}", first["locator"], Value::Array(segments.clone())).as_bytes());
-        if let Some(name) = self.names("records").into_iter().find(|name| name.contains(&key[..16])) {
+        let key = win32::sha256_hex(
+            format!("{}\n{}", first["locator"], Value::Array(segments.clone())).as_bytes(),
+        );
+        if let Some(name) = self
+            .names("records")
+            .into_iter()
+            .find(|name| name.contains(&key[..16]))
+        {
             return std::fs::read_to_string(self.dir.join("records").join(name))
                 .ok()
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .ok_or_else(|| spool_fault("spool_failed", "a kept record could not be read"));
         }
-        let max_items = usize::try_from(self.meta["max_items"].as_u64().unwrap_or(1)).unwrap_or(usize::MAX);
+        let max_items =
+            usize::try_from(self.meta["max_items"].as_u64().unwrap_or(1)).unwrap_or(usize::MAX);
         let made = self.records_total();
         if made >= max_items {
-            return Err(spool_fault("max_items_reached", format!("the request allows {max_items} records")));
+            return Err(spool_fault(
+                "max_items_reached",
+                format!("the request allows {max_items} records"),
+            ));
         }
         let mut derived: Vec<&str> = Vec::new();
         let mut record = json!({
@@ -804,17 +881,29 @@ impl Spool {
         let text_field = |name: &str, most: usize| -> Result<Option<String>, Fault> {
             match &arguments[name] {
                 Value::Null => Ok(None),
-                Value::String(s) if !s.trim().is_empty() && s.chars().count() <= most => Ok(Some(s.clone())),
-                _ => Err(spool_fault("invalid", format!("{name} is a text of 1 to {most} characters"))),
+                Value::String(s) if !s.trim().is_empty() && s.chars().count() <= most => {
+                    Ok(Some(s.clone()))
+                }
+                _ => Err(spool_fault(
+                    "invalid",
+                    format!("{name} is a text of 1 to {most} characters"),
+                )),
             }
         };
         let person = |value: &Value| -> Result<Value, Fault> {
-            let name = value["display_name"].as_str().filter(|n| !n.trim().is_empty() && n.chars().count() <= 200);
+            let name = value["display_name"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty() && n.chars().count() <= 200);
             let address = &value["address"];
             match (name, address) {
                 (Some(name), Value::Null) => Ok(json!({ "display_name": name })),
-                (Some(name), Value::String(a)) if a.chars().count() <= 320 => Ok(json!({ "display_name": name, "address": a })),
-                _ => Err(spool_fault("invalid", "a person is display_name (1 to 200 characters) and an optional address")),
+                (Some(name), Value::String(a)) if a.chars().count() <= 320 => {
+                    Ok(json!({ "display_name": name, "address": a }))
+                }
+                _ => Err(spool_fault(
+                    "invalid",
+                    "a person is display_name (1 to 200 characters) and an optional address",
+                )),
             }
         };
         if let Some(title) = text_field("title", 500)? {
@@ -830,26 +919,49 @@ impl Spool {
             derived.push("author");
         }
         if let Some(list) = arguments["participants"].as_array() {
-            record["participants"] = Value::Array(list.iter().take(500).map(person).collect::<Result<_, _>>()?);
+            record["participants"] = Value::Array(
+                list.iter()
+                    .take(500)
+                    .map(person)
+                    .collect::<Result<_, _>>()?,
+            );
             derived.push("participants");
         }
         if let Some(at) = arguments["event_at"].as_str() {
             let Some(ms) = parse_time(at) else {
-                return Err(spool_fault("invalid", "event_at is an RFC 3339 time with a zone"));
+                return Err(spool_fault(
+                    "invalid",
+                    "event_at is an RFC 3339 time with a zone",
+                ));
             };
             record["event_at"] = json!(format_time(ms));
             derived.push("event_at");
         }
         if let Some(list) = arguments["related_entities"].as_array() {
-            const KINDS: [&str; 7] = ["jira_issue", "repository", "person", "project", "document", "meeting", "other"];
+            const KINDS: [&str; 7] = [
+                "jira_issue",
+                "repository",
+                "person",
+                "project",
+                "document",
+                "meeting",
+                "other",
+            ];
             let entities: Result<Vec<Value>, Fault> = list
                 .iter()
                 .take(500)
                 .map(|e| match (e["kind"].as_str(), e["value"].as_str()) {
-                    (Some(kind), Some(value)) if KINDS.contains(&kind) && !value.is_empty() && value.chars().count() <= 300 => {
+                    (Some(kind), Some(value))
+                        if KINDS.contains(&kind)
+                            && !value.is_empty()
+                            && value.chars().count() <= 300 =>
+                    {
                         Ok(json!({ "kind": kind, "value": value }))
                     }
-                    _ => Err(spool_fault("invalid", format!("an entity is a kind of {} and a value", KINDS.join(", ")))),
+                    _ => Err(spool_fault(
+                        "invalid",
+                        format!("an entity is a kind of {} and a value", KINDS.join(", ")),
+                    )),
                 })
                 .collect();
             record["related_entities"] = Value::Array(entities?);
@@ -859,8 +971,11 @@ impl Spool {
             record["derived_fields"] = json!(derived);
         }
         let name = format!("{:05}-{}.json", made + 1, &key[..16]);
-        write_atomic(&self.dir.join("records").join(name), record.to_string().as_bytes())
-            .map_err(|e| spool_fault("spool_failed", e.to_string()))?;
+        write_atomic(
+            &self.dir.join("records").join(name),
+            record.to_string().as_bytes(),
+        )
+        .map_err(|e| spool_fault("spool_failed", e.to_string()))?;
         Ok(record)
     }
 
@@ -868,14 +983,22 @@ impl Spool {
     /// the records and the hand-off folder go; `meta.json` keeps the count and a `delivered`
     /// limitation, so the response still says what happened. Asked twice, it changes nothing.
     pub fn deliver(&mut self) -> std::io::Result<()> {
-        self.close("delivered", "the requester confirmed delivery; Motus's copy is deleted")
+        self.close(
+            "delivered",
+            "the requester confirmed delivery; Motus's copy is deleted",
+        )
     }
 
     /// Deletes what the spool holds when the requester never confirmed delivery within
     /// `acquisition.spool_days` of the end, as [`Spool::deliver`] does, with an `expired` limitation.
     /// A spool already delivered or expired is left as it is.
     pub fn expire(&mut self, days: u32) -> std::io::Result<()> {
-        self.close("expired", &format!("no delivery was confirmed within {days} days of the end; Motus's copy is deleted"))
+        self.close(
+            "expired",
+            &format!(
+                "no delivery was confirmed within {days} days of the end; Motus's copy is deleted"
+            ),
+        )
     }
 
     /// Whether the spool's content is gone (delivered or expired): a paused acquisition whose spool
@@ -897,9 +1020,15 @@ impl Spool {
                 _ => {}
             }
         }
-        write_atomic(&self.dir.join("limitations.json"), Value::Array(limitations).to_string().as_bytes())?;
+        write_atomic(
+            &self.dir.join("limitations.json"),
+            Value::Array(limitations).to_string().as_bytes(),
+        )?;
         self.meta[code] = json!(true);
-        write_atomic(&self.dir.join("meta.json"), self.meta.to_string().as_bytes())
+        write_atomic(
+            &self.dir.join("meta.json"),
+            self.meta.to_string().as_bytes(),
+        )
     }
 
     /// How many records the execution made, the delivered ones included.
@@ -919,8 +1048,16 @@ pub fn map_reading(report: &mut Value) -> Reading {
     let mut lines: Vec<String> = Vec::new();
     let mut address: Option<String> = None;
     for element in report["elements"].as_array_mut().into_iter().flatten() {
-        let name = element["name"].as_str().unwrap_or_default().trim().to_owned();
-        let value = element["value"].as_str().unwrap_or_default().trim().to_owned();
+        let name = element["name"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let value = element["value"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
         if element["kind"] == "edit" && value.starts_with("http") && address.is_none() {
             address = Some(value.clone());
         }
@@ -934,12 +1071,20 @@ pub fn map_reading(report: &mut Value) -> Reading {
         }
     }
     for control in report["controls"].as_array_mut().into_iter().flatten() {
-        if let Some(text) = control["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned) {
+        if let Some(text) = control["text"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+        {
             control["line"] = json!(lines.len());
             lines.push(text);
         }
     }
-    let title = report["window"]["title"].as_str().unwrap_or_default().to_owned();
+    let title = report["window"]["title"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     Reading {
         tool: "windows_inspect",
         locator: address.unwrap_or(title),
@@ -951,13 +1096,26 @@ pub fn map_reading(report: &mut Value) -> Reading {
 /// The lines of a window's picture read as text (`screen_capture` with `read_text`); each line is
 /// told its number (`n`).
 pub fn text_reading(report: &mut Value) -> Reading {
-    let title = report["window"]["title"].as_str().unwrap_or_default().to_owned();
+    let title = report["window"]["title"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     let mut lines = Vec::new();
-    for (n, line) in report["text"]["lines"].as_array_mut().into_iter().flatten().enumerate() {
+    for (n, line) in report["text"]["lines"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
         lines.push(line["text"].as_str().unwrap_or_default().to_owned());
         line["n"] = json!(n);
     }
-    Reading { tool: "screen_text", locator: title, lines, cut: report["text"]["truncated"] == true }
+    Reading {
+        tool: "screen_text",
+        locator: title,
+        lines,
+        cut: report["text"]["truncated"] == true,
+    }
 }
 
 /// The tools an execution's loop calls, with its spool between them and the desktop: every reading
@@ -977,15 +1135,25 @@ pub struct Acquiring<'a, W> {
 }
 
 /// The tools that send input to whatever window is in front.
-const INPUT_TOOLS: [&str; 6] =
-    ["mouse_click", "mouse_double_click", "mouse_scroll", "mouse_drag", "keyboard_press_keys", "keyboard_type_text"];
+const INPUT_TOOLS: [&str; 6] = [
+    "mouse_click",
+    "mouse_double_click",
+    "mouse_scroll",
+    "mouse_drag",
+    "keyboard_press_keys",
+    "keyboard_type_text",
+];
 
 impl<W> Acquiring<'_, W> {
     /// The answer when the window just read asks the person to sign in (design 4.4, waiting for a
     /// person): a field whose value Windows withholds (a password) or an address on the source's
     /// sign-in origins. The run then ends `interrupted` with `needs_person`, and the person resumes it.
     fn sign_in(&self, report: &Value, address: &str) -> Option<Value> {
-        let password = report["elements"].as_array().into_iter().flatten().any(|e| e["value_withheld"] == true);
+        let password = report["elements"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|e| e["value_withheld"] == true);
         let source = self.spool.meta["source"].as_str().unwrap_or_default();
         let sign_in_page = on_origin(address, &sign_in_origins_of(source));
         (password || sign_in_page).then(|| {
@@ -998,7 +1166,9 @@ impl<W> Acquiring<'_, W> {
     /// another window is in front (a link that opened a new window, a dialog, the person's own).
     fn out_of_scope(&self, tool: &str, arguments: &Value) -> Option<Value> {
         let bound = self.window?;
-        let named = arguments["window"].as_i64().or_else(|| arguments["window_id"].as_i64());
+        let named = arguments["window"]
+            .as_i64()
+            .or_else(|| arguments["window_id"].as_i64());
         if named.is_some_and(|named| named != bound) {
             return Some(json!({ "status": "refused", "code": "window_not_in_scope",
                 "detail": "this acquisition reads and acts only in the window Motus opened on the source" }));
@@ -1009,7 +1179,10 @@ impl<W> Acquiring<'_, W> {
                 "detail": "an acquisition reads the screen only through the source's window: give window" }));
         }
         if INPUT_TOOLS.contains(&tool) && (self.front)() != Some(bound) {
-            let _ = self.note("left_window", Some("another window came in front of the source's; Motus sent nothing to it"));
+            let _ = self.note(
+                "left_window",
+                Some("another window came in front of the source's; Motus sent nothing to it"),
+            );
             return Some(json!({ "status": "refused", "code": "window_not_in_scope",
                 "detail": "another window is in front of the source's window; nothing was sent" }));
         }
@@ -1024,16 +1197,18 @@ impl<W> Acquiring<'_, W> {
 impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
     async fn call(&self, tool: &'static str, arguments: Value) -> Value {
         let refused = |fault: Fault| json!({ "status": "refused", "code": fault.code, "detail": fault.message });
-        let keep = |report: &mut Value, reading: Reading| match self.spool.read(&reading, (self.now_ms)()) {
-            Ok((id, redacted)) => {
-                report["reading_id"] = json!(id);
-                report["reading_lines"] = json!(reading.lines.len());
-                if redacted > 0 {
-                    report["reading_redacted_lines"] = json!(redacted);
+        let keep =
+            |report: &mut Value, reading: Reading| match self.spool.read(&reading, (self.now_ms)())
+            {
+                Ok((id, redacted)) => {
+                    report["reading_id"] = json!(id);
+                    report["reading_lines"] = json!(reading.lines.len());
+                    if redacted > 0 {
+                        report["reading_redacted_lines"] = json!(redacted);
+                    }
                 }
-            }
-            Err(error) => report["reading_error"] = json!(error.to_string()),
-        };
+                Err(error) => report["reading_error"] = json!(error.to_string()),
+            };
         if !matches!(tool, "evidence_add" | "evidence_limit")
             && let Some(code) = (self.pause)()
         {
@@ -1049,7 +1224,11 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
                 if let Some(rows) = report["windows"].as_array_mut() {
                     rows.retain(|row| row["id"].as_i64() == self.window);
                 }
-                for field in ["foreground_window_id", "foreground_process", "foreground_matched_filter"] {
+                for field in [
+                    "foreground_window_id",
+                    "foreground_process",
+                    "foreground_matched_filter",
+                ] {
                     if let Some(object) = report.as_object_mut() {
                         object.remove(field);
                     }
@@ -1077,11 +1256,16 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
                 report
             }
             "evidence_add" => match self.spool.add(&arguments, (self.now_ms)()) {
-                Ok(record) => json!({ "status": "completed", "code": "ok", "evidence_id": record["evidence_id"],
-                    "completeness": record["completeness"], "records_so_far": self.spool.records_total() }),
+                Ok(record) => {
+                    json!({ "status": "completed", "code": "ok", "evidence_id": record["evidence_id"],
+                    "completeness": record["completeness"], "records_so_far": self.spool.records_total() })
+                }
                 Err(fault) => refused(fault),
             },
-            "evidence_limit" => match self.spool.limit(arguments["code"].as_str().unwrap_or_default()) {
+            "evidence_limit" => match self
+                .spool
+                .limit(arguments["code"].as_str().unwrap_or_default())
+            {
                 Ok(n) => json!({ "status": "completed", "code": "ok", "limitations": n }),
                 Err(fault) => refused(fault),
             },
@@ -1095,7 +1279,10 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
                         "detail": "this acquisition may not open a message: the request does not allow open, or this machine's acquisition.mark_read is deny" });
                 }
                 let window = arguments["window"].clone();
-                let mut report = self.inner.call("windows_inspect", json!({ "window": window })).await;
+                let mut report = self
+                    .inner
+                    .call("windows_inspect", json!({ "window": window }))
+                    .await;
                 if report["status"] != "completed" {
                     return report;
                 }
@@ -1108,17 +1295,29 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
                 if on_origin(&address, &origins) {
                     if arguments["opens"] == true {
                         // Opening a message marks it read in the source: the requester is told.
-                        let _ = self.spool.note("opening_marks_read", Some("a message this execution opened is marked read in the source"));
+                        let _ = self.spool.note(
+                            "opening_marks_read",
+                            Some("a message this execution opened is marked read in the source"),
+                        );
                     }
                     return json!({ "status": "completed", "code": "ok" });
                 }
-                let back = self.inner.call("keyboard_press_keys", json!({ "keys": "alt+left" })).await;
-                let _ = self.spool.note("left_origin", Some("a page outside the source's site was reached; Motus went back"));
+                let back = self
+                    .inner
+                    .call("keyboard_press_keys", json!({ "keys": "alt+left" }))
+                    .await;
+                let _ = self.spool.note(
+                    "left_origin",
+                    Some("a page outside the source's site was reached; Motus went back"),
+                );
                 json!({ "status": "refused", "code": "origin_not_allowed",
                     "detail": format!("the page is not on {}; Motus pressed alt+left ({})", origins.join(", "), back["code"].as_str().unwrap_or("?")) })
             }
             // The only text an acquisition types is the query Motus built from the request.
-            "keyboard_type_text" if arguments["text"].as_str() != Some(self.spool.query()) || self.spool.query().is_empty() => {
+            "keyboard_type_text"
+                if arguments["text"].as_str() != Some(self.spool.query())
+                    || self.spool.query().is_empty() =>
+            {
                 json!({ "status": "refused", "code": "text_not_allowed",
                     "detail": "an acquisition types only the search query Motus built from the request" })
             }
@@ -1135,7 +1334,9 @@ pub fn brief(query: &str) -> crate::agent::Brief {
     let search = if query.is_empty() {
         "There is no search for this request.".to_owned()
     } else {
-        format!("To search, set_text this exact query on the page's search field, then press enter: {query}")
+        format!(
+            "To search, set_text this exact query on the page's search field, then press enter: {query}"
+        )
     };
     crate::agent::Brief {
         mission: format!(
@@ -1179,31 +1380,122 @@ pub const WORDS_VERSION: u32 = 1;
 /// Verbs (English, Spanish, Portuguese, accent-folded) that name an act changing something: an
 /// element whose name holds one as a word is never clicked.
 const CHANGING_WORDS: [&str; 78] = [
-    "send", "reply", "forward", "delete", "archive", "mark", "move", "label", "snooze", "star", "mute", "spam",
-    "unsubscribe", "block", "discard", "edit", "comment", "approve", "accept", "decline", "transition", "assign",
-    "share", "create", "compose", "upload", "remove", "trash", "report", "enviar", "responder", "reenviar",
-    "eliminar", "borrar", "archivar", "marcar", "mover", "etiquetar", "etiqueta", "posponer", "destacar",
-    "silenciar", "bloquear", "descartar", "editar", "comentar", "aprobar", "aceptar", "rechazar", "asignar",
-    "compartir", "crear", "redactar", "subir", "papelera", "suscripcion", "encaminhar", "excluir", "apagar",
-    "arquivar", "marcador", "adiar", "estrela", "aprovar", "aceitar", "recusar", "atribuir", "compartilhar",
-    "criar", "escrever", "carregar", "lixeira", "inscricao", "denunciar", "mudar", "transicao", "transicion",
+    "send",
+    "reply",
+    "forward",
+    "delete",
+    "archive",
+    "mark",
+    "move",
+    "label",
+    "snooze",
+    "star",
+    "mute",
+    "spam",
+    "unsubscribe",
+    "block",
+    "discard",
+    "edit",
+    "comment",
+    "approve",
+    "accept",
+    "decline",
+    "transition",
+    "assign",
+    "share",
+    "create",
+    "compose",
+    "upload",
+    "remove",
+    "trash",
+    "report",
+    "enviar",
+    "responder",
+    "reenviar",
+    "eliminar",
+    "borrar",
+    "archivar",
+    "marcar",
+    "mover",
+    "etiquetar",
+    "etiqueta",
+    "posponer",
+    "destacar",
+    "silenciar",
+    "bloquear",
+    "descartar",
+    "editar",
+    "comentar",
+    "aprobar",
+    "aceptar",
+    "rechazar",
+    "asignar",
+    "compartir",
+    "crear",
+    "redactar",
+    "subir",
+    "papelera",
+    "suscripcion",
+    "encaminhar",
+    "excluir",
+    "apagar",
+    "arquivar",
+    "marcador",
+    "adiar",
+    "estrela",
+    "aprovar",
+    "aceitar",
+    "recusar",
+    "atribuir",
+    "compartilhar",
+    "criar",
+    "escrever",
+    "carregar",
+    "lixeira",
+    "inscricao",
+    "denunciar",
+    "mudar",
+    "transicao",
+    "transicion",
     "novo",
 ];
 
 /// Names of a button that only turns a page of results.
 const PAGING_WORDS: [&str; 14] = [
-    "next", "older", "newer", "previous", "back", "siguiente", "anterior", "mas antiguos", "mas recientes",
-    "proximo", "proxima", "mais antigas", "mais recentes", "voltar",
+    "next",
+    "older",
+    "newer",
+    "previous",
+    "back",
+    "siguiente",
+    "anterior",
+    "mas antiguos",
+    "mas recientes",
+    "proximo",
+    "proxima",
+    "mais antigas",
+    "mais recentes",
+    "voltar",
 ];
 
 /// Words in the name of a page's search field.
 const SEARCH_WORDS: [&str; 4] = ["search", "buscar", "pesquisar", "busca"];
 
 /// The element kinds a click may open or move to.
-const CLICKABLE_KINDS: [&str; 6] = ["hyperlink", "list_item", "tab_item", "tree_item", "data_item", "header_item"];
+const CLICKABLE_KINDS: [&str; 6] = [
+    "hyperlink",
+    "list_item",
+    "tab_item",
+    "tree_item",
+    "data_item",
+    "header_item",
+];
 
 /// The keys the acquirer may press. `enter` only right after the search (see [`key_allowed`]).
-const KEYS: [&str; 11] = ["enter", "up", "down", "left", "right", "pageup", "pagedown", "home", "end", "escape", "alt+left"];
+const KEYS: [&str; 11] = [
+    "enter", "up", "down", "left", "right", "pageup", "pagedown", "home", "end", "escape",
+    "alt+left",
+];
 
 /// Lower case, accents folded, every other character a space.
 fn fold(text: &str) -> String {
@@ -1225,18 +1517,28 @@ fn fold(text: &str) -> String {
 
 /// Whether `name`, folded, holds `phrase` as whole words.
 fn holds_words(name: &str, phrase: &str) -> bool {
-    let name = format!(" {} ", fold(name).split_whitespace().collect::<Vec<_>>().join(" "));
+    let name = format!(
+        " {} ",
+        fold(name).split_whitespace().collect::<Vec<_>>().join(" ")
+    );
     name.contains(&format!(" {phrase} "))
 }
 
 /// The changing verb an element's name holds, if any.
 fn changing_word(name: &str) -> Option<&'static str> {
-    CHANGING_WORDS.iter().copied().find(|word| holds_words(name, word))
+    CHANGING_WORDS
+        .iter()
+        .copied()
+        .find(|word| holds_words(name, word))
 }
 
 /// The name of a map row: an element's name, else its text.
 fn row_name(row: &Value) -> &str {
-    row["name"].as_str().or_else(|| row["text"].as_str()).unwrap_or("").trim()
+    row["name"]
+        .as_str()
+        .or_else(|| row["text"].as_str())
+        .unwrap_or("")
+        .trim()
 }
 
 /// A refusal of the acquisition mode: a code and why.
@@ -1250,19 +1552,31 @@ pub fn click_allowed(row: &Value) -> Result<(), Refusal> {
     let name = row_name(row);
     let kind = row["kind"].as_str().unwrap_or("other");
     if name.is_empty() {
-        return Err(("unnamed_element", "an element with no name is not clicked in an acquisition".into()));
+        return Err((
+            "unnamed_element",
+            "an element with no name is not clicked in an acquisition".into(),
+        ));
     }
     if row["in_page"] != true {
-        return Err(("not_in_page", "only elements of the page are clicked, not the browser's own".into()));
+        return Err((
+            "not_in_page",
+            "only elements of the page are clicked, not the browser's own".into(),
+        ));
     }
     let paging = kind == "button" && PAGING_WORDS.iter().any(|w| holds_words(name, w));
     if !CLICKABLE_KINDS.contains(&kind) && !paging {
-        return Err(("kind_not_allowed", format!("an acquisition clicks links, rows, tabs and paging buttons, not a {kind}")));
+        return Err((
+            "kind_not_allowed",
+            format!("an acquisition clicks links, rows, tabs and paging buttons, not a {kind}"),
+        ));
     }
     // A row of a list names its content: a long name is the item's text, not an act.
     let content = kind != "button" && name.split_whitespace().count() > 4;
     if let Some(word) = changing_word(name).filter(|_| !content) {
-        return Err(("changing_element", format!("its name holds \"{word}\": an acquisition changes nothing")));
+        return Err((
+            "changing_element",
+            format!("its name holds \"{word}\": an acquisition changes nothing"),
+        ));
     }
     Ok(())
 }
@@ -1272,10 +1586,16 @@ pub fn click_allowed(row: &Value) -> Result<(), Refusal> {
 pub fn set_text_allowed(row: &Value) -> Result<(), Refusal> {
     let name = row_name(row);
     if row["kind"] != "edit" || row["in_page"] != true {
-        return Err(("not_search_field", "only the page's own search field takes text in an acquisition".into()));
+        return Err((
+            "not_search_field",
+            "only the page's own search field takes text in an acquisition".into(),
+        ));
     }
     if !SEARCH_WORDS.iter().any(|w| holds_words(name, w)) {
-        return Err(("not_search_field", "this field's name is not a search field's".into()));
+        return Err((
+            "not_search_field",
+            "this field's name is not a search field's".into(),
+        ));
     }
     Ok(())
 }
@@ -1286,10 +1606,16 @@ pub fn set_text_allowed(row: &Value) -> Result<(), Refusal> {
 pub fn key_allowed(keys: &str, after_search: bool) -> Result<(), Refusal> {
     let keys = keys.trim().to_ascii_lowercase();
     if !KEYS.contains(&keys.as_str()) {
-        return Err(("key_not_allowed", format!("an acquisition presses only {}", KEYS.join(", "))));
+        return Err((
+            "key_not_allowed",
+            format!("an acquisition presses only {}", KEYS.join(", ")),
+        ));
     }
     if keys == "enter" && !after_search {
-        return Err(("key_not_allowed", "enter only right after the search's text".into()));
+        return Err((
+            "key_not_allowed",
+            "enter only right after the search's text".into(),
+        ));
     }
     Ok(())
 }
@@ -1315,15 +1641,33 @@ pub fn sign_in_origins_of(source: &str) -> Vec<String> {
 /// own ([`origins_of`]). A named one is a scheme (`http` or `https`), a host and an optional port,
 /// with no user part, path, query or fragment (a `/` at the end is dropped); anything else is an
 /// error naming the source, so a typing mistake never points an acquisition somewhere else.
-pub fn origins_for(source: &str, named: &std::collections::BTreeMap<String, String>) -> Result<Vec<String>, String> {
-    let Some(origin) = named.get(source) else { return Ok(origins_of(source)) };
+pub fn origins_for(
+    source: &str,
+    named: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let Some(origin) = named.get(source) else {
+        return Ok(origins_of(source));
+    };
     let origin = origin.trim().trim_end_matches('/');
-    let wrong = || format!("acquisition.origins.{source} is not a scheme, a host and a port: {origin:?}");
-    let rest = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")).ok_or_else(wrong)?;
-    let (host, port) = rest.rsplit_once(':').map_or((rest, None), |(host, port)| (host, Some(port)));
-    let host_ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    let wrong =
+        || format!("acquisition.origins.{source} is not a scheme, a host and a port: {origin:?}");
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .ok_or_else(wrong)?;
+    let (host, port) = rest
+        .rsplit_once(':')
+        .map_or((rest, None), |(host, port)| (host, Some(port)));
+    let host_ok = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
     let port_ok = port.is_none_or(|port| port.parse::<u16>().is_ok_and(|n| n > 0));
-    if host_ok && port_ok { Ok(vec![origin.to_owned()]) } else { Err(wrong()) }
+    if host_ok && port_ok {
+        Ok(vec![origin.to_owned()])
+    } else {
+        Err(wrong())
+    }
 }
 
 /// The platform's AI host: the only model an acquisition's readings go to.
@@ -1332,16 +1676,23 @@ const PLATFORM_HOST: &str = "ai.inovacc.dev";
 /// Whether `base_url` (`ai.base_url`) is the platform's: `https://` and exactly its host, with no
 /// user part and no other port.
 pub fn on_platform(base_url: &str) -> bool {
-    let Some(rest) = base_url.strip_prefix("https://") else { return false };
+    let Some(rest) = base_url.strip_prefix("https://") else {
+        return false;
+    };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    authority.eq_ignore_ascii_case(PLATFORM_HOST) || authority.eq_ignore_ascii_case(&format!("{PLATFORM_HOST}:443"))
+    authority.eq_ignore_ascii_case(PLATFORM_HOST)
+        || authority.eq_ignore_ascii_case(&format!("{PLATFORM_HOST}:443"))
 }
 
 /// Whether `address` (the address bar's text) is on one of `origins`: the same scheme and host, and a
 /// path or nothing after it.
 pub fn on_origin(address: &str, origins: &[String]) -> bool {
     let address = address.trim();
-    let address = if address.contains("://") { address.to_owned() } else { format!("https://{address}") };
+    let address = if address.contains("://") {
+        address.to_owned()
+    } else {
+        format!("https://{address}")
+    };
     origins.iter().any(|origin| {
         address
             .strip_prefix(origin.as_str())
@@ -1366,14 +1717,23 @@ pub fn gmail_query(request: &Request) -> String {
     }
     let quoted = |w: &str| {
         let w = w.replace('"', "");
-        if w.contains(' ') { format!("\"{w}\"") } else { w }
+        if w.contains(' ') {
+            format!("\"{w}\"")
+        } else {
+            w
+        }
     };
     if let Some(filters) = &request.filters {
         for person in filters.participants.iter().flatten() {
             let person = quoted(person);
             parts.push(format!("{{from:{person} to:{person}}}"));
         }
-        for word in filters.keywords.iter().chain(filters.projects.iter()).flatten() {
+        for word in filters
+            .keywords
+            .iter()
+            .chain(filters.projects.iter())
+            .flatten()
+        {
             parts.push(quoted(word));
         }
     }
@@ -1573,9 +1933,21 @@ mod tests {
         assert_eq!(short["status"], "partial");
         let delivered = ended(vec![json!({ "code": "delivered", "detail": "x" })]);
         assert_eq!(delivered["status"], "completed");
-        let waiting = written.iter().find(|r| r["status"] == "accepted").expect("the queued one");
-        assert_eq!(waiting["transitions"], json!([{ "status": "accepted", "at": "2025-12-04T04:00:00Z", "cause": "submitted" }]));
-        assert_eq!((waiting["started_at"].clone(), waiting["completed_at"].clone()), (Value::Null, Value::Null));
+        let waiting = written
+            .iter()
+            .find(|r| r["status"] == "accepted")
+            .expect("the queued one");
+        assert_eq!(
+            waiting["transitions"],
+            json!([{ "status": "accepted", "at": "2025-12-04T04:00:00Z", "cause": "submitted" }])
+        );
+        assert_eq!(
+            (
+                waiting["started_at"].clone(),
+                waiting["completed_at"].clone()
+            ),
+            (Value::Null, Value::Null)
+        );
         written.extend([short, delivered]);
         for answer in written {
             let why: Vec<String> = validator
@@ -1618,14 +1990,23 @@ mod tests {
     struct Script(std::sync::Mutex<Vec<Vec<(&'static str, Value)>>>);
 
     impl crate::agent::Model for Script {
-        async fn ask(&self, id: String, _: Vec<Value>, _: Vec<Value>) -> Result<crate::ai::Answer, crate::ai::AiError> {
+        async fn ask(
+            &self,
+            id: String,
+            _: Vec<Value>,
+            _: Vec<Value>,
+        ) -> Result<crate::ai::Answer, crate::ai::AiError> {
             let calls = self.0.lock().unwrap().pop().unwrap_or_default();
             Ok(crate::ai::Answer {
                 text: None,
                 tool_calls: calls
                     .into_iter()
                     .enumerate()
-                    .map(|(n, (name, arguments))| crate::ai::ToolCall { id: format!("{id}-{n}"), name: name.into(), arguments })
+                    .map(|(n, (name, arguments))| crate::ai::ToolCall {
+                        id: format!("{id}-{n}"),
+                        name: name.into(),
+                        arguments,
+                    })
                     .collect(),
                 finish_reason: "tool_calls".into(),
                 input_tokens: 10,
@@ -1663,7 +2044,8 @@ mod tests {
     }
 
     fn spool_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("motus-acq-{name}-{}", crate::desktop::new_id()));
+        let dir =
+            std::env::temp_dir().join(format!("motus-acq-{name}-{}", crate::desktop::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -1678,11 +2060,30 @@ mod tests {
             .unwrap()
     }
 
-    async fn acquire(root: &std::path::Path, turns: Vec<Vec<(&'static str, Value)>>, max_items: u64) -> (Value, Spool) {
+    async fn acquire(
+        root: &std::path::Path,
+        turns: Vec<Vec<(&'static str, Value)>>,
+        max_items: u64,
+    ) -> (Value, Spool) {
         let mut request = parse(&gmail()).unwrap();
         request.execution_limits.max_items = max_items;
-        let spool = Spool::create(root, &request, &request.request_id, "exec-1", &origins_of("gmail"), true).unwrap();
-        let world = Acquiring { inner: &Inbox, spool: spool.clone(), now_ms: || 1_764_820_800_000, window: None, front: || None, pause: &|| None };
+        let spool = Spool::create(
+            root,
+            &request,
+            &request.request_id,
+            "exec-1",
+            &origins_of("gmail"),
+            true,
+        )
+        .unwrap();
+        let world = Acquiring {
+            inner: &Inbox,
+            spool: spool.clone(),
+            now_ms: || 1_764_820_800_000,
+            window: None,
+            front: || None,
+            pause: &|| None,
+        };
         let limits = crate::agent::Limits {
             allow_mutations: false,
             max_model_calls: 12,
@@ -1692,7 +2093,17 @@ mod tests {
             acquisition: true,
         };
         let script = Script(std::sync::Mutex::new(turns.into_iter().rev().collect()));
-        let report = crate::agent::run_as(&brief(""), "acquire", limits, "exec-1", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
+        let report = crate::agent::run_as(
+            &brief(""),
+            "acquire",
+            limits,
+            "exec-1",
+            &script,
+            &world,
+            &|_, _| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .await;
         (report, spool)
     }
 
@@ -1717,8 +2128,10 @@ mod tests {
                 elements.push(json!({ "reader": "uia", "kind": "edit", "name": "Enter your password", "value_withheld": true }));
             }
             match tool {
-                "windows_inspect" => json!({ "status": "completed", "code": "ok", "window": { "id": 7, "title": "Sign in - Edge" },
-                    "controls": [], "elements": elements }),
+                "windows_inspect" => {
+                    json!({ "status": "completed", "code": "ok", "window": { "id": 7, "title": "Sign in - Edge" },
+                    "controls": [], "elements": elements })
+                }
                 _ => json!({ "status": "refused", "code": "not_in_this_test" }),
             }
         }
@@ -1731,13 +2144,32 @@ mod tests {
         let request = parse(&gmail()).unwrap();
         for (address, password, waits) in [
             ("https://mail.google.com/mail/u/0/#inbox", true, true),
-            ("https://accounts.google.com/v3/signin/identifier", false, true),
+            (
+                "https://accounts.google.com/v3/signin/identifier",
+                false,
+                true,
+            ),
             ("https://accounts.google.com.example/", false, false),
             ("https://mail.google.com/mail/u/0/#inbox", false, false),
         ] {
             let root = spool_dir("sign-in");
-            let spool = Spool::create(&root, &request, &request.request_id, "exec-9", &origins_of("gmail"), true).unwrap();
-            let world = Acquiring { inner: &SignIn { address, password }, spool: spool.clone(), now_ms: || 0, window: None, front: || None, pause: &|| None };
+            let spool = Spool::create(
+                &root,
+                &request,
+                &request.request_id,
+                "exec-9",
+                &origins_of("gmail"),
+                true,
+            )
+            .unwrap();
+            let world = Acquiring {
+                inner: &SignIn { address, password },
+                spool: spool.clone(),
+                now_ms: || 0,
+                window: None,
+                front: || None,
+                pause: &|| None,
+            };
             let limits = crate::agent::Limits {
                 allow_mutations: false,
                 max_model_calls: 4,
@@ -1746,13 +2178,35 @@ mod tests {
                 min_checks: 0,
                 acquisition: true,
             };
-            let script = Script(std::sync::Mutex::new(vec![vec![("finish", json!({ "summary": "s" }))], vec![("windows_inspect", json!({ "window": 7 }))]]));
-            let report = crate::agent::run_as(&brief(""), "acquire", limits, "exec-9", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
-            let kept = std::fs::read_dir(root.join("exec-9").join("readings")).unwrap().count();
+            let script = Script(std::sync::Mutex::new(vec![
+                vec![("finish", json!({ "summary": "s" }))],
+                vec![("windows_inspect", json!({ "window": 7 }))],
+            ]));
+            let report = crate::agent::run_as(
+                &brief(""),
+                "acquire",
+                limits,
+                "exec-9",
+                &script,
+                &world,
+                &|_, _| {},
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .await;
+            let kept = std::fs::read_dir(root.join("exec-9").join("readings"))
+                .unwrap()
+                .count();
             if waits {
-                assert_eq!((report["status"].as_str(), report["code"].as_str()), (Some("interrupted"), Some("needs_person")), "{address} {password}: {report}");
+                assert_eq!(
+                    (report["status"].as_str(), report["code"].as_str()),
+                    (Some("interrupted"), Some("needs_person")),
+                    "{address} {password}: {report}"
+                );
                 assert_eq!(kept, 0, "{address}: no reading of a sign-in");
-                assert_eq!(status_of("interrupted", Some("needs_person"), 0), "waiting_for_person");
+                assert_eq!(
+                    status_of("interrupted", Some("needs_person"), 0),
+                    "waiting_for_person"
+                );
             } else {
                 assert_eq!(report["code"], "answered", "{address} {password}: {report}");
                 assert_eq!(kept, 1, "{address}: the page is read");
@@ -1768,46 +2222,107 @@ mod tests {
         with_names["title"] = json!("Re: Tokenization mandate timeline");
         with_names["event_at"] = json!("2026-10-14T15:02:00-03:00");
         with_names["text"] = json!("words the model wrote, which no field takes");
-        let (report, spool) = acquire(&root, vec![
-            vec![("windows_inspect", json!({ "window": 7 }))],
-            vec![("evidence_add", with_names.clone()), ("evidence_add", with_names)],
-            vec![("screen_text", json!({ "window": 7 }))],
-            vec![("evidence_add", segment("r2", 0, 0)), ("evidence_add", segment("r1", 3, 9)), ("evidence_add", segment("r9", 0, 0))],
-            vec![("evidence_limit", json!({ "code": "attachment_not_acquired" }))],
-            vec![("finish", json!({ "summary": "two items" }))],
-        ], 25).await;
-        assert_eq!((report["status"].as_str(), report["code"].as_str()), (Some("completed"), Some("answered")), "{report}");
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
-        assert_eq!(codes, ["ok", "ok", "ok", "ok", "ok", "line_out_of_range", "reading_unknown", "ok", "answered"], "{report}");
+        let (report, spool) = acquire(
+            &root,
+            vec![
+                vec![("windows_inspect", json!({ "window": 7 }))],
+                vec![
+                    ("evidence_add", with_names.clone()),
+                    ("evidence_add", with_names),
+                ],
+                vec![("screen_text", json!({ "window": 7 }))],
+                vec![
+                    ("evidence_add", segment("r2", 0, 0)),
+                    ("evidence_add", segment("r1", 3, 9)),
+                    ("evidence_add", segment("r9", 0, 0)),
+                ],
+                vec![(
+                    "evidence_limit",
+                    json!({ "code": "attachment_not_acquired" }),
+                )],
+                vec![("finish", json!({ "summary": "two items" }))],
+            ],
+            25,
+        )
+        .await;
+        assert_eq!(
+            (report["status"].as_str(), report["code"].as_str()),
+            (Some("completed"), Some("answered")),
+            "{report}"
+        );
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "line_out_of_range",
+                "reading_unknown",
+                "ok",
+                "answered"
+            ],
+            "{report}"
+        );
 
         // Nothing read on the screen reaches the report: not the text, not what the model named.
         let said = report.to_string();
-        for canary in [BODY[0], OCR_LINE, "Re: Tokenization", "hunter2", "2026-10-14"] {
+        for canary in [
+            BODY[0],
+            OCR_LINE,
+            "Re: Tokenization",
+            "hunter2",
+            "2026-10-14",
+        ] {
             assert!(!said.contains(canary), "{canary} in {said}");
         }
         let records = spool.records(0, 10);
         assert_eq!(records.len(), 2, "the same segments twice made one record");
         let validator = record_validator();
         for record in &records {
-            let why: Vec<String> = validator.iter_errors(record).map(|e| e.to_string()).collect();
+            let why: Vec<String> = validator
+                .iter_errors(record)
+                .map(|e| e.to_string())
+                .collect();
             assert!(why.is_empty(), "{record}: {why:?}");
         }
         let (mail, ocr) = (&records[0], &records[1]);
         assert_eq!(mail["content"]["text"], BODY.join("\n"));
         assert_eq!(mail["content_sha256"], BODY_SHA256);
-        assert_eq!(mail["source_locator"], ADDRESS, "the locator is the address bar, never the model's");
+        assert_eq!(
+            mail["source_locator"], ADDRESS,
+            "the locator is the address bar, never the model's"
+        );
         assert_eq!(mail["acquisition_method"], "ui_text_selection");
         assert_eq!(mail["completeness"], "complete");
         assert_eq!(mail["event_at"], "2026-10-14T18:02:00Z");
         assert_eq!(mail["derived_fields"], json!(["title", "event_at"]));
         assert_eq!(ocr["content"]["text"], OCR_LINE);
         assert_eq!(ocr["content_sha256"], OCR_SHA256);
-        assert_eq!((&ocr["acquisition_method"], &ocr["completeness"]), (&json!("ui_ocr"), &json!("partial")));
+        assert_eq!(
+            (&ocr["acquisition_method"], &ocr["completeness"]),
+            (&json!("ui_ocr"), &json!("partial"))
+        );
         assert!(ocr.get("derived_fields").is_none());
         // The reading kept the credential-shaped line as [redacted], and the answer said so.
-        let reading = std::fs::read_to_string(root.join("exec-1").join("readings").join("r1.json")).unwrap();
-        assert!(!reading.contains("hunter2") && reading.contains("[redacted]"), "{reading}");
-        let codes: Vec<Value> = spool.limitations().iter().map(|l| l["code"].clone()).collect();
+        let reading =
+            std::fs::read_to_string(root.join("exec-1").join("readings").join("r1.json")).unwrap();
+        assert!(
+            !reading.contains("hunter2") && reading.contains("[redacted]"),
+            "{reading}"
+        );
+        let codes: Vec<Value> = spool
+            .limitations()
+            .iter()
+            .map(|l| l["code"].clone())
+            .collect();
         assert_eq!(codes, [json!("attachment_not_acquired")]);
 
         let mut spool = spool;
@@ -1815,23 +2330,40 @@ mod tests {
         spool.deliver().unwrap();
         assert_eq!((spool.records_total(), spool.records_made()), (0, 2));
         assert!(!root.join("exec-1").join("readings").exists());
-        let codes: Vec<Value> = spool.limitations().iter().map(|l| l["code"].clone()).collect();
-        assert_eq!(codes, [json!("attachment_not_acquired"), json!("delivered")]);
+        let codes: Vec<Value> = spool
+            .limitations()
+            .iter()
+            .map(|l| l["code"].clone())
+            .collect();
+        assert_eq!(
+            codes,
+            [json!("attachment_not_acquired"), json!("delivered")]
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn the_item_limit_ends_the_run_and_ten_refusals_end_it() {
         let root = spool_dir("limits");
-        let (report, spool) = acquire(&root, vec![
-            vec![("windows_inspect", json!({ "window": 7 }))],
-            vec![("evidence_add", segment("r1", 2, 2)), ("evidence_add", segment("r1", 3, 3))],
-            vec![("finish", json!({ "summary": "not reached" }))],
-        ], 1).await;
+        let (report, spool) = acquire(
+            &root,
+            vec![
+                vec![("windows_inspect", json!({ "window": 7 }))],
+                vec![
+                    ("evidence_add", segment("r1", 2, 2)),
+                    ("evidence_add", segment("r1", 3, 3)),
+                ],
+                vec![("finish", json!({ "summary": "not reached" }))],
+            ],
+            1,
+        )
+        .await;
         assert_eq!(report["code"], "max_items_reached", "{report}");
         assert_eq!(spool.records_total(), 1);
 
-        let refusals: Vec<Vec<(&'static str, Value)>> = (0..10).map(|n| vec![("evidence_add", segment("r1", 90 + n, 90 + n))]).collect();
+        let refusals: Vec<Vec<(&'static str, Value)>> = (0..10)
+            .map(|n| vec![("evidence_add", segment("r1", 90 + n, 90 + n))])
+            .collect();
         let mut turns = vec![vec![("windows_inspect", json!({ "window": 7 }))]];
         turns.extend(refusals);
         let other = spool_dir("refusals");
@@ -1839,12 +2371,29 @@ mod tests {
         assert_eq!(report["code"], "refusal_limit", "{report}");
         // A tool the acquirer is not offered is not there, whatever the model asks.
         let third = spool_dir("offered");
-        let (report, _) = acquire(&third, vec![
-            vec![("keyboard_type_text", json!({ "text": "x" })), ("command_run", json!({ "program": "cmd" }))],
-            vec![("finish", json!({ "summary": "s" }))],
-        ], 25).await;
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
-        assert_eq!(codes, ["unknown_tool", "unknown_tool", "answered"], "{report}");
+        let (report, _) = acquire(
+            &third,
+            vec![
+                vec![
+                    ("keyboard_type_text", json!({ "text": "x" })),
+                    ("command_run", json!({ "program": "cmd" })),
+                ],
+                vec![("finish", json!({ "summary": "s" }))],
+            ],
+            25,
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            codes,
+            ["unknown_tool", "unknown_tool", "answered"],
+            "{report}"
+        );
         for dir in [root, other, third] {
             std::fs::remove_dir_all(dir).unwrap();
         }
@@ -1854,17 +2403,44 @@ mod tests {
     fn a_line_with_the_shape_of_a_credential_is_kept_redacted_and_its_record_is_partial() {
         let root = spool_dir("redacted");
         let request = parse(&gmail()).unwrap();
-        let spool = Spool::create(&root, &request, &request.request_id, "exec-2", &origins_of("gmail"), true).unwrap();
-        let reading = Reading { tool: "windows_inspect", locator: ADDRESS.into(), lines: vec!["Hello".into(), "password = hunter2".into()], cut: false };
+        let spool = Spool::create(
+            &root,
+            &request,
+            &request.request_id,
+            "exec-2",
+            &origins_of("gmail"),
+            true,
+        )
+        .unwrap();
+        let reading = Reading {
+            tool: "windows_inspect",
+            locator: ADDRESS.into(),
+            lines: vec!["Hello".into(), "password = hunter2".into()],
+            cut: false,
+        };
         assert_eq!(spool.read(&reading, 0).unwrap(), ("r1".into(), 1));
         let clean = spool.add(&segment("r1", 0, 0), 0).unwrap();
-        assert_eq!((&clean["completeness"], &clean["limitations"]), (&json!("complete"), &json!([])));
+        assert_eq!(
+            (&clean["completeness"], &clean["limitations"]),
+            (&json!("complete"), &json!([]))
+        );
         let over = spool.add(&segment("r1", 0, 1), 0).unwrap();
-        assert_eq!((&over["completeness"], &over["content"]["text"]), (&json!("partial"), &json!("Hello\n[redacted]")));
+        assert_eq!(
+            (&over["completeness"], &over["content"]["text"]),
+            (&json!("partial"), &json!("Hello\n[redacted]"))
+        );
         // A line that is empty in every segment named is no record.
-        let blank = Reading { tool: "screen_text", locator: String::new(), lines: vec!["  ".into()], cut: true };
+        let blank = Reading {
+            tool: "screen_text",
+            locator: String::new(),
+            lines: vec!["  ".into()],
+            cut: true,
+        };
         spool.read(&blank, 0).unwrap();
-        assert_eq!(spool.add(&segment("r2", 0, 0), 0).unwrap_err().code, "empty_text");
+        assert_eq!(
+            spool.add(&segment("r2", 0, 0), 0).unwrap_err().code,
+            "empty_text"
+        );
         assert_eq!(spool.limit("not_a_code").unwrap_err().code, "invalid");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1875,8 +2451,21 @@ mod tests {
     fn an_expired_spool_is_emptied_once_and_a_delivered_one_is_left_as_it_is() {
         let root = spool_dir("expired");
         let request = parse(&gmail()).unwrap();
-        let reading = Reading { tool: "windows_inspect", locator: ADDRESS.into(), lines: vec!["Hello".into()], cut: false };
-        let mut spool = Spool::create(&root, &request, &request.request_id, "exec-7", &origins_of("gmail"), true).unwrap();
+        let reading = Reading {
+            tool: "windows_inspect",
+            locator: ADDRESS.into(),
+            lines: vec!["Hello".into()],
+            cut: false,
+        };
+        let mut spool = Spool::create(
+            &root,
+            &request,
+            &request.request_id,
+            "exec-7",
+            &origins_of("gmail"),
+            true,
+        )
+        .unwrap();
         spool.read(&reading, 0).unwrap();
         spool.add(&segment("r1", 0, 0), 0).unwrap();
         assert!(!spool.closed());
@@ -1887,15 +2476,35 @@ mod tests {
         for part in ["readings", "records", "out"] {
             assert!(!root.join("exec-7").join(part).exists(), "{part} is gone");
         }
-        let codes: Vec<Value> = spool.limitations().iter().map(|l| l["code"].clone()).collect();
-        assert_eq!(codes, [json!("expired")], "one limitation, however many sweeps");
+        let codes: Vec<Value> = spool
+            .limitations()
+            .iter()
+            .map(|l| l["code"].clone())
+            .collect();
+        assert_eq!(
+            codes,
+            [json!("expired")],
+            "one limitation, however many sweeps"
+        );
         let again = Spool::open(&root, "exec-7").unwrap();
         assert!(again.closed(), "closed when read back from disk");
 
-        let mut delivered = Spool::create(&root, &request, &request.request_id, "exec-8", &origins_of("gmail"), true).unwrap();
+        let mut delivered = Spool::create(
+            &root,
+            &request,
+            &request.request_id,
+            "exec-8",
+            &origins_of("gmail"),
+            true,
+        )
+        .unwrap();
         delivered.deliver().unwrap();
         delivered.expire(7).unwrap();
-        let codes: Vec<Value> = delivered.limitations().iter().map(|l| l["code"].clone()).collect();
+        let codes: Vec<Value> = delivered
+            .limitations()
+            .iter()
+            .map(|l| l["code"].clone())
+            .collect();
         assert_eq!(codes, [json!("delivered")]);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1922,9 +2531,7 @@ mod tests {
             self.calls.lock().unwrap().push((tool, arguments.clone()));
             match tool {
                 "windows_inspect" => {
-                    let element = |kind: &str, name: &str, value: &str, position: Value| {
-                        json!({ "reader": "uia", "kind": kind, "name": name, "value": value, "position": position, "enabled": true })
-                    };
+                    let element = |kind: &str, name: &str, value: &str, position: Value| json!({ "reader": "uia", "kind": kind, "name": name, "value": value, "position": position, "enabled": true });
                     json!({ "status": "completed", "code": "ok",
                         "window": { "id": 7, "title": "Inbox - Edge", "client_origin": { "x": 0, "y": 0 } },
                         "controls": [{ "selector": "[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]", "position": at(0, 100, 800, 700) }],
@@ -1965,21 +2572,55 @@ mod tests {
             gmail_query(&request),
             "after:2026/09/01 before:2026/12/05 {from:payments@example.com to:payments@example.com} \"tokenization mandate\" PAY-100"
         );
-        assert!(on_origin(MAIL, &origins_of("gmail")) && on_origin("mail.google.com", &origins_of("gmail")));
-        assert!(!on_origin("https://mail.google.com.evil.example/", &origins_of("gmail")));
-        assert!(!on_origin("https://accounts.google.com/", &origins_of("gmail")));
+        assert!(
+            on_origin(MAIL, &origins_of("gmail"))
+                && on_origin("mail.google.com", &origins_of("gmail"))
+        );
+        assert!(!on_origin(
+            "https://mail.google.com.evil.example/",
+            &origins_of("gmail")
+        ));
+        assert!(!on_origin(
+            "https://accounts.google.com/",
+            &origins_of("gmail")
+        ));
     }
 
     /// A machine names where a source lives; only a scheme, a host and a port are taken, and the
     /// origin checks follow it.
     #[test]
     fn a_machine_names_where_a_source_lives_and_nothing_else_is_taken() {
-        let named = |value: &str| std::collections::BTreeMap::from([("gmail".to_owned(), value.to_owned())]);
-        assert_eq!(origins_for("gmail", &std::collections::BTreeMap::new()).unwrap(), origins_of("gmail"));
-        assert_eq!(origins_for("gmail", &named("http://127.0.0.1:8123/")).unwrap(), ["http://127.0.0.1:8123"]);
-        assert_eq!(origins_for("gmail", &named("https://mail.test")).unwrap(), ["https://mail.test"]);
-        assert_eq!(origins_for("jira", &named("http://127.0.0.1:8123")).unwrap(), Vec::<String>::new(), "another source's entry");
-        for wrong in ["127.0.0.1:8123", "ftp://h", "http://", "http://h/inbox", "http://user@h", "http://h:0", "http://h:65536", "http://h:", "http://h?x"] {
+        let named = |value: &str| {
+            std::collections::BTreeMap::from([("gmail".to_owned(), value.to_owned())])
+        };
+        assert_eq!(
+            origins_for("gmail", &std::collections::BTreeMap::new()).unwrap(),
+            origins_of("gmail")
+        );
+        assert_eq!(
+            origins_for("gmail", &named("http://127.0.0.1:8123/")).unwrap(),
+            ["http://127.0.0.1:8123"]
+        );
+        assert_eq!(
+            origins_for("gmail", &named("https://mail.test")).unwrap(),
+            ["https://mail.test"]
+        );
+        assert_eq!(
+            origins_for("jira", &named("http://127.0.0.1:8123")).unwrap(),
+            Vec::<String>::new(),
+            "another source's entry"
+        );
+        for wrong in [
+            "127.0.0.1:8123",
+            "ftp://h",
+            "http://",
+            "http://h/inbox",
+            "http://user@h",
+            "http://h:0",
+            "http://h:65536",
+            "http://h:",
+            "http://h?x",
+        ] {
             assert!(origins_for("gmail", &named(wrong)).is_err(), "{wrong}");
         }
         let here = origins_for("gmail", &named("http://127.0.0.1:8123")).unwrap();
@@ -1990,16 +2631,49 @@ mod tests {
     #[test]
     fn the_words_refuse_what_changes_and_let_content_and_paging_through() {
         let row = |kind: &str, name: &str| json!({ "kind": kind, "name": name, "in_page": true });
-        assert_eq!(click_allowed(&row("list_item", "Archivar")).unwrap_err().0, "changing_element");
-        assert_eq!(click_allowed(&row("hyperlink", "Marcar como leída")).unwrap_err().0, "changing_element");
-        assert_eq!(click_allowed(&row("button", "Responder a todos")).unwrap_err().0, "kind_not_allowed");
-        assert_eq!(click_allowed(&row("hyperlink", "")).unwrap_err().0, "unnamed_element");
-        assert_eq!(click_allowed(&json!({ "kind": "hyperlink", "name": "Inbox" })).unwrap_err().0, "not_in_page");
+        assert_eq!(
+            click_allowed(&row("list_item", "Archivar")).unwrap_err().0,
+            "changing_element"
+        );
+        assert_eq!(
+            click_allowed(&row("hyperlink", "Marcar como leída"))
+                .unwrap_err()
+                .0,
+            "changing_element"
+        );
+        assert_eq!(
+            click_allowed(&row("button", "Responder a todos"))
+                .unwrap_err()
+                .0,
+            "kind_not_allowed"
+        );
+        assert_eq!(
+            click_allowed(&row("hyperlink", "")).unwrap_err().0,
+            "unnamed_element"
+        );
+        assert_eq!(
+            click_allowed(&json!({ "kind": "hyperlink", "name": "Inbox" }))
+                .unwrap_err()
+                .0,
+            "not_in_page"
+        );
         // A message's row names its content: a verb inside a subject does not stop it opening.
-        assert!(click_allowed(&row("hyperlink", "Please send the tokenization report by Friday")).is_ok());
+        assert!(
+            click_allowed(&row(
+                "hyperlink",
+                "Please send the tokenization report by Friday"
+            ))
+            .is_ok()
+        );
         assert!(click_allowed(&row("button", "Más antiguos")).is_ok());
-        assert!(click_allowed(&row("hyperlink", "Starred")).is_ok(), "star is a word, not a prefix");
-        assert_eq!(key_allowed("shift+3", false).unwrap_err().0, "key_not_allowed");
+        assert!(
+            click_allowed(&row("hyperlink", "Starred")).is_ok(),
+            "star is a word, not a prefix"
+        );
+        assert_eq!(
+            key_allowed("shift+3", false).unwrap_err().0,
+            "key_not_allowed"
+        );
         assert!(key_allowed("PageDown", false).is_ok() && key_allowed("enter", true).is_ok());
     }
 
@@ -2008,21 +2682,58 @@ mod tests {
         let root = spool_dir("mode");
         let request = parse(&gmail()).unwrap();
         let query = gmail_query(&request);
-        let spool = Spool::create(&root, &request, &request.request_id, "exec-3", &origins_of("gmail"), true).unwrap();
-        let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
-        let world = Acquiring { inner: &mail, spool: spool.clone(), now_ms: || 1_764_820_800_000, window: None, front: || None, pause: &|| None };
-        let set = |name: &str, value: &str| ("windows_control_act", json!({ "window_id": 7, "selector": format!("[ELEMENT:edit; NAME:{name}]"), "action": "set_text", "value": value }));
-        let click = |kind: &str, name: &str| ("control_click", json!({ "window_id": 7, "selector": format!("[ELEMENT:{kind}; NAME:{name}]") }));
+        let spool = Spool::create(
+            &root,
+            &request,
+            &request.request_id,
+            "exec-3",
+            &origins_of("gmail"),
+            true,
+        )
+        .unwrap();
+        let mail = Mail {
+            address: std::sync::Mutex::new(MAIL.into()),
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let world = Acquiring {
+            inner: &mail,
+            spool: spool.clone(),
+            now_ms: || 1_764_820_800_000,
+            window: None,
+            front: || None,
+            pause: &|| None,
+        };
+        let set = |name: &str, value: &str| {
+            (
+                "windows_control_act",
+                json!({ "window_id": 7, "selector": format!("[ELEMENT:edit; NAME:{name}]"), "action": "set_text", "value": value }),
+            )
+        };
+        let click = |kind: &str, name: &str| {
+            (
+                "control_click",
+                json!({ "window_id": 7, "selector": format!("[ELEMENT:{kind}; NAME:{name}]") }),
+            )
+        };
         let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
         let turns: Vec<Vec<(&'static str, Value)>> = vec![
             vec![("windows_inspect", json!({ "window": 7 }))],
             vec![set("Address and search bar", "https://other.example")],
             vec![set("Search mail", "in:sent")],
             vec![key("tab"), key("enter")],
-            vec![click("button", "Send"), key("e"), key("shift+3"), click("list_item", "Archive")],
+            vec![
+                click("button", "Send"),
+                key("e"),
+                key("shift+3"),
+                click("list_item", "Archive"),
+            ],
             vec![set("Search mail", &query)],
             vec![key("enter")],
-            vec![("windows_inspect", json!({ "window": 7 })), click("button", "Older"), click("hyperlink", "Elsewhere")],
+            vec![
+                ("windows_inspect", json!({ "window": 7 })),
+                click("button", "Older"),
+                click("hyperlink", "Elsewhere"),
+            ],
             vec![click("hyperlink", "Tokenization mandate timeline")],
             vec![("finish", json!({ "summary": "s" }))],
         ];
@@ -2035,8 +2746,23 @@ mod tests {
             min_checks: 0,
             acquisition: true,
         };
-        let report = crate::agent::run_as(&brief(&query), "acquire", limits, "exec-3", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        let report = crate::agent::run_as(
+            &brief(&query),
+            "acquire",
+            limits,
+            "exec-3",
+            &script,
+            &world,
+            &|_, _| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
         assert_eq!(
             codes,
             [
@@ -2062,13 +2788,40 @@ mod tests {
         // What reached the desktop: the clicks on the search field, the paging button and the two
         // links; ctrl+a twice; the query once; enter once, after it; alt+left once, from Motus.
         let calls = mail.calls.lock().unwrap();
-        let typed: Vec<&Value> = calls.iter().filter(|(t, _)| *t == "keyboard_type_text").map(|(_, a)| &a["text"]).collect();
-        assert_eq!(typed, [&json!(query)], "only the query Motus built reached the desktop; the model's text was refused before it");
-        let keys: Vec<&str> = calls.iter().filter(|(t, _)| *t == "keyboard_press_keys").filter_map(|(_, a)| a["keys"].as_str()).collect();
+        let typed: Vec<&Value> = calls
+            .iter()
+            .filter(|(t, _)| *t == "keyboard_type_text")
+            .map(|(_, a)| &a["text"])
+            .collect();
+        assert_eq!(
+            typed,
+            [&json!(query)],
+            "only the query Motus built reached the desktop; the model's text was refused before it"
+        );
+        let keys: Vec<&str> = calls
+            .iter()
+            .filter(|(t, _)| *t == "keyboard_press_keys")
+            .filter_map(|(_, a)| a["keys"].as_str())
+            .collect();
         assert_eq!(keys, ["ctrl+a", "ctrl+a", "enter", "alt+left"]);
-        let clicked: Vec<(i64, i64)> = calls.iter().filter(|(t, _)| *t == "mouse_click").map(|(_, a)| (a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap())).collect();
-        assert_eq!(clicked, [(300, 135), (300, 135), (740, 665), (400, 315)], "never Send, Archive or the address bar");
-        assert!(spool.limitations().iter().any(|l| l["code"] == "left_origin"), "{:?}", spool.limitations());
+        let clicked: Vec<(i64, i64)> = calls
+            .iter()
+            .filter(|(t, _)| *t == "mouse_click")
+            .map(|(_, a)| (a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap()))
+            .collect();
+        assert_eq!(
+            clicked,
+            [(300, 135), (300, 135), (740, 665), (400, 315)],
+            "never Send, Archive or the address bar"
+        );
+        assert!(
+            spool
+                .limitations()
+                .iter()
+                .any(|l| l["code"] == "left_origin"),
+            "{:?}",
+            spool.limitations()
+        );
         drop(calls);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2078,20 +2831,46 @@ mod tests {
     #[tokio::test]
     async fn a_message_is_opened_only_when_the_request_and_the_machine_allow_it() {
         let row = "Re: Tokenization mandate timeline, Alice, 2 Dec";
-        for (n, (mark_read, open_in_request, expected)) in
-            [(true, true, "ok"), (false, true, "open_not_allowed"), (true, false, "open_not_allowed")].into_iter().enumerate()
+        for (n, (mark_read, open_in_request, expected)) in [
+            (true, true, "ok"),
+            (false, true, "open_not_allowed"),
+            (true, false, "open_not_allowed"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let root = spool_dir(&format!("open-{n}"));
             let mut request = parse(&gmail()).unwrap();
             if !open_in_request {
                 request.allowed_actions.retain(|a| a != "open");
             }
-            let spool = Spool::create(&root, &request, &request.request_id, "exec-4", &origins_of("gmail"), mark_read).unwrap();
-            let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
-            let world = Acquiring { inner: &mail, spool, now_ms: || 1_764_820_800_000, window: None, front: || None, pause: &|| None };
+            let spool = Spool::create(
+                &root,
+                &request,
+                &request.request_id,
+                "exec-4",
+                &origins_of("gmail"),
+                mark_read,
+            )
+            .unwrap();
+            let mail = Mail {
+                address: std::sync::Mutex::new(MAIL.into()),
+                calls: std::sync::Mutex::new(Vec::new()),
+            };
+            let world = Acquiring {
+                inner: &mail,
+                spool,
+                now_ms: || 1_764_820_800_000,
+                window: None,
+                front: || None,
+                pause: &|| None,
+            };
             let turns: Vec<Vec<(&'static str, Value)>> = vec![
                 vec![("windows_inspect", json!({ "window": 7 }))],
-                vec![("control_click", json!({ "window_id": 7, "selector": format!("[ELEMENT:list_item; NAME:{row}]") }))],
+                vec![(
+                    "control_click",
+                    json!({ "window_id": 7, "selector": format!("[ELEMENT:list_item; NAME:{row}]") }),
+                )],
                 vec![("finish", json!({ "summary": "s" }))],
             ];
             let script = Script(std::sync::Mutex::new(turns.into_iter().rev().collect()));
@@ -2103,12 +2882,43 @@ mod tests {
                 min_checks: 0,
                 acquisition: true,
             };
-            let report = crate::agent::run_as(&brief(""), "acquire", limits, "exec-4", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
-            assert_eq!(report["steps"][1]["code"], expected, "mark_read {mark_read}, open {open_in_request}: {report}");
-            let clicked = mail.calls.lock().unwrap().iter().filter(|(t, _)| *t == "mouse_click").count();
-            assert_eq!(clicked, usize::from(expected == "ok"), "nothing is sent when opening is not allowed");
-            let marked = world.spool.limitations().iter().any(|l| l["code"] == "opening_marks_read");
-            assert_eq!(marked, expected == "ok", "the requester is told a message it opened is marked read, and only then");
+            let report = crate::agent::run_as(
+                &brief(""),
+                "acquire",
+                limits,
+                "exec-4",
+                &script,
+                &world,
+                &|_, _| {},
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(
+                report["steps"][1]["code"], expected,
+                "mark_read {mark_read}, open {open_in_request}: {report}"
+            );
+            let clicked = mail
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(t, _)| *t == "mouse_click")
+                .count();
+            assert_eq!(
+                clicked,
+                usize::from(expected == "ok"),
+                "nothing is sent when opening is not allowed"
+            );
+            let marked = world
+                .spool
+                .limitations()
+                .iter()
+                .any(|l| l["code"] == "opening_marks_read");
+            assert_eq!(
+                marked,
+                expected == "ok",
+                "the requester is told a message it opened is marked read, and only then"
+            );
             std::fs::remove_dir_all(root).unwrap();
         }
     }
@@ -2117,7 +2927,14 @@ mod tests {
     fn only_the_platforms_host_is_the_platform() {
         assert!(on_platform("https://ai.inovacc.dev"));
         assert!(on_platform("https://AI.inovacc.dev:443/v1"));
-        for other in ["http://ai.inovacc.dev", "https://ai.inovacc.dev.example.com", "https://user@ai.inovacc.dev", "https://ai.inovacc.dev:8443", "https://api.anthropic.com", ""] {
+        for other in [
+            "http://ai.inovacc.dev",
+            "https://ai.inovacc.dev.example.com",
+            "https://user@ai.inovacc.dev",
+            "https://ai.inovacc.dev:8443",
+            "https://api.anthropic.com",
+            "",
+        ] {
             assert!(!on_platform(other), "{other}");
         }
     }
@@ -2134,33 +2951,93 @@ mod tests {
             async fn call(&self, tool: &'static str, _: Value) -> Value {
                 self.0.lock().unwrap().push(tool);
                 match tool {
-                    "windows_list" => json!({ "status": "completed", "code": "ok", "foreground_window_id": 9, "foreground_process": "notepad.exe",
-                        "windows": [{ "id": 7, "title": "Inbox" }, { "id": 9, "title": "Private notes - Notepad" }] }),
+                    "windows_list" => {
+                        json!({ "status": "completed", "code": "ok", "foreground_window_id": 9, "foreground_process": "notepad.exe",
+                        "windows": [{ "id": 7, "title": "Inbox" }, { "id": 9, "title": "Private notes - Notepad" }] })
+                    }
                     _ => json!({ "status": "completed", "code": "ok" }),
                 }
             }
         }
         let root = spool_dir("bound");
         let request = parse(&gmail()).unwrap();
-        let spool = Spool::create(&root, &request, &request.request_id, "exec-5", &origins_of("gmail"), true).unwrap();
+        let spool = Spool::create(
+            &root,
+            &request,
+            &request.request_id,
+            "exec-5",
+            &origins_of("gmail"),
+            true,
+        )
+        .unwrap();
         let desk = Desk(std::sync::Mutex::new(Vec::new()));
-        let world = Acquiring { inner: &desk, spool, now_ms: || 1_764_820_800_000, window: Some(7), front: || Some(FRONT.load(std::sync::atomic::Ordering::SeqCst)), pause: &|| None };
+        let world = Acquiring {
+            inner: &desk,
+            spool,
+            now_ms: || 1_764_820_800_000,
+            window: Some(7),
+            front: || Some(FRONT.load(std::sync::atomic::Ordering::SeqCst)),
+            pause: &|| None,
+        };
         use crate::agent::World as _;
         let listed = world.call("windows_list", json!({})).await;
-        assert_eq!(listed["windows"], json!([{ "id": 7, "title": "Inbox" }]), "{listed}");
+        assert_eq!(
+            listed["windows"],
+            json!([{ "id": 7, "title": "Inbox" }]),
+            "{listed}"
+        );
         assert!(listed.get("foreground_process").is_none(), "{listed}");
         let code = |v: Value| v["code"].as_str().unwrap().to_owned();
-        assert_eq!(code(world.call("windows_inspect", json!({ "window": 9 })).await), "window_not_in_scope");
-        assert_eq!(code(world.call("screen_text", json!({})).await), "window_not_in_scope");
-        assert_eq!(code(world.call("windows_control_act", json!({ "window_id": 9, "selector": "x", "action": "press" })).await), "window_not_in_scope");
+        assert_eq!(
+            code(world.call("windows_inspect", json!({ "window": 9 })).await),
+            "window_not_in_scope"
+        );
+        assert_eq!(
+            code(world.call("screen_text", json!({})).await),
+            "window_not_in_scope"
+        );
+        assert_eq!(
+            code(
+                world
+                    .call(
+                        "windows_control_act",
+                        json!({ "window_id": 9, "selector": "x", "action": "press" })
+                    )
+                    .await
+            ),
+            "window_not_in_scope"
+        );
         FRONT.store(7, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(code(world.call("mouse_click", json!({ "x": 1, "y": 1 })).await), "ok");
+        assert_eq!(
+            code(world.call("mouse_click", json!({ "x": 1, "y": 1 })).await),
+            "ok"
+        );
         // A link opened a new window, now in front: nothing goes to it.
         FRONT.store(9, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(code(world.call("keyboard_press_keys", json!({ "keys": "enter" })).await), "window_not_in_scope");
-        assert_eq!(code(world.call("mouse_click", json!({ "x": 1, "y": 1 })).await), "window_not_in_scope");
-        assert!(world.spool.limitations().iter().any(|l| l["code"] == "left_window"));
-        assert_eq!(*desk.0.lock().unwrap(), ["windows_list", "mouse_click"], "only the list and the click in front of window 7 reached the desktop");
+        assert_eq!(
+            code(
+                world
+                    .call("keyboard_press_keys", json!({ "keys": "enter" }))
+                    .await
+            ),
+            "window_not_in_scope"
+        );
+        assert_eq!(
+            code(world.call("mouse_click", json!({ "x": 1, "y": 1 })).await),
+            "window_not_in_scope"
+        );
+        assert!(
+            world
+                .spool
+                .limitations()
+                .iter()
+                .any(|l| l["code"] == "left_window")
+        );
+        assert_eq!(
+            *desk.0.lock().unwrap(),
+            ["windows_list", "mouse_click"],
+            "only the list and the click in front of window 7 reached the desktop"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2170,11 +3047,31 @@ mod tests {
     async fn the_persons_input_pauses_an_acquisition_even_between_readings() {
         let root = spool_dir("pause");
         let request = parse(&gmail()).unwrap();
-        let spool = Spool::create(&root, &request, &request.request_id, "exec-6", &origins_of("gmail"), true).unwrap();
-        let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
+        let spool = Spool::create(
+            &root,
+            &request,
+            &request.request_id,
+            "exec-6",
+            &origins_of("gmail"),
+            true,
+        )
+        .unwrap();
+        let mail = Mail {
+            address: std::sync::Mutex::new(MAIL.into()),
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
         let asked = std::sync::atomic::AtomicUsize::new(0);
-        let pause = || (asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1).then_some("human_paused");
-        let world = Acquiring { inner: &mail, spool, now_ms: || 1_764_820_800_000, window: None, front: || None, pause: &pause };
+        let pause = || {
+            (asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1).then_some("human_paused")
+        };
+        let world = Acquiring {
+            inner: &mail,
+            spool,
+            now_ms: || 1_764_820_800_000,
+            window: None,
+            front: || None,
+            pause: &pause,
+        };
         let turns: Vec<Vec<(&'static str, Value)>> = vec![
             vec![("windows_inspect", json!({ "window": 7 }))],
             vec![("windows_inspect", json!({ "window": 7 }))],
@@ -2189,9 +3086,27 @@ mod tests {
             min_checks: 0,
             acquisition: true,
         };
-        let report = crate::agent::run_as(&brief(""), "acquire", limits, "exec-6", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
-        assert_eq!((report["status"].as_str(), report["code"].as_str()), (Some("interrupted"), Some("human_paused")), "{report}");
-        assert_eq!(mail.calls.lock().unwrap().len(), 1, "the second reading was not made");
+        let report = crate::agent::run_as(
+            &brief(""),
+            "acquire",
+            limits,
+            "exec-6",
+            &script,
+            &world,
+            &|_, _| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            (report["status"].as_str(), report["code"].as_str()),
+            (Some("interrupted"), Some("human_paused")),
+            "{report}"
+        );
+        assert_eq!(
+            mail.calls.lock().unwrap().len(),
+            1,
+            "the second reading was not made"
+        );
         assert_eq!(status_of("interrupted", Some("human_paused"), 0), "paused");
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -423,14 +423,25 @@ const OLD_READING: &str = r#"{"status":"completed","code":"ok","note":"an older 
 /// readings of that window by that tool become one line, so each model call carries the newest
 /// reading only. Tools that read no window are left alone.
 /// Answers how many characters left the history.
-fn drop_older_readings(messages: &mut [Value], readings: &mut Vec<(String, String, usize)>, tool: &str, window: &Value) -> usize {
+fn drop_older_readings(
+    messages: &mut [Value],
+    readings: &mut Vec<(String, String, usize)>,
+    tool: &str,
+    window: &Value,
+) -> usize {
     if !["windows_inspect", "screen_text"].contains(&tool) || window.is_null() {
         return 0;
     }
     let window = window.to_string();
     let mut gone = 0;
-    for (_, _, at) in readings.iter().filter(|(t, w, _)| t == tool && *w == window) {
-        gone += messages[*at]["content"].as_str().map_or(0, str::len).saturating_sub(OLD_READING.len());
+    for (_, _, at) in readings
+        .iter()
+        .filter(|(t, w, _)| t == tool && *w == window)
+    {
+        gone += messages[*at]["content"]
+            .as_str()
+            .map_or(0, str::len)
+            .saturating_sub(OLD_READING.len());
         messages[*at]["content"] = json!(OLD_READING);
     }
     readings.retain(|(t, w, _)| !(t == tool && *w == window));
@@ -468,12 +479,19 @@ impl<W: World> Run<'_, W> {
         // A browser builds the accessibility tree of its page only after it is first asked: the
         // first reading of its window has no fields. It is read once more, a moment later (BUG-035).
         let browser = report["controls"].as_array().is_some_and(|controls| {
-            controls.iter().any(|row| row["selector"].as_str().is_some_and(|s| s.contains("Chrome_RenderWidgetHostHWND")))
+            controls.iter().any(|row| {
+                row["selector"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Chrome_RenderWidgetHostHWND"))
+            })
         });
         if browser && !self.woken.contains(&window) {
             self.woken.push(window);
             tokio::time::sleep(BROWSER_WAKES).await;
-            report = self.world.call("windows_inspect", json!({ "window": window })).await;
+            report = self
+                .world
+                .call("windows_inspect", json!({ "window": window }))
+                .await;
         }
         if let Some(controls) = report["controls"].as_array() {
             let mut by_selector: BTreeMap<String, Value> = controls
@@ -489,7 +507,8 @@ impl<W: World> Run<'_, W> {
                 if let Some(selector) = element_selector(element, &by_selector) {
                     element["in_page"] = json!(page.is_some_and(|area| centre_in(element, area)));
                     element["selector"] = json!(selector);
-                    element["actions"] = json!(element_actions(element["kind"].as_str().unwrap_or("other")));
+                    element["actions"] =
+                        json!(element_actions(element["kind"].as_str().unwrap_or("other")));
                     if let Some(row) = element.as_object_mut() {
                         row.remove("no_action_reason");
                     }
@@ -518,9 +537,15 @@ impl<W: World> Run<'_, W> {
     /// for a reading again cannot help), otherwise `inspect_first`.
     fn no_map(&self, window: i64) -> Value {
         if self.elevated.contains(&window) {
-            refused("elevated_window", "this window belongs to an elevated program: Windows lets Motus neither read its controls nor send it input")
+            refused(
+                "elevated_window",
+                "this window belongs to an elevated program: Windows lets Motus neither read its controls nor send it input",
+            )
         } else {
-            refused("inspect_first", "call windows_inspect on this window before acting on it")
+            refused(
+                "inspect_first",
+                "call windows_inspect on this window before acting on it",
+            )
         }
     }
 
@@ -528,7 +553,13 @@ impl<W: World> Run<'_, W> {
     /// origins (the world reads the address bar now and goes back), else `None`. A window gone off
     /// them loses its map: the next act needs a new reading.
     async fn off_origin(&mut self, window: i64, opens: bool) -> Option<Value> {
-        let report = self.world.call("acquisition_origin", json!({ "window": window, "opens": opens })).await;
+        let report = self
+            .world
+            .call(
+                "acquisition_origin",
+                json!({ "window": window, "opens": opens }),
+            )
+            .await;
         if report["status"] == "completed" {
             return None;
         }
@@ -539,10 +570,7 @@ impl<W: World> Run<'_, W> {
     /// `windows_control_act`, behind the gate: from a map Motus read, an action that map offers.
     async fn act(&mut self, arguments: &Value) -> Value {
         if !self.limits.allow_mutations && !self.limits.acquisition {
-            return refused(
-                "mutation_not_allowed",
-                "this objective may only read",
-            );
+            return refused("mutation_not_allowed", "this objective may only read");
         }
         let (Some(window), Some(selector), Some(action)) = (
             arguments["window_id"].as_i64(),
@@ -566,17 +594,17 @@ impl<W: World> Run<'_, W> {
         if !offered {
             return refused(
                 "action_not_offered",
-                format!(
-                    "the map offers {} for this control",
-                    row["actions"]
-                ),
+                format!("the map offers {} for this control", row["actions"]),
             );
         }
         if self.limits.acquisition {
             // An acquisition sets only the page's search field, and only to a text: never empties a field.
             self.searched = false;
             if action != "set_text" {
-                return refused("action_not_allowed", "an acquisition only sets the search field's text");
+                return refused(
+                    "action_not_allowed",
+                    "an acquisition only sets the search field's text",
+                );
             }
             if let Err((code, why)) = crate::acquisition::set_text_allowed(row) {
                 return refused(code, why);
@@ -587,12 +615,16 @@ impl<W: World> Run<'_, W> {
             if let Some(refusal) = self.off_origin(window, false).await {
                 return refusal;
             }
-            let report = self.act_on_element(window, selector, action, arguments["value"].as_str()).await;
+            let report = self
+                .act_on_element(window, selector, action, arguments["value"].as_str())
+                .await;
             self.searched = report["status"] == "completed";
             return report;
         }
         if row["reader"] == "uia" {
-            return self.act_on_element(window, selector, action, arguments["value"].as_str()).await;
+            return self
+                .act_on_element(window, selector, action, arguments["value"].as_str())
+                .await;
         }
         let mut call = json!({ "window_id": window, "selector": selector, "action": action, "idempotency_key": self.key() });
         if let Some(value) = arguments["value"].as_str() {
@@ -616,7 +648,13 @@ impl<W: World> Run<'_, W> {
     /// An action on an accessibility element, carried out with the pointer and the keyboard:
     /// `press` clicks its middle; `set_text` clicks it, selects what it holds and types the value.
     /// The first step that does not complete is the answer.
-    async fn act_on_element(&mut self, window: i64, selector: &str, action: &str, value: Option<&str>) -> Value {
+    async fn act_on_element(
+        &mut self,
+        window: i64,
+        selector: &str,
+        action: &str,
+        value: Option<&str>,
+    ) -> Value {
         let (x, y) = match self.middle(window, selector) {
             Ok(point) => point,
             Err(why) => return why,
@@ -627,12 +665,24 @@ impl<W: World> Run<'_, W> {
         // One step of the loop, several acts: each has a key of its own, or Motus's journal
         // answers the later ones with the record of the first and they never run (BUG-034).
         let part = |n: u8| format!("{}.{n}", self.key());
-        let mut steps: Vec<(&'static str, Value)> = vec![("mouse_click", json!({ "x": x, "y": y, "button": "left", "idempotency_key": part(1) }))];
+        let mut steps: Vec<(&'static str, Value)> = vec![(
+            "mouse_click",
+            json!({ "x": x, "y": y, "button": "left", "idempotency_key": part(1) }),
+        )];
         if action == "set_text" {
-            steps.push(("keyboard_press_keys", json!({ "keys": "ctrl+a", "idempotency_key": part(2) })));
+            steps.push((
+                "keyboard_press_keys",
+                json!({ "keys": "ctrl+a", "idempotency_key": part(2) }),
+            ));
             steps.push(match value.filter(|value| !value.is_empty()) {
-                Some(value) => ("keyboard_type_text", json!({ "text": value, "idempotency_key": part(3) })),
-                None => ("keyboard_press_keys", json!({ "keys": "delete", "idempotency_key": part(3) })),
+                Some(value) => (
+                    "keyboard_type_text",
+                    json!({ "text": value, "idempotency_key": part(3) }),
+                ),
+                None => (
+                    "keyboard_press_keys",
+                    json!({ "keys": "delete", "idempotency_key": part(3) }),
+                ),
             });
         }
         for (tool, call) in steps {
@@ -660,17 +710,34 @@ impl<W: World> Run<'_, W> {
             return Err(self.no_map(window));
         };
         let Some(row) = map.get(selector) else {
-            return Err(refused("control_not_in_map", "the map of this window has no control with that selector"));
+            return Err(refused(
+                "control_not_in_map",
+                "the map of this window has no control with that selector",
+            ));
         };
         if row["visible"] == false || row["enabled"] == false {
-            return Err(refused("control_not_usable", "the map says this control is hidden or disabled"));
+            return Err(refused(
+                "control_not_usable",
+                "the map says this control is hidden or disabled",
+            ));
         }
         let side = |name: &str| row["position"][name].as_i64();
-        match (origin_of(row, self.origins.get(&window).copied()), side("left"), side("top"), side("right"), side("bottom")) {
-            (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom)) if right > left && bottom > top => {
+        match (
+            origin_of(row, self.origins.get(&window).copied()),
+            side("left"),
+            side("top"),
+            side("right"),
+            side("bottom"),
+        ) {
+            (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom))
+                if right > left && bottom > top =>
+            {
                 Ok((x + (left + right) / 2, y + (top + bottom) / 2))
             }
-            _ => Err(refused("position_unknown", "the map does not say where this control is on the screen")),
+            _ => Err(refused(
+                "position_unknown",
+                "the map does not say where this control is on the screen",
+            )),
         }
     }
 
@@ -679,7 +746,10 @@ impl<W: World> Run<'_, W> {
         if !self.limits.allow_mutations && !self.limits.acquisition {
             return refused("mutation_not_allowed", "this objective may only read");
         }
-        let (Some(window), Some(selector)) = (arguments["window_id"].as_i64(), arguments["selector"].as_str()) else {
+        let (Some(window), Some(selector)) = (
+            arguments["window_id"].as_i64(),
+            arguments["selector"].as_str(),
+        ) else {
             return refused("invalid", "window_id and selector are required");
         };
         let (x, y) = match self.middle(window, selector) {
@@ -689,20 +759,33 @@ impl<W: World> Run<'_, W> {
         if self.limits.acquisition {
             self.searched = false;
             if tool != "control_scroll" {
-                return refused("action_not_allowed", "an acquisition scrolls; it does not drag");
+                return refused(
+                    "action_not_allowed",
+                    "an acquisition scrolls; it does not drag",
+                );
             }
             if let Some(refusal) = self.off_origin(window, false).await {
                 return refusal;
             }
         }
         let (name, call, other) = if tool == "control_scroll" {
-            let (Some(dy), dx) = (arguments["dy"].as_i64(), arguments["dx"].as_i64().unwrap_or(0)) else {
+            let (Some(dy), dx) = (
+                arguments["dy"].as_i64(),
+                arguments["dx"].as_i64().unwrap_or(0),
+            ) else {
                 return refused("invalid", "dy is required");
             };
             if dy.abs() > 50 || dx.abs() > 50 || (dy == 0 && dx == 0) {
-                return refused("invalid", "dy and dx are at most 50 either way, and not both 0");
+                return refused(
+                    "invalid",
+                    "dy and dx are at most 50 either way, and not both 0",
+                );
             }
-            ("mouse_scroll", json!({ "x": x, "y": y, "dy": dy, "dx": dx, "idempotency_key": self.key() }), window)
+            (
+                "mouse_scroll",
+                json!({ "x": x, "y": y, "dy": dy, "dx": dx, "idempotency_key": self.key() }),
+                window,
+            )
         } else {
             let to_window = arguments["to_window_id"].as_i64().unwrap_or(window);
             let Some(to_selector) = arguments["to_selector"].as_str() else {
@@ -715,7 +798,11 @@ impl<W: World> Run<'_, W> {
             if (to_x, to_y) == (x, y) {
                 return refused("invalid", "the drag ends where it starts");
             }
-            ("mouse_drag", json!({ "from_x": x, "from_y": y, "to_x": to_x, "to_y": to_y, "idempotency_key": self.key() }), to_window)
+            (
+                "mouse_drag",
+                json!({ "from_x": x, "from_y": y, "to_x": to_x, "to_y": to_y, "idempotency_key": self.key() }),
+                to_window,
+            )
         };
         let report = self.world.call(name, call).await;
         if report["status"] == "completed" {
@@ -735,7 +822,10 @@ impl<W: World> Run<'_, W> {
         if !self.limits.allow_mutations && !self.limits.acquisition {
             return refused("mutation_not_allowed", "this objective may only read");
         }
-        let (Some(window), Some(selector)) = (arguments["window_id"].as_i64(), arguments["selector"].as_str()) else {
+        let (Some(window), Some(selector)) = (
+            arguments["window_id"].as_i64(),
+            arguments["selector"].as_str(),
+        ) else {
             return refused("invalid", "window_id and selector are required");
         };
         let button = arguments["button"].as_str().unwrap_or("left");
@@ -746,26 +836,45 @@ impl<W: World> Run<'_, W> {
             return self.no_map(window);
         };
         let Some(row) = map.get(selector) else {
-            return refused("control_not_in_map", "the map of this window has no control with that selector");
+            return refused(
+                "control_not_in_map",
+                "the map of this window has no control with that selector",
+            );
         };
         if row["visible"] == false || row["enabled"] == false {
-            return refused("control_not_usable", "the map says this control is hidden or disabled");
+            return refused(
+                "control_not_usable",
+                "the map says this control is hidden or disabled",
+            );
         }
         if self.limits.acquisition {
             if button != "left" || arguments["double"] == true {
-                return refused("action_not_allowed", "an acquisition clicks once, with the left button");
+                return refused(
+                    "action_not_allowed",
+                    "an acquisition clicks once, with the left button",
+                );
             }
             if let Err((code, why)) = crate::acquisition::click_allowed(row) {
                 return refused(code, why);
             }
         }
         // A row of a list or a tree opens what it names (a message): `open` in the request.
-        let opens = matches!(row["kind"].as_str(), Some("list_item" | "tree_item" | "data_item"));
+        let opens = matches!(
+            row["kind"].as_str(),
+            Some("list_item" | "tree_item" | "data_item")
+        );
         let side = |name: &str| row["position"][name].as_i64();
-        let (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom)) =
-            (origin_of(row, self.origins.get(&window).copied()), side("left"), side("top"), side("right"), side("bottom"))
-        else {
-            return refused("position_unknown", "the map does not say where this control is on the screen");
+        let (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom)) = (
+            origin_of(row, self.origins.get(&window).copied()),
+            side("left"),
+            side("top"),
+            side("right"),
+            side("bottom"),
+        ) else {
+            return refused(
+                "position_unknown",
+                "the map does not say where this control is on the screen",
+            );
         };
         if right <= left || bottom <= top {
             return refused("position_unknown", "the map gives this control no area");
@@ -776,7 +885,11 @@ impl<W: World> Run<'_, W> {
                 return refusal;
             }
         }
-        let tool = if arguments["double"] == true { "mouse_double_click" } else { "mouse_click" };
+        let tool = if arguments["double"] == true {
+            "mouse_double_click"
+        } else {
+            "mouse_click"
+        };
         let point = json!({ "x": x + (left + right) / 2, "y": y + (top + bottom) / 2, "button": button, "idempotency_key": self.key() });
         let report = self.world.call(tool, point).await;
         if report["status"] == "completed" {
@@ -799,19 +912,28 @@ impl<W: World> Run<'_, W> {
         if self.limits.acquisition {
             let after_search = std::mem::take(&mut self.searched);
             if tool != "keyboard_press_keys" {
-                return refused("action_not_allowed", "an acquisition types only through set_text on the search field");
+                return refused(
+                    "action_not_allowed",
+                    "an acquisition types only through set_text on the search field",
+                );
             }
             if let Err((code, why)) = crate::acquisition::key_allowed(value, after_search) {
                 return refused(code, why);
             }
             let Some(window) = self.last_window else {
-                return refused("inspect_first", "read the window with windows_inspect before pressing a key");
+                return refused(
+                    "inspect_first",
+                    "read the window with windows_inspect before pressing a key",
+                );
             };
             if let Some(refusal) = self.off_origin(window, false).await {
                 return refusal;
             }
         }
-        let report = self.world.call(tool, json!({ field: value, "idempotency_key": self.key() })).await;
+        let report = self
+            .world
+            .call(tool, json!({ field: value, "idempotency_key": self.key() }))
+            .await;
         if report["status"] == "completed" {
             self.acted += 1;
             self.keyed = true;
@@ -841,20 +963,31 @@ impl<W: World> Run<'_, W> {
             if !matches!(field, "text" | "check") {
                 return Err(refused("invalid", "field is text or check"));
             }
-            asked.push((window, selector.to_owned(), field.to_owned(), equals.to_owned()));
+            asked.push((
+                window,
+                selector.to_owned(),
+                field.to_owned(),
+                equals.to_owned(),
+            ));
         }
         let uncovered: Vec<&str> = self
             .changed
             .iter()
             .filter(|(window, selector)| {
-                !asked.iter().any(|(w, s, _, _)| w == window && s == selector)
+                !asked
+                    .iter()
+                    .any(|(w, s, _, _)| w == window && s == selector)
             })
             .map(|(_, selector)| selector.as_str())
             .collect();
         if (asked.len() as u64) < u64::from(self.limits.min_checks) {
             return Err(refused(
                 "checks_missing",
-                format!("the skill in use asks for at least {} checks at finish; {} given", self.limits.min_checks, asked.len()),
+                format!(
+                    "the skill in use asks for at least {} checks at finish; {} given",
+                    self.limits.min_checks,
+                    asked.len()
+                ),
             ));
         }
         if self.keyed && asked.is_empty() {
@@ -866,7 +999,10 @@ impl<W: World> Run<'_, W> {
         if !uncovered.is_empty() {
             return Err(refused(
                 "checks_missing",
-                format!("no check covers a control you changed: {}", uncovered.join(", ")),
+                format!(
+                    "no check covers a control you changed: {}",
+                    uncovered.join(", ")
+                ),
             ));
         }
         let mut windows: Vec<i64> = asked.iter().map(|(w, ..)| *w).collect();
@@ -907,7 +1043,10 @@ impl<W: World> Run<'_, W> {
 /// element nobody could point at (no name, off the screen, no place) or when nine others already
 /// have that kind and name.
 fn element_selector(element: &Value, taken: &BTreeMap<String, Value>) -> Option<String> {
-    let name = element["name"].as_str().map(str::trim).filter(|name| !name.is_empty() && name.chars().count() <= 80 && !name.contains(']'))?;
+    let name = element["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.chars().count() <= 80 && !name.contains(']'))?;
     let kind = element["kind"].as_str().unwrap_or("other");
     let side = |name: &str| element["position"][name].as_i64();
     let placed = matches!((side("left"), side("top"), side("right"), side("bottom")), (Some(l), Some(t), Some(r), Some(b)) if r > l && b > t);
@@ -915,14 +1054,17 @@ fn element_selector(element: &Value, taken: &BTreeMap<String, Value>) -> Option<
         return None;
     }
     let first = format!("[ELEMENT:{kind}; NAME:{name}]");
-    std::iter::once(first).chain((2..=9).map(|n| format!("[ELEMENT:{kind}; NAME:{name}; N:{n}]"))).find(|selector| !taken.contains_key(selector))
+    std::iter::once(first)
+        .chain((2..=9).map(|n| format!("[ELEMENT:{kind}; NAME:{name}; N:{n}]")))
+        .find(|selector| !taken.contains_key(selector))
 }
 
 /// What the loop can do to an accessibility element of this kind with the pointer and the keyboard.
 fn element_actions(kind: &str) -> &'static [&'static str] {
     match kind {
         "edit" => &["set_text"],
-        "button" | "split_button" | "hyperlink" | "check_box" | "radio_button" | "menu_item" | "tab_item" | "list_item" | "tree_item" => &["press"],
+        "button" | "split_button" | "hyperlink" | "check_box" | "radio_button" | "menu_item"
+        | "tab_item" | "list_item" | "tree_item" => &["press"],
         _ => &[],
     }
 }
@@ -943,18 +1085,27 @@ fn element_as_control(element: &Value) -> Value {
 /// window that shows no page.
 fn page_area(report: &Value) -> Option<(i64, i64, i64, i64)> {
     let widget = report["controls"].as_array()?.iter().find(|row| {
-        row["selector"].as_str().is_some_and(|s| s.contains("Chrome_RenderWidgetHostHWND"))
+        row["selector"]
+            .as_str()
+            .is_some_and(|s| s.contains("Chrome_RenderWidgetHostHWND"))
     })?;
     let origin = &report["window"]["client_origin"];
     let (ox, oy) = (origin["x"].as_i64()?, origin["y"].as_i64()?);
     let side = |name: &str| widget["position"][name].as_i64();
-    Some((ox + side("left")?, oy + side("top")?, ox + side("right")?, oy + side("bottom")?))
+    Some((
+        ox + side("left")?,
+        oy + side("top")?,
+        ox + side("right")?,
+        oy + side("bottom")?,
+    ))
 }
 
 /// Whether an element's middle (screen pixels) lies in `area`.
 fn centre_in(element: &Value, (left, top, right, bottom): (i64, i64, i64, i64)) -> bool {
     let side = |name: &str| element["position"][name].as_i64();
-    let (Some(l), Some(t), Some(r), Some(b)) = (side("left"), side("top"), side("right"), side("bottom")) else {
+    let (Some(l), Some(t), Some(r), Some(b)) =
+        (side("left"), side("top"), side("right"), side("bottom"))
+    else {
         return false;
     };
     let (x, y) = ((l + r) / 2, (t + b) / 2);
@@ -964,7 +1115,11 @@ fn centre_in(element: &Value, (left, top, right, bottom): (i64, i64, i64, i64)) 
 /// What a row's position is counted from: the screen for an accessibility element, the window's
 /// client area for a classic control.
 fn origin_of(row: &Value, client: Option<(i64, i64)>) -> Option<(i64, i64)> {
-    if row["on_screen"] == true { Some((0, 0)) } else { client }
+    if row["on_screen"] == true {
+        Some((0, 0))
+    } else {
+        client
+    }
 }
 
 /// The arguments of a step as kept in the report: a `value` is replaced by its length, and what a
@@ -980,7 +1135,14 @@ fn recorded(arguments: &Value) -> Value {
             }
         }
     }
-    for field in ["title", "author", "participants", "event_at", "project_context", "related_entities"] {
+    for field in [
+        "title",
+        "author",
+        "participants",
+        "event_at",
+        "project_context",
+        "related_entities",
+    ] {
         if let Some(map) = kept.as_object_mut()
             && map.remove(field).is_some()
         {
@@ -1005,7 +1167,17 @@ pub async fn run<M: Model, W: World>(
     checkpoint: &(dyn Fn(usize, &Value) + Sync),
     cancel: &AtomicBool,
 ) -> Value {
-    run_as(&Brief::default(), objective, limits, operation, model, world, checkpoint, cancel).await
+    run_as(
+        &Brief::default(),
+        objective,
+        limits,
+        operation,
+        model,
+        world,
+        checkpoint,
+        cancel,
+    )
+    .await
 }
 
 /// What an agent's definition changes in the loop: words added to the rules, and fewer tools.
@@ -1025,12 +1197,18 @@ impl Brief {
         let contract = if self.output_keys.is_empty() {
             String::new()
         } else {
-            format!("\n\nThe summary you give to finish is one JSON object and nothing else, with these keys: {}.", self.output_keys.join(", "))
+            format!(
+                "\n\nThe summary you give to finish is one JSON object and nothing else, with these keys: {}.",
+                self.output_keys.join(", ")
+            )
         };
         if self.mission.trim().is_empty() {
             return format!("{SYSTEM}{contract}");
         }
-        format!("{SYSTEM}\n\nYour mission within those rules: {}{contract}", self.mission.trim())
+        format!(
+            "{SYSTEM}\n\nYour mission within those rules: {}{contract}",
+            self.mission.trim()
+        )
     }
 
     /// Why `summary` is not what this agent's contract asks, if it is not.
@@ -1040,7 +1218,9 @@ impl Brief {
         }
         let keys = self.output_keys.join(", ");
         let Ok(Value::Object(object)) = serde_json::from_str::<Value>(summary.trim()) else {
-            return Some(format!("the summary must be one JSON object with the keys {keys}"));
+            return Some(format!(
+                "the summary must be one JSON object with the keys {keys}"
+            ));
         };
         let missing = crate::contract::lacking(&self.output_keys, Some(&object));
         (!missing.is_empty()).then(|| format!("the summary lacks the keys {}", missing.join(", ")))
@@ -1067,7 +1247,10 @@ impl Brief {
 }
 
 /// [`run`] as the agent `brief` describes.
-#[expect(clippy::too_many_arguments, reason = "the loop's parts, each of its own kind")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the loop's parts, each of its own kind"
+)]
 pub async fn run_as<M: Model, W: World>(
     brief: &Brief,
     objective: &str,
@@ -1155,11 +1338,18 @@ pub async fn run_as<M: Model, W: World>(
             );
         }
         calls += 1;
-        history_sent += messages.iter().map(|m| m["content"].as_str().map_or(0, str::len) as u64).sum::<u64>();
+        history_sent += messages
+            .iter()
+            .map(|m| m["content"].as_str().map_or(0, str::len) as u64)
+            .sum::<u64>();
         history_not_sent += dropped as u64;
         let asked_at = Instant::now();
         let asked = model
-            .ask(format!("{operation}-{calls}"), messages.clone(), brief.offered())
+            .ask(
+                format!("{operation}-{calls}"),
+                messages.clone(),
+                brief.offered(),
+            )
             .await;
         model_ms += asked_at.elapsed().as_millis();
         let answer = match asked {
@@ -1185,7 +1375,11 @@ pub async fn run_as<M: Model, W: World>(
                 break 'run cancelled();
             }
             // A tool this agent is not offered is one that is not there.
-            let report = match if brief.offers(&call.name) { call.name.as_str() } else { "" } {
+            let report = match if brief.offers(&call.name) {
+                call.name.as_str()
+            } else {
+                ""
+            } {
                 "windows_list" => world.call("windows_list", json!({})).await,
                 "windows_inspect" => match call.arguments["window"].as_i64() {
                     Some(window) => state.inspect(window).await,
@@ -1195,9 +1389,17 @@ pub async fn run_as<M: Model, W: World>(
                 "control_click" => state.click(&call.arguments).await,
                 "control_scroll" => state.wheel_or_drag("control_scroll", &call.arguments).await,
                 "control_drag" => state.wheel_or_drag("control_drag", &call.arguments).await,
-                "screen_ask" => match (call.arguments["window"].as_i64(), call.arguments["question"].as_str()) {
+                "screen_ask" => match (
+                    call.arguments["window"].as_i64(),
+                    call.arguments["question"].as_str(),
+                ) {
                     (Some(window), Some(question)) if !question.trim().is_empty() => {
-                        let report = world.call("screen_capture", json!({ "window": window, "ask": question })).await;
+                        let report = world
+                            .call(
+                                "screen_capture",
+                                json!({ "window": window, "ask": question }),
+                            )
+                            .await;
                         // The reading is a model call of this objective: its tokens are the objective's.
                         input_tokens += report["usage"]["input_tokens"].as_u64().unwrap_or(0);
                         output_tokens += report["usage"]["output_tokens"].as_u64().unwrap_or(0);
@@ -1205,13 +1407,40 @@ pub async fn run_as<M: Model, W: World>(
                     }
                     _ => refused("invalid", "window and question are required"),
                 },
-                "keyboard_press_keys" => state.keyboard("keyboard_press_keys", "keys", &call.arguments).await,
-                "keyboard_type_text" => state.keyboard("keyboard_type_text", "text", &call.arguments).await,
-                "files_inventory" => world.call("files_inventory", json!({ "folder": call.arguments["folder"] })).await,
-                "files_plan" => world.call("files_plan", json!({ "folder": call.arguments["folder"] })).await,
-                "agent_run" if state.started >= AGENT_RUNS_MOST => refused("agent_runs_limit", "this objective has started the runs it may start"),
-                "agent_run" => match (call.arguments["agent"].as_str().map(str::trim), call.arguments["objective"].as_str().map(str::trim)) {
-                    (Some(agent), Some(objective)) if !agent.is_empty() && !objective.is_empty() => {
+                "keyboard_press_keys" => {
+                    state
+                        .keyboard("keyboard_press_keys", "keys", &call.arguments)
+                        .await
+                }
+                "keyboard_type_text" => {
+                    state
+                        .keyboard("keyboard_type_text", "text", &call.arguments)
+                        .await
+                }
+                "files_inventory" => {
+                    world
+                        .call(
+                            "files_inventory",
+                            json!({ "folder": call.arguments["folder"] }),
+                        )
+                        .await
+                }
+                "files_plan" => {
+                    world
+                        .call("files_plan", json!({ "folder": call.arguments["folder"] }))
+                        .await
+                }
+                "agent_run" if state.started >= AGENT_RUNS_MOST => refused(
+                    "agent_runs_limit",
+                    "this objective has started the runs it may start",
+                ),
+                "agent_run" => match (
+                    call.arguments["agent"].as_str().map(str::trim),
+                    call.arguments["objective"].as_str().map(str::trim),
+                ) {
+                    (Some(agent), Some(objective))
+                        if !agent.is_empty() && !objective.is_empty() =>
+                    {
                         state.started += 1;
                         // The run it starts changes the desktop only if this objective may.
                         world.call("agent_run", json!({ "agent": agent, "objective": objective, "allow_mutations": limits.allow_mutations })).await
@@ -1219,7 +1448,15 @@ pub async fn run_as<M: Model, W: World>(
                     _ => refused("invalid", "agent and objective are required"),
                 },
                 "screen_text" => match call.arguments["window"].as_i64() {
-                    Some(window) => text_seen(window, &world.call("screen_capture", json!({ "window": window, "read_text": true })).await),
+                    Some(window) => text_seen(
+                        window,
+                        &world
+                            .call(
+                                "screen_capture",
+                                json!({ "window": window, "read_text": true }),
+                            )
+                            .await,
+                    ),
                     None => refused("invalid", "window is required"),
                 },
                 "screen_changed" => match call.arguments["window"].as_i64() {
@@ -1244,8 +1481,14 @@ pub async fn run_as<M: Model, W: World>(
                     None => refused("invalid", "window is required"),
                 },
                 // A program may change anything: only where the caller allowed changes.
-                "command_run" if !limits.allow_mutations => refused("mutation_not_allowed", "this objective may not change anything"),
-                "command_run" => match call.arguments["program"].as_str().filter(|p| !p.trim().is_empty()) {
+                "command_run" if !limits.allow_mutations => refused(
+                    "mutation_not_allowed",
+                    "this objective may not change anything",
+                ),
+                "command_run" => match call.arguments["program"]
+                    .as_str()
+                    .filter(|p| !p.trim().is_empty())
+                {
                     Some(program) => {
                         // Only what the loop may choose: no folder, no environment, no longer time.
                         let mut run = json!({ "program": program });
@@ -1261,9 +1504,17 @@ pub async fn run_as<M: Model, W: World>(
                     None => refused("invalid", "program is required"),
                 },
                 // Moving files is a change: only where the caller allowed changes.
-                "files_apply" if !limits.allow_mutations => refused("mutation_not_allowed", "this objective may not change anything"),
+                "files_apply" if !limits.allow_mutations => refused(
+                    "mutation_not_allowed",
+                    "this objective may not change anything",
+                ),
                 "files_apply" => {
-                    let report = world.call("files_apply", json!({ "plan_id": call.arguments["plan_id"] })).await;
+                    let report = world
+                        .call(
+                            "files_apply",
+                            json!({ "plan_id": call.arguments["plan_id"] }),
+                        )
+                        .await;
                     files_moved |= report["status"] == "completed";
                     report
                 }
@@ -1272,7 +1523,9 @@ pub async fn run_as<M: Model, W: World>(
                 // An acquisition changes nothing: its end is the evidence it kept, not a check.
                 "finish" if limits.acquisition => {
                     let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
-                    state.note(json!({ "tool": "finish", "status": "completed", "code": "answered" }));
+                    state.note(
+                        json!({ "tool": "finish", "status": "completed", "code": "answered" }),
+                    );
                     break 'run ("completed", "answered".into(), summary, Vec::new());
                 }
                 "finish" => match state.verify(&call.arguments).await {
@@ -1283,7 +1536,11 @@ pub async fn run_as<M: Model, W: World>(
                             Some(why) => refused("output_contract", why),
                             None => {
                                 // Nothing was changed and nothing was asked to be checked: an answer.
-                                let code = if held.is_empty() && !files_moved { "answered" } else { "done" };
+                                let code = if held.is_empty() && !files_moved {
+                                    "answered"
+                                } else {
+                                    "done"
+                                };
                                 state.note(json!({ "tool": "finish", "status": "completed",
                                     "code": code }));
                                 break 'run ("completed", code.into(), summary, held);
@@ -1320,8 +1577,15 @@ pub async fn run_as<M: Model, W: World>(
             }
             state.note(step);
             // An acquisition pauses with the cause, to be resumed by the person (design 4.4).
-            if limits.acquisition && (PERSON_CODES.contains(&code.as_str()) || code == "needs_person") {
-                break 'run ("interrupted", code.clone(), format!("{} answered {code}", call.name), Vec::new());
+            if limits.acquisition
+                && (PERSON_CODES.contains(&code.as_str()) || code == "needs_person")
+            {
+                break 'run (
+                    "interrupted",
+                    code.clone(),
+                    format!("{} answered {code}", call.name),
+                    Vec::new(),
+                );
             }
             if PERSON_CODES.contains(&code.as_str()) {
                 break 'run (
@@ -1332,7 +1596,12 @@ pub async fn run_as<M: Model, W: World>(
                 );
             }
             if limits.acquisition && code == "max_items_reached" {
-                break 'run ("failed", code, "the request's item limit is reached".into(), Vec::new());
+                break 'run (
+                    "failed",
+                    code,
+                    "the request's item limit is reached".into(),
+                    Vec::new(),
+                );
             }
             if limits.acquisition && code != "ok" {
                 refusals.push((call.name.clone(), call.arguments.to_string(), code.clone()));
@@ -1361,7 +1630,12 @@ pub async fn run_as<M: Model, W: World>(
                 refusals.push(seen);
             }
             if code == "ok" {
-                dropped += drop_older_readings(&mut messages, &mut readings, &call.name, &call.arguments["window"]);
+                dropped += drop_older_readings(
+                    &mut messages,
+                    &mut readings,
+                    &call.name,
+                    &call.arguments["window"],
+                );
             }
             messages.push(json!({ "role": "tool", "tool_call_id": call.id,
                 "content": for_model(&report) }));
@@ -1399,12 +1673,20 @@ pub async fn run_as<M: Model, W: World>(
 /// the model; the rest is Motus's own work.
 fn numbers(steps: &[Value], model_ms: u64, elapsed_ms: u64) -> Value {
     let tool = |step: &Value| step["tool"].as_str().unwrap_or_default().to_owned();
-    let calls: Vec<&Value> = steps.iter().filter(|step| !["finish", "give_up"].contains(&tool(step).as_str())).collect();
+    let calls: Vec<&Value> = steps
+        .iter()
+        .filter(|step| !["finish", "give_up"].contains(&tool(step).as_str()))
+        .collect();
     let not_ok = |step: &Value| step["code"].as_str().is_some_and(|code| code != "ok");
     let recovered = calls
         .iter()
         .enumerate()
-        .filter(|(at, step)| not_ok(step) && calls[at + 1..].iter().any(|later| tool(later) == tool(step) && !not_ok(later)))
+        .filter(|(at, step)| {
+            not_ok(step)
+                && calls[at + 1..]
+                    .iter()
+                    .any(|later| tool(later) == tool(step) && !not_ok(later))
+        })
         .count();
     let mut by_tool = std::collections::BTreeMap::<String, u64>::new();
     for step in &calls {
@@ -1430,30 +1712,70 @@ mod tests {
 
     #[test]
     fn a_step_reason_is_the_detail_then_the_message_then_the_error_cut_at_its_limit() {
-        assert_eq!(step_reason(&json!({ "detail": "d", "message": "m" })).as_deref(), Some("d"));
-        assert_eq!(step_reason(&json!({ "detail": " ", "message": "m" })).as_deref(), Some("m"));
+        assert_eq!(
+            step_reason(&json!({ "detail": "d", "message": "m" })).as_deref(),
+            Some("d")
+        );
+        assert_eq!(
+            step_reason(&json!({ "detail": " ", "message": "m" })).as_deref(),
+            Some("m")
+        );
         assert_eq!(step_reason(&json!({ "error": "e" })).as_deref(), Some("e"));
         assert_eq!(step_reason(&json!({ "code": "x" })), None);
         let at = "a".repeat(STEP_REASON_MOST);
-        assert_eq!(step_reason(&json!({ "detail": at })).map(|s| s.len()), Some(STEP_REASON_MOST));
+        assert_eq!(
+            step_reason(&json!({ "detail": at })).map(|s| s.len()),
+            Some(STEP_REASON_MOST)
+        );
         let past = "a".repeat(STEP_REASON_MOST + 1);
-        assert_eq!(step_reason(&json!({ "detail": past })).map(|s| s.len()), Some(STEP_REASON_MOST));
+        assert_eq!(
+            step_reason(&json!({ "detail": past })).map(|s| s.len()),
+            Some(STEP_REASON_MOST)
+        );
     }
 
     #[test]
-    fn a_brief_adds_its_mission_after_the_rules_and_offers_fewer_tools_never_without_the_two_endings() {
+    fn a_brief_adds_its_mission_after_the_rules_and_offers_fewer_tools_never_without_the_two_endings()
+     {
         let all = Brief::default();
         assert_eq!(all.system(), SYSTEM);
         assert_eq!(all.offered().len(), offered().len());
-        let reader = Brief { output_keys: Vec::new(), mission: " Only read. ".into(), tools: Some(vec!["windows_list".into()]) };
-        assert!(reader.system().starts_with(SYSTEM) && reader.system().ends_with("Your mission within those rules: Only read."));
-        let names: Vec<String> = reader.offered().iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect();
+        let reader = Brief {
+            output_keys: Vec::new(),
+            mission: " Only read. ".into(),
+            tools: Some(vec!["windows_list".into()]),
+        };
+        assert!(
+            reader.system().starts_with(SYSTEM)
+                && reader
+                    .system()
+                    .ends_with("Your mission within those rules: Only read.")
+        );
+        let names: Vec<String> = reader
+            .offered()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap().to_owned())
+            .collect();
         assert_eq!(names, ["windows_list", "finish", "give_up"]);
         assert!(!reader.offers("windows_control_act") && reader.offers("finish"));
-        assert!(!all.offers("files_apply"), "the file tools are offered only by a definition that lists them");
-        let files = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["files_inventory".into(), "files_plan".into()]) };
-        let names: Vec<String> = files.offered().iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect();
-        assert_eq!(names, ["finish", "give_up", "files_inventory", "files_plan"]);
+        assert!(
+            !all.offers("files_apply"),
+            "the file tools are offered only by a definition that lists them"
+        );
+        let files = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["files_inventory".into(), "files_plan".into()]),
+        };
+        let names: Vec<String> = files
+            .offered()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["finish", "give_up", "files_inventory", "files_plan"]
+        );
     }
 
     #[test]
@@ -1467,9 +1789,18 @@ mod tests {
             json!({ "tool": "finish", "status": "completed" }),
         ];
         let n = numbers(&steps, 3_000, 4_000);
-        assert_eq!((&n["tool_calls"], &n["tool_calls_not_ok"], &n["recovered"]), (&json!(5), &json!(2), &json!(1)));
-        assert_eq!(n["by_tool"], json!({ "windows_control_act": 3, "windows_inspect": 1, "windows_list": 1 }));
-        assert_eq!((&n["model_ms"], &n["motus_ms"], &n["model_percent"]), (&json!(3_000), &json!(1_000), &json!(75)));
+        assert_eq!(
+            (&n["tool_calls"], &n["tool_calls_not_ok"], &n["recovered"]),
+            (&json!(5), &json!(2), &json!(1))
+        );
+        assert_eq!(
+            n["by_tool"],
+            json!({ "windows_control_act": 3, "windows_inspect": 1, "windows_list": 1 })
+        );
+        assert_eq!(
+            (&n["model_ms"], &n["motus_ms"], &n["model_percent"]),
+            (&json!(3_000), &json!(1_000), &json!(75))
+        );
         assert_eq!(numbers(&[], 0, 0)["model_percent"], 0);
     }
 
@@ -1492,7 +1823,12 @@ mod tests {
     }
 
     impl Model for Script {
-        async fn ask(&self, id: String, messages: Vec<Value>, _: Vec<Value>) -> Result<Answer, AiError> {
+        async fn ask(
+            &self,
+            id: String,
+            messages: Vec<Value>,
+            _: Vec<Value>,
+        ) -> Result<Answer, AiError> {
             self.seen.lock().expect("seen").push(messages);
             let turn = self.turns.lock().expect("turns").pop();
             let calls = turn.unwrap_or_else(|| Ok(Vec::new()))?;
@@ -1539,13 +1875,19 @@ mod tests {
         }
         fn acts(&self) -> usize {
             let calls = self.calls.lock().expect("calls");
-            calls.iter().filter(|(tool, _)| *tool == "windows_control_act").count()
+            calls
+                .iter()
+                .filter(|(tool, _)| *tool == "windows_control_act")
+                .count()
         }
     }
 
     impl World for Desk {
         async fn call(&self, tool: &'static str, arguments: Value) -> Value {
-            self.calls.lock().expect("calls").push((tool, arguments.clone()));
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((tool, arguments.clone()));
             match tool {
                 "windows_inspect" if self.inspect_code != "ok" => {
                     json!({ "status": "refused", "code": self.inspect_code })
@@ -1596,8 +1938,11 @@ mod tests {
         ("windows_inspect", json!({ "window": 7 }))
     }
     fn write(value: &str) -> (&'static str, Value) {
-        ("windows_control_act", json!({ "window_id": 7, "selector": EDIT,
-            "action": "set_text", "value": value }))
+        (
+            "windows_control_act",
+            json!({ "window_id": 7, "selector": EDIT,
+            "action": "set_text", "value": value }),
+        )
     }
     fn finish(checks: Value) -> (&'static str, Value) {
         ("finish", json!({ "summary": "written", "checks": checks }))
@@ -1607,16 +1952,38 @@ mod tests {
     }
 
     async fn go(script: &Script, desk: &Desk, limits: Limits) -> Value {
-        run("write Motus in the field", limits, "motus-exec-test", script, desk, &|_, _| {}, &AtomicBool::new(false)).await
+        run(
+            "write Motus in the field",
+            limits,
+            "motus-exec-test",
+            script,
+            desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await
     }
 
     #[tokio::test]
     async fn an_agent_with_an_output_contract_finishes_only_with_an_answer_of_that_shape() {
-        let brief = Brief { tools: Some(vec!["windows_inspect".into()]), output_keys: vec!["title".into(), "fields".into()], ..Brief::default() };
+        let brief = Brief {
+            tools: Some(vec!["windows_inspect".into()]),
+            output_keys: vec!["title".into(), "fields".into()],
+            ..Brief::default()
+        };
         assert!(brief.system().contains("with these keys: title, fields."));
-        assert_eq!(brief.output_broken("the window is a form").unwrap(), "the summary must be one JSON object with the keys title, fields");
-        assert_eq!(brief.output_broken(r#"{"title":"Form"}"#).unwrap(), "the summary lacks the keys fields");
-        assert_eq!(brief.output_broken(r#" {"title":"Form","fields":2,"more":true} "#), None);
+        assert_eq!(
+            brief.output_broken("the window is a form").unwrap(),
+            "the summary must be one JSON object with the keys title, fields"
+        );
+        assert_eq!(
+            brief.output_broken(r#"{"title":"Form"}"#).unwrap(),
+            "the summary lacks the keys fields"
+        );
+        assert_eq!(
+            brief.output_broken(r#" {"title":"Form","fields":2,"more":true} "#),
+            None
+        );
         assert_eq!(Brief::default().output_broken("any text"), None);
         let say = |summary: &str| ("finish", json!({ "summary": summary, "checks": [] }));
         let script = Script::of(vec![
@@ -1625,11 +1992,35 @@ mod tests {
             Ok(vec![say(r#"{"title":"Form","fields":2}"#)]),
         ]);
         let desk = Desk::new();
-        let reading = Limits { allow_mutations: false, ..limits() };
-        let report = run_as(&brief, "describe the window", reading, "motus-exec-test", &script, &desk, &|_, _| {}, &AtomicBool::new(false)).await;
-        assert_eq!((&report["status"], &report["code"]), (&json!("completed"), &json!("answered")), "{report}");
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "describe the window",
+            reading,
+            "motus-exec-test",
+            &script,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            (&report["status"], &report["code"]),
+            (&json!("completed"), &json!("answered")),
+            "{report}"
+        );
         assert_eq!(report["summary"], r#"{"title":"Form","fields":2}"#);
-        assert!(report["steps"].as_array().unwrap().iter().any(|s| s["code"] == "output_contract"), "{report}");
+        assert!(
+            report["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["code"] == "output_contract"),
+            "{report}"
+        );
     }
 
     #[tokio::test]
@@ -1641,11 +2032,28 @@ mod tests {
             Ok(vec![finish(json!([text_is("Motus"), text_is("Motus")]))]),
         ]);
         let desk = Desk::new();
-        let report = go(&script, &desk, Limits { min_checks: 2, ..limits() }).await;
+        let report = go(
+            &script,
+            &desk,
+            Limits {
+                min_checks: 2,
+                ..limits()
+            },
+        )
+        .await;
         assert_eq!(report["status"], "completed", "{report}");
         assert_eq!(report["usage"]["model_calls"], 4);
-        assert_eq!(report["verification"]["checks_held"].as_array().map(Vec::len), Some(2));
-        let refused = report["steps"].as_array().unwrap().iter().find(|s| s["code"] == "checks_missing");
+        assert_eq!(
+            report["verification"]["checks_held"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+        let refused = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["code"] == "checks_missing");
         assert!(refused.is_some(), "{report}");
     }
 
@@ -1672,39 +2080,107 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_keyboard_is_for_an_agent_that_lists_it_needs_changes_allowed_and_a_check_at_the_end() {
+    async fn the_keyboard_is_for_an_agent_that_lists_it_needs_changes_allowed_and_a_check_at_the_end()
+     {
         let keys = ("keyboard_press_keys", json!({ "keys": "ctrl+a" }));
         let typed = ("keyboard_type_text", json!({ "text": "secret words" }));
-        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(
-            ["windows_inspect", "keyboard_press_keys", "keyboard_type_text"].map(String::from).to_vec()) };
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(
+                [
+                    "windows_inspect",
+                    "keyboard_press_keys",
+                    "keyboard_type_text",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+        };
         let script = Script::of(vec![
             Ok(vec![keys.clone(), typed.clone()]),
             Ok(vec![finish(json!([]))]),
             Ok(vec![finish(json!([text_is("old")]))]),
         ]);
         let desk = Desk::new();
-        let report = run_as(&brief, "type", limits(), "motus-exec-test", &script, &desk, &|_, _| {}, &AtomicBool::new(false)).await;
+        let report = run_as(
+            &brief,
+            "type",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
         assert_eq!(report["code"], "done", "{report}");
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
         assert_eq!(codes, ["ok", "ok", "checks_missing", "done"]);
         assert_eq!(report["steps"][1]["arguments"], json!({ "text_chars": 12 }));
         assert_eq!(report["verification"]["controls_acted_on"], 2);
-        let sent: Vec<(&str, Value)> = desk.calls.lock().unwrap().iter().filter(|(t, _)| t.starts_with("keyboard")).cloned().collect();
-        assert_eq!(sent, [("keyboard_press_keys", json!({ "keys": "ctrl+a", "idempotency_key": "motus-exec-test-s0" })), ("keyboard_type_text", json!({ "text": "secret words", "idempotency_key": "motus-exec-test-s1" }))]);
+        let sent: Vec<(&str, Value)> = desk
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(t, _)| t.starts_with("keyboard"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                (
+                    "keyboard_press_keys",
+                    json!({ "keys": "ctrl+a", "idempotency_key": "motus-exec-test-s0" })
+                ),
+                (
+                    "keyboard_type_text",
+                    json!({ "text": "secret words", "idempotency_key": "motus-exec-test-s1" })
+                )
+            ]
+        );
 
         // The agent every objective had before is not offered the keyboard.
-        let script = Script::of(vec![Ok(vec![keys.clone()]), Ok(vec![("give_up", json!({ "reason": "no keyboard" }))])]);
+        let script = Script::of(vec![
+            Ok(vec![keys.clone()]),
+            Ok(vec![("give_up", json!({ "reason": "no keyboard" }))]),
+        ]);
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
         assert!(desk.calls.lock().unwrap().is_empty());
 
         // An objective that may only read does not reach the keyboard.
-        let script = Script::of(vec![Ok(vec![typed]), Ok(vec![("give_up", json!({ "reason": "read only" }))])]);
+        let script = Script::of(vec![
+            Ok(vec![typed]),
+            Ok(vec![("give_up", json!({ "reason": "read only" }))]),
+        ]);
         let desk = Desk::new();
-        let reading = Limits { allow_mutations: false, ..limits() };
-        let report = run_as(&brief, "type", reading, "motus-exec-test", &script, &desk, &|_, _| {}, &AtomicBool::new(false)).await;
-        assert_eq!(report["steps"][0]["code"], "mutation_not_allowed", "{report}");
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "type",
+            reading,
+            "motus-exec-test",
+            &script,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            report["steps"][0]["code"], "mutation_not_allowed",
+            "{report}"
+        );
         assert!(desk.calls.lock().unwrap().is_empty());
     }
 
@@ -1718,35 +2194,81 @@ mod tests {
                 json!({ "status": "completed", "code": "done", "summary": "the form is filled", "operation_id": "child-1" })
             }
         }
-        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["agent_run".into()]) };
-        let start = |objective: &str| ("agent_run", json!({ "agent": "filler", "objective": objective }));
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["agent_run".into()]),
+        };
+        let start = |objective: &str| {
+            (
+                "agent_run",
+                json!({ "agent": "filler", "objective": objective }),
+            )
+        };
         let script = Script::of(vec![
             Ok(vec![start("fill the form")]),
-            Ok(vec![("agent_run", json!({ "agent": " ", "objective": "x" }))]),
+            Ok(vec![(
+                "agent_run",
+                json!({ "agent": " ", "objective": "x" }),
+            )]),
             Ok(vec![start("check the form")]),
             Ok(vec![start("a third")]),
             Ok(vec![finish(json!([]))]),
         ]);
         let world = Starter(Mutex::new(Vec::new()));
-        let reading = Limits { allow_mutations: false, ..limits() };
-        let report = run_as(&brief, "fill and check", reading, "motus-exec-test", &script, &world, &|_, _| {}, &AtomicBool::new(false)).await;
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
-        assert_eq!(codes[..4], ["done", "invalid", "done", "agent_runs_limit"], "{report}");
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "fill and check",
+            reading,
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            codes[..4],
+            ["done", "invalid", "done", "agent_runs_limit"],
+            "{report}"
+        );
         // Two runs were started, each told it may change nothing, as the objective that started it.
-        assert_eq!(*world.0.lock().unwrap(), [
-            json!({ "agent": "filler", "objective": "fill the form", "allow_mutations": false }),
-            json!({ "agent": "filler", "objective": "check the form", "allow_mutations": false }),
-        ]);
+        assert_eq!(
+            *world.0.lock().unwrap(),
+            [
+                json!({ "agent": "filler", "objective": "fill the form", "allow_mutations": false }),
+                json!({ "agent": "filler", "objective": "check the form", "allow_mutations": false }),
+            ]
+        );
         // What the started run answered reached the model.
-        let told = script.seen.lock().unwrap()[1].last().unwrap()["content"].as_str().unwrap().to_owned();
+        let told = script.seen.lock().unwrap()[1].last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         assert!(told.contains("the form is filled"), "{told}");
 
         // An agent whose definition does not list it is not offered it.
-        let script = Script::of(vec![Ok(vec![start("x")]), Ok(vec![("give_up", json!({ "reason": "alone" }))])]);
+        let script = Script::of(vec![
+            Ok(vec![start("x")]),
+            Ok(vec![("give_up", json!({ "reason": "alone" }))]),
+        ]);
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
-        assert!(!crate::agents::DESKTOP_TOOLS.contains(&"agent_run") && !crate::agents::DEFAULT_TOOLS.contains(&"agent_run"));
+        assert!(
+            !crate::agents::DESKTOP_TOOLS.contains(&"agent_run")
+                && !crate::agents::DEFAULT_TOOLS.contains(&"agent_run")
+        );
     }
 
     #[tokio::test]
@@ -1760,28 +2282,65 @@ mod tests {
                     "usage": { "input_tokens": 900, "output_tokens": 30 } })
             }
         }
-        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["screen_ask".into()]) };
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["screen_ask".into()]),
+        };
         let script = Script::of(vec![
-            Ok(vec![("screen_ask", json!({ "window": 7, "question": "what does the banner say?" }))]),
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 7, "question": "what does the banner say?" }),
+            )]),
             Ok(vec![("screen_ask", json!({ "window": 7 }))]),
             Ok(vec![finish(json!([]))]),
         ]);
         let eyes = Eyes(Mutex::new(Vec::new()));
-        let reading = Limits { allow_mutations: false, ..limits() };
-        let report = run_as(&brief, "read the banner", reading, "motus-exec-test", &script, &eyes, &|_, _| {}, &AtomicBool::new(false)).await;
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "read the banner",
+            reading,
+            "motus-exec-test",
+            &script,
+            &eyes,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
         assert_eq!(report["code"], "answered", "{report}");
-        assert_eq!(*eyes.0.lock().unwrap(), [json!({ "window": 7, "ask": "what does the banner say?" })]);
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        assert_eq!(
+            *eyes.0.lock().unwrap(),
+            [json!({ "window": 7, "ask": "what does the banner say?" })]
+        );
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
         assert_eq!(codes, ["ok", "invalid", "answered"]);
         // Three requests of the loop (100 + 10 each) and the reading (900 + 30).
         assert_eq!(report["usage"]["input_tokens"], 1200);
         assert_eq!(report["usage"]["output_tokens"], 60);
         // The answer reached the model as the tool's result.
-        let told = script.seen.lock().unwrap()[1].last().unwrap()["content"].as_str().unwrap().to_owned();
+        let told = script.seen.lock().unwrap()[1].last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         assert!(told.contains("a red banner says Saved"), "{told}");
 
         // The agent every objective had before is not offered it.
-        let script = Script::of(vec![Ok(vec![("screen_ask", json!({ "window": 7, "question": "?" }))]), Ok(vec![("give_up", json!({ "reason": "no eyes" }))])]);
+        let script = Script::of(vec![
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 7, "question": "?" }),
+            )]),
+            Ok(vec![("give_up", json!({ "reason": "no eyes" }))]),
+        ]);
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
@@ -1794,7 +2353,10 @@ mod tests {
         let mut readings = Vec::new();
         let mut read = |messages: &mut Vec<Value>, name: &str, window: Value, text: &str| {
             let gone = super::drop_older_readings(messages, &mut readings, name, &window);
-            assert!(gone == 0, "the texts of this test are shorter than the line that replaces them");
+            assert!(
+                gone == 0,
+                "the texts of this test are shorter than the line that replaces them"
+            );
             messages.push(tool(text));
         };
         read(&mut messages, "windows_inspect", json!(7), "map one of 7");
@@ -1802,9 +2364,22 @@ mod tests {
         read(&mut messages, "windows_inspect", json!(8), "map one of 8");
         read(&mut messages, "windows_list", Value::Null, "the windows");
         read(&mut messages, "windows_inspect", json!(7), "map two of 7");
-        let now: Vec<&str> = messages.iter().map(|m| m["content"].as_str().unwrap()).collect();
+        let now: Vec<&str> = messages
+            .iter()
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
         // Only the first map of 7 went: another tool, another window and a tool with no window stay.
-        assert_eq!(now, ["objective", super::OLD_READING, "text one of 7", "map one of 8", "the windows", "map two of 7"]);
+        assert_eq!(
+            now,
+            [
+                "objective",
+                super::OLD_READING,
+                "text one of 7",
+                "map one of 8",
+                "the windows",
+                "map two of 7"
+            ]
+        );
         read(&mut messages, "windows_inspect", json!(7), "map three of 7");
         assert_eq!(messages[5]["content"], super::OLD_READING);
         assert_eq!(messages[1]["content"], super::OLD_READING);
@@ -1820,8 +2395,10 @@ mod tests {
                     self.0.lock().unwrap().push((tool, arguments));
                     return json!({ "status": "completed", "code": "ok" });
                 }
-                let field = |name: &str, value: &str, top: i64| json!({ "reader": "uia", "kind": "edit", "name": name, "value": value,
-                    "position": { "left": 140, "top": top, "right": 360, "bottom": top + 30 }, "enabled": true, "offscreen": false, "actions": [] });
+                let field = |name: &str, value: &str, top: i64| {
+                    json!({ "reader": "uia", "kind": "edit", "name": name, "value": value,
+                    "position": { "left": 140, "top": top, "right": 360, "bottom": top + 30 }, "enabled": true, "offscreen": false, "actions": [] })
+                };
                 json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 100, "y": 200 } },
                     "controls": [{ "selector": "[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]", "position": { "left": 0, "top": 0, "right": 800, "bottom": 600 } }],
                     "elements": [
@@ -1833,33 +2410,139 @@ mod tests {
             }
         }
         const NOMBRE: &str = "[ELEMENT:edit; NAME:Nombre]";
-        let click = |selector: &str| ("control_click", json!({ "window_id": 7, "selector": selector }));
-        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["windows_inspect".into(), "control_click".into(), "windows_control_act".into()]) };
+        let click = |selector: &str| {
+            (
+                "control_click",
+                json!({ "window_id": 7, "selector": selector }),
+            )
+        };
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec![
+                "windows_inspect".into(),
+                "control_click".into(),
+                "windows_control_act".into(),
+            ]),
+        };
         let script = Script::of(vec![
             Ok(vec![inspect()]),
-            Ok(vec![click(NOMBRE), click("[ELEMENT:edit; NAME:Nombre; N:2]"), click("[ELEMENT:button; NAME:Guardar]"), click("[ELEMENT:link; NAME:Ayuda]"),
-                    ("windows_control_act", json!({ "window_id": 7, "selector": NOMBRE, "action": "set_text", "value": "Ana" })),
-                    ("windows_control_act", json!({ "window_id": 7, "selector": NOMBRE, "action": "press" }))]),
-            Ok(vec![finish(json!([{ "window_id": 7, "selector": NOMBRE, "field": "text", "equals": "Ana" }]))]),
+            Ok(vec![
+                click(NOMBRE),
+                click("[ELEMENT:edit; NAME:Nombre; N:2]"),
+                click("[ELEMENT:button; NAME:Guardar]"),
+                click("[ELEMENT:link; NAME:Ayuda]"),
+                (
+                    "windows_control_act",
+                    json!({ "window_id": 7, "selector": NOMBRE, "action": "set_text", "value": "Ana" }),
+                ),
+                (
+                    "windows_control_act",
+                    json!({ "window_id": 7, "selector": NOMBRE, "action": "press" }),
+                ),
+            ]),
+            Ok(vec![finish(
+                json!([{ "window_id": 7, "selector": NOMBRE, "field": "text", "equals": "Ana" }]),
+            )]),
         ]);
         let page = Page(Mutex::new(Vec::new()));
-        let report = run_as(&brief, "fill the page", limits(), "motus-exec-test", &script, &page, &|_, _| {}, &AtomicBool::new(false)).await;
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        let report = run_as(
+            &brief,
+            "fill the page",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &page,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
         // Off the screen and without a place: not in the map. An edit offers set_text and not press.
-        assert_eq!(codes, ["ok", "ok", "ok", "control_not_in_map", "control_not_in_map", "ok", "action_not_offered", "done"], "{report}");
+        assert_eq!(
+            codes,
+            [
+                "ok",
+                "ok",
+                "ok",
+                "control_not_in_map",
+                "control_not_in_map",
+                "ok",
+                "action_not_offered",
+                "done"
+            ],
+            "{report}"
+        );
         // set_text was a click on the field, select all, and the value typed.
-        let after: Vec<(&str, Value)> = page.0.lock().unwrap().iter().skip(2).map(|(tool, a)| (*tool, if *tool == "mouse_click" { json!([a["x"], a["y"]]) } else { a.get("keys").or(a.get("text")).cloned().unwrap_or_default() })).collect();
-        assert_eq!(after, [("mouse_click", json!([250, 285])), ("keyboard_press_keys", json!("ctrl+a")), ("keyboard_type_text", json!("Ana"))]);
+        let after: Vec<(&str, Value)> = page
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(2)
+            .map(|(tool, a)| {
+                (
+                    *tool,
+                    if *tool == "mouse_click" {
+                        json!([a["x"], a["y"]])
+                    } else {
+                        a.get("keys").or(a.get("text")).cloned().unwrap_or_default()
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(
+            after,
+            [
+                ("mouse_click", json!([250, 285])),
+                ("keyboard_press_keys", json!("ctrl+a")),
+                ("keyboard_type_text", json!("Ana"))
+            ]
+        );
         // Three acts, three keys: with one key Motus's journal would answer two of them without running them.
-        let keys: std::collections::BTreeSet<String> = page.0.lock().unwrap().iter().skip(2).map(|(_, a)| a["idempotency_key"].as_str().unwrap_or("").to_owned()).collect();
+        let keys: std::collections::BTreeSet<String> = page
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(2)
+            .map(|(_, a)| a["idempotency_key"].as_str().unwrap_or("").to_owned())
+            .collect();
         assert!(keys.len() == 3 && !keys.contains(""), "{keys:?}");
-        assert_eq!((&report["status"], &report["verification"]["checks_held"][0]["found"]), (&json!("completed"), &json!("Ana")), "{report}");
+        assert_eq!(
+            (
+                &report["status"],
+                &report["verification"]["checks_held"][0]["found"]
+            ),
+            (&json!("completed"), &json!("Ana")),
+            "{report}"
+        );
         // The middle of the element on the screen: the window's client origin is not added to it.
-        let clicks: Vec<(i64, i64)> = page.0.lock().unwrap().iter().filter(|(tool, _)| *tool == "mouse_click").map(|(_, a)| (a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap())).collect();
+        let clicks: Vec<(i64, i64)> = page
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(tool, _)| *tool == "mouse_click")
+            .map(|(_, a)| (a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap()))
+            .collect();
         assert_eq!(clicks, [(250, 285), (250, 415), (250, 285)]);
         // The model was told each element's selector in the row it read.
-        let told = script.seen.lock().unwrap()[1].last().unwrap()["content"].as_str().unwrap().to_owned();
-        assert!(told.contains(NOMBRE) && told.contains("NAME:Nombre; N:2") && !told.contains("NAME:Guardar"), "{told}");
+        let told = script.seen.lock().unwrap()[1].last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            told.contains(NOMBRE)
+                && told.contains("NAME:Nombre; N:2")
+                && !told.contains("NAME:Guardar"),
+            "{told}"
+        );
     }
 
     #[tokio::test]
@@ -1881,38 +2564,109 @@ mod tests {
         const CANVAS: &str = "[CLASS:Canvas; INSTANCE:1]";
         let click = |selector: &str, more: Value| {
             let mut a = json!({ "window_id": 7, "selector": selector });
-            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            a.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
             ("control_click", a)
         };
-        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["windows_inspect".into(), "control_click".into()]) };
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["windows_inspect".into(), "control_click".into()]),
+        };
         let script = Script::of(vec![
             Ok(vec![click(CANVAS, json!({}))]),
             Ok(vec![inspect()]),
-            Ok(vec![click(CANVAS, json!({})), click(CANVAS, json!({ "button": "right", "double": true }))]),
-            Ok(vec![click("[CLASS:Button; INSTANCE:2]", json!({})), click("[CLASS:Static; INSTANCE:1]", json!({})),
-                    click("[CLASS:Gone; INSTANCE:1]", json!({})), click(CANVAS, json!({ "button": "fourth" }))]),
+            Ok(vec![
+                click(CANVAS, json!({})),
+                click(CANVAS, json!({ "button": "right", "double": true })),
+            ]),
+            Ok(vec![
+                click("[CLASS:Button; INSTANCE:2]", json!({})),
+                click("[CLASS:Static; INSTANCE:1]", json!({})),
+                click("[CLASS:Gone; INSTANCE:1]", json!({})),
+                click(CANVAS, json!({ "button": "fourth" })),
+            ]),
             Ok(vec![finish(json!([]))]),
-            Ok(vec![finish(json!([{ "window_id": 7, "selector": CANVAS, "field": "text", "equals": "seen" }]))]),
+            Ok(vec![finish(
+                json!([{ "window_id": 7, "selector": CANVAS, "field": "text", "equals": "seen" }]),
+            )]),
         ]);
         let screen = Screen(Mutex::new(Vec::new()));
-        let report = run_as(&brief, "click", limits(), "motus-exec-test", &script, &screen, &|_, _| {}, &AtomicBool::new(false)).await;
+        let report = run_as(
+            &brief,
+            "click",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
         assert_eq!(report["code"], "done", "{report}");
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
-        assert_eq!(codes, ["inspect_first", "ok", "ok", "ok", "control_not_usable", "position_unknown", "control_not_in_map",
-                           "invalid", "checks_missing", "done"]);
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                "inspect_first",
+                "ok",
+                "ok",
+                "ok",
+                "control_not_usable",
+                "position_unknown",
+                "control_not_in_map",
+                "invalid",
+                "checks_missing",
+                "done"
+            ]
+        );
         // The origin of the client area plus the middle of the control: 100 + 60, 200 + 40.
-        assert_eq!(*screen.0.lock().unwrap(), [
-            // Each act carries the key of the step it is.
-            ("mouse_click", json!({ "x": 160, "y": 240, "button": "left", "idempotency_key": "motus-exec-test-s2" })),
-            ("mouse_double_click", json!({ "x": 160, "y": 240, "button": "right", "idempotency_key": "motus-exec-test-s3" })),
-        ]);
+        assert_eq!(
+            *screen.0.lock().unwrap(),
+            [
+                // Each act carries the key of the step it is.
+                (
+                    "mouse_click",
+                    json!({ "x": 160, "y": 240, "button": "left", "idempotency_key": "motus-exec-test-s2" })
+                ),
+                (
+                    "mouse_double_click",
+                    json!({ "x": 160, "y": 240, "button": "right", "idempotency_key": "motus-exec-test-s3" })
+                ),
+            ]
+        );
 
         // An objective that may only read does not reach the pointer.
-        let script = Script::of(vec![Ok(vec![inspect(), click(CANVAS, json!({}))]), Ok(vec![("give_up", json!({ "reason": "read only" }))])]);
+        let script = Script::of(vec![
+            Ok(vec![inspect(), click(CANVAS, json!({}))]),
+            Ok(vec![("give_up", json!({ "reason": "read only" }))]),
+        ]);
         let screen = Screen(Mutex::new(Vec::new()));
-        let reading = Limits { allow_mutations: false, ..limits() };
-        let report = run_as(&brief, "click", reading, "motus-exec-test", &script, &screen, &|_, _| {}, &AtomicBool::new(false)).await;
-        assert_eq!(report["steps"][1]["code"], "mutation_not_allowed", "{report}");
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "click",
+            reading,
+            "motus-exec-test",
+            &script,
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            report["steps"][1]["code"], "mutation_not_allowed",
+            "{report}"
+        );
         assert!(screen.0.lock().unwrap().is_empty());
     }
 
@@ -1924,13 +2678,30 @@ mod tests {
                 json!({ "status": "completed", "code": "ok", "evidence": { "record": { "path": "x.json" } } })
             }
         }
-        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["keyboard_press_keys".into()]) };
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["keyboard_press_keys".into()]),
+        };
         let script = Script::of(vec![
             Ok(vec![("keyboard_press_keys", json!({ "keys": "a" }))]),
             Ok(vec![("give_up", json!({ "reason": "enough" }))]),
         ]);
-        let report = run_as(&brief, "press", limits(), "motus-exec-test", &script, &Acts, &|_, _| {}, &AtomicBool::new(false)).await;
-        assert_eq!(report["steps"][0]["evidence"]["record"]["path"], "x.json", "{report}");
+        let report = run_as(
+            &brief,
+            "press",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Acts,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            report["steps"][0]["evidence"]["record"]["path"], "x.json",
+            "{report}"
+        );
         assert!(report["steps"][1].get("evidence").is_none());
     }
 
@@ -1953,36 +2724,123 @@ mod tests {
         const LIST: &str = "[CLASS:List; INSTANCE:1]";
         let on = |tool: &'static str, more: Value| {
             let mut a = json!({ "window_id": 7, "selector": LIST });
-            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            a.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
             (tool, a)
         };
-        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["windows_inspect".into(), "control_scroll".into(), "control_drag".into()]) };
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec![
+                "windows_inspect".into(),
+                "control_scroll".into(),
+                "control_drag".into(),
+            ]),
+        };
         let script = Script::of(vec![
             Ok(vec![on("control_scroll", json!({ "dy": -3 }))]),
             Ok(vec![inspect()]),
-            Ok(vec![on("control_scroll", json!({ "dy": -3 })), on("control_drag", json!({ "to_selector": "[CLASS:Bin; INSTANCE:1]" }))]),
-            Ok(vec![on("control_scroll", json!({ "dy": 51 })), on("control_scroll", json!({ "dy": 0 })), on("control_drag", json!({ "to_selector": LIST })),
-                    on("control_drag", json!({ "to_selector": "[CLASS:Static; INSTANCE:1]" })), on("control_drag", json!({ "to_selector": "[CLASS:Gone; INSTANCE:1]" }))]),
+            Ok(vec![
+                on("control_scroll", json!({ "dy": -3 })),
+                on(
+                    "control_drag",
+                    json!({ "to_selector": "[CLASS:Bin; INSTANCE:1]" }),
+                ),
+            ]),
+            Ok(vec![
+                on("control_scroll", json!({ "dy": 51 })),
+                on("control_scroll", json!({ "dy": 0 })),
+                on("control_drag", json!({ "to_selector": LIST })),
+                on(
+                    "control_drag",
+                    json!({ "to_selector": "[CLASS:Static; INSTANCE:1]" }),
+                ),
+                on(
+                    "control_drag",
+                    json!({ "to_selector": "[CLASS:Gone; INSTANCE:1]" }),
+                ),
+            ]),
             Ok(vec![finish(json!([]))]),
-            Ok(vec![finish(json!([{ "window_id": 7, "selector": LIST, "field": "text", "equals": "rows" }]))]),
+            Ok(vec![finish(
+                json!([{ "window_id": 7, "selector": LIST, "field": "text", "equals": "rows" }]),
+            )]),
         ]);
         let screen = Screen(Mutex::new(Vec::new()));
-        let report = run_as(&brief, "tidy", limits(), "motus-exec-test", &script, &screen, &|_, _| {}, &AtomicBool::new(false)).await;
+        let report = run_as(
+            &brief,
+            "tidy",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
         assert_eq!(report["code"], "done", "{report}");
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
-        assert_eq!(codes, ["inspect_first", "ok", "ok", "ok", "invalid", "invalid", "invalid", "position_unknown", "control_not_in_map", "checks_missing", "done"]);
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                "inspect_first",
+                "ok",
+                "ok",
+                "ok",
+                "invalid",
+                "invalid",
+                "invalid",
+                "position_unknown",
+                "control_not_in_map",
+                "checks_missing",
+                "done"
+            ]
+        );
         // The middle of the list (100 + 50, 200 + 50) and of the bin (100 + 250, 200 + 50), each act with its step's key.
-        assert_eq!(*screen.0.lock().unwrap(), [
-            ("mouse_scroll", json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "idempotency_key": "motus-exec-test-s2" })),
-            ("mouse_drag", json!({ "from_x": 150, "from_y": 250, "to_x": 350, "to_y": 250, "idempotency_key": "motus-exec-test-s3" })),
-        ]);
+        assert_eq!(
+            *screen.0.lock().unwrap(),
+            [
+                (
+                    "mouse_scroll",
+                    json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "idempotency_key": "motus-exec-test-s2" })
+                ),
+                (
+                    "mouse_drag",
+                    json!({ "from_x": 150, "from_y": 250, "to_x": 350, "to_y": 250, "idempotency_key": "motus-exec-test-s3" })
+                ),
+            ]
+        );
 
         // An objective that may only read reaches neither.
-        let script = Script::of(vec![Ok(vec![inspect(), on("control_scroll", json!({ "dy": 1 }))]), Ok(vec![("give_up", json!({ "reason": "read only" }))])]);
+        let script = Script::of(vec![
+            Ok(vec![inspect(), on("control_scroll", json!({ "dy": 1 }))]),
+            Ok(vec![("give_up", json!({ "reason": "read only" }))]),
+        ]);
         let screen = Screen(Mutex::new(Vec::new()));
-        let reading = Limits { allow_mutations: false, ..limits() };
-        let report = run_as(&brief, "tidy", reading, "motus-exec-test", &script, &screen, &|_, _| {}, &AtomicBool::new(false)).await;
-        assert_eq!(report["steps"][1]["code"], "mutation_not_allowed", "{report}");
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "tidy",
+            reading,
+            "motus-exec-test",
+            &script,
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            report["steps"][1]["code"], "mutation_not_allowed",
+            "{report}"
+        );
         assert!(screen.0.lock().unwrap().is_empty());
     }
 
@@ -1997,35 +2855,82 @@ mod tests {
 b" })
             }
         }
-        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["command_run".into()]) };
-        let run = ("command_run", json!({ "program": "sort.exe", "args": ["/r"], "stdin": "b
-a", "cwd": "C:/", "env": { "X": "1" }, "timeout_ms": 600000 }));
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["command_run".into()]),
+        };
+        let run = (
+            "command_run",
+            json!({ "program": "sort.exe", "args": ["/r"], "stdin": "b
+a", "cwd": "C:/", "env": { "X": "1" }, "timeout_ms": 600000 }),
+        );
         let script = Script::of(vec![
             Ok(vec![("command_run", json!({ "args": ["x"] })), run.clone()]),
             Ok(vec![finish(json!([]))]),
         ]);
         let shell = Shell(Mutex::new(Vec::new()));
-        let report = run_as(&brief, "sort two lines", limits(), "motus-exec-test", &script, &shell, &|_, _| {}, &AtomicBool::new(false)).await;
+        let report = run_as(
+            &brief,
+            "sort two lines",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &shell,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
         // It ran a program, so it is not a mere answer.
         assert_eq!(report["code"], "done", "{report}");
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
         assert_eq!(codes, ["invalid", "ok", "done"]);
         // The folder, the environment and the time are not the loop's to choose.
-        assert_eq!(*shell.0.lock().unwrap(), [json!({ "program": "sort.exe", "args": ["/r"], "stdin": "b
-a" })]);
+        assert_eq!(
+            *shell.0.lock().unwrap(),
+            [json!({ "program": "sort.exe", "args": ["/r"], "stdin": "b
+a" })]
+        );
         // The record keeps the size of the stdin, not its text.
         assert_eq!(report["steps"][1]["arguments"]["stdin_chars"], 3);
         assert!(report["steps"][1]["arguments"].get("stdin").is_none());
 
-        let script = Script::of(vec![Ok(vec![run.clone()]), Ok(vec![("give_up", json!({ "reason": "read only" }))])]);
+        let script = Script::of(vec![
+            Ok(vec![run.clone()]),
+            Ok(vec![("give_up", json!({ "reason": "read only" }))]),
+        ]);
         let shell = Shell(Mutex::new(Vec::new()));
-        let reading = Limits { allow_mutations: false, ..limits() };
-        let report = run_as(&brief, "sort", reading, "motus-exec-test", &script, &shell, &|_, _| {}, &AtomicBool::new(false)).await;
-        assert_eq!(report["steps"][0]["code"], "mutation_not_allowed", "{report}");
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "sort",
+            reading,
+            "motus-exec-test",
+            &script,
+            &shell,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            report["steps"][0]["code"], "mutation_not_allowed",
+            "{report}"
+        );
         assert!(shell.0.lock().unwrap().is_empty());
 
         // The agent every objective had before is not offered it.
-        let script = Script::of(vec![Ok(vec![run]), Ok(vec![("give_up", json!({ "reason": "no shell" }))])]);
+        let script = Script::of(vec![
+            Ok(vec![run]),
+            Ok(vec![("give_up", json!({ "reason": "no shell" }))]),
+        ]);
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
@@ -2035,20 +2940,37 @@ a" })]);
     fn screen_text_gives_the_loop_the_lines_and_never_the_picture() {
         let capture = json!({ "status": "completed", "code": "ok", "hash": "aaa", "scale": 1.0,
             "text": { "lines": [{ "text": "Invoice 4217", "place": [20, 24, 310, 70] }, { "text": "Total 90,00", "place": [20, 80, 280, 120] }], "truncated": false } });
-        assert_eq!(text_seen(7, &capture), json!({ "status": "completed", "code": "ok", "window": 7, "truncated": false,
-            "lines": [{ "text": "Invoice 4217", "place": [20, 24, 310, 70] }, { "text": "Total 90,00", "place": [20, 80, 280, 120] }] }));
+        assert_eq!(
+            text_seen(7, &capture),
+            json!({ "status": "completed", "code": "ok", "window": 7, "truncated": false,
+            "lines": [{ "text": "Invoice 4217", "place": [20, 24, 310, 70] }, { "text": "Total 90,00", "place": [20, 80, 280, 120] }] })
+        );
         // No OCR language: a failed step with that code.
-        let none = text_seen(7, &json!({ "status": "completed", "code": "ok", "text": { "code": "ocr_no_language", "detail": "none" } }));
-        assert_eq!((&none["status"], &none["code"]), (&json!("failed"), &json!("ocr_no_language")));
+        let none = text_seen(
+            7,
+            &json!({ "status": "completed", "code": "ok", "text": { "code": "ocr_no_language", "detail": "none" } }),
+        );
+        assert_eq!(
+            (&none["status"], &none["code"]),
+            (&json!("failed"), &json!("ocr_no_language"))
+        );
         // A capture that was refused is passed on as it is.
         let refused = json!({ "status": "failed", "code": "window_gone" });
         assert_eq!(text_seen(7, &refused), refused);
         // A wall of text is cut at the bound and says so.
         let many: Vec<Value> = (0..400).map(|n| json!({ "text": format!("{n:04} {}", "x".repeat(60)), "place": [0, n, 10, n + 1] })).collect();
-        let cut = text_seen(7, &json!({ "status": "completed", "text": { "lines": many, "truncated": false } }));
+        let cut = text_seen(
+            7,
+            &json!({ "status": "completed", "text": { "lines": many, "truncated": false } }),
+        );
         let kept = cut["lines"].as_array().unwrap();
         assert!(kept.len() < 400 && cut["truncated"] == true);
-        assert!(kept.iter().map(|l| l["text"].as_str().unwrap().chars().count()).sum::<usize>() <= SCREEN_TEXT_MOST);
+        assert!(
+            kept.iter()
+                .map(|l| l["text"].as_str().unwrap().chars().count())
+                .sum::<usize>()
+                <= SCREEN_TEXT_MOST
+        );
     }
 
     #[tokio::test]
@@ -2062,23 +2984,77 @@ a" })]);
                 // The second look is the same picture; the third is another.
                 match seen.len() {
                     1 => json!({ "status": "completed", "code": "ok", "hash": "aaa" }),
-                    2 => json!({ "status": "completed", "code": "ok", "unchanged": true, "hash": "aaa" }),
+                    2 => {
+                        json!({ "status": "completed", "code": "ok", "unchanged": true, "hash": "aaa" })
+                    }
                     _ => json!({ "status": "completed", "code": "ok", "hash": "bbb" }),
                 }
             }
         }
-        let brief = Brief { output_keys: Vec::new(), mission: String::new(), tools: Some(vec!["screen_changed".into()]) };
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["screen_changed".into()]),
+        };
         let look = || ("screen_changed", json!({ "window": 7 }));
-        let script = Script::of(vec![Ok(vec![look()]), Ok(vec![look()]), Ok(vec![look(), ("screen_changed", json!({}))]), Ok(vec![finish(json!([]))])]);
+        let script = Script::of(vec![
+            Ok(vec![look()]),
+            Ok(vec![look()]),
+            Ok(vec![look(), ("screen_changed", json!({}))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
         let eyes = Eyes(Mutex::new(Vec::new()));
-        let reading = Limits { allow_mutations: false, ..limits() };
-        let report = run_as(&brief, "did it change", reading, "motus-exec-test", &script, &eyes, &|_, _| {}, &AtomicBool::new(false)).await;
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "did it change",
+            reading,
+            "motus-exec-test",
+            &script,
+            &eyes,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
         assert_eq!(report["code"], "answered", "{report}");
-        assert_eq!(*eyes.0.lock().unwrap(), [json!({ "window": 7 }), json!({ "window": 7, "unless_same_as": "aaa" }), json!({ "window": 7, "unless_same_as": "aaa" })]);
-        let said: Vec<Value> = script.seen.lock().unwrap().iter().skip(1).map(|m| serde_json::from_str::<Value>(m.last().unwrap()["content"].as_str().unwrap()).unwrap_or(Value::Null)).collect();
-        assert_eq!((&said[0]["first_look"], &said[0]["changed"]), (&json!(true), &json!(false)), "{said:?}");
-        assert_eq!((&said[1]["first_look"], &said[1]["changed"]), (&json!(false), &json!(false)), "{said:?}");
-        let codes: Vec<&str> = report["steps"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
+        assert_eq!(
+            *eyes.0.lock().unwrap(),
+            [
+                json!({ "window": 7 }),
+                json!({ "window": 7, "unless_same_as": "aaa" }),
+                json!({ "window": 7, "unless_same_as": "aaa" })
+            ]
+        );
+        let said: Vec<Value> = script
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .map(|m| {
+                serde_json::from_str::<Value>(m.last().unwrap()["content"].as_str().unwrap())
+                    .unwrap_or(Value::Null)
+            })
+            .collect();
+        assert_eq!(
+            (&said[0]["first_look"], &said[0]["changed"]),
+            (&json!(true), &json!(false)),
+            "{said:?}"
+        );
+        assert_eq!(
+            (&said[1]["first_look"], &said[1]["changed"]),
+            (&json!(false), &json!(false)),
+            "{said:?}"
+        );
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
         assert_eq!(codes, ["ok", "ok", "ok", "invalid", "answered"]);
     }
 
@@ -2094,8 +3070,16 @@ a" })]);
             let tool = step["tool"].as_str().unwrap_or("").to_owned();
             seen.lock().expect("seen").push((n, tool));
         };
-        let report =
-            run("write", limits(), "motus-exec-test", &script, &Desk::new(), &keep, &AtomicBool::new(false)).await;
+        let report = run(
+            "write",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Desk::new(),
+            &keep,
+            &AtomicBool::new(false),
+        )
+        .await;
         assert_eq!(report["code"], "done", "{report}");
         let seen = seen.lock().expect("seen");
         let tools: Vec<&str> = seen.iter().map(|(_, tool)| tool.as_str()).collect();
@@ -2116,7 +3100,16 @@ a" })]);
         let script = Script::of(vec![Ok(vec![inspect(), write("Motus")])]);
         let (desk, flag) = (Desk::new(), AtomicBool::new(false));
         let world = Raising(&desk, &flag);
-        let report = run("write", limits(), "motus-exec-test", &script, &world, &|_, _| {}, &flag).await;
+        let report = run(
+            "write",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &flag,
+        )
+        .await;
         assert_eq!(report["status"], "failed", "{report}");
         assert_eq!(report["code"], "cancelled");
         assert_eq!(desk.acts(), 0);
@@ -2151,7 +3144,10 @@ a" })]);
     /// "inspect first", which cannot succeed.
     #[tokio::test]
     async fn a_window_whose_reading_was_refused_as_elevated_is_refused_as_elevated() {
-        let press = ("windows_control_act", json!({ "window_id": 7, "selector": BOX, "action": "press" }));
+        let press = (
+            "windows_control_act",
+            json!({ "window_id": 7, "selector": BOX, "action": "press" }),
+        );
         let script = Script::of(vec![
             Ok(vec![press.clone()]),
             Ok(vec![inspect(), press]),
@@ -2169,10 +3165,16 @@ a" })]);
 
     #[tokio::test]
     async fn a_control_is_acted_on_only_from_a_map_motus_read() {
-        let press = ("windows_control_act", json!({ "window_id": 7, "selector": BOX,
-            "action": "press" }));
-        let unknown = ("windows_control_act", json!({ "window_id": 7,
-            "selector": "[CLASS:Button; INSTANCE:9]", "action": "press" }));
+        let press = (
+            "windows_control_act",
+            json!({ "window_id": 7, "selector": BOX,
+            "action": "press" }),
+        );
+        let unknown = (
+            "windows_control_act",
+            json!({ "window_id": 7,
+            "selector": "[CLASS:Button; INSTANCE:9]", "action": "press" }),
+        );
         let script = Script::of(vec![
             Ok(vec![write("Motus")]),
             Ok(vec![inspect(), unknown, press]),
@@ -2198,7 +3200,10 @@ a" })]);
         let mut read_only = limits();
         read_only.allow_mutations = false;
         let report = go(&script, &desk, read_only).await;
-        assert_eq!(report["steps"][1]["code"], "mutation_not_allowed", "{report}");
+        assert_eq!(
+            report["steps"][1]["code"], "mutation_not_allowed",
+            "{report}"
+        );
         assert_eq!(desk.acts(), 0);
         assert_eq!(report["status"], "completed");
         assert_eq!(report["code"], "answered");
@@ -2226,7 +3231,12 @@ a" })]);
         desk.act_code = "control_disabled";
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["code"], "needs_operator", "{report}");
-        assert!(report["summary"].as_str().expect("text").contains("control_disabled twice"));
+        assert!(
+            report["summary"]
+                .as_str()
+                .expect("text")
+                .contains("control_disabled twice")
+        );
         assert_eq!(report["usage"]["model_calls"], 3);
         assert_eq!(desk.acts(), 2);
     }
@@ -2264,9 +3274,14 @@ a" })]);
         // Each tool call is answered by a tool message with its id, and a password is withheld.
         let script = Script::of(vec![
             Ok(vec![inspect()]),
-            Ok(vec![finish(json!([{ "window_id": 7, "selector": "[CLASS:Edit; INSTANCE:2]",
-                "field": "text", "equals": "secret" }]))]),
-            Ok(vec![("give_up", json!({ "reason": "cannot read a password" }))]),
+            Ok(vec![finish(
+                json!([{ "window_id": 7, "selector": "[CLASS:Edit; INSTANCE:2]",
+                "field": "text", "equals": "secret" }]),
+            )]),
+            Ok(vec![(
+                "give_up",
+                json!({ "reason": "cannot read a password" }),
+            )]),
         ]);
         let report = go(&script, &Desk::new(), limits()).await;
         assert_eq!(report["steps"][1]["code"], "checks_failed", "{report}");
@@ -2275,6 +3290,11 @@ a" })]);
         let last = second.last().expect("a message");
         assert_eq!(last["role"], "tool");
         assert_eq!(last["tool_call_id"], "motus-exec-test-1-call-0");
-        assert!(last["content"].as_str().expect("text").contains("check_box"));
+        assert!(
+            last["content"]
+                .as_str()
+                .expect("text")
+                .contains("check_box")
+        );
     }
 }

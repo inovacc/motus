@@ -23,7 +23,9 @@ pub(crate) fn valid(key: &str) -> bool {
     let (name, kind) = parts(key);
     !name.is_empty()
         && name.len() <= 40
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         && kind.is_none_or(|kind| TYPES.contains(&kind))
 }
 
@@ -59,10 +61,27 @@ mod tests {
 
     #[test]
     fn a_key_is_a_name_alone_or_with_one_of_the_types() {
-        for good in ["title", "fields_2", "fields:number", "done:boolean", "rows:array", "window:object", "note:string"] {
+        for good in [
+            "title",
+            "fields_2",
+            "fields:number",
+            "done:boolean",
+            "rows:array",
+            "window:object",
+            "note:string",
+        ] {
             assert!(valid(good), "{good}");
         }
-        for bad in ["", "Title", "a key", "fields:int", "fields:", ":number", "a:b:c", "fields:Number"] {
+        for bad in [
+            "",
+            "Title",
+            "a key",
+            "fields:int",
+            "fields:",
+            ":number",
+            "a:b:c",
+            "fields:Number",
+        ] {
             assert!(!valid(bad), "{bad}");
         }
         assert!(!valid(&"k".repeat(41)) && valid(&format!("{}:array", "k".repeat(40))));
@@ -70,12 +89,32 @@ mod tests {
 
     #[test]
     fn a_value_of_another_type_is_lacking_as_a_missing_key_is() {
-        let keys: Vec<String> = ["title", "fields:number", "done:boolean", "rows:array", "window:object", "note:string"].map(String::from).to_vec();
+        let keys: Vec<String> = [
+            "title",
+            "fields:number",
+            "done:boolean",
+            "rows:array",
+            "window:object",
+            "note:string",
+        ]
+        .map(String::from)
+        .to_vec();
         let whole = json!({ "title": 7, "fields": 2.5, "done": false, "rows": [], "window": {}, "note": "" });
         assert_eq!(lacking(&keys, whole.as_object()), Vec::<String>::new());
         let wrong = json!({ "title": null, "fields": "2", "done": 0, "rows": {}, "note": "x" });
-        assert_eq!(lacking(&keys, wrong.as_object()), ["fields (not number)", "done (not boolean)", "rows (not array)", "window"]);
-        assert_eq!(lacking(&keys, None), ["title", "fields", "done", "rows", "window", "note"]);
+        assert_eq!(
+            lacking(&keys, wrong.as_object()),
+            [
+                "fields (not number)",
+                "done (not boolean)",
+                "rows (not array)",
+                "window"
+            ]
+        );
+        assert_eq!(
+            lacking(&keys, None),
+            ["title", "fields", "done", "rows", "window", "note"]
+        );
         assert_eq!(lacking(&[], None), Vec::<String>::new());
     }
 }

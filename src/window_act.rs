@@ -263,7 +263,10 @@ pub enum WindowOutcome {
         restored_first: bool,
     },
     /// `windows_close`: whether the window is gone after the wait.
-    Closed { window_id: i64, closed: bool },
+    Closed {
+        window_id: i64,
+        closed: bool,
+    },
     /// `windows_set_topmost`: the flag asked for and the one read back.
     Topmost {
         window_id: i64,
@@ -445,10 +448,7 @@ fn read_back<T>(
 
 /// The verdict of a state change, from the read-back alone: reached only when the state read
 /// back is the one asked for.
-pub fn state_verdict(
-    requested: WindowState,
-    read: Option<WindowState>,
-) -> (Status, &'static str) {
+pub fn state_verdict(requested: WindowState, read: Option<WindowState>) -> (Status, &'static str) {
     if read == Some(requested) {
         (Status::Completed, code::OK)
     } else {
@@ -476,7 +476,10 @@ pub fn set_state(sys: &dyn WindowSystem, id: i64, requested: WindowState) -> Act
                 requested.name(),
                 now.name()
             ),
-            None => format!("window {id} did not become {}; it is gone", requested.name()),
+            None => format!(
+                "window {id} did not become {}; it is gone",
+                requested.name()
+            ),
         }),
     };
     ActOutcome {
@@ -551,7 +554,9 @@ pub fn move_window(sys: &dyn WindowSystem, id: i64, request: MoveRequest) -> Act
         return ActOutcome {
             status: Status::Failed,
             code: code::FAILED,
-            detail: Some(format!("window {id} could not be measured; nothing was moved")),
+            detail: Some(format!(
+                "window {id} could not be measured; nothing was moved"
+            )),
             window: None,
         };
     };
@@ -561,13 +566,17 @@ pub fn move_window(sys: &dyn WindowSystem, id: i64, request: MoveRequest) -> Act
     let requested = Frame::from(wanted);
     let bounds = read.map(Frame::from);
     let (status, code, detail) = match (bounds, asked) {
-        (Some(b), _) if b == requested => {
-            (Status::Completed, code::OK, format!("window {id} is at the requested frame"))
-        }
+        (Some(b), _) if b == requested => (
+            Status::Completed,
+            code::OK,
+            format!("window {id} is at the requested frame"),
+        ),
         (Some(_), Ok(())) => (
             Status::Completed,
             code::ADJUSTED,
-            format!("window {id} was placed, but Windows adjusted the frame; bounds says where it is"),
+            format!(
+                "window {id} was placed, but Windows adjusted the frame; bounds says where it is"
+            ),
         ),
         (Some(_), Err(e)) => (
             Status::Failed,
@@ -609,7 +618,11 @@ pub fn close(sys: &dyn WindowSystem, id: i64) -> ActOutcome {
         gone = !sys.exists(id);
     }
     let (status, code, detail) = match (gone, asked) {
-        (true, _) => (Status::Completed, code::CLOSED, format!("window {id} is closed")),
+        (true, _) => (
+            Status::Completed,
+            code::CLOSED,
+            format!("window {id} is closed"),
+        ),
         (false, Ok(())) => (
             Status::Failed,
             code::STILL_OPEN,
@@ -985,8 +998,15 @@ mod tests {
                 .iter()
                 .copied()
                 .filter(|c| {
-                    ["set_state", "move_to", "post_close", "set_topmost", "raise", "minimize"]
-                        .contains(c)
+                    [
+                        "set_state",
+                        "move_to",
+                        "post_close",
+                        "set_topmost",
+                        "raise",
+                        "minimize",
+                    ]
+                    .contains(c)
                 })
                 .collect()
         }
@@ -1306,7 +1326,10 @@ mod tests {
             ..Fake::new()
         };
         let out = set_state(&sys, 5, WindowState::Maximized);
-        assert_eq!((out.status, out.code), (Status::Failed, "state_not_reached"));
+        assert_eq!(
+            (out.status, out.code),
+            (Status::Failed, "state_not_reached")
+        );
         assert_eq!(
             out.window,
             Some(WindowOutcome::State {
@@ -1344,7 +1367,10 @@ mod tests {
             ..Fake::new()
         };
         let out = set_state(&sys, 5, WindowState::Restored);
-        assert_eq!((out.status, out.code), (Status::Failed, "state_not_reached"));
+        assert_eq!(
+            (out.status, out.code),
+            (Status::Failed, "state_not_reached")
+        );
         assert_eq!(
             state_verdict(WindowState::Restored, Some(WindowState::Minimized)),
             (Status::Failed, "state_not_reached")
@@ -1460,7 +1486,10 @@ mod tests {
     fn a_move_with_nothing_to_change_or_a_size_of_zero_is_refused_and_touches_nothing() {
         let sys = Fake::new();
         let none = move_window(&sys, 5, MoveRequest::default());
-        assert_eq!((none.status, none.code), (Status::Refused, "nothing_to_change"));
+        assert_eq!(
+            (none.status, none.code),
+            (Status::Refused, "nothing_to_change")
+        );
         for bad in [
             MoveRequest {
                 width: Some(0),
@@ -1509,7 +1538,11 @@ mod tests {
                 closed: false
             })
         );
-        assert!(out.detail.as_deref().is_some_and(|d| d.contains("asking to save")));
+        assert!(
+            out.detail
+                .as_deref()
+                .is_some_and(|d| d.contains("asking to save"))
+        );
         assert_eq!(sys.pauses.borrow().len(), 20);
         assert_eq!(sys.pauses.borrow().iter().sum::<u64>(), 2_000);
         // Exactly one WM_CLOSE and no other act: no second close, no state change, no kill.
@@ -1684,7 +1717,10 @@ mod tests {
             ..Fake::new()
         };
         let out = set_state(&sys, 5, WindowState::Maximized);
-        assert_eq!((out.status, out.code), (Status::Failed, "state_not_reached"));
+        assert_eq!(
+            (out.status, out.code),
+            (Status::Failed, "state_not_reached")
+        );
         assert_eq!(sys.pauses.borrow().iter().sum::<u64>(), 500);
         let sys = Fake {
             frame_instead: Some(rect(0, 0, 10, 10)),

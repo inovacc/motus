@@ -95,11 +95,20 @@ const WM_TRAY_WAITING: u32 = WM_APP + 13;
 
 /// The menu's line about what waits for the person; `None` when nothing does.
 pub fn waiting_line(approvals: usize, notices: usize) -> Option<String> {
-    let said = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
-    let parts: Vec<String> = [said(approvals, "solicitud de aprobación", "solicitudes de aprobación"), said(notices, "aviso", "avisos")]
-        .into_iter()
-        .flatten()
-        .collect();
+    let said = |n: usize, one: &str, many: &str| {
+        (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
+    };
+    let parts: Vec<String> = [
+        said(
+            approvals,
+            "solicitud de aprobación",
+            "solicitudes de aprobación",
+        ),
+        said(notices, "aviso", "avisos"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
@@ -168,7 +177,12 @@ impl Tray {
     pub fn waiting(&self, approvals: usize, notices: usize) {
         // SAFETY: a thread message carrying two integers; failure means the thread is gone.
         let _ = unsafe {
-            PostThreadMessageW(self.thread_id, WM_TRAY_WAITING, WPARAM(approvals), LPARAM(isize::try_from(notices).unwrap_or(isize::MAX)))
+            PostThreadMessageW(
+                self.thread_id,
+                WM_TRAY_WAITING,
+                WPARAM(approvals),
+                LPARAM(isize::try_from(notices).unwrap_or(isize::MAX)),
+            )
         };
     }
 
@@ -309,7 +323,9 @@ fn menu(hwnd: HWND) {
     let (paused, state, waiting) = CTX.with(|c| {
         c.borrow()
             .as_ref()
-            .map_or((false, TrayState::Available, (0, 0)), |x| (x.paused, x.state, x.waiting))
+            .map_or((false, TrayState::Available, (0, 0)), |x| {
+                (x.paused, x.state, x.waiting)
+            })
     });
     // SAFETY: a popup menu created, shown and destroyed on this thread; strings are static.
     let chosen = unsafe {
@@ -319,12 +335,18 @@ fn menu(hwnd: HWND) {
         let status: Vec<u16> = tooltip(state, paused).encode_utf16().chain([0]).collect();
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status.as_ptr()));
         // What waits for the person, when something does, and the way to see it.
-        let waits: Option<Vec<u16>> = waiting_line(waiting.0, waiting.1).map(|line| line.encode_utf16().chain([0]).collect());
+        let waits: Option<Vec<u16>> =
+            waiting_line(waiting.0, waiting.1).map(|line| line.encode_utf16().chain([0]).collect());
         if let Some(waits) = &waits {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(waits.as_ptr()));
         }
         let _ = AppendMenuW(menu, MF_STRING, CMD_PANEL, w!("Abrir el panel de Motus"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_CREDENTIAL, w!("Credencial de la plataforma…"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_CREDENTIAL,
+            w!("Credencial de la plataforma…"),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if paused {
             let _ = AppendMenuW(menu, MF_STRING, CMD_RESUME, w!("Reanudar agentes"));
@@ -626,9 +648,15 @@ mod tests {
     #[test]
     fn the_menu_says_what_waits_and_nothing_when_nothing_does() {
         assert_eq!(waiting_line(0, 0), None);
-        assert_eq!(waiting_line(1, 0).as_deref(), Some("1 solicitud de aprobación"));
+        assert_eq!(
+            waiting_line(1, 0).as_deref(),
+            Some("1 solicitud de aprobación")
+        );
         assert_eq!(waiting_line(0, 1).as_deref(), Some("1 aviso"));
-        assert_eq!(waiting_line(2, 3).as_deref(), Some("2 solicitudes de aprobación · 3 avisos"));
+        assert_eq!(
+            waiting_line(2, 3).as_deref(),
+            Some("2 solicitudes de aprobación · 3 avisos")
+        );
     }
 
     #[test]

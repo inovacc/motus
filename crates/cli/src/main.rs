@@ -44,10 +44,16 @@ fn main() -> ExitCode {
                 Some(commands::SkillAction::Disable { name }) => Some((name, false)),
             },
         ),
-        Command::Do { objective, read_only, agent } => motus::objective(out, objective, read_only, agent),
+        Command::Do {
+            objective,
+            read_only,
+            agent,
+        } => motus::objective(out, objective, read_only, agent),
         Command::Panel { open } => motus::panel(out, open),
         Command::Trail { tool, denied, most } => motus::trail(out, tool, denied, most),
-        Command::Acquisitions { action: commands::AcquisitionsAction::Resume { id } } => motus::acquisition_resume(out, id),
+        Command::Acquisitions {
+            action: commands::AcquisitionsAction::Resume { id },
+        } => motus::acquisition_resume(out, id),
         Command::Operations { action } => motus::operations(
             out,
             match action {
@@ -57,7 +63,9 @@ fn main() -> ExitCode {
         ),
         Command::Apps { action } => match action {
             None | Some(commands::AppsAction::List) => motus::apps(out, None, None),
-            Some(commands::AppsAction::Show { application }) => motus::apps(out, Some(application), None),
+            Some(commands::AppsAction::Show { application }) => {
+                motus::apps(out, Some(application), None)
+            }
             Some(commands::AppsAction::Forget { id }) => motus::apps(out, None, Some(id)),
         },
         Command::Files { action } => motus::files(
@@ -81,7 +89,9 @@ fn main() -> ExitCode {
             out,
             match action {
                 None => motus::MemoryAction::List { revoked_too: false },
-                Some(commands::MemoryAction::List { all }) => motus::MemoryAction::List { revoked_too: all },
+                Some(commands::MemoryAction::List { all }) => {
+                    motus::MemoryAction::List { revoked_too: all }
+                }
                 Some(commands::MemoryAction::Export) => motus::MemoryAction::Export,
                 Some(commands::MemoryAction::Forget { id }) => motus::MemoryAction::Forget(id),
                 Some(commands::MemoryAction::Delete { id }) => motus::MemoryAction::Delete(id),

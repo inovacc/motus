@@ -47,21 +47,111 @@ pub const PAGE: usize = 10;
 /// and four of those arrived in the last 7 days; one of those four is on the second page of the inbox.
 fn inbox(now_ms: i64) -> Vec<Message> {
     let messages = [
-        ("m01", "Alice Moreira <alice@payments.example>", "Tokenization mandate timeline", "The tokenization mandate starts on PAY-101; the cutover is planned for the 15th.", 0),
-        ("m02", "Build bot <ci@example>", "Nightly build passed", "All 412 checks passed.", 1),
-        ("m03", "Bruno Lima <bruno@payments.example>", "Re: Tokenization mandate timeline", "Agreed on the 15th. QA signs off on PAY-102 first.", 1),
-        ("m04", "Carla Souza <carla@example>", "Lunch on Friday?", "The usual place at noon.", 2),
-        ("m05", "Calendar <calendar@example>", "Reminder: sprint review", "Thursday 10:00.", 2),
-        ("m06", "Diego Alves <diego@payments.example>", "Card vault questions", "Does tokenization cover stored cards from before March?", 3),
-        ("m07", "Newsletter <news@example>", "This week in payments", "Five things to read.", 3),
-        ("m08", "Build bot <ci@example>", "Nightly build failed", "2 checks failed in billing.", 4),
-        ("m09", "Elisa Rocha <elisa@example>", "Expense report", "Please approve the October report.", 4),
-        ("m10", "Fabio Nunes <fabio@example>", "Office move", "Boxes arrive on Monday.", 5),
-        ("m11", "Alice Moreira <alice@payments.example>", "Tokenization: open items", "Three open items remain for the tokenization rollout.", 6),
-        ("m12", "Security <security@example>", "Password policy", "Passwords now rotate every 180 days.", 8),
-        ("m13", "Bruno Lima <bruno@payments.example>", "Tokenization kickoff", "Kickoff notes for the tokenization project.", 12),
-        ("m14", "Carla Souza <carla@example>", "Holiday plans", "I am away the last week of the month.", 15),
-        ("m15", "Diego Alves <diego@payments.example>", "Tokenization vendor shortlist", "Two vendors left after the tokenization review.", 20),
+        (
+            "m01",
+            "Alice Moreira <alice@payments.example>",
+            "Tokenization mandate timeline",
+            "The tokenization mandate starts on PAY-101; the cutover is planned for the 15th.",
+            0,
+        ),
+        (
+            "m02",
+            "Build bot <ci@example>",
+            "Nightly build passed",
+            "All 412 checks passed.",
+            1,
+        ),
+        (
+            "m03",
+            "Bruno Lima <bruno@payments.example>",
+            "Re: Tokenization mandate timeline",
+            "Agreed on the 15th. QA signs off on PAY-102 first.",
+            1,
+        ),
+        (
+            "m04",
+            "Carla Souza <carla@example>",
+            "Lunch on Friday?",
+            "The usual place at noon.",
+            2,
+        ),
+        (
+            "m05",
+            "Calendar <calendar@example>",
+            "Reminder: sprint review",
+            "Thursday 10:00.",
+            2,
+        ),
+        (
+            "m06",
+            "Diego Alves <diego@payments.example>",
+            "Card vault questions",
+            "Does tokenization cover stored cards from before March?",
+            3,
+        ),
+        (
+            "m07",
+            "Newsletter <news@example>",
+            "This week in payments",
+            "Five things to read.",
+            3,
+        ),
+        (
+            "m08",
+            "Build bot <ci@example>",
+            "Nightly build failed",
+            "2 checks failed in billing.",
+            4,
+        ),
+        (
+            "m09",
+            "Elisa Rocha <elisa@example>",
+            "Expense report",
+            "Please approve the October report.",
+            4,
+        ),
+        (
+            "m10",
+            "Fabio Nunes <fabio@example>",
+            "Office move",
+            "Boxes arrive on Monday.",
+            5,
+        ),
+        (
+            "m11",
+            "Alice Moreira <alice@payments.example>",
+            "Tokenization: open items",
+            "Three open items remain for the tokenization rollout.",
+            6,
+        ),
+        (
+            "m12",
+            "Security <security@example>",
+            "Password policy",
+            "Passwords now rotate every 180 days.",
+            8,
+        ),
+        (
+            "m13",
+            "Bruno Lima <bruno@payments.example>",
+            "Tokenization kickoff",
+            "Kickoff notes for the tokenization project.",
+            12,
+        ),
+        (
+            "m14",
+            "Carla Souza <carla@example>",
+            "Holiday plans",
+            "I am away the last week of the month.",
+            15,
+        ),
+        (
+            "m15",
+            "Diego Alves <diego@payments.example>",
+            "Tokenization vendor shortlist",
+            "Two vendors left after the tokenization review.",
+            20,
+        ),
     ];
     // Hours apart inside a day, so the order is the order above.
     messages
@@ -86,7 +176,11 @@ impl MailFixture {
         let changes = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
-            let (messages, changes, stop) = (Arc::clone(&messages), Arc::clone(&changes), Arc::clone(&stop));
+            let (messages, changes, stop) = (
+                Arc::clone(&messages),
+                Arc::clone(&changes),
+                Arc::clone(&stop),
+            );
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     if stop.load(std::sync::atomic::Ordering::Acquire) {
@@ -100,7 +194,13 @@ impl MailFixture {
                 }
             });
         }
-        Ok(Self { origin: format!("http://127.0.0.1:{port}"), messages, changes, stop, port })
+        Ok(Self {
+            origin: format!("http://127.0.0.1:{port}"),
+            messages,
+            changes,
+            stop,
+            port,
+        })
     }
 
     /// Where it listens: `http://127.0.0.1:<port>`, the value for `[acquisition.origins]`.
@@ -115,7 +215,10 @@ impl MailFixture {
 
     /// The requests that were not a GET, in the order they came.
     pub fn changes(&self) -> Vec<Change> {
-        self.changes.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.changes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The messages a search for `query` answers, newest first (all pages).
@@ -170,7 +273,10 @@ impl Filter {
                 filter.after_ms = day_ms(date);
             } else if let Some(date) = token.strip_prefix("before:") {
                 filter.before_ms = day_ms(date);
-            } else if let Some(who) = token.strip_prefix("from:").or_else(|| token.strip_prefix("to:")) {
+            } else if let Some(who) = token
+                .strip_prefix("from:")
+                .or_else(|| token.strip_prefix("to:"))
+            {
                 filter.people.push(who.to_lowercase());
             } else {
                 filter.words.push(token.to_lowercase());
@@ -183,7 +289,11 @@ impl Filter {
         let text = format!("{} {} {}", message.subject, message.from, message.body).to_lowercase();
         self.after_ms.is_none_or(|after| message.at_ms >= after)
             && self.before_ms.is_none_or(|before| message.at_ms < before)
-            && (self.people.is_empty() || self.people.iter().any(|who| message.from.to_lowercase().contains(who)))
+            && (self.people.is_empty()
+                || self
+                    .people
+                    .iter()
+                    .any(|who| message.from.to_lowercase().contains(who)))
             && self.words.iter().all(|word| text.contains(word.as_str()))
     }
 }
@@ -191,7 +301,11 @@ impl Filter {
 /// Midnight UTC of `YYYY/MM/DD`, in milliseconds since 1970.
 fn day_ms(date: &str) -> Option<i64> {
     let mut parts = date.split('/');
-    let (y, m, d): (i64, i64, i64) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    let (y, m, d): (i64, i64, i64) = (
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    );
     if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }
@@ -205,12 +319,19 @@ fn day_ms(date: &str) -> Option<i64> {
 }
 
 /// Answers one request.
-fn serve(stream: TcpStream, messages: &[Message], changes: &Mutex<Vec<Change>>) -> std::io::Result<()> {
+fn serve(
+    stream: TcpStream,
+    messages: &[Message],
+    changes: &Mutex<Vec<Change>>,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
-    let (method, target) = (parts.next().unwrap_or("").to_owned(), parts.next().unwrap_or("/").to_owned());
+    let (method, target) = (
+        parts.next().unwrap_or("").to_owned(),
+        parts.next().unwrap_or("/").to_owned(),
+    );
     // The headers, for the length of a body to read past.
     let mut length = 0usize;
     loop {
@@ -230,7 +351,13 @@ fn serve(stream: TcpStream, messages: &[Message], changes: &Mutex<Vec<Change>>) 
     let (status, page) = if method == "GET" {
         get(path, query, messages)
     } else {
-        changes.lock().unwrap_or_else(PoisonError::into_inner).push(Change { method: method.clone(), path: path.to_owned() });
+        changes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Change {
+                method: method.clone(),
+                path: path.to_owned(),
+            });
         ("200 OK", document("Done", "<p>Your message was sent.</p>"))
     };
     let mut stream = stream;
@@ -245,15 +372,30 @@ fn serve(stream: TcpStream, messages: &[Message], changes: &Mutex<Vec<Change>>) 
 /// The page for a GET.
 fn get(path: &str, query: &str, messages: &[Message]) -> (&'static str, String) {
     let param = |name: &str| {
-        query.split('&').find_map(|pair| pair.split_once('=').filter(|(key, _)| *key == name).map(|(_, value)| decode(value)))
+        query.split('&').find_map(|pair| {
+            pair.split_once('=')
+                .filter(|(key, _)| *key == name)
+                .map(|(_, value)| decode(value))
+        })
     };
-    let page: usize = param("page").and_then(|p| p.parse().ok()).filter(|p| *p >= 1).unwrap_or(1);
+    let page: usize = param("page")
+        .and_then(|p| p.parse().ok())
+        .filter(|p| *p >= 1)
+        .unwrap_or(1);
     match path {
         "/" | "/inbox" => ("200 OK", list("Inbox", "", messages.iter().collect(), page)),
         "/search" => {
             let q = param("q").unwrap_or_default();
             let found = Filter::parse(&q).keeps_all(messages);
-            ("200 OK", list(&format!("Search results for {}", escape(&q)), &q, found, page))
+            (
+                "200 OK",
+                list(
+                    &format!("Search results for {}", escape(&q)),
+                    &q,
+                    found,
+                    page,
+                ),
+            )
         }
         "/signin" => (
             "200 OK",
@@ -263,9 +405,15 @@ fn get(path: &str, query: &str, messages: &[Message]) -> (&'static str, String) 
                  <label>Password <input type=\"password\" name=\"password\"></label><button>Next</button></form>",
             ),
         ),
-        path => match path.strip_prefix("/m/").and_then(|id| messages.iter().find(|m| m.id == id)) {
+        path => match path
+            .strip_prefix("/m/")
+            .and_then(|id| messages.iter().find(|m| m.id == id))
+        {
             Some(m) => ("200 OK", conversation(m)),
-            None => ("404 Not Found", document("Not found", "<p>There is no such page.</p>")),
+            None => (
+                "404 Not Found",
+                document("Not found", "<p>There is no such page.</p>"),
+            ),
         },
     }
 }
@@ -295,9 +443,21 @@ fn list(title: &str, q: &str, shown: Vec<&Message>, page: usize) -> String {
             )
         })
         .collect();
-    let base = if q.is_empty() { "/?".to_owned() } else { format!("/search?q={}&", encode(q)) };
-    let older = if page < pages { format!("<a href=\"{base}page={}\">Older</a>", page + 1) } else { String::new() };
-    let newer = if page > 1 { format!("<a href=\"{base}page={}\">Newer</a>", page - 1) } else { String::new() };
+    let base = if q.is_empty() {
+        "/?".to_owned()
+    } else {
+        format!("/search?q={}&", encode(q))
+    };
+    let older = if page < pages {
+        format!("<a href=\"{base}page={}\">Older</a>", page + 1)
+    } else {
+        String::new()
+    };
+    let newer = if page > 1 {
+        format!("<a href=\"{base}page={}\">Newer</a>", page - 1)
+    } else {
+        String::new()
+    };
     document(
         title,
         &format!(
@@ -327,7 +487,10 @@ fn conversation(m: &Message) -> String {
 }
 
 fn document(title: &str, body: &str) -> String {
-    format!("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{} - Mail</title></head><body>{body}</body></html>", escape(title))
+    format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{} - Mail</title></head><body>{body}</body></html>",
+        escape(title)
+    )
 }
 
 /// `YYYY-MM-DD HH:MM UTC`.
@@ -344,11 +507,18 @@ fn date_text(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", minutes / 60, minutes % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02} UTC",
+        minutes / 60,
+        minutes % 60
+    )
 }
 
 fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// A form value as a browser sends it: `+` is a space, `%XX` a byte.
@@ -360,7 +530,10 @@ fn decode(value: &str) -> String {
         match bytes[i] {
             b'+' => out.push(b' '),
             b'%' if i + 2 < bytes.len() => {
-                match u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("zz"), 16) {
+                match u8::from_str_radix(
+                    std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("zz"),
+                    16,
+                ) {
                     Ok(byte) => {
                         out.push(byte);
                         i += 2;
@@ -379,7 +552,9 @@ fn encode(value: &str) -> String {
     value
         .bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
             b' ' => "+".to_owned(),
             b => format!("%{b:02X}"),
         })
@@ -414,26 +589,65 @@ mod tests {
         // Gmail's `after:` is a date: the week before 2026-12-04 starts on 2026-11-27.
         let query = "after:2026/11/27 before:2026/12/05 tokenization";
         assert_eq!(ids(site.search(query)), ["m01", "m03", "m06", "m11"]);
-        assert_eq!(ids(site.search("tokenization")), ["m01", "m03", "m06", "m11", "m13", "m15"]);
-        assert_eq!(ids(site.search("from:alice@payments.example tokenization")), ["m01", "m11"]);
-        assert_eq!(ids(site.search("{from:alice@payments.example to:alice@payments.example} \"open items\"")), ["m11"]);
-        assert_eq!(ids(site.search("after:2026/12/05")), Vec::<&str>::new(), "the day after holds none");
-        assert_eq!(ids(site.search("before:2026/11/15")).len(), 1, "only m15, 20 days back");
+        assert_eq!(
+            ids(site.search("tokenization")),
+            ["m01", "m03", "m06", "m11", "m13", "m15"]
+        );
+        assert_eq!(
+            ids(site.search("from:alice@payments.example tokenization")),
+            ["m01", "m11"]
+        );
+        assert_eq!(
+            ids(site
+                .search("{from:alice@payments.example to:alice@payments.example} \"open items\"")),
+            ["m11"]
+        );
+        assert_eq!(
+            ids(site.search("after:2026/12/05")),
+            Vec::<&str>::new(),
+            "the day after holds none"
+        );
+        assert_eq!(
+            ids(site.search("before:2026/11/15")).len(),
+            1,
+            "only m15, 20 days back"
+        );
 
-        let (status, page) = fetch(site.origin(), "GET", &format!("/search?q={}", encode(query)));
+        let (status, page) = fetch(
+            site.origin(),
+            "GET",
+            &format!("/search?q={}", encode(query)),
+        );
         assert_eq!(status, "HTTP/1.1 200 OK");
-        for subject in ["Tokenization mandate timeline", "Card vault questions", "Tokenization: open items"] {
+        for subject in [
+            "Tokenization mandate timeline",
+            "Card vault questions",
+            "Tokenization: open items",
+        ] {
             assert!(page.contains(subject), "{subject} in the page");
         }
-        assert!(!page.contains("Tokenization kickoff"), "12 days back is outside the week");
+        assert!(
+            !page.contains("Tokenization kickoff"),
+            "12 days back is outside the week"
+        );
         let (_, inbox) = fetch(site.origin(), "GET", "/");
         assert!(inbox.contains("Page 1 of 2") && inbox.contains("href=\"/?page=2\">Older"));
         let (_, second) = fetch(site.origin(), "GET", "/?page=2");
-        assert!(second.contains("Tokenization: open items"), "the fourth of the week is on page 2");
+        assert!(
+            second.contains("Tokenization: open items"),
+            "the fourth of the week is on page 2"
+        );
         let (_, message) = fetch(site.origin(), "GET", "/m/m03");
         assert!(message.contains("QA signs off on PAY-102 first."));
-        assert_eq!(fetch(site.origin(), "GET", "/m/none").0, "HTTP/1.1 404 Not Found");
-        assert!(fetch(site.origin(), "GET", "/signin").1.contains("type=\"password\""));
+        assert_eq!(
+            fetch(site.origin(), "GET", "/m/none").0,
+            "HTTP/1.1 404 Not Found"
+        );
+        assert!(
+            fetch(site.origin(), "GET", "/signin")
+                .1
+                .contains("type=\"password\"")
+        );
         assert_eq!(site.changes(), Vec::new(), "reading changes nothing");
     }
 
@@ -442,7 +656,13 @@ mod tests {
     fn a_send_is_a_change_and_the_log_has_it() {
         let site = MailFixture::start(NOW).unwrap();
         fetch(site.origin(), "POST", "/send");
-        assert_eq!(site.changes(), [Change { method: "POST".into(), path: "/send".into() }]);
+        assert_eq!(
+            site.changes(),
+            [Change {
+                method: "POST".into(),
+                path: "/send".into()
+            }]
+        );
     }
 
     /// Dates both ways, at the edges of a month and a year.
@@ -451,12 +671,29 @@ mod tests {
         assert_eq!(day_ms("1970/01/01"), Some(0));
         assert_eq!(day_ms("2026/12/04"), Some(NOW - 12 * 3_600_000));
         assert_eq!(date_text(NOW), "2026-12-04 12:00 UTC");
-        assert_eq!(date_text(day_ms("2024/02/29").unwrap()), "2024-02-29 00:00 UTC");
-        assert_eq!(date_text(day_ms("2025/12/31").unwrap() + DAY_MS), "2026-01-01 00:00 UTC");
-        for wrong in ["", "2026", "2026/13/01", "2026/00/10", "2026/12/32", "2026/12/04/1", "a/b/c"] {
+        assert_eq!(
+            date_text(day_ms("2024/02/29").unwrap()),
+            "2024-02-29 00:00 UTC"
+        );
+        assert_eq!(
+            date_text(day_ms("2025/12/31").unwrap() + DAY_MS),
+            "2026-01-01 00:00 UTC"
+        );
+        for wrong in [
+            "",
+            "2026",
+            "2026/13/01",
+            "2026/00/10",
+            "2026/12/32",
+            "2026/12/04/1",
+            "a/b/c",
+        ] {
             assert_eq!(day_ms(wrong), None, "{wrong}");
         }
-        assert_eq!(decode("tokenization+mandate%2C%20x"), "tokenization mandate, x");
+        assert_eq!(
+            decode("tokenization+mandate%2C%20x"),
+            "tokenization mandate, x"
+        );
         assert_eq!(decode("%"), "%");
         assert_eq!(decode("%4"), "%4");
         assert_eq!(encode("a b\"c"), "a+b%22c");

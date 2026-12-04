@@ -14,12 +14,20 @@ mod clipboard;
 mod code;
 mod config;
 #[cfg(windows)]
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 mod contract;
 mod coordination;
 #[cfg(windows)]
 mod evidence;
 #[cfg(windows)]
 mod gesture;
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 mod image;
 mod journal;
 mod keyboard;
@@ -46,13 +54,17 @@ mod acquisition;
 #[cfg(all(windows, feature = "server"))]
 mod agent;
 #[cfg(all(windows, feature = "server"))]
+mod agents;
+#[cfg(all(windows, feature = "server"))]
 mod ai;
 #[cfg(all(windows, feature = "server"))]
 mod app;
-#[cfg(all(windows, feature = "server"))]
-mod command;
 #[cfg(windows)]
 mod callers;
+#[cfg(all(windows, feature = "server"))]
+mod capabilities;
+#[cfg(all(windows, feature = "server"))]
+mod command;
 #[cfg(windows)]
 mod control;
 #[cfg(windows)]
@@ -62,34 +74,34 @@ mod engine;
 #[cfg(all(windows, feature = "server"))]
 mod extension;
 #[cfg(all(windows, feature = "server"))]
+mod files;
+#[cfg(all(windows, feature = "server"))]
+mod learning;
+#[cfg(test)]
+mod mail_fixture;
+#[cfg(all(windows, feature = "server"))]
 mod mcp;
 #[cfg(all(windows, feature = "server"))]
+mod notices;
+#[cfg(all(windows, feature = "server"))]
 mod operations;
+#[cfg(all(windows, feature = "server"))]
+mod panel;
 #[cfg(all(windows, feature = "server"))]
 mod presence;
 #[cfg(all(windows, feature = "server"))]
 mod server;
-#[cfg(all(test, windows, feature = "server"))]
-mod testing;
-#[cfg(test)]
-mod mail_fixture;
-#[cfg(all(windows, feature = "server"))]
-mod tools;
-#[cfg(all(windows, feature = "server"))]
-mod notices;
-mod users;
-#[cfg(all(windows, feature = "server"))]
-mod agents;
-#[cfg(all(windows, feature = "server"))]
-mod files;
-#[cfg(all(windows, feature = "server"))]
-mod learning;
-#[cfg(all(windows, feature = "server"))]
-mod panel;
 #[cfg(all(windows, feature = "server"))]
 mod skills;
+#[cfg(all(test, windows, feature = "server"))]
+mod testing;
 #[cfg(all(windows, feature = "server"))]
-mod capabilities;
+mod tools;
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
+mod users;
 
 /// The in-process API: the MCP tools' actions, called directly, with no port and no process.
 #[cfg(windows)]
@@ -387,7 +399,11 @@ pub fn approvals(lines: Lines, decide: Option<(String, bool)>) -> Outcome {
                         id,
                         request["caller"].as_str().unwrap_or_default(),
                         request["tool"].as_str().unwrap_or_default(),
-                        if approve { "once, within 10 minutes" } else { "no more than before: denied" }
+                        if approve {
+                            "once, within 10 minutes"
+                        } else {
+                            "no more than before: denied"
+                        }
                     ));
                     Ok(0)
                 }
@@ -406,7 +422,13 @@ pub fn approvals(lines: Lines, decide: Option<(String, bool)>) -> Outcome {
             let minutes = (now - request["created_ms"].as_i64().unwrap_or(now)) / 60_000;
             lines(&format!(
                 "{}  {:<8}  {} asks for {} ({}, its level is {})  {} min ago",
-                text("approval_id"), text("state"), text("caller"), text("tool"), text("impact"), request["level"], minutes
+                text("approval_id"),
+                text("state"),
+                text("caller"),
+                text("tool"),
+                text("impact"),
+                request["level"],
+                minutes
             ));
         }
         Ok(0)
@@ -438,20 +460,43 @@ pub fn skills(lines: Lines, decide: Option<(String, bool)>) -> Outcome {
         let states = skills::sync(&store, &found, now)?;
         if let Some((name, approve)) = decide {
             if !found.iter().any(|skill| skill.name == name) {
-                lines(&format!("{name}: there is no skill with that name in {}", paths.dir.join("skills").display()));
+                lines(&format!(
+                    "{name}: there is no skill with that name in {}",
+                    paths.dir.join("skills").display()
+                ));
                 return Ok(1);
             }
             store.skill_decide(&name, approve, now)?;
-            lines(&format!("{name}: {}", if approve { "active for the content it has now" } else { "disabled" }));
+            lines(&format!(
+                "{name}: {}",
+                if approve {
+                    "active for the content it has now"
+                } else {
+                    "disabled"
+                }
+            ));
             return Ok(0);
         }
         if states.is_empty() && bad.is_empty() {
-            lines(&format!("no skills in {}", paths.dir.join("skills").display()));
+            lines(&format!(
+                "no skills in {}",
+                paths.dir.join("skills").display()
+            ));
         }
         let register = store.skills()?;
         for (skill, state) in &states {
-            let uses = register.iter().find(|r| r["skill"] == skill.name.as_str()).map_or(0, |r| r["uses"].as_i64().unwrap_or(0));
-            lines(&format!("{:<24} v{:<3} {:<9} used {uses}  sha256 {}  {}", skill.name, skill.version, state, &skill.hash[..12], skill.description));
+            let uses = register
+                .iter()
+                .find(|r| r["skill"] == skill.name.as_str())
+                .map_or(0, |r| r["uses"].as_i64().unwrap_or(0));
+            lines(&format!(
+                "{:<24} v{:<3} {:<9} used {uses}  sha256 {}  {}",
+                skill.name,
+                skill.version,
+                state,
+                &skill.hash[..12],
+                skill.description
+            ));
         }
         for (folder, why) in bad {
             lines(&format!("{folder:<24} not a skill: {why}"));
@@ -488,7 +533,10 @@ pub fn learning(lines: Lines, act: Option<(i64, &'static str)>) -> Outcome {
                     Ok(0)
                 }
                 Err(error) => {
-                    lines(&format!("{id}: {}", error.to_string().replace("operation", "learning")));
+                    lines(&format!(
+                        "{id}: {}",
+                        error.to_string().replace("operation", "learning")
+                    ));
                     Ok(1)
                 }
             };
@@ -500,8 +548,11 @@ pub fn learning(lines: Lines, act: Option<(i64, &'static str)>) -> Outcome {
         for l in all {
             lines(&format!(
                 "{:<4} {:<9} {:<10} seen in {} operations  {}",
-                l["learning_id"], l["state"].as_str().unwrap_or_default(), l["owner"].as_str().unwrap_or_default(),
-                l["operations"], l["text"].as_str().unwrap_or_default()
+                l["learning_id"],
+                l["state"].as_str().unwrap_or_default(),
+                l["owner"].as_str().unwrap_or_default(),
+                l["operations"],
+                l["text"].as_str().unwrap_or_default()
             ));
         }
         Ok(0)
@@ -529,8 +580,11 @@ pub fn files(lines: Lines, act: Option<(String, bool)>) -> Outcome {
             for p in plans {
                 lines(&format!(
                     "{:<12} {:<17} {} of {} moves made  {}",
-                    p["plan_id"].as_str().unwrap_or_default(), p["approval"].as_str().unwrap_or_default(),
-                    p["made"], p["moves"], p["folder"].as_str().unwrap_or_default()
+                    p["plan_id"].as_str().unwrap_or_default(),
+                    p["approval"].as_str().unwrap_or_default(),
+                    p["made"],
+                    p["moves"],
+                    p["folder"].as_str().unwrap_or_default()
                 ));
             }
             return Ok(0);
@@ -538,7 +592,9 @@ pub fn files(lines: Lines, act: Option<(String, bool)>) -> Outcome {
         if approve {
             return match files::approve(&dir, &id) {
                 Ok(moves) => {
-                    lines(&format!("{id}: approved, {moves} moves; a caller applies it with the tool files_apply"));
+                    lines(&format!(
+                        "{id}: approved, {moves} moves; a caller applies it with the tool files_apply"
+                    ));
                     Ok(0)
                 }
                 Err((_, why)) => {
@@ -551,9 +607,17 @@ pub fn files(lines: Lines, act: Option<(String, bool)>) -> Outcome {
             lines(&format!("{id}: there is no plan with that id"));
             return Ok(1);
         };
-        lines(&format!("{} moves in {}; nothing is deleted", plan["moves"], plan["folder"].as_str().unwrap_or_default()));
+        lines(&format!(
+            "{} moves in {}; nothing is deleted",
+            plan["moves"],
+            plan["folder"].as_str().unwrap_or_default()
+        ));
         for step in plan["list"].as_array().into_iter().flatten() {
-            lines(&format!("{}  ->  {}", step["from"].as_str().unwrap_or_default(), step["to"].as_str().unwrap_or_default()));
+            lines(&format!(
+                "{}  ->  {}",
+                step["from"].as_str().unwrap_or_default(),
+                step["to"].as_str().unwrap_or_default()
+            ));
         }
         Ok(0)
     }
@@ -583,7 +647,9 @@ pub fn apps(lines: Lines, app: Option<String>, forget: Option<String>) -> Outcom
                 .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
             return match store.app_note_revoke(None, &id, now) {
                 Ok(()) => {
-                    lines(&format!("{id}: revoked; it is kept and no longer given to anything"));
+                    lines(&format!(
+                        "{id}: revoked; it is kept and no longer given to anything"
+                    ));
                     Ok(0)
                 }
                 Err(_) => {
@@ -592,7 +658,11 @@ pub fn apps(lines: Lines, app: Option<String>, forget: Option<String>) -> Outcom
                 }
             };
         }
-        let notes = store.app_notes(app.as_deref().map(str::to_lowercase).as_deref(), None, false)?;
+        let notes = store.app_notes(
+            app.as_deref().map(str::to_lowercase).as_deref(),
+            None,
+            false,
+        )?;
         if notes.is_empty() {
             lines("nothing is known about applications yet");
         }
@@ -600,7 +670,12 @@ pub fn apps(lines: Lines, app: Option<String>, forget: Option<String>) -> Outcom
             let text = |key: &str| n[key].as_str().unwrap_or("-").to_owned();
             lines(&format!(
                 "{}  {:<20} v{:<16} {:<8} {:<10} {}",
-                text("note_id"), text("application"), text("version"), text("kind"), text("owner"), text("text")
+                text("note_id"),
+                text("application"),
+                text("version"),
+                text("kind"),
+                text("owner"),
+                text("text")
             ));
         }
         Ok(0)
@@ -632,11 +707,16 @@ pub fn panel(lines: Lines, open: bool) -> Outcome {
         let file = paths.dir.join("panel.html");
         std::fs::write(&file, panel::html(&taken))?;
         let waiting = &taken["waiting"];
-        let count: usize = ["approvals", "learning", "skills", "plans"].iter().map(|key| waiting[*key].as_array().map_or(0, Vec::len)).sum();
+        let count: usize = ["approvals", "learning", "skills", "plans"]
+            .iter()
+            .map(|key| waiting[*key].as_array().map_or(0, Vec::len))
+            .sum();
         lines(&format!("{}", file.display()));
         lines(&format!("{count} waiting for you"));
         if open {
-            std::process::Command::new("explorer.exe").arg(&file).spawn()?;
+            std::process::Command::new("explorer.exe")
+                .arg(&file)
+                .spawn()?;
         }
         Ok(0)
     }
@@ -653,7 +733,8 @@ pub fn panel(lines: Lines, open: bool) -> Outcome {
 /// harness would, so the policy, the limits and the record are the same. Exit code 0 when the
 /// objective completed, 1 when it did not.
 pub fn objective(lines: Lines, text: String, read_only: bool, agent: Option<String>) -> Outcome {
-    let arguments = serde_json::json!({ "objective": text, "allow_mutations": !read_only, "agent": agent });
+    let arguments =
+        serde_json::json!({ "objective": text, "allow_mutations": !read_only, "agent": agent });
     let report = engine_call("motus-do", "motus_execute", &arguments)?;
     let text = |key: &str| report[key].as_str().unwrap_or_default().to_owned();
     lines(&format!("{} ({})", text("status"), text("code")));
@@ -666,7 +747,10 @@ pub fn objective(lines: Lines, text: String, read_only: bool, agent: Option<Stri
         let numbers = &report["numbers"];
         lines(&format!(
             "operation {id}, agent {}, {} tool calls, {} ms of {} waiting for the model",
-            report["agent"]["name"].as_str().unwrap_or("-"), numbers["tool_calls"], numbers["model_ms"], report["elapsed_ms"]
+            report["agent"]["name"].as_str().unwrap_or("-"),
+            numbers["tool_calls"],
+            numbers["model_ms"],
+            report["elapsed_ms"]
         ));
     }
     Ok(u8::from(report["status"] != "completed"))
@@ -695,7 +779,11 @@ pub fn acquisition_resume(lines: Lines, id: String) -> Outcome {
 #[cfg(feature = "server")]
 /// One call to Motus as the client `client`: starts `motus mcp stdio` (which joins the Motus that
 /// is running, or is its own engine), calls `tool` with `arguments`, and returns its report.
-fn engine_call(client: &str, tool: &str, arguments: &serde_json::Value) -> Result<serde_json::Value, Error> {
+fn engine_call(
+    client: &str,
+    tool: &str,
+    arguments: &serde_json::Value,
+) -> Result<serde_json::Value, Error> {
     use std::io::{BufRead as _, Write as _};
     let mut child = std::process::Command::new(std::env::current_exe()?)
         .args(["mcp", "stdio"])
@@ -705,15 +793,22 @@ fn engine_call(client: &str, tool: &str, arguments: &serde_json::Value) -> Resul
         .spawn()?;
     let asked = (|| -> Result<serde_json::Value, Error> {
         let mut to = child.stdin.take().ok_or("no way in to the engine")?;
-        let mut from = std::io::BufReader::new(child.stdout.take().ok_or("no way out of the engine")?);
-        let mut ask = |id: Option<u32>, method: &str, params: serde_json::Value| -> Result<serde_json::Value, Error> {
-            let mut message = serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        let mut from =
+            std::io::BufReader::new(child.stdout.take().ok_or("no way out of the engine")?);
+        let mut ask = |id: Option<u32>,
+                       method: &str,
+                       params: serde_json::Value|
+         -> Result<serde_json::Value, Error> {
+            let mut message =
+                serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params });
             if let Some(id) = id {
                 message["id"] = id.into();
             }
             writeln!(to, "{message}")?;
             to.flush()?;
-            let Some(id) = id else { return Ok(serde_json::Value::Null) };
+            let Some(id) = id else {
+                return Ok(serde_json::Value::Null);
+            };
             loop {
                 let mut line = String::new();
                 if from.read_line(&mut line)? == 0 {
@@ -726,10 +821,20 @@ fn engine_call(client: &str, tool: &str, arguments: &serde_json::Value) -> Resul
                 }
             }
         };
-        ask(Some(1), "initialize", serde_json::json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": client, "version": env!("CARGO_PKG_VERSION") } }))?;
+        ask(
+            Some(1),
+            "initialize",
+            serde_json::json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": client, "version": env!("CARGO_PKG_VERSION") } }),
+        )?;
         ask(None, "notifications/initialized", serde_json::json!({}))?;
-        let answer = ask(Some(2), "tools/call", serde_json::json!({ "name": tool, "arguments": arguments }))?;
-        let body = answer["result"]["content"][0]["text"].as_str().ok_or_else(|| format!("the engine answered without a report: {answer}"))?;
+        let answer = ask(
+            Some(2),
+            "tools/call",
+            serde_json::json!({ "name": tool, "arguments": arguments }),
+        )?;
+        let body = answer["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or_else(|| format!("the engine answered without a report: {answer}"))?;
         Ok(serde_json::from_str(body)?)
     })();
     let _ = child.kill();
@@ -740,10 +845,19 @@ fn engine_call(client: &str, tool: &str, arguments: &serde_json::Value) -> Resul
 /// One operation as lines for the person: what was asked, how it ended, what it cost, each step.
 #[cfg(all(windows, feature = "server"))]
 fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
-    let text = |value: &serde_json::Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+    let text = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned)
+    };
     let report = &operation["report"];
     let mut out = vec![
-        format!("{}  {} ({})", text(&operation["operation_id"]), text(&operation["state"]), text(&operation["code"])),
+        format!(
+            "{}  {} ({})",
+            text(&operation["operation_id"]),
+            text(&operation["state"]),
+            text(&operation["code"])
+        ),
         format!("objective: {}", text(&operation["objective"])),
     ];
     if let Some(summary) = report["summary"].as_str().filter(|s| !s.is_empty()) {
@@ -759,9 +873,18 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
     }
     for step in operation["steps"].as_array().into_iter().flatten() {
         let body = &step["step"];
-        let arguments = if body["arguments"].is_null() { String::new() } else { format!("  {}", body["arguments"]) };
+        let arguments = if body["arguments"].is_null() {
+            String::new()
+        } else {
+            format!("  {}", body["arguments"])
+        };
         let arguments: String = arguments.chars().take(160).collect();
-        out.push(format!("  {:>2}  {:<22} {}{arguments}", step["n"].as_i64().unwrap_or(0), text(&body["tool"]), text(&body["code"])));
+        out.push(format!(
+            "  {:>2}  {:<22} {}{arguments}",
+            step["n"].as_i64().unwrap_or(0),
+            text(&body["tool"]),
+            text(&body["code"])
+        ));
         if let Some(why) = body["detail"].as_str() {
             out.push(format!("      why: {why}"));
         }
@@ -789,7 +912,12 @@ pub fn operations(lines: Lines, id: Option<String>) -> Outcome {
             for o in recent {
                 let text = |key: &str| o[key].as_str().unwrap_or("-").to_owned();
                 let objective: String = text("objective").chars().take(90).collect();
-                lines(&format!("{}  {:<11} {:<18} {objective}", text("operation_id"), text("state"), text("code")));
+                lines(&format!(
+                    "{}  {:<11} {:<18} {objective}",
+                    text("operation_id"),
+                    text("state"),
+                    text("code")
+                ));
             }
             return Ok(0);
         };
@@ -817,7 +945,13 @@ pub fn operations(lines: Lines, id: Option<String>) -> Outcome {
 /// The policy's trail for the person: everybody's decisions, newest first.
 pub fn trail(lines: Lines, tool: Option<String>, denied_only: bool, most: usize) -> Outcome {
     let file = config::Paths::locate()?.audit;
-    let entries = policy::trail(&file, None, tool.as_deref(), denied_only, most.clamp(1, 1000));
+    let entries = policy::trail(
+        &file,
+        None,
+        tool.as_deref(),
+        denied_only,
+        most.clamp(1, 1000),
+    );
     if entries.is_empty() {
         lines("nothing in the trail: no call was refused, approved, or sent anything out");
     }
@@ -825,7 +959,12 @@ pub fn trail(lines: Lines, tool: Option<String>, denied_only: bool, most: usize)
         let text = |key: &str| entry[key].as_str().unwrap_or("-").to_owned();
         lines(&format!(
             "{:>13}  {:<22} {:<10} level {}  {:<24} {}",
-            entry["at_ms"], text("decision"), text("impact"), entry["level"], text("tool"), text("caller")
+            entry["at_ms"],
+            text("decision"),
+            text("impact"),
+            entry["level"],
+            text("tool"),
+            text("caller")
         ));
     }
     Ok(0)
@@ -870,9 +1009,19 @@ pub fn memory(lines: Lines, action: MemoryAction) -> Outcome {
                     let text = |key: &str| r[key].as_str().unwrap_or_default().to_owned();
                     lines(&format!(
                         "{}  {:<11} v{} {}{:<10} [{}] {}  (from {}, used {})",
-                        text("memory_id"), text("kind"), r["version"],
-                        if r["revoked_ms"].is_null() { "" } else { "REVOKED " },
-                        text("owner"), text("subject"), text("text"), text("origin"), r["uses"]
+                        text("memory_id"),
+                        text("kind"),
+                        r["version"],
+                        if r["revoked_ms"].is_null() {
+                            ""
+                        } else {
+                            "REVOKED "
+                        },
+                        text("owner"),
+                        text("subject"),
+                        text("text"),
+                        text("origin"),
+                        r["uses"]
                     ));
                 }
                 return Ok(0);
@@ -883,7 +1032,9 @@ pub fn memory(lines: Lines, action: MemoryAction) -> Outcome {
                 }
                 return Ok(0);
             }
-            MemoryAction::Forget(id) => store.memory_revoke(None, &id, now).map(|()| format!("{id}: revoked; it is kept and no longer given to anything")),
+            MemoryAction::Forget(id) => store
+                .memory_revoke(None, &id, now)
+                .map(|()| format!("{id}: revoked; it is kept and no longer given to anything")),
             MemoryAction::Delete(id) => store.memory_delete(&id).map(|()| format!("{id}: removed")),
         };
         match done {
@@ -957,13 +1108,25 @@ mod operation_tests {
         let lines = super::operation_lines(&operation);
         assert_eq!(lines[0], "op1  completed (answered)");
         assert_eq!(lines[2], "summary: Two windows.");
-        assert_eq!(lines[3], "agent reader, 2 model calls, 10 + 3 tokens, 1 tool calls (0 not ok, 0 recovered), 800 ms of 900 waiting for the model");
-        assert_eq!(lines[4], "   0  windows_list           ok  {\"title\":\"x\"}");
-        assert_eq!(lines[5], "   1  screen_text            ocr_no_language  {\"window\":7}");
+        assert_eq!(
+            lines[3],
+            "agent reader, 2 model calls, 10 + 3 tokens, 1 tool calls (0 not ok, 0 recovered), 800 ms of 900 waiting for the model"
+        );
+        assert_eq!(
+            lines[4],
+            "   0  windows_list           ok  {\"title\":\"x\"}"
+        );
+        assert_eq!(
+            lines[5],
+            "   1  screen_text            ocr_no_language  {\"window\":7}"
+        );
         assert_eq!(lines[6], "      why: no OCR language installed");
         assert_eq!(lines[7], "   2  finish                 answered");
         let unfinished = serde_json::json!({ "operation_id": "op2", "objective": "x", "state": "running", "code": null, "steps": [], "report": null });
-        assert_eq!(super::operation_lines(&unfinished), ["op2  running (null)", "objective: x"]);
+        assert_eq!(
+            super::operation_lines(&unfinished),
+            ["op2  running (null)", "objective: x"]
+        );
     }
 }
 

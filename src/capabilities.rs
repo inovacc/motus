@@ -21,8 +21,14 @@ pub(crate) struct Capability {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const STATES: [&str; 6] =
-    ["legacy_only", "rust_experimental", "parity_testing", "rust_preferred", "rust_only", "legacy_removed"];
+pub(crate) const STATES: [&str; 6] = [
+    "legacy_only",
+    "rust_experimental",
+    "parity_testing",
+    "rust_preferred",
+    "rust_only",
+    "legacy_removed",
+];
 
 pub(crate) const TABLE: [Capability; 14] = [
     Capability {
@@ -48,21 +54,40 @@ pub(crate) const TABLE: [Capability; 14] = [
     },
     Capability {
         name: "pointer",
-        tools: &["mouse_move", "mouse_click", "mouse_double_click", "mouse_scroll", "mouse_drag"],
+        tools: &[
+            "mouse_move",
+            "mouse_click",
+            "mouse_double_click",
+            "mouse_scroll",
+            "mouse_drag",
+        ],
         providers: &["rust"],
         state: "rust_only",
         notes: "Never crossed AutoItX.",
     },
     Capability {
         name: "keyboard",
-        tools: &["keyboard_type_text", "keyboard_type_file", "keyboard_press_keys", "keyboard_hold_keys"],
+        tools: &[
+            "keyboard_type_text",
+            "keyboard_type_file",
+            "keyboard_press_keys",
+            "keyboard_hold_keys",
+        ],
         providers: &["rust"],
         state: "rust_only",
         notes: "Never crossed AutoItX.",
     },
     Capability {
         name: "window.frame",
-        tools: &["windows_list", "windows_activate", "windows_minimize", "windows_set_state", "windows_move", "windows_close", "windows_set_topmost"],
+        tools: &[
+            "windows_list",
+            "windows_activate",
+            "windows_minimize",
+            "windows_set_state",
+            "windows_move",
+            "windows_close",
+            "windows_set_topmost",
+        ],
         providers: &["rust"],
         state: "rust_only",
         notes: "Never crossed AutoItX.",
@@ -76,7 +101,12 @@ pub(crate) const TABLE: [Capability; 14] = [
     },
     Capability {
         name: "clipboard",
-        tools: &["clipboard_read", "clipboard_copy", "clipboard_history", "clipboard_paste"],
+        tools: &[
+            "clipboard_read",
+            "clipboard_copy",
+            "clipboard_history",
+            "clipboard_paste",
+        ],
         providers: &["rust"],
         state: "rust_only",
         notes: "Never crossed AutoItX.",
@@ -90,7 +120,16 @@ pub(crate) const TABLE: [Capability; 14] = [
     },
     Capability {
         name: "objective",
-        tools: &["motus_execute", "motus_submit", "motus_cancel", "motus_operation", "motus_schedule", "motus_jobs", "motus_agents", "motus_skills"],
+        tools: &[
+            "motus_execute",
+            "motus_submit",
+            "motus_cancel",
+            "motus_operation",
+            "motus_schedule",
+            "motus_jobs",
+            "motus_agents",
+            "motus_skills",
+        ],
         providers: &["rust"],
         state: "rust_only",
         notes: "An objective that acts on a control uses control.map and control.act, and so AutoItX.",
@@ -104,7 +143,12 @@ pub(crate) const TABLE: [Capability; 14] = [
     },
     Capability {
         name: "files",
-        tools: &["files_inventory", "files_plan", "files_apply", "files_rollback"],
+        tools: &[
+            "files_inventory",
+            "files_plan",
+            "files_apply",
+            "files_rollback",
+        ],
         providers: &["rust"],
         state: "rust_only",
         notes: "Never crossed AutoItX.",
@@ -118,7 +162,18 @@ pub(crate) const TABLE: [Capability; 14] = [
     },
     Capability {
         name: "coordination",
-        tools: &["status", "actions_status", "actions_history", "desktop_acquire", "desktop_release", "desktop_queue", "motus_callers", "motus_notices", "motus_trail", "motus_capabilities"],
+        tools: &[
+            "status",
+            "actions_status",
+            "actions_history",
+            "desktop_acquire",
+            "desktop_release",
+            "desktop_queue",
+            "motus_callers",
+            "motus_notices",
+            "motus_trail",
+            "motus_capabilities",
+        ],
         providers: &["rust"],
         state: "rust_only",
         notes: "Never crossed AutoItX.",
@@ -133,7 +188,10 @@ pub(crate) fn report() -> Value {
         .collect();
     let mut states = serde_json::Map::new();
     for state in STATES {
-        states.insert(state.to_owned(), json!(TABLE.iter().filter(|c| c.state == state).count()));
+        states.insert(
+            state.to_owned(),
+            json!(TABLE.iter().filter(|c| c.state == state).count()),
+        );
     }
     json!({ "capabilities": rows, "states": states })
 }
@@ -148,7 +206,12 @@ mod tests {
             assert!(STATES.contains(&c.state), "{}: {}", c.name, c.state);
             assert!(!c.providers.is_empty() && !c.notes.is_empty(), "{}", c.name);
             let legacy = c.providers.contains(&"autoitx");
-            assert_eq!(legacy, !["rust_only", "legacy_removed"].contains(&c.state), "{}: its state and its providers disagree", c.name);
+            assert_eq!(
+                legacy,
+                !["rust_only", "legacy_removed"].contains(&c.state),
+                "{}: its state and its providers disagree",
+                c.name
+            );
         }
         let report = report();
         assert_eq!(report["states"]["legacy_only"], 2);

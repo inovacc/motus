@@ -78,7 +78,8 @@ impl Evidence {
     }
 
     fn shoot(&self, stem: &str, phase: &str, area: Rect) -> Result<PathBuf, String> {
-        let frame = win32::capture::capture(area).map_err(|e| format!("capture the screen: {e}"))?;
+        let frame =
+            win32::capture::capture(area).map_err(|e| format!("capture the screen: {e}"))?;
         let (image, _) = crate::image::fit(frame.width, frame.height, &frame.pixels, MAX_SIDE);
         let png = crate::image::png(&image).map_err(|e| format!("encode the picture: {e}"))?;
         self.save(stem, phase, &png)
@@ -86,8 +87,12 @@ impl Evidence {
 
     /// Writes one picture and trims the ring to its limit.
     fn save(&self, stem: &str, phase: &str, png: &[u8]) -> Result<PathBuf, String> {
-        let _ring = self.ring.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("create the evidence folder: {e}"))?;
+        let _ring = self
+            .ring
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| format!("create the evidence folder: {e}"))?;
         let path = self.dir.join(format!("{stem}-{phase}.png"));
         std::fs::write(&path, png).map_err(|e| format!("write the picture: {e}"))?;
         self.trim();
@@ -108,10 +113,16 @@ impl Evidence {
         }
         let path = self.dir.join(format!("{}.json", shots.stem));
         let written = {
-            let _ring = self.ring.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ring = self
+                .ring
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::fs::create_dir_all(&self.dir)
                 .and_then(|()| {
-                    std::fs::write(&path, serde_json::to_vec_pretty(&record).unwrap_or_default())
+                    std::fs::write(
+                        &path,
+                        serde_json::to_vec_pretty(&record).unwrap_or_default(),
+                    )
                 })
                 .map_err(|e| format!("write the evidence record: {e}"))
         };
@@ -130,7 +141,10 @@ impl Evidence {
         };
         let mut pictures = Vec::new();
         let mut records = Vec::new();
-        for name in entries.flatten().filter_map(|e| e.file_name().into_string().ok()) {
+        for name in entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+        {
             if name.ends_with(".png") {
                 pictures.push(name);
             } else if name.ends_with(".json") {
@@ -155,7 +169,8 @@ impl Evidence {
 /// The stem of a picture's file name, `None` for a name this module did not write.
 fn picture_stem(name: &str) -> Option<&str> {
     let name = name.strip_suffix(".png")?;
-    name.strip_suffix("-1-before").or_else(|| name.strip_suffix("-2-after"))
+    name.strip_suffix("-1-before")
+        .or_else(|| name.strip_suffix("-2-after"))
 }
 
 /// Whether the environment asks for debug mode.
@@ -167,7 +182,9 @@ pub fn debug_from_env() -> bool {
 /// when no window is in front or the window is gone.
 pub fn window_brief(window: Option<WindowId>) -> Value {
     match window.and_then(win32::window::window_info) {
-        Some(w) => json!({ "window_id": w.id.0, "class": w.class, "process": w.process, "pid": w.pid }),
+        Some(w) => {
+            json!({ "window_id": w.id.0, "class": w.class, "process": w.process, "pid": w.pid })
+        }
         None => Value::Null,
     }
 }
@@ -185,6 +202,10 @@ pub fn control_row(c: &win32::autoitx::Control, dialog: bool) -> Value {
 /// One element UI Automation read that AutoItX cannot address. `windows_control_act` does not
 /// reach it: its `actions` are empty and the reason is `pointer_only`, with the rectangle to
 /// aim the pointer at.
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
 pub fn element_row(e: &win32::uia::Element) -> Value {
     let mut row = json!({
         "reader": "uia",
@@ -249,7 +270,13 @@ fn control_row_of(c: &win32::autoitx::Control, dialog: bool) -> Value {
     }
     use win32::autoitx::{Items, Kind};
     match &c.items {
-        Some(Items::List { row_count, column_count, rows, selected, truncated }) => {
+        Some(Items::List {
+            row_count,
+            column_count,
+            rows,
+            selected,
+            truncated,
+        }) => {
             row["items"] = json!({
                 "row_count": row_count,
                 "column_count": column_count,
@@ -259,12 +286,17 @@ fn control_row_of(c: &win32::autoitx::Control, dialog: bool) -> Value {
             });
         }
         Some(Items::Tree { nodes, truncated }) => {
-            let nodes: Vec<Value> =
-                nodes.iter().map(|n| json!({ "path": n.path, "text": n.text })).collect();
+            let nodes: Vec<Value> = nodes
+                .iter()
+                .map(|n| json!({ "path": n.path, "text": n.text }))
+                .collect();
             row["items"] = json!({ "nodes": nodes, "truncated": truncated });
         }
         // A list or a tree that could not be read says so.
-        None if c.state.is_some_and(|s| matches!(s.kind, Kind::ListView | Kind::TreeView)) => {
+        None if c
+            .state
+            .is_some_and(|s| matches!(s.kind, Kind::ListView | Kind::TreeView)) =>
+        {
             row["items_code"] = json!("items_unreadable");
         }
         None => {}
@@ -324,7 +356,8 @@ mod tests {
     use std::path::Path;
 
     fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("motus-evidence-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("motus-evidence-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -356,20 +389,40 @@ mod tests {
         for n in 1..=2 {
             act(&evidence, n);
         }
-        assert_eq!(names(&dir).len(), 6, "two actions: four pictures, two records");
+        assert_eq!(
+            names(&dir).len(),
+            6,
+            "two actions: four pictures, two records"
+        );
         // The fifth picture removes the first one, and only that.
         let stem = Evidence::stem(3, "op3");
         evidence.save(&stem, BEFORE, b"png").expect("saved");
         let now = names(&dir);
-        assert!(!now.contains(&"0000000000001-op1-1-before.png".to_owned()), "{now:?}");
-        assert!(now.contains(&"0000000000001-op1-2-after.png".to_owned()), "{now:?}");
-        assert!(now.contains(&"0000000000001-op1.json".to_owned()), "a picture is left: {now:?}");
+        assert!(
+            !now.contains(&"0000000000001-op1-1-before.png".to_owned()),
+            "{now:?}"
+        );
+        assert!(
+            now.contains(&"0000000000001-op1-2-after.png".to_owned()),
+            "{now:?}"
+        );
+        assert!(
+            now.contains(&"0000000000001-op1.json".to_owned()),
+            "a picture is left: {now:?}"
+        );
         // The sixth removes the second, and the record of the first action goes with it.
         evidence.save(&stem, AFTER, b"png").expect("saved");
         let now = names(&dir);
-        assert_eq!(now.iter().filter(|n| n.ends_with(".png")).count(), 4, "{now:?}");
+        assert_eq!(
+            now.iter().filter(|n| n.ends_with(".png")).count(),
+            4,
+            "{now:?}"
+        );
         assert!(!now.iter().any(|n| n.contains("op1")), "{now:?}");
-        assert!(now.contains(&"0000000000002-op2.json".to_owned()), "{now:?}");
+        assert!(
+            now.contains(&"0000000000002-op2.json".to_owned()),
+            "{now:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -381,9 +434,19 @@ mod tests {
             act(&evidence, n);
         }
         let now = names(&dir);
-        assert_eq!(now.iter().filter(|n| n.ends_with(".png")).count(), MAX_IMAGES);
-        assert_eq!(now.iter().filter(|n| n.ends_with(".json")).count(), MAX_IMAGES / 2);
-        assert!(now[0].starts_with("0000000000016-"), "the oldest kept is action 16: {}", now[0]);
+        assert_eq!(
+            now.iter().filter(|n| n.ends_with(".png")).count(),
+            MAX_IMAGES
+        );
+        assert_eq!(
+            now.iter().filter(|n| n.ends_with(".json")).count(),
+            MAX_IMAGES / 2
+        );
+        assert!(
+            now[0].starts_with("0000000000016-"),
+            "the oldest kept is action 16: {}",
+            now[0]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -398,10 +461,15 @@ mod tests {
             stem,
         };
         let told = evidence.record(&shots, json!({ "action": "keyboard_type_text" }));
-        assert!(told["before"]["path"].as_str().is_some_and(|p| p.ends_with("-op7-1-before.png")));
+        assert!(
+            told["before"]["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("-op7-1-before.png"))
+        );
         assert_eq!(told["after"]["error"], "capture the screen: no desktop");
         let path = told["record"]["path"].as_str().expect("the record's path");
-        let kept: Value = serde_json::from_slice(&std::fs::read(path).expect("read")).expect("json");
+        let kept: Value =
+            serde_json::from_slice(&std::fs::read(path).expect("read")).expect("json");
         assert_eq!(kept["action"], "keyboard_type_text");
         assert_eq!(kept["after"]["error"], "capture the screen: no desktop");
         assert_eq!(kept["before"], told["before"]);
@@ -417,7 +485,10 @@ mod tests {
             .before(&Evidence::stem(1, "live"), win32::virtual_screen())
             .expect("a picture of the screen");
         let bytes = std::fs::read(&path).expect("read the picture");
-        assert_eq!(&bytes[..8], [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        assert_eq!(
+            &bytes[..8],
+            [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+        );
         assert!(bytes.len() > 1000, "{} bytes", bytes.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -433,10 +504,26 @@ mod tests {
         let read = crate::tools::text_of_picture(&std::fs::read(&path).expect("read the picture"));
         let _ = std::fs::remove_dir_all(&dir);
         // A desktop always shows some text (the taskbar's clock at least).
-        let lines = read["lines"].as_array().unwrap_or_else(|| panic!("no reading: {read}"));
-        let words = lines.iter().filter(|line| line["text"].as_str().is_some_and(|t| t.chars().filter(|c| c.is_alphanumeric()).count() >= 3)).count();
-        assert!(words >= 1, "no text read from the screen: {} lines", lines.len());
-        println!("OCR READ {} lines, {words} with three letters or digits", lines.len());
+        let lines = read["lines"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no reading: {read}"));
+        let words = lines
+            .iter()
+            .filter(|line| {
+                line["text"]
+                    .as_str()
+                    .is_some_and(|t| t.chars().filter(|c| c.is_alphanumeric()).count() >= 3)
+            })
+            .count();
+        assert!(
+            words >= 1,
+            "no text read from the screen: {} lines",
+            lines.len()
+        );
+        println!(
+            "OCR READ {} lines, {words} with three letters or digits",
+            lines.len()
+        );
     }
 
     #[test]
@@ -447,7 +534,9 @@ mod tests {
         let told = window_debug(Some(WindowId(fixture.window_id())));
         assert_eq!(told["listed"], false, "the fixture is hidden");
         assert_eq!(told["components"]["code"], "ok", "{told}");
-        let controls = told["components"]["controls"].as_array().expect("the controls");
+        let controls = told["components"]["controls"]
+            .as_array()
+            .expect("the controls");
         assert_eq!(controls.len(), 1, "{told}");
         assert_eq!(controls[0]["selector"], "[CLASS:Edit; INSTANCE:1]");
         assert_eq!(controls[0]["text"], "seen in debug");
@@ -456,7 +545,10 @@ mod tests {
     #[test]
     fn a_window_that_is_gone_or_missing_is_a_known_ending_in_debug() {
         assert_eq!(window_debug(None)["code"], "no_window");
-        assert_eq!(window_debug(Some(WindowId(0)))["components"]["code"], "window_gone");
+        assert_eq!(
+            window_debug(Some(WindowId(0)))["components"]["code"],
+            "window_gone"
+        );
         assert_eq!(window_brief(Some(WindowId(0))), Value::Null);
     }
 }
