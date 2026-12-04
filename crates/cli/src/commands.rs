@@ -397,8 +397,12 @@ pub struct CleanArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum Mcp {
-    /// Serve the MCP tools over stdin and stdout to the process that started this one; when `motus run` is up, every call is forwarded to it and this process has no engine of its own.
-    Stdio,
+    /// Serve the MCP tools over stdin and stdout to the process that started this one. Every call is forwarded to the one Motus in the notification area, which is started when none is up; this process has no engine of its own unless that Motus cannot be started.
+    Stdio {
+        /// Do not start a Motus in the notification area: with none up, this process has its own engine.
+        #[arg(long)]
+        own_engine: bool,
+    },
     /// Register the endpoint with Claude Code; the token is never printed.
     Setup,
 }

@@ -15,6 +15,11 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- One Motus per Windows user, in the notification area: `motus mcp stdio` starts it when none is running and
+  sends every call to it, instead of building an engine of its own; `--own-engine` keeps the old behaviour.
+  `motus run`, `motus` alone or a double click while a Motus runs start nothing more.
+- `task install` installs the program from the checkout with `cargo install --locked`.
+
 ## 0.1.1 - 2026-12-03
 
 - An objective that meets an elevated window (Device Manager, for example) is told `elevated_window` when it tries to act on it, instead of being sent to read it again.

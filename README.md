@@ -1,5 +1,5 @@
 # Motus
-<!-- rev:009 (RFC 3339) 2026-12-03T23:55:43Z -->
+<!-- rev:010 (RFC 3339) 2026-12-04T01:14:35Z -->
 
 Motus lets an AI agent use a Windows desktop the way a person does: it looks at the screen, finds
 windows and controls, moves the pointer, clicks and types. It runs on your machine as a local
@@ -53,7 +53,9 @@ motus run         # serve the tools; an icon appears in the notification area
 motus mcp setup   # register the server with Claude Code
 ```
 
-Double-clicking `motus.exe` does the same as `motus run`, with no console window.
+Double-clicking `motus.exe` does the same as `motus run`, with no console window. There is one Motus per Windows
+user: started again while one runs, it starts nothing more. An MCP client that launches `motus mcp stdio` joins
+that Motus, and starts it in the notification area when none is running.
 
 To use Motus's own agent, store the credential once and try it:
 

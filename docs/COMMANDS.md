@@ -4,6 +4,10 @@ Written by `motus commands` from the program's own command tree; a test fails wh
 page and the tree differ. To change it, change the command and run
 `cargo run -p cli -- commands` into this file.
 
+## `motus`
+
+Windows desktop automation for AI agents, with the person's own input always first
+
 ## `motus run`
 
 Serve the MCP tools on 127.0.0.1 until Ctrl+C or Quit in the tray menu
@@ -230,7 +234,11 @@ Remove a record for good. It cannot be brought back
 
 ## `motus mcp stdio`
 
-Serve the MCP tools over stdin and stdout to the process that started this one; when `motus run` is up, every call is forwarded to it and this process has no engine of its own
+Serve the MCP tools over stdin and stdout to the process that started this one. Every call is forwarded to the one Motus in the notification area, which is started when none is up; this process has no engine of its own unless that Motus cannot be started
+
+| Option | What it does |
+|---|---|
+| `--own-engine` | Do not start a Motus in the notification area: with none up, this process has its own engine |
 
 ## `motus mcp setup`
 

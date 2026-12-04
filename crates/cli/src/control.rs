@@ -574,6 +574,72 @@ pub fn probe(name: &str) -> Probe {
     Probe::Foreign("every instance of the pipe stayed busy".into())
 }
 
+/// How long `motus mcp stdio` waits for the Motus it started to serve the pipe.
+pub const HOST_START: Duration = Duration::from_secs(20);
+/// How often it looks while it waits.
+const HOST_LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// Starts `motus run` on its own, with its icon in the notification area: no console, none of
+/// this process's handles (stdout here carries the protocol), and out of this process's job when
+/// the job allows it, so the Motus outlives the client that started this process. Windows
+/// refuses `CREATE_BREAKAWAY_FROM_JOB` with "access denied" when the job does not allow breaking
+/// away; it is then started inside the job.
+pub fn start_host() -> io::Result<u32> {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let exe = std::env::current_exe()?;
+    let spawn = |flags: u32| {
+        Command::new(&exe)
+            .arg("run")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(flags)
+            .spawn()
+            .map(|child| child.id())
+    };
+    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    match spawn(flags | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => spawn(flags),
+        started => started,
+    }
+}
+
+/// Looks with `look` until a Motus of this user serves the pipe, a foreign one is found, or
+/// `tries` looks have been made, pausing `pause` between them. Returns the last look.
+pub fn wait_until_served(mut look: impl FnMut() -> Probe, tries: u32, pause: Duration) -> Probe {
+    let mut seen = look();
+    for _ in 1..tries {
+        if seen != Probe::Absent {
+            break;
+        }
+        std::thread::sleep(pause);
+        seen = look();
+    }
+    seen
+}
+
+/// Starts a Motus in the notification area, waits for it to serve the pipe `name`, and gives the
+/// process id it was started with. A Motus started at the same moment by another client may be
+/// the one that serves: the second one finds the pipe taken and ends.
+pub fn start_host_and_wait(name: &str) -> Result<u32, String> {
+    let pid = start_host().map_err(|e| format!("could not start it: {e}"))?;
+    let tries =
+        u32::try_from(HOST_START.as_millis() / HOST_LOOK_EVERY.as_millis()).unwrap_or(u32::MAX);
+    match wait_until_served(|| probe(name), tries, HOST_LOOK_EVERY) {
+        Probe::Ours => Ok(pid),
+        Probe::Absent => Err(format!(
+            "it did not serve the control pipe within {} s",
+            HOST_START.as_secs()
+        )),
+        Probe::Foreign(why) => Err(format!("the control pipe is not this user's ({why})")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -1044,5 +1110,51 @@ mod tests {
             .expect_err("nobody serves it");
         assert!(said.contains("mouse_move"), "{said}");
         assert!(!said.contains("987654"), "{said}");
+    }
+
+    /// Hands out the looks in `seen`, then `Absent`, and counts them.
+    fn looks(seen: Vec<Probe>) -> (impl FnMut() -> Probe, std::rc::Rc<std::cell::Cell<u32>>) {
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut seen = seen.into_iter();
+        let counted = std::rc::Rc::clone(&count);
+        (
+            move || {
+                counted.set(counted.get() + 1);
+                seen.next().unwrap_or(Probe::Absent)
+            },
+            count,
+        )
+    }
+
+    #[test]
+    fn waiting_for_the_started_motus_ends_at_the_first_look_that_finds_it() {
+        let (look, count) = looks(vec![Probe::Absent, Probe::Absent, Probe::Ours]);
+        assert_eq!(wait_until_served(look, 10, Duration::ZERO), Probe::Ours);
+        assert_eq!(count.get(), 3);
+    }
+
+    #[test]
+    fn waiting_stops_at_a_foreign_pipe_and_after_its_last_try() {
+        let (look, count) = looks(vec![Probe::Foreign("other user".into())]);
+        assert_eq!(
+            wait_until_served(look, 10, Duration::ZERO),
+            Probe::Foreign("other user".into())
+        );
+        assert_eq!(count.get(), 1);
+        // The last try finds it, and one past it does not happen.
+        let (look, count) = looks(vec![Probe::Absent, Probe::Absent, Probe::Ours]);
+        assert_eq!(wait_until_served(look, 3, Duration::ZERO), Probe::Ours);
+        assert_eq!(count.get(), 3);
+        let (look, count) = looks(vec![
+            Probe::Absent,
+            Probe::Absent,
+            Probe::Absent,
+            Probe::Ours,
+        ]);
+        assert_eq!(wait_until_served(look, 3, Duration::ZERO), Probe::Absent);
+        assert_eq!(count.get(), 3);
+        let (look, count) = looks(vec![]);
+        assert_eq!(wait_until_served(look, 0, Duration::ZERO), Probe::Absent);
+        assert_eq!(count.get(), 1, "one look is always made");
     }
 }

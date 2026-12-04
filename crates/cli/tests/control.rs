@@ -234,6 +234,7 @@ fn the_tool_list() -> Vec<String> {
         "motus_jobs",
         "motus_learning",
         "motus_memory",
+        "motus_notices",
         "motus_remember",
         "motus_schedule",
         "motus_skills",
@@ -327,10 +328,10 @@ fn a_stdio_server_forwards_to_the_running_motus_and_has_its_own_engine_without_o
         "the session is the pid of the client, read from the pipe"
     );
 
-    // Part 2: no `motus run`, in a folder of its own: the program has its own engine, and the
-    // emergency stop on disk is honoured by it.
+    // Part 2: no `motus run`, in a folder of its own, and `--own-engine`: the program has its own
+    // engine, and the emergency stop on disk is honoured by it.
     let alone = home(free_port());
-    let mut stdio = motus(alone.path(), &["mcp", "stdio"])
+    let mut stdio = motus(alone.path(), &["mcp", "stdio", "--own-engine"])
         .spawn()
         .expect("motus mcp stdio starts");
     let stdio_err = lines_of(stdio.stderr.take().expect("stderr"));
@@ -351,4 +352,84 @@ fn a_stdio_server_forwards_to_the_running_motus_and_has_its_own_engine_without_o
         .rfind(|s| s["action"] == "mouse_move")
         .expect("its own engine wrote the step");
     assert_eq!(step["caller"]["session"], "stdio");
+}
+
+/// Ends a process by its id when it goes out of scope, also on a failed assertion: the Motus a
+/// stdio server starts is not this test's child.
+struct Pid(u32);
+
+impl Drop for Pid {
+    fn drop(&mut self) {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &self.0.to_string(), "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// `motus status` for the data folder `home`: whether a Motus listens on its port.
+fn listening(home: &Path) -> bool {
+    motus(home, &["status"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("motus status runs")
+        .status
+        .success()
+}
+
+#[test]
+fn a_stdio_server_with_no_motus_up_starts_one_that_serves_it_and_outlives_it() {
+    let data = home(free_port());
+    assert!(!listening(data.path()), "nothing listens before");
+    let mut stdio = motus(data.path(), &["mcp", "stdio"])
+        .spawn()
+        .expect("motus mcp stdio starts");
+    let stdio_pid = stdio.id();
+    let stdio_err = lines_of(stdio.stderr.take().expect("stderr"));
+    let said = wait_for(&stdio_err, "started in the notification area");
+    let host: u32 = said
+        .split("(pid ")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("no pid in {said:?}"));
+    let _host = Pid(host);
+    let mut mcp = Mcp {
+        stdin: stdio.stdin.take().expect("stdin"),
+        replies: lines_of(stdio.stdout.take().expect("stdout")),
+        id: 0,
+    };
+    let stdio = Program(stdio);
+    mcp.start();
+    assert_eq!(mcp.tool_names(), the_tool_list());
+    let report = mcp.refused_move();
+    assert_eq!(report["code"], "emergency_stop", "{report}");
+    let step = steps(data.path())
+        .into_iter()
+        .rfind(|s| s["action"] == "mouse_move")
+        .expect("the started Motus wrote the step");
+    assert_eq!(
+        step["caller"]["session"],
+        json!(format!("stdio:{stdio_pid}")),
+        "the call went through the pipe, not through an engine of the stdio server"
+    );
+    // The client goes away; the Motus it started stays.
+    drop(mcp);
+    drop(stdio);
+    assert!(listening(data.path()), "the started Motus outlives the stdio server");
+    // A second stdio server joins it and starts nothing.
+    let mut again = motus(data.path(), &["mcp", "stdio"])
+        .spawn()
+        .expect("motus mcp stdio starts");
+    let again_err = lines_of(again.stderr.take().expect("stderr"));
+    let mut mcp = Mcp {
+        stdin: again.stdin.take().expect("stdin"),
+        replies: lines_of(again.stdout.take().expect("stdout")),
+        id: 0,
+    };
+    let _again = Program(again);
+    mcp.start();
+    let said = wait_for(&again_err, "forwarding");
+    assert!(said.contains("running Motus"), "{said}");
 }
