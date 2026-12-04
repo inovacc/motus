@@ -15,6 +15,11 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- An accepted acquisition starts on the desktop: Motus opens a new Edge window on the source's origin and runs
+  the acquirer there with the platform's model, bound to that window (another window is neither listed, read
+  nor acted on; input goes only while it is in front). A desktop that is paused or stopped, Edge not found or
+  no AI key ends the execution `failed` with that reason, before anything is opened.
+
 - An acquisition is taken only from a requester listed in `[acquisition.requesters]` (`sounding = ["gmail"]`)
   or admitted by the person: an unlisted requester is rejected `requester_not_admitted` and leaves an approval
   request (`motus approvals approve <id>`), which admits that requester for that source from then on. It is

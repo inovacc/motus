@@ -5,8 +5,8 @@
 //! `motus_cancel {delivered: true}` deletes its spool.
 //!
 //! Every program runs with `MOTUS_HOME` in a temp folder and the emergency stop on. Nothing here
-//! sends input or reads the screen: until the acquirer is built an accepted request's execution
-//! ends at once `failed` with `acquirer_not_built`.
+//! sends input or reads the screen: with the stop on, an accepted request's execution ends at once
+//! `failed` with `desktop_not_available`, before Edge is opened.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -155,7 +155,7 @@ fn a_request_is_taken_once_per_requester_and_answered_with_the_contracts_respons
     assert_eq!(response["request_id"], gmail["request_id"]);
     assert_eq!(response["status"], "failed", "{first}");
     assert_eq!(
-        response["errors"][0]["code"], "acquirer_not_built",
+        response["errors"][0]["code"], "desktop_not_available",
         "{first}"
     );
     assert!(response["completed_at"].is_string(), "{first}");
@@ -292,7 +292,7 @@ fn a_request_is_taken_once_per_requester_and_answered_with_the_contracts_respons
     drop(third);
     // Approved: its request is taken, and its own execution with the same id is not sounding's.
     let own = other.call("motus_submit", json!({ "acquisition": gmail }));
-    assert_eq!(own["acquisition"]["errors"][0]["code"], "acquirer_not_built", "{own}");
+    assert_eq!(own["acquisition"]["errors"][0]["code"], "desktop_not_available", "{own}");
     assert_ne!(
         own["acquisition"]["execution_id"],
         json!(execution),
@@ -302,7 +302,7 @@ fn a_request_is_taken_once_per_requester_and_answered_with_the_contracts_respons
     let mut next = gmail.clone();
     next["request_id"] = json!("5b1e7c3a-2f4d-4e8b-9c6a-1d2e3f4a5b6c");
     let later = other.call("motus_submit", json!({ "acquisition": next }));
-    assert_eq!(later["acquisition"]["errors"][0]["code"], "acquirer_not_built", "{later}");
+    assert_eq!(later["acquisition"]["errors"][0]["code"], "desktop_not_available", "{later}");
     drop(other);
 
     // A client that declared no name is not a requester.
@@ -337,5 +337,5 @@ fn the_machine_refuses_a_model_off_the_platform_and_opening_when_mark_read_is_de
     let mut lists = gmail.clone();
     lists["allowed_actions"].as_array_mut().unwrap().retain(|a| a != "open");
     let taken = sounding.call("motus_submit", json!({ "acquisition": lists }));
-    assert_eq!(taken["acquisition"]["errors"][0]["code"], "acquirer_not_built", "{taken}");
+    assert_eq!(taken["acquisition"]["errors"][0]["code"], "desktop_not_available", "{taken}");
 }

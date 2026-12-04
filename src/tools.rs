@@ -1971,7 +1971,7 @@ pub(crate) async fn motus_submit(
     a: crate::mcp::ExecuteArgs,
 ) -> ToolOutcome {
     if let Some(request) = &a.acquisition {
-        return acquisition_submit(caller, &a, request);
+        return acquisition_submit(d, caller, &a, request);
     }
     if let Some(why) = chain_invalid(a.then_agent.as_deref()).or_else(|| hops_invalid(a.then_agent.as_deref(), a.then_objectives.as_deref(), a.then_inputs.as_deref())) {
         return ToolOutcome::of(code::refusal("motus_submit", code::INVALID, why.to_owned()));
@@ -2030,10 +2030,9 @@ fn acquisition_answer(action: &str, response: Value) -> ToolOutcome {
 /// Before it is taken: the model is the platform's (`model_not_platform`), a request that opens
 /// messages is refused when `acquisition.mark_read` is `deny`, and the requester is listed in
 /// `[acquisition.requesters]` or admitted by the person (`requester_not_admitted` leaves the approval
-/// request). Its spool is made when it is accepted. Until the acquirer is started on the desktop
-/// (slice A4b of `docs/designs/observable-evidence.md`), an accepted request's execution ends at
-/// once `failed` with `acquirer_not_built`.
-fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Value) -> ToolOutcome {
+/// request). Its spool is made when it is accepted, and the acquirer starts on the desktop
+/// (`start_acquirer`); what keeps it from starting ends the execution `failed` with the reason.
+fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Value) -> ToolOutcome {
     use crate::acquisition::{self as acq, Fault};
     let given_id = request["request_id"].as_str();
     let reject = |code: &'static str, field: Option<&str>, message: String| {
@@ -2119,18 +2118,20 @@ fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Va
     let execution_id = match store.acquisition_begin(&claim, &owner, &objective) {
         Ok(crate::operations::Claimed::New) => {
             // Its spool exists from the start: what it reads and keeps goes there and nowhere else.
-            if let Err(error) = acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id, &acq::origins_of(&parsed.source), may_open) {
-                let report = json!({ "status": crate::operations::FAILED, "code": "spool_failed" });
-                let _ = store.finish(&execution_id, crate::operations::FAILED, "spool_failed", &report);
-                return failed("spool_failed", error.to_string());
-            }
-            let report = json!({
-                "status": crate::operations::FAILED,
-                "code": "acquirer_not_built",
-                "detail": "Motus does not read a source yet: the request is kept and its execution ended",
-            });
-            if let Err(error) = store.finish(&execution_id, crate::operations::FAILED, "acquirer_not_built", &report) {
-                return failed(error.code(), error.to_string());
+            let spool = match acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id, &acq::origins_of(&parsed.source), may_open) {
+                Ok(spool) => spool,
+                Err(error) => {
+                    let report = json!({ "status": crate::operations::FAILED, "code": "spool_failed" });
+                    let _ = store.finish(&execution_id, crate::operations::FAILED, "spool_failed", &report);
+                    return failed("spool_failed", error.to_string());
+                }
+            };
+            // What keeps it from starting is its end, with the reason.
+            if let Err((code, detail)) = start_acquirer(d, caller, &paths, &config, store, spool, &parsed, &execution_id) {
+                let report = json!({ "status": crate::operations::FAILED, "code": code, "detail": detail });
+                if let Err(error) = store.finish(&execution_id, crate::operations::FAILED, code, &report) {
+                    return failed(error.code(), error.to_string());
+                }
             }
             execution_id
         }
@@ -2149,6 +2150,115 @@ fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Va
         Ok(None) => failed("operation_unknown", "the execution was not found".into()),
         Err(error) => failed(error.code(), error.to_string()),
     }
+}
+
+/// Starts an accepted acquisition on the desktop (`docs/designs/observable-evidence.md` 4.1): Motus
+/// opens a new Edge window on the source's origin (the model never types an address), binds the
+/// execution to that window, and runs the loop in acquisition mode with the platform's model and
+/// the configuration's own route. It runs in the background; its end is written to the store and
+/// read by `motus_operation`. What keeps it from starting is returned as (code, detail).
+#[allow(clippy::too_many_arguments, reason = "each is one thing the start needs, from the submit")]
+fn start_acquirer(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    paths: &crate::config::Paths,
+    config: &crate::config::Config,
+    store: &'static crate::operations::Store,
+    spool: crate::acquisition::Spool,
+    request: &crate::acquisition::Request,
+    execution_id: &str,
+) -> Result<(), (&'static str, String)> {
+    let state = d.state();
+    if !matches!(state, crate::desktop::State::Available) {
+        return Err(("desktop_not_available", format!("the desktop is {}", json!(state))));
+    }
+    let edge = edge_path().ok_or(("browser_not_found", "Microsoft Edge is not where Motus looks for it".to_owned()))?;
+    let origin = spool.origins().into_iter().next().ok_or(("source_not_supported", "the source has no origin".to_owned()))?;
+    let key = crate::ai::Key::load(paths, crate::app::open_ai_key).map_err(|error| (error.code(), error.to_string()))?;
+    let model = LiveModel(Arc::new(crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https)));
+    let tools = LiveTools {
+        desktop: Arc::clone(d),
+        caller: caller.clone(),
+        // The acts are checked by the acquisition's own rules, not by the caller's level; the
+        // trail still records them. Depth 1: it starts no other run.
+        guard: crate::policy::Guard { policy: crate::policy::Policy::default(), trail: Some(paths.audit.clone()), approvals: None },
+        depth: 1,
+    };
+    let limits = crate::agent::Limits {
+        allow_mutations: false,
+        max_model_calls: 60,
+        max_time: std::time::Duration::from_secs(request.execution_limits.max_duration_seconds),
+        max_tokens: 2_000_000,
+        min_checks: 0,
+        acquisition: true,
+    };
+    let objective = format!("acquire from {}: {}", request.source, request.objective);
+    let id = execution_id.to_owned();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    running().insert(id.clone(), Arc::clone(&cancel));
+    tokio::spawn(async move {
+        let opened = tokio::task::spawn_blocking(move || open_source_window(&edge, &origin)).await;
+        let report = match opened {
+            Ok(Ok(window)) => {
+                let brief = crate::acquisition::brief(spool.query());
+                let world = crate::acquisition::Acquiring {
+                    inner: &tools,
+                    spool,
+                    now_ms: || i64::try_from(crate::coordination::Now::real().unix_ms).unwrap_or(i64::MAX),
+                    window: Some(window),
+                    front: || win32::window::foreground().map(|front| front.id.0),
+                };
+                let operation = format!("motus-acq-{id}");
+                crate::agent::run_as(&brief, &objective, limits, &operation, &model, &world, &|_, _| {}, &cancel).await
+            }
+            Ok(Err(why)) => json!({ "status": "failed", "code": "window_not_opened", "detail": why }),
+            Err(error) => json!({ "status": "failed", "code": "window_not_opened", "detail": error.to_string() }),
+        };
+        running().remove(&id);
+        let (to, code) = if report["status"] == "completed" {
+            (crate::operations::COMPLETED, "ok".to_owned())
+        } else if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            (crate::operations::CANCELLED, "cancelled".to_owned())
+        } else {
+            (crate::operations::FAILED, report["code"].as_str().unwrap_or("failed").to_owned())
+        };
+        let _ = store.finish(&id, to, &code, &report);
+    });
+    Ok(())
+}
+
+/// Microsoft Edge's program, where Windows installs it.
+fn edge_path() -> Option<std::path::PathBuf> {
+    ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|path| path.exists())
+}
+
+/// Opens a new Edge window on `origin` and returns its id: the Edge window that was not there
+/// before, waited for up to 20 seconds.
+fn open_source_window(edge: &std::path::Path, origin: &str) -> Result<i64, String> {
+    let edge_windows = || -> Result<std::collections::HashSet<i64>, String> {
+        let all = win32::window::list_windows().map_err(|error| error.to_string())?;
+        Ok(all
+            .into_iter()
+            .filter(|w| w.process.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("msedge.exe")))
+            .map(|w| w.id.0)
+            .collect())
+    };
+    let before = edge_windows()?;
+    std::process::Command::new(edge)
+        .args(["--new-window", origin])
+        .spawn()
+        .map_err(|error| format!("Edge did not start: {error}"))?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if let Some(id) = edge_windows()?.difference(&before).next() {
+            return Ok(*id);
+        }
+    }
+    Err("no new Edge window appeared within 20 seconds".into())
 }
 
 /// Whether `requester` may ask for evidence from `source`: listed in `[acquisition.requesters]`, or
