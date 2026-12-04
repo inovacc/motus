@@ -407,8 +407,15 @@ pub struct Report {
     /// between them, each a `path` under the Motus data directory or an `error`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Value>,
+    /// The gesture the action opened with, `zigzag` or `loops`, when the desktop was at rest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_gesture: Option<&'static str>,
     pub elapsed_ms: u64,
 }
+
+/// How long the desktop goes without an action before it is at rest: the next action that sends
+/// input opens with a gesture (`crate::gesture`).
+const REST_MS: u64 = 30_000;
 
 /// The most wheel notches one scroll call may send per direction.
 pub const MAX_NOTCHES: i32 = 50;
@@ -425,6 +432,9 @@ pub struct Desktop {
     #[cfg(feature = "server")]
     waits: watch::WaitSlots,
     executing: AtomicBool,
+    /// The tick the last action started or ended at; 0 before the first. A desktop left alone for
+    /// [`REST_MS`] is at rest, and the next action that sends input opens with a gesture.
+    last_act_ms: AtomicU64,
     /// Counts executions; each one gets the next number.
     generation: AtomicU64,
     /// The number of the execution to end, 0 when none. Naming the execution keeps a late
@@ -499,6 +509,7 @@ impl Desktop {
             #[cfg(feature = "server")]
             waits: watch::WaitSlots::new(watch::MAX_WAITS),
             executing: AtomicBool::new(false),
+            last_act_ms: AtomicU64::new(0),
             generation: AtomicU64::new(0),
             cancel: AtomicU64::new(0),
             callers: Mutex::new(Callers::default()),
@@ -973,6 +984,7 @@ impl Desktop {
             "elapsed_ms": report.elapsed_ms,
             "recording_path": clip,
             "recording_frames": recording_frames,
+            "start_gesture": report.start_gesture,
             "recording_error": recording_error,
             "evidence": report.evidence
         }));
@@ -987,12 +999,52 @@ impl Desktop {
                 == window_act::Gate::Elevated
     }
 
+    /// Carries out one action. When the desktop was at rest and the action sends input, the
+    /// pointer first makes the opening gesture (`crate::gesture`), under the same guard: input from
+    /// the person during the gesture stops the action too.
     fn execute(&self, operation_id: String, action: Action, generation: u64) -> Report {
-        let guard = Guard {
-            desktop: self,
-            generation,
-            epoch: self.activity.epoch(),
+        let epoch = self.activity.epoch();
+        let rested = self.at_rest();
+        let gesture = if rested && action.sends_input() {
+            self.start_gesture(&Guard { desktop: self, generation, epoch })
+        } else {
+            None
         };
+        let mut report = self.execute_under(operation_id, action, Guard { desktop: self, generation, epoch });
+        report.start_gesture = gesture.map(crate::gesture::Kind::name);
+        self.last_act_ms.store(win32::tick_ms(), Ordering::Release);
+        report
+    }
+
+    /// Whether the desktop has been at rest, and the clock of rest restarted from now.
+    fn at_rest(&self) -> bool {
+        let now = win32::tick_ms();
+        let last = self.last_act_ms.swap(now, Ordering::AcqRel);
+        last == 0 || now.saturating_sub(last) >= REST_MS
+    }
+
+    /// The opening gesture from where the pointer rests, kept on the desktop. Gives the pointer
+    /// up at once when the guard stops (the person, the emergency stop, a cancel); the action that
+    /// follows then stops on the same guard. Returns the kind when it ran to its end.
+    fn start_gesture(&self, guard: &Guard<'_>) -> Option<crate::gesture::Kind> {
+        let from = input::cursor_pos().ok()?;
+        let screen = win32::virtual_screen();
+        let bounds = Bounds {
+            min_x: screen.x,
+            min_y: screen.y,
+            max_x: screen.x + screen.width - 1,
+            max_y: screen.y + screen.height - 1,
+        };
+        let plan = crate::gesture::plan(from, bounds, &mut Rng::from_entropy());
+        for step in &plan.steps {
+            guard.check(None, false).ok()?;
+            let at = input::move_to(step.x, step.y).ok()?;
+            guard.wait(u64::from(step.wait_ms), Some(at), false).ok()?;
+        }
+        Some(plan.kind)
+    }
+
+    fn execute_under(&self, operation_id: String, action: Action, guard: Guard<'_>) -> Report {
         let kind = action.kind();
         let result = match action {
             Action::Move { x, y } => self.do_move(&guard, x, y).map(|at| (at, None)),
@@ -1753,6 +1805,7 @@ fn blank(
         detail,
         idempotency_key: None,
         evidence: None,
+        start_gesture: None,
         elapsed_ms: 0,
     }
 }

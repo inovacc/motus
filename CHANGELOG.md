@@ -15,6 +15,11 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- After 30 seconds without an action, the next action that sends input opens with a gesture: the red border
+  comes up and the pointer makes a fast, uneven zigzag or an oval of one or two turns that never closes, of a
+  random size, then the action runs from where the pointer was. Input from the person during the gesture stops
+  the action. The action's report and its step row say which gesture it was (`start_gesture`).
+
 ## 0.1.1 - 2026-12-03
 
 - An objective that meets an elevated window (Device Manager, for example) is told `elevated_window` when it tries to act on it, instead of being sent to read it again.
