@@ -15,6 +15,10 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- The red border stays up for a whole objective: from its first act to its end, however long the model
+  thinks between acts, instead of fading between them. It goes 1.5 s after the last act (`indicator.border_linger_ms`
+  now defaults to 1500, from 500), and at once on the emergency stop.
+
 ## 0.1.1 - 2026-12-03
 
 - An objective that meets an elevated window (Device Manager, for example) is told `elevated_window` when it tries to act on it, instead of being sent to read it again.
