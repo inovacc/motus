@@ -15,6 +15,10 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- An acquisition that reaches a sign-in (a password field, or the source's sign-in page such as
+  `accounts.google.com`) stops with `waiting_for_person`, keeps nothing of that window, and tells the person with
+  a notice naming `motus acquisitions resume <id>`. Left 30 minutes without a resume, it ends
+  `person_not_available`.
 - An ended acquisition whose requester never confirmed delivery keeps its evidence on this machine for
   `[acquisition] spool_days` (1 to 365, 7 by default); then its readings, records and hand-off folder are
   deleted and its response says `expired`. Swept when Motus starts and at each submit. A paused acquisition

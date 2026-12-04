@@ -2100,8 +2100,9 @@ fn acquisition_submit(d: &Arc<Desktop>, caller: &Caller, a: &crate::mcp::Execute
         Ok(store) => store,
         Err(why) => return failed("operations_store_failed", why),
     };
-    // At each submit, the spools whose time ran out (design 4.5).
+    // At each submit, the spools whose time ran out (design 4.5) and the sign-ins nobody answered.
     sweep_spools(&paths.dir, store, config.acquisition.spool_days, now_ms());
+    end_person_waits(store, now_ms());
     let owner = caller.scope();
     if let Err(refusal) = admit_requester(store, &config.acquisition, &requester, &owner, &parsed.source) {
         return match refusal {
@@ -2170,8 +2171,8 @@ struct Resumed {
 }
 
 /// The pauses the person lifts (`motus acquisitions resume`): their own input, the session lock,
-/// the emergency stop, and a pause the requester asked.
-const PERSON_PAUSES: [&str; 4] = ["paused", "human_paused", "session_locked", "emergency_stop"];
+/// the emergency stop, a sign-in the acquisition waits for, and a pause the requester asked.
+const PERSON_PAUSES: [&str; 5] = ["paused", "human_paused", "session_locked", "emergency_stop", "needs_person"];
 
 /// Takes up a paused acquisition (`docs/designs/observable-evidence.md` 4.4): only while the
 /// desktop is free for Motus, once per pause, under the same execution id, with the executing time
@@ -2289,6 +2290,7 @@ fn start_acquirer(
         acquisition: true,
     };
     let objective = format!("acquire from {}: {}", request.source, request.objective);
+    let source = request.source.clone();
     let id = execution_id.to_owned();
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     running().insert(id.clone(), Arc::clone(&cancel));
@@ -2331,6 +2333,11 @@ fn start_acquirer(
             (crate::operations::FAILED, report["code"].as_str().unwrap_or("failed").to_owned())
         };
         let _ = store.finish(&id, to, &code, &report);
+        if code == "needs_person" {
+            // A fixed text, no screen content: the person signs in, then resumes it.
+            let text = crate::notices::of_sign_in(&id, &source);
+            crate::notices::notices().post(crate::notices::PERSON, "critical", "operation", &text, now_ms());
+        }
     });
     Ok(())
 }
@@ -2563,8 +2570,18 @@ fn operations(path: &std::path::Path) -> Result<&'static crate::operations::Stor
         if let (Some(dir), Ok((_, config))) = (path.parent(), crate::engine::load()) {
             sweep_spools(dir, store, config.acquisition.spool_days, now_ms());
         }
+        end_person_waits(store, now_ms());
     });
     Ok(store)
+}
+
+/// How long an acquisition waits for the person to sign in before it ends (design 4.4).
+const PERSON_WAIT_MS: i64 = 30 * 60_000;
+
+/// Ends the acquisitions that waited for the person to sign in longer than [`PERSON_WAIT_MS`]
+/// (`person_not_available`). Returns how many ended now.
+fn end_person_waits(store: &crate::operations::Store, now_ms: i64) -> usize {
+    now_ms.checked_sub(PERSON_WAIT_MS).map_or(0, |cutoff| store.acquisitions_end_person_waits(cutoff).unwrap_or(0))
 }
 
 /// Expires the spool of every acquisition that stopped running more than `days` ago and whose
@@ -3316,6 +3333,8 @@ pub(crate) async fn motus_operation(caller: &Caller, a: crate::mcp::StoredOperat
         Ok(store) => store,
         Err(why) => return refuse("operations_store_failed", why),
     };
+    // A requester polling a sign-in nobody answered sees it end at 30 minutes.
+    end_person_waits(store, now_ms());
     let owner = caller.scope().to_string();
     let level = a.detail.as_deref().unwrap_or("diagnostic");
     if !DETAIL_LEVELS.contains(&level) {
