@@ -18,6 +18,8 @@ mod contract;
 mod coordination;
 #[cfg(windows)]
 mod evidence;
+#[cfg(windows)]
+mod gesture;
 mod image;
 mod journal;
 mod keyboard;

@@ -15,6 +15,10 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- After 30 seconds without an action, the next action that sends input opens with a gesture: the red border
+  comes up and the pointer makes a fast, uneven zigzag or an oval of one or two turns that never closes, of a
+  random size, then the action runs from where the pointer was. Input from the person during the gesture stops
+  the action. The action's report and its step row say which gesture it was (`start_gesture`).
 - One Motus per Windows user, in the notification area: `motus mcp stdio` starts it when none is running and
   sends every call to it, instead of building an engine of its own; `--own-engine` keeps the old behaviour.
   `motus run`, `motus` alone or a double click while a Motus runs start nothing more.
