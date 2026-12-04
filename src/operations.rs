@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 12;
+const SCHEMA: i64 = 13;
 
 /// The kinds of a note about an application.
 pub const APP_KINDS: [&str; 5] = ["window", "control", "success", "error", "note"];
@@ -287,6 +287,18 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if found < 13 {
+            // The requesters the person admitted for a source by approving their first request.
+            db.execute_batch(
+                "BEGIN;
+                 CREATE TABLE acquisition_requesters (
+                     requester TEXT NOT NULL, source TEXT NOT NULL,
+                     approval_id TEXT NOT NULL, admitted_ms INTEGER NOT NULL,
+                     PRIMARY KEY (requester, source));
+                 PRAGMA user_version = 13;
+                 COMMIT;",
+            )?;
+        }
         // No run of a job outlives its process.
         db.execute("UPDATE jobs SET running = 0 WHERE running = 1", [])?;
         let cut = db.execute(
@@ -350,6 +362,28 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(Claimed::New)
+    }
+
+    /// Whether the person admitted `requester` to read `source` (by approving its first request).
+    pub fn requester_admitted(&self, requester: &str, source: &str) -> Result<bool, StoreError> {
+        let found: Option<i64> = self
+            .db()
+            .query_row(
+                "SELECT 1 FROM acquisition_requesters WHERE requester = ?1 AND source = ?2",
+                params![requester, source],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// Admits `requester` to read `source` from now on, under the person's approval `approval_id`.
+    pub fn requester_admit(&self, requester: &str, source: &str, approval_id: &str, now: i64) -> Result<(), StoreError> {
+        self.db().execute(
+            "INSERT OR IGNORE INTO acquisition_requesters (requester, source, approval_id, admitted_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![requester, source, approval_id, now],
+        )?;
+        Ok(())
     }
 
     /// The acquisition an operation executes: (requester, request id), or `None`

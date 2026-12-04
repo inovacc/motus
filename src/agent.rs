@@ -515,8 +515,8 @@ impl<W: World> Run<'_, W> {
     /// In an acquisition, before every act: the refusal when the window's page is off the source's
     /// origins (the world reads the address bar now and goes back), else `None`. A window gone off
     /// them loses its map: the next act needs a new reading.
-    async fn off_origin(&mut self, window: i64) -> Option<Value> {
-        let report = self.world.call("acquisition_origin", json!({ "window": window })).await;
+    async fn off_origin(&mut self, window: i64, opens: bool) -> Option<Value> {
+        let report = self.world.call("acquisition_origin", json!({ "window": window, "opens": opens })).await;
         if report["status"] == "completed" {
             return None;
         }
@@ -572,7 +572,7 @@ impl<W: World> Run<'_, W> {
             if arguments["value"].as_str().is_none_or(str::is_empty) {
                 return refused("invalid", "set_text needs the search query");
             }
-            if let Some(refusal) = self.off_origin(window).await {
+            if let Some(refusal) = self.off_origin(window, false).await {
                 return refusal;
             }
             let report = self.act_on_element(window, selector, action, arguments["value"].as_str()).await;
@@ -679,7 +679,7 @@ impl<W: World> Run<'_, W> {
             if tool != "control_scroll" {
                 return refused("action_not_allowed", "an acquisition scrolls; it does not drag");
             }
-            if let Some(refusal) = self.off_origin(window).await {
+            if let Some(refusal) = self.off_origin(window, false).await {
                 return refusal;
             }
         }
@@ -747,6 +747,8 @@ impl<W: World> Run<'_, W> {
                 return refused(code, why);
             }
         }
+        // A row of a list or a tree opens what it names (a message): `open` in the request.
+        let opens = matches!(row["kind"].as_str(), Some("list_item" | "tree_item" | "data_item"));
         let side = |name: &str| row["position"][name].as_i64();
         let (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom)) =
             (origin_of(row, self.origins.get(&window).copied()), side("left"), side("top"), side("right"), side("bottom"))
@@ -758,7 +760,7 @@ impl<W: World> Run<'_, W> {
         }
         if self.limits.acquisition {
             self.searched = false;
-            if let Some(refusal) = self.off_origin(window).await {
+            if let Some(refusal) = self.off_origin(window, opens).await {
                 return refusal;
             }
         }
@@ -793,7 +795,7 @@ impl<W: World> Run<'_, W> {
             let Some(window) = self.last_window else {
                 return refused("inspect_first", "read the window with windows_inspect before pressing a key");
             };
-            if let Some(refusal) = self.off_origin(window).await {
+            if let Some(refusal) = self.off_origin(window, false).await {
                 return refusal;
             }
         }

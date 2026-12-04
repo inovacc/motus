@@ -15,6 +15,13 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- An acquisition is taken only from a requester listed in `[acquisition.requesters]` (`sounding = ["gmail"]`)
+  or admitted by the person: an unlisted requester is rejected `requester_not_admitted` and leaves an approval
+  request (`motus approvals approve <id>`), which admits that requester for that source from then on. It is
+  rejected `model_not_platform` when `ai.base_url` is not the platform's. `[acquisition] mark_read = "deny"`
+  rejects a request that asks to open messages; with `allow` (the default) a message it opens is reported as
+  marked read (`opening_marks_read`).
+
 - `motus_submit` takes an evidence request of the contract `acquisition/1` (`acquisition`, given alone) from a
   local client that declared its name, and answers the contract's response under `acquisition`. The same
   `request_id` from the same client answers the same execution; another body is rejected `request_id_reused`.

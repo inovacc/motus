@@ -2027,9 +2027,12 @@ fn acquisition_answer(action: &str, response: Value) -> ToolOutcome {
 
 /// motus_submit with an evidence request of the contract `acquisition/1`.
 ///
-/// Its spool is made when it is accepted. Until the acquirer is started on the desktop (slice A4 of
-/// `docs/designs/observable-evidence.md`, with the requester allow-list),
-/// an accepted request's execution ends at once `failed` with `acquirer_not_built`.
+/// Before it is taken: the model is the platform's (`model_not_platform`), a request that opens
+/// messages is refused when `acquisition.mark_read` is `deny`, and the requester is listed in
+/// `[acquisition.requesters]` or admitted by the person (`requester_not_admitted` leaves the approval
+/// request). Its spool is made when it is accepted. Until the acquirer is started on the desktop
+/// (slice A4b of `docs/designs/observable-evidence.md`), an accepted request's execution ends at
+/// once `failed` with `acquirer_not_built`.
 fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Value) -> ToolOutcome {
     use crate::acquisition::{self as acq, Fault};
     let given_id = request["request_id"].as_str();
@@ -2070,14 +2073,39 @@ fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Va
         return acquisition_answer("motus_submit", acq::rejected(given_id, &fault));
     }
     let failed = |code: &'static str, why: String| ToolOutcome::of(code::refusal("motus_submit", code, why));
-    let paths = match crate::engine::load() {
-        Ok((paths, _)) => paths,
+    let (paths, config) = match crate::engine::load() {
+        Ok(loaded) => loaded,
         Err(why) => return failed(code::FAILED, why.to_string()),
     };
+    // What an acquisition reads goes to the platform's model and no other.
+    if !crate::acquisition::on_platform(&config.ai.base_url) {
+        return reject(
+            "model_not_platform",
+            None,
+            "an acquisition runs only with the platform's model; this machine's ai.base_url is another".into(),
+        );
+    }
+    if config.acquisition.mark_read == crate::config::MarkRead::Deny
+        && let Some(i) = parsed.allowed_actions.iter().position(|a| a == "open")
+    {
+        return reject(
+            "action_not_allowed",
+            Some(&format!("/allowed_actions/{i}")),
+            "opening a message marks it read, and this machine's acquisition.mark_read is deny".into(),
+        );
+    }
     let store = match operations(&paths.operations) {
         Ok(store) => store,
         Err(why) => return failed("operations_store_failed", why),
     };
+    let owner = caller.scope();
+    if let Err(refusal) = admit_requester(store, &config.acquisition, &requester, &owner, &parsed.source) {
+        return match refusal {
+            Ok((code, why)) => reject(code, None, why),
+            Err(error) => failed(error.code(), error.to_string()),
+        };
+    }
+    let may_open = config.acquisition.mark_read == crate::config::MarkRead::Allow;
     let request_id = parsed.request_id.to_ascii_lowercase();
     let execution_id = crate::desktop::new_id();
     let claim = crate::operations::AcquisitionClaim {
@@ -2087,12 +2115,11 @@ fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Va
         request: &request.to_string(),
         execution_id: &execution_id,
     };
-    let owner = caller.scope();
     let objective = format!("acquisition {request_id} {}", parsed.source);
     let execution_id = match store.acquisition_begin(&claim, &owner, &objective) {
         Ok(crate::operations::Claimed::New) => {
             // Its spool exists from the start: what it reads and keeps goes there and nowhere else.
-            if let Err(error) = acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id, &acq::origins_of(&parsed.source)) {
+            if let Err(error) = acq::Spool::create(&acquisitions_root(&paths.dir), &parsed, &request_id, &execution_id, &acq::origins_of(&parsed.source), may_open) {
                 let report = json!({ "status": crate::operations::FAILED, "code": "spool_failed" });
                 let _ = store.finish(&execution_id, crate::operations::FAILED, "spool_failed", &report);
                 return failed("spool_failed", error.to_string());
@@ -2122,6 +2149,39 @@ fn acquisition_submit(caller: &Caller, a: &crate::mcp::ExecuteArgs, request: &Va
         Ok(None) => failed("operation_unknown", "the execution was not found".into()),
         Err(error) => failed(error.code(), error.to_string()),
     }
+}
+
+/// Whether `requester` may ask for evidence from `source`: listed in `[acquisition.requesters]`, or
+/// admitted by the person before. Otherwise the person's approval of this request admits it from
+/// now on; with none yet, an approval request is left for the person and the refusal names it.
+fn admit_requester(
+    store: &crate::operations::Store,
+    settings: &crate::config::Acquisition,
+    requester: &str,
+    owner: &str,
+    source: &str,
+) -> Result<(), Result<(&'static str, String), crate::operations::StoreError>> {
+    let listed = settings.requesters.get(requester).is_some_and(|sources| sources.iter().any(|s| s == source));
+    if listed || store.requester_admitted(requester, source).map_err(Err)? {
+        return Ok(());
+    }
+    // Every local client has the scope `local`: the requester's name is in the tool, so the
+    // approval admits that requester and no other.
+    let tool = format!("acquisition:{source}:{requester}");
+    let now = day_ago_ms() + 86_400_000;
+    if let Some(approval) = store.approval_use(owner, &tool, now).map_err(Err)? {
+        return store.requester_admit(requester, source, &approval, now).map_err(Err);
+    }
+    let id = crate::desktop::new_id().chars().take(8).collect::<String>();
+    let id = store.approval_ask(&id, owner, &tool, crate::policy::Impact::External.name(), 2, now).map_err(Err)?;
+    let text = crate::notices::of_approval(&id, owner, &tool, crate::policy::Impact::External.name());
+    crate::notices::notices().post(crate::notices::PERSON, "critical", crate::notices::APPROVAL, &text, now);
+    Err(Ok((
+        "requester_not_admitted",
+        format!(
+            "{requester} is not admitted to read {source}; the person admits it with: motus approvals approve {id} (approval_id {id}), then the request is sent again"
+        ),
+    )))
 }
 
 /// Where the spools of acquisitions are: `<data folder>/acquisitions`.

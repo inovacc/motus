@@ -466,7 +466,8 @@ pub fn status_of(state: &str, code: Option<&str>, records: usize) -> &'static st
 pub fn response(execution: &Execution<'_>) -> Value {
     let mut status = status_of(execution.state, execution.code, execution.records_total);
     // Completed with something it could not acquire: partial. A delivery is not such a thing.
-    let missing = execution.limitations.iter().any(|l| l["code"] != "delivered" && l["code"] != "expired");
+    // Marked read is something the execution did, not something it missed.
+    let missing = execution.limitations.iter().any(|l| !matches!(l["code"].as_str(), Some("delivered" | "expired" | "opening_marks_read")));
     if status == "completed" && missing {
         status = "partial";
     }
@@ -569,14 +570,17 @@ fn uuid_v4(hex: &str) -> String {
 
 impl Spool {
     /// The spool of a new execution, under `root` (`<home>/acquisitions`).
-    /// `origins` are where the execution may act (`origins_of`, or a test fixture's).
+    /// `origins` are where the execution may act (`origins_of`, or a test fixture's); `mark_read` is
+    /// whether this machine lets an acquisition open a message (`acquisition.mark_read`).
     pub fn create(
         root: &std::path::Path,
         request: &Request,
         request_id: &str,
         execution_id: &str,
         origins: &[String],
+        mark_read: bool,
     ) -> std::io::Result<Self> {
+        let may_open = mark_read && request.allowed_actions.iter().any(|a| a == "open");
         let dir = root.join(execution_id);
         for part in ["readings", "records", "out"] {
             std::fs::create_dir_all(dir.join(part))?;
@@ -596,6 +600,7 @@ impl Spool {
             "query": query,
             // Which word lists judged this execution's clicks (`CHANGING_WORDS` and the rest).
             "words_version": WORDS_VERSION,
+            "may_open": may_open,
         });
         write_atomic(&dir.join("meta.json"), meta.to_string().as_bytes())?;
         Ok(Self { dir, meta })
@@ -1000,6 +1005,12 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
             // Asked by the loop before every act of an acquisition: the window's address bar, read
             // now, must be on the source's origins. Off them, Motus goes back once and says so.
             "acquisition_origin" => {
+                // A click that opens a message (a row of a list or a tree) only when the request allows
+                // `open` and this machine lets a message be marked read.
+                if arguments["opens"] == true && self.spool.meta["may_open"] != true {
+                    return json!({ "status": "refused", "code": "open_not_allowed",
+                        "detail": "this acquisition may not open a message: the request does not allow open, or this machine's acquisition.mark_read is deny" });
+                }
                 let window = arguments["window"].clone();
                 let mut report = self.inner.call("windows_inspect", json!({ "window": window })).await;
                 if report["status"] != "completed" {
@@ -1008,6 +1019,10 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
                 let address = map_reading(&mut report).locator;
                 let origins = self.spool.origins();
                 if on_origin(&address, &origins) {
+                    if arguments["opens"] == true {
+                        // Opening a message marks it read in the source: the requester is told.
+                        let _ = self.spool.note("opening_marks_read", Some("a message this execution opened is marked read in the source"));
+                    }
                     return json!({ "status": "completed", "code": "ok" });
                 }
                 let back = self.inner.call("keyboard_press_keys", json!({ "keys": "alt+left" })).await;
@@ -1199,6 +1214,17 @@ pub fn origins_of(source: &str) -> Vec<String> {
         "gmail" => vec!["https://mail.google.com".to_owned()],
         _ => Vec::new(),
     }
+}
+
+/// The platform's AI host: the only model an acquisition's readings go to.
+const PLATFORM_HOST: &str = "ai.inovacc.dev";
+
+/// Whether `base_url` (`ai.base_url`) is the platform's: `https://` and exactly its host, with no
+/// user part and no other port.
+pub fn on_platform(base_url: &str) -> bool {
+    let Some(rest) = base_url.strip_prefix("https://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.eq_ignore_ascii_case(PLATFORM_HOST) || authority.eq_ignore_ascii_case(&format!("{PLATFORM_HOST}:443"))
 }
 
 /// Whether `address` (the address bar's text) is on one of `origins`: the same scheme and host, and a
@@ -1541,7 +1567,7 @@ mod tests {
     async fn acquire(root: &std::path::Path, turns: Vec<Vec<(&'static str, Value)>>, max_items: u64) -> (Value, Spool) {
         let mut request = parse(&gmail()).unwrap();
         request.execution_limits.max_items = max_items;
-        let spool = Spool::create(root, &request, &request.request_id, "exec-1", &origins_of("gmail")).unwrap();
+        let spool = Spool::create(root, &request, &request.request_id, "exec-1", &origins_of("gmail"), true).unwrap();
         let world = Acquiring { inner: &Inbox, spool: spool.clone(), now_ms: || 1_764_820_800_000 };
         let limits = crate::agent::Limits {
             allow_mutations: false,
@@ -1606,7 +1632,8 @@ mod tests {
         // The reading kept the credential-shaped line as [redacted], and the answer said so.
         let reading = std::fs::read_to_string(root.join("exec-1").join("readings").join("r1.json")).unwrap();
         assert!(!reading.contains("hunter2") && reading.contains("[redacted]"), "{reading}");
-        assert_eq!(spool.limitations(), vec![json!({ "code": "attachment_not_acquired" })]);
+        let codes: Vec<Value> = spool.limitations().iter().map(|l| l["code"].clone()).collect();
+        assert_eq!(codes, [json!("attachment_not_acquired")]);
 
         let mut spool = spool;
         spool.deliver().unwrap();
@@ -1652,7 +1679,7 @@ mod tests {
     fn a_line_with_the_shape_of_a_credential_is_kept_redacted_and_its_record_is_partial() {
         let root = spool_dir("redacted");
         let request = parse(&gmail()).unwrap();
-        let spool = Spool::create(&root, &request, &request.request_id, "exec-2", &origins_of("gmail")).unwrap();
+        let spool = Spool::create(&root, &request, &request.request_id, "exec-2", &origins_of("gmail"), true).unwrap();
         let reading = Reading { tool: "windows_inspect", locator: ADDRESS.into(), lines: vec!["Hello".into(), "password = hunter2".into()], cut: false };
         assert_eq!(spool.read(&reading, 0).unwrap(), ("r1".into(), 1));
         let clean = spool.add(&segment("r1", 0, 0), 0).unwrap();
@@ -1703,6 +1730,7 @@ mod tests {
                             element("hyperlink", "Tokenization mandate timeline", "", at(100, 200, 700, 230)),
                             element("hyperlink", "Elsewhere", "", at(100, 300, 700, 330)),
                             element("button", "Older", "", at(700, 650, 780, 680)),
+                            element("list_item", "Re: Tokenization mandate timeline, Alice, 2 Dec", "", at(10, 400, 790, 430)),
                         ] })
                 }
                 "mouse_click" if arguments["y"] == 315 => {
@@ -1757,7 +1785,7 @@ mod tests {
         let root = spool_dir("mode");
         let request = parse(&gmail()).unwrap();
         let query = gmail_query(&request);
-        let spool = Spool::create(&root, &request, &request.request_id, "exec-3", &origins_of("gmail")).unwrap();
+        let spool = Spool::create(&root, &request, &request.request_id, "exec-3", &origins_of("gmail"), true).unwrap();
         let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
         let world = Acquiring { inner: &mail, spool: spool.clone(), now_ms: || 1_764_820_800_000 };
         let set = |name: &str, value: &str| ("windows_control_act", json!({ "window_id": 7, "selector": format!("[ELEMENT:edit; NAME:{name}]"), "action": "set_text", "value": value }));
@@ -1820,5 +1848,54 @@ mod tests {
         assert!(spool.limitations().iter().any(|l| l["code"] == "left_origin"), "{:?}", spool.limitations());
         drop(calls);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A row of the message list opens the message, which marks it read: only when the request
+    /// allows `open` and this machine's `acquisition.mark_read` is `allow`.
+    #[tokio::test]
+    async fn a_message_is_opened_only_when_the_request_and_the_machine_allow_it() {
+        let row = "Re: Tokenization mandate timeline, Alice, 2 Dec";
+        for (n, (mark_read, open_in_request, expected)) in
+            [(true, true, "ok"), (false, true, "open_not_allowed"), (true, false, "open_not_allowed")].into_iter().enumerate()
+        {
+            let root = spool_dir(&format!("open-{n}"));
+            let mut request = parse(&gmail()).unwrap();
+            if !open_in_request {
+                request.allowed_actions.retain(|a| a != "open");
+            }
+            let spool = Spool::create(&root, &request, &request.request_id, "exec-4", &origins_of("gmail"), mark_read).unwrap();
+            let mail = Mail { address: std::sync::Mutex::new(MAIL.into()), calls: std::sync::Mutex::new(Vec::new()) };
+            let world = Acquiring { inner: &mail, spool, now_ms: || 1_764_820_800_000 };
+            let turns: Vec<Vec<(&'static str, Value)>> = vec![
+                vec![("windows_inspect", json!({ "window": 7 }))],
+                vec![("control_click", json!({ "window_id": 7, "selector": format!("[ELEMENT:list_item; NAME:{row}]") }))],
+                vec![("finish", json!({ "summary": "s" }))],
+            ];
+            let script = Script(std::sync::Mutex::new(turns.into_iter().rev().collect()));
+            let limits = crate::agent::Limits {
+                allow_mutations: false,
+                max_model_calls: 10,
+                max_time: std::time::Duration::from_secs(60),
+                max_tokens: 1_000_000,
+                min_checks: 0,
+                acquisition: true,
+            };
+            let report = crate::agent::run_as(&brief(""), "acquire", limits, "exec-4", &script, &world, &|_, _| {}, &std::sync::atomic::AtomicBool::new(false)).await;
+            assert_eq!(report["steps"][1]["code"], expected, "mark_read {mark_read}, open {open_in_request}: {report}");
+            let clicked = mail.calls.lock().unwrap().iter().filter(|(t, _)| *t == "mouse_click").count();
+            assert_eq!(clicked, usize::from(expected == "ok"), "nothing is sent when opening is not allowed");
+            let marked = world.spool.limitations().iter().any(|l| l["code"] == "opening_marks_read");
+            assert_eq!(marked, expected == "ok", "the requester is told a message it opened is marked read, and only then");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_the_platforms_host_is_the_platform() {
+        assert!(on_platform("https://ai.inovacc.dev"));
+        assert!(on_platform("https://AI.inovacc.dev:443/v1"));
+        for other in ["http://ai.inovacc.dev", "https://ai.inovacc.dev.example.com", "https://user@ai.inovacc.dev", "https://ai.inovacc.dev:8443", "https://api.anthropic.com", ""] {
+            assert!(!on_platform(other), "{other}");
+        }
     }
 }

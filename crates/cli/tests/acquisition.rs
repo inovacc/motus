@@ -28,6 +28,11 @@ impl Drop for Program {
 }
 
 fn home() -> tempfile::TempDir {
+    home_with("[acquisition.requesters]\nsounding = [\"gmail\"]\n")
+}
+
+/// A Motus folder with the emergency stop on, a free port, and `extra` added to its configuration.
+fn home_with(extra: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("emergency_stop"), b"on\n").expect("marker");
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -36,7 +41,7 @@ fn home() -> tempfile::TempDir {
         .port();
     std::fs::write(
         dir.path().join("config.toml"),
-        format!("[server]\nport = {port}\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n"),
+        format!("[server]\nport = {port}\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n{extra}"),
     )
     .expect("config");
     dir
@@ -261,13 +266,43 @@ fn a_request_is_taken_once_per_requester_and_answered_with_the_contracts_respons
         json!({ "operation_id": execution, "delivered": true }),
     );
     assert_eq!(deliver["code"], "operation_unknown", "{deliver}");
-    // Its own request with the same id is its own execution.
+    // It is not listed as a requester: its first request leaves an approval for the person.
+    let asked = other.call("motus_submit", json!({ "acquisition": gmail }));
+    assert_eq!(asked["acquisition"]["status"], "rejected", "{asked}");
+    assert_eq!(asked["acquisition"]["errors"][0]["code"], "requester_not_admitted", "{asked}");
+    let message = asked["acquisition"]["errors"][0]["message"].as_str().expect("a message").to_owned();
+    let approval = message
+        .split("approval_id ")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .expect("the refusal names the approval")
+        .to_owned();
+    let again = other.call("motus_submit", json!({ "acquisition": gmail }));
+    assert_eq!(again["acquisition"]["errors"][0]["code"], "requester_not_admitted", "asking again is no approval: {again}");
+    let approved = Command::new(env!("CARGO_BIN_EXE_motus"))
+        .args(["approvals", "approve", &approval])
+        .env("MOTUS_HOME", data.path())
+        .output()
+        .expect("motus approvals approve runs");
+    assert!(approved.status.success(), "{}", String::from_utf8_lossy(&approved.stderr));
+    // The approval admits that requester only: another local client, asking first, is not admitted by it.
+    let mut third = Mcp::connect(data.path(), Some("a-third-one"));
+    let not_yet = third.call("motus_submit", json!({ "acquisition": gmail }));
+    assert_eq!(not_yet["acquisition"]["errors"][0]["code"], "requester_not_admitted", "{not_yet}");
+    drop(third);
+    // Approved: its request is taken, and its own execution with the same id is not sounding's.
     let own = other.call("motus_submit", json!({ "acquisition": gmail }));
+    assert_eq!(own["acquisition"]["errors"][0]["code"], "acquirer_not_built", "{own}");
     assert_ne!(
         own["acquisition"]["execution_id"],
         json!(execution),
         "{own}"
     );
+    // Admitted from then on: another request needs no second approval.
+    let mut next = gmail.clone();
+    next["request_id"] = json!("5b1e7c3a-2f4d-4e8b-9c6a-1d2e3f4a5b6c");
+    let later = other.call("motus_submit", json!({ "acquisition": next }));
+    assert_eq!(later["acquisition"]["errors"][0]["code"], "acquirer_not_built", "{later}");
     drop(other);
 
     // A client that declared no name is not a requester.
@@ -280,4 +315,27 @@ fn a_request_is_taken_once_per_requester_and_answered_with_the_contracts_respons
     // motus_execute does not take one.
     let executed = unnamed.call("motus_execute", json!({ "acquisition": gmail }));
     assert_eq!(executed["status"], "refused", "{executed}");
+}
+
+#[test]
+fn the_machine_refuses_a_model_off_the_platform_and_opening_when_mark_read_is_deny() {
+    let elsewhere = home_with("[ai]\nbase_url = \"https://api.example.com\"\n[acquisition.requesters]\nsounding = [\"gmail\"]\n");
+    let mut sounding = Mcp::connect(elsewhere.path(), Some("sounding"));
+    let off = sounding.call("motus_submit", json!({ "acquisition": request("valid-gmail-without-filters.json") }));
+    assert_eq!(off["acquisition"]["status"], "rejected", "{off}");
+    assert_eq!(off["acquisition"]["errors"][0]["code"], "model_not_platform", "{off}");
+    drop(sounding);
+
+    let unread = home_with("[acquisition]\nmark_read = \"deny\"\n[acquisition.requesters]\nsounding = [\"gmail\"]\n");
+    let mut sounding = Mcp::connect(unread.path(), Some("sounding"));
+    let gmail = request("valid-gmail-without-filters.json");
+    let opens = sounding.call("motus_submit", json!({ "acquisition": gmail }));
+    assert_eq!(opens["acquisition"]["errors"][0]["code"], "action_not_allowed", "{opens}");
+    let at = gmail["allowed_actions"].as_array().unwrap().iter().position(|a| a == "open").unwrap();
+    assert_eq!(opens["acquisition"]["errors"][0]["field"], format!("/allowed_actions/{at}"), "{opens}");
+    // The same request without `open` reads list views only, and is taken.
+    let mut lists = gmail.clone();
+    lists["allowed_actions"].as_array_mut().unwrap().retain(|a| a != "open");
+    let taken = sounding.call("motus_submit", json!({ "acquisition": lists }));
+    assert_eq!(taken["acquisition"]["errors"][0]["code"], "acquirer_not_built", "{taken}");
 }
