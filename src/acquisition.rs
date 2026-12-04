@@ -507,13 +507,13 @@ pub fn response(execution: &Execution<'_>) -> Value {
 // ---- The spool: what an execution read and the records it built ----------------------------------
 
 /// The most lines one reading keeps, and the most segments a record joins.
-#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
 const READING_LINES_MOST: usize = 5000;
-#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
 const SEGMENTS_MOST: usize = 50;
 
 /// The codes `evidence_limit` takes: why some evidence could not be acquired.
-#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
 pub const LIMIT_CODES: [&str; 7] = [
     "page_not_loaded",
     "attachment_not_acquired",
@@ -535,7 +535,7 @@ pub struct Spool {
 
 /// One text an execution read: from a window's map (`windows_inspect`) or its picture (`screen_text`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
 pub struct Reading {
     pub tool: &'static str,
     /// Where the text was: the browser's address bar when the map showed one, else the window's title.
@@ -551,13 +551,13 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&temporary, path)
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
 fn spool_fault(code: &'static str, message: impl Into<String>) -> Fault {
     Fault { code, field: None, message: message.into() }
 }
 
 /// A UUID of version 4 from 16 random bytes in hex (`crate::desktop::new_id`).
-#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
 fn uuid_v4(hex: &str) -> String {
     let mut digits: Vec<char> = hex.chars().filter(char::is_ascii_hexdigit).take(32).collect();
     digits.resize(32, '0');
@@ -594,6 +594,8 @@ impl Spool {
             "max_bytes": request.execution_limits.max_bytes,
             "origins": origins,
             "query": query,
+            // Which word lists judged this execution's clicks (`CHANGING_WORDS` and the rest).
+            "words_version": WORDS_VERSION,
         });
         write_atomic(&dir.join("meta.json"), meta.to_string().as_bytes())?;
         Ok(Self { dir, meta })
@@ -625,7 +627,7 @@ impl Spool {
 
     /// Keeps a reading and answers its id (`r1`, `r2`, ...). Lines that carry the shape of a
     /// credential are kept as `[redacted]`; the answer says how many.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
     pub fn read(&self, reading: &Reading, at_ms: i64) -> std::io::Result<(String, usize)> {
         let mut redacted = 0;
         let lines: Vec<String> = reading
@@ -649,7 +651,7 @@ impl Spool {
         Ok((id, redacted))
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
     fn reading(&self, id: &str) -> Option<Value> {
         if !id.starts_with('r') || !id[1..].bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -682,7 +684,7 @@ impl Spool {
     }
 
     /// `evidence_limit`: why some evidence could not be acquired, by a code of [`LIMIT_CODES`].
-    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
     pub fn limit(&self, code: &str) -> Result<usize, Fault> {
         let Some(code) = LIMIT_CODES.iter().find(|c| **c == code) else {
             return Err(spool_fault("invalid", format!("code is one of {}", LIMIT_CODES.join(", "))));
@@ -706,10 +708,12 @@ impl Spool {
     }
 
     /// Where this execution may act, and the query it may type.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
     fn origins(&self) -> Vec<String> {
         self.meta["origins"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(str::to_owned)).collect()
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
     fn query(&self) -> &str {
         self.meta["query"].as_str().unwrap_or_default()
     }
@@ -718,7 +722,7 @@ impl Spool {
     /// written by the model. The model may name what it read off the screen beside the text (title,
     /// author, participants, event_at, related_entities, project_context): each one it gives is
     /// listed in `derived_fields`. The same segments twice answer the same record.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
     pub fn add(&self, arguments: &Value, now_ms: i64) -> Result<Value, Fault> {
         let Some(segments) = arguments["segments"].as_array().filter(|s| !s.is_empty() && s.len() <= SEGMENTS_MOST) else {
             return Err(spool_fault("invalid", format!("segments is 1 to {SEGMENTS_MOST} items")));
@@ -898,7 +902,7 @@ impl Spool {
 /// value when it differs, in the order the map lists them; then each classic control's text. Each
 /// element is told the line its name is on (`line`). The locator is the browser's address bar when
 /// the map shows one (an edit whose value starts with `http`), else the window's title.
-#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
 pub fn map_reading(report: &mut Value) -> Reading {
     let mut lines: Vec<String> = Vec::new();
     let mut address: Option<String> = None;
@@ -934,7 +938,7 @@ pub fn map_reading(report: &mut Value) -> Reading {
 
 /// The lines of a window's picture read as text (`screen_capture` with `read_text`); each line is
 /// told its number (`n`).
-#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
 pub fn text_reading(report: &mut Value) -> Reading {
     let title = report["window"]["title"].as_str().unwrap_or_default().to_owned();
     let mut lines = Vec::new();
@@ -947,7 +951,7 @@ pub fn text_reading(report: &mut Value) -> Reading {
 
 /// The tools an execution's loop calls, with its spool between them and the desktop: every reading
 /// is kept and given an id, and `evidence_add` / `evidence_limit` are answered from the spool.
-#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
 pub struct Acquiring<'a, W> {
     pub inner: &'a W,
     pub spool: Spool,
@@ -1199,6 +1203,7 @@ pub fn origins_of(source: &str) -> Vec<String> {
 
 /// Whether `address` (the address bar's text) is on one of `origins`: the same scheme and host, and a
 /// path or nothing after it.
+#[cfg_attr(not(test), expect(dead_code, reason = "the live acquirer starts in slice A4b"))]
 pub fn on_origin(address: &str, origins: &[String]) -> bool {
     let address = address.trim();
     let address = if address.contains("://") { address.to_owned() } else { format!("https://{address}") };
