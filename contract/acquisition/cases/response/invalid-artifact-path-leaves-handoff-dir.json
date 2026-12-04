@@ -1,0 +1,15 @@
+{
+  "protocol_version": "acquisition/1",
+  "request_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2f7b6e8c14",
+  "execution_id": "exec-0002",
+  "status": "partial",
+  "records_total": 25,
+  "handoff_dir": "C:/Users/x/AppData/Roaming/motus/acquisitions/exec-0002/out",
+  "artifact_references": [
+    { "evidence_id": "0b7e9d24-3f61-4a8c-b2d5-91e4c7a06f38", "path": "../../startup.lnk", "size_bytes": 10, "content_sha256": "f7a514191c4cd996e66971ee23b85744d80273dbb109b9eb45603fd1f4131b6c" }
+  ],
+  "errors": [],
+  "limitations": [ { "code": "max_items_reached", "detail": "25 of at least 31 matching messages were kept" } ],
+  "started_at": "2026-12-04T03:00:00Z",
+  "completed_at": "2026-12-04T03:12:00Z"
+}

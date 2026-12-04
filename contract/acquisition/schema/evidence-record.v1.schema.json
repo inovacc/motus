@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://specs.inovacc.dev/acquisition/evidence-record.v1.schema.json",
+  "title": "Evidence record, protocol acquisition/1",
+  "description": "One item an acquirer captured, as the requester validates and stores it. The record is the original: corrections and interpretations are stored apart. Owned by Sounding. Draft: every rule PROPOSED.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol_version",
+    "evidence_id",
+    "request_id",
+    "execution_id",
+    "source",
+    "source_locator",
+    "event_at",
+    "acquired_at",
+    "content",
+    "content_sha256",
+    "acquisition_method",
+    "provenance",
+    "sensitivity",
+    "completeness",
+    "limitations"
+  ],
+  "properties": {
+    "protocol_version": { "const": "acquisition/1" },
+    "evidence_id": { "$ref": "#/$defs/uuid" },
+    "request_id": { "$ref": "#/$defs/uuid" },
+    "execution_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "source": {
+      "enum": ["gmail", "google_chat", "google_meet", "google_calendar", "google_drive", "jira", "confluence", "git_host", "manual"]
+    },
+    "source_locator": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "event_at": { "oneOf": [{ "$ref": "#/$defs/date_time" }, { "type": "null" }] },
+    "acquired_at": { "$ref": "#/$defs/date_time" },
+    "title": { "description": "The item's title or subject as shown (an email subject, an issue summary, a document name).", "type": "string", "minLength": 1, "maxLength": 500 },
+    "derived_fields": {
+      "description": "The fields a model read off the screen rather than the acquirer copying them from the application. A field not listed was copied. source_locator is never derived: the acquirer takes it from the application (the browser's address bar).",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["title", "author", "participants", "event_at", "project_context", "related_entities"] }
+    },
+    "author": { "$ref": "#/$defs/person" },
+    "participants": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/person" } },
+    "project_context": { "type": "string", "maxLength": 300 },
+    "content": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text", "media_type"],
+          "properties": {
+            "kind": { "const": "text" },
+            "text": { "type": "string", "minLength": 1 },
+            "media_type": { "type": "string", "pattern": "^text/[a-z0-9.+-]+$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "artifact", "media_type", "size_bytes"],
+          "properties": {
+            "kind": { "const": "artifact" },
+            "artifact": {
+              "description": "A path relative to the hand-off folder the acquirer chose under its own data folder and named in its response (never a folder the requester names). The requester copies the file into its own store and checks content_sha256.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "media_type": { "type": "string", "pattern": "^[a-z]+/[a-z0-9.+-]+$" },
+            "size_bytes": { "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
+    },
+    "content_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "acquisition_method": { "enum": ["ui_text_selection", "ui_ocr", "ui_screenshot", "ui_download", "manual_import"] },
+    "related_entities": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "value"],
+        "properties": {
+          "kind": { "enum": ["jira_issue", "repository", "person", "project", "document", "meeting", "other"] },
+          "value": { "type": "string", "minLength": 1, "maxLength": 300 }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["acquirer", "acquirer_version"],
+      "properties": {
+        "acquirer": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "acquirer_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "machine_account": { "type": "string", "maxLength": 128 },
+        "steps": {
+          "description": "What the acquirer did on screen to reach the item, in order, in words.",
+          "type": "array",
+          "maxItems": 200,
+          "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+        }
+      }
+    },
+    "sensitivity": { "enum": ["public", "internal", "confidential", "restricted", "unknown"] },
+    "completeness": { "enum": ["complete", "partial", "unknown"] },
+    "limitations": {
+      "type": "array",
+      "maxItems": 50,
+      "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "completeness": { "enum": ["partial", "unknown"] } } },
+      "then": { "properties": { "limitations": { "minItems": 1 } } }
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "description": "A pattern as well as the format: draft 2020-12 treats format as an annotation, so a validator without format assertion still rejects a non-UUID.",
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "date_time": {
+      "description": "RFC 3339 with a time zone; pattern as well as format, for the same reason as uuid.",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "person": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["display_name"],
+      "properties": {
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 320 }
+      }
+    }
+  }
+}

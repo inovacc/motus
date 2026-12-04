@@ -1,0 +1,12 @@
+{
+  "protocol_version": "acquisition/1",
+  "request_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2f7b6e8c14",
+  "execution_id": "exec-0002",
+  "status": "partial",
+  "records_total": 25,
+  "artifact_references": [],
+  "errors": [],
+  "limitations": [],
+  "started_at": "2026-12-04T03:00:00Z",
+  "completed_at": "2026-12-04T03:12:00Z"
+}

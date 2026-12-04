@@ -1,0 +1,11 @@
+{
+  "protocol_version": "acquisition/1",
+  "request_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2f7b6e8c14",
+  "execution_id": "exec-0001",
+  "status": "running",
+  "errors": [],
+  "limitations": [],
+  "transitions": [ { "status": "running", "at": "2026-12-04T02:29:00Z", "cause": "submitted" } ],
+  "started_at": null,
+  "completed_at": null
+}

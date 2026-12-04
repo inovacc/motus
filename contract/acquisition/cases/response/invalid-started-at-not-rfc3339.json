@@ -1,0 +1,15 @@
+{
+  "protocol_version": "acquisition/1",
+  "request_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2f7b6e8c14",
+  "execution_id": "exec-0003",
+  "status": "paused",
+  "progress": { "step": 4, "records_so_far": 0 },
+  "errors": [],
+  "limitations": [],
+  "transitions": [
+    { "status": "executing", "at": "2026-12-04T04:00:00Z", "cause": "desktop_free" },
+    { "status": "paused", "at": "2026-12-04T04:01:10Z", "cause": "person_input" }
+  ],
+  "started_at": "2026-12-04 04:00:00",
+  "completed_at": null
+}

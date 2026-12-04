@@ -1,0 +1,7 @@
+{
+  "protocol_version": "acquisition/1",
+  "request_id": null,
+  "status": "rejected",
+  "errors": [ { "code": "request_invalid", "message": "request_id is not a UUID", "field": "/request_id" } ],
+  "limitations": []
+}

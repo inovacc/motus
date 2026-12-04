@@ -1,0 +1,13 @@
+{
+  "protocol_version": "acquisition/1",
+  "request_id": "6f1c2a7e-4b8d-4c3e-9a51-0d2f7b6e8c14",
+  "execution_id": "exec-0001",
+  "status": "completed",
+  "records_total": 1,
+  "records_from": 0,
+  "evidence_records": [],
+  "errors": [],
+  "limitations": [ { "code": "delivered", "detail": "the requester confirmed delivery; the acquirer's copy is deleted" } ],
+  "started_at": "2026-12-04T02:29:05Z",
+  "completed_at": "2026-12-04T02:31:40Z"
+}
