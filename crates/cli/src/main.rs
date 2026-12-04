@@ -118,14 +118,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// `motus ai key set`: the key comes through a pipe. Typed at a terminal it would be shown on the
-/// screen, so that is refused.
+/// `motus ai key set`: the key comes through a pipe or, at a terminal, is typed or pasted with
+/// only `aik_` and four characters shown and the rest masked.
 fn ai_key_set(out: motus::Lines) -> motus::Outcome {
     use std::io::IsTerminal as _;
     let mut input = std::io::stdin();
     if input.is_terminal() {
-        out("ai_key_invalid: pipe the key to this command; it is not read from the keyboard");
-        return Ok(2);
+        return motus::ai_key_type(out);
     }
     motus::ai_key_set(out, &mut input)
 }

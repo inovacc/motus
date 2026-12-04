@@ -15,6 +15,9 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- `motus ai key set` at a terminal takes the key typed or pasted, showing `aik_` and four characters and masking
+  the rest, instead of refusing it; a stored key is named as `aik_` with four characters at each end.
+
 ## 0.1.1 - 2026-12-03
 
 - An objective that meets an elevated window (Device Manager, for example) is told `elevated_window` when it tries to act on it, instead of being sent to read it again.
