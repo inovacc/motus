@@ -8,7 +8,8 @@
 //!
 //! Time is passed in ([`Now`]), so the lease, its renewal and its expiry are tested without
 //! waiting. A turn ends when its holder releases it, after five minutes without a request from
-//! the holder, when the person sets the emergency stop, and when the holder is a peer that was
+//! the holder, when the holder is a `motus mcp stdio` process that ended (its place in the queue
+//! too), when the person sets the emergency stop, and when the holder is a peer that was
 //! stopped.
 
 #![cfg_attr(
@@ -31,6 +32,19 @@ pub const IDLE_MS: u64 = 5 * 60 * 1000;
 pub const WAIT_LIMIT_MS: u64 = 120_000;
 /// The most characters of a label.
 pub const LABEL_MAX: usize = 48;
+
+/// Whether the process behind a caller identity has ended.
+pub type Gone = dyn Fn(&str) -> bool + Send + Sync;
+
+/// The process id of a `motus mcp stdio` caller (`local:stdio:<pid>`); `None` for every other
+/// identity, which no process check can end.
+pub fn stdio_pid(id: &str) -> Option<u32> {
+    let digits = id.strip_prefix("local:stdio:")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
 
 /// The two clocks of one moment: the monotonic tick (lease expiry) and the wall clock (what is
 /// shown to people).
@@ -182,16 +196,19 @@ struct State {
 }
 
 impl State {
-    /// Ends the turn of an owner silent for `idle_ms`; whether it did.
-    fn expire(&mut self, now: Now, idle_ms: u64) -> bool {
-        let silent = self
+    /// Ends the turn of an owner silent for `idle_ms` or whose process is `gone`, and takes the
+    /// callers whose process is gone out of the queue; whether anything changed.
+    fn expire(&mut self, now: Now, idle_ms: u64, gone: &Gone) -> bool {
+        let ended = self
             .owner
             .as_ref()
-            .is_some_and(|o| now.tick_ms.saturating_sub(o.last_seen_ms) >= idle_ms);
-        if silent {
+            .is_some_and(|o| now.tick_ms.saturating_sub(o.last_seen_ms) >= idle_ms || gone(&o.id));
+        if ended {
             self.owner = None;
         }
-        silent
+        let before = self.waiting.len();
+        self.waiting.retain(|w| !gone(&w.id));
+        ended || self.waiting.len() != before
     }
 }
 
@@ -200,18 +217,29 @@ pub struct Turns {
     state: Mutex<State>,
     changed: Notify,
     idle_ms: u64,
+    gone: Arc<Gone>,
 }
 
 impl Turns {
+    /// A table that never ends a turn for an ended process: for tests.
+    #[cfg(test)]
     pub fn new() -> Arc<Self> {
         Self::with_idle(IDLE_MS)
     }
 
+    #[cfg(test)]
     pub fn with_idle(idle_ms: u64) -> Arc<Self> {
+        Self::watching(idle_ms, Arc::new(|_: &str| false))
+    }
+
+    /// A turn table that asks `gone` whether a caller's process ended: such a holder's turn and
+    /// such a waiter's place end at the next look, not after `idle_ms` (BUG-047).
+    pub fn watching(idle_ms: u64, gone: Arc<Gone>) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State::default()),
             changed: Notify::new(),
             idle_ms,
+            gone,
         })
     }
 
@@ -227,7 +255,7 @@ impl Turns {
     pub fn try_take(&self, id: &str, label: &str, now: Now) -> Take {
         let label = clean_label(label);
         let mut state = self.lock();
-        let expired = state.expire(now, self.idle_ms);
+        let expired = state.expire(now, self.idle_ms, &*self.gone);
         let take = if let Some(owner) = state.owner.as_mut().filter(|o| o.id == id) {
             owner.last_seen_ms = now.tick_ms;
             owner.label = label;
@@ -298,7 +326,7 @@ impl Turns {
     /// Ends `id`'s turn when `lease_id` is the one it holds; a wrong id changes nothing.
     pub fn release(&self, id: &str, lease_id: &str, now: Now) -> bool {
         let mut state = self.lock();
-        let expired = state.expire(now, self.idle_ms);
+        let expired = state.expire(now, self.idle_ms, &*self.gone);
         let mine = state
             .owner
             .as_ref()
@@ -317,7 +345,7 @@ impl Turns {
     /// caller's desktop tool is refused.
     pub fn check(&self, tool: &str, who: &str, now: Now) -> Verdict {
         let mut state = self.lock();
-        let expired = state.expire(now, self.idle_ms);
+        let expired = state.expire(now, self.idle_ms, &*self.gone);
         let holder = state.owner.as_ref().map(|o| Holder {
             id: o.id.clone(),
             label: o.label.clone(),
@@ -337,7 +365,7 @@ impl Turns {
     #[cfg(test)]
     pub fn holder(&self, now: Now) -> Option<Holder> {
         let mut state = self.lock();
-        let expired = state.expire(now, self.idle_ms);
+        let expired = state.expire(now, self.idle_ms, &*self.gone);
         let holder = state.owner.as_ref().map(|o| Holder {
             id: o.id.clone(),
             label: o.label.clone(),
@@ -370,7 +398,7 @@ impl Turns {
     /// The turn as `desktop_queue` and `status` show it, for the caller `who`.
     pub fn view(&self, who: &str, now: Now) -> Value {
         let mut state = self.lock();
-        let expired = state.expire(now, self.idle_ms);
+        let expired = state.expire(now, self.idle_ms, &*self.gone);
         let owns = state.owner.as_ref().is_some_and(|o| o.id == who);
         let place = state.waiting.iter().position(|w| w.id == who);
         let view = json!({
@@ -402,7 +430,7 @@ impl Turns {
     /// `desktop_turn` of `status`: the holder's label when there is one, and how many wait.
     pub fn summary(&self, now: Now) -> Value {
         let mut state = self.lock();
-        let expired = state.expire(now, self.idle_ms);
+        let expired = state.expire(now, self.idle_ms, &*self.gone);
         let summary = match &state.owner {
             Some(o) => json!({ "held_by_label": o.label, "waiting": state.waiting.len() }),
             None => json!({ "waiting": state.waiting.len() }),
@@ -571,6 +599,67 @@ mod tests {
         assert_eq!(holder_of(&turns, IDLE_MS), None);
         // Once expired, the other caller may act.
         assert_eq!(turns.check("mouse_click", "b", at(IDLE_MS)), Verdict::Allow);
+    }
+
+    /// A table whose callers in `ended` have a process that ended.
+    fn watching(ended: &'static [&'static str]) -> Arc<Turns> {
+        Turns::watching(IDLE_MS, Arc::new(move |id: &str| ended.contains(&id)))
+    }
+
+    #[test]
+    fn an_ended_holder_is_replaced_well_before_the_idle_limit() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ended = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&ended);
+        let turns = Turns::watching(
+            IDLE_MS,
+            Arc::new(move |id: &str| id == "local:stdio:10" && seen.load(Ordering::SeqCst)),
+        );
+        granted(turns.try_take("local:stdio:10", "specs", at(0)));
+        assert!(matches!(
+            turns.try_take("local:stdio:11", "specs", at(1)),
+            Take::Waiting { position: 1, .. }
+        ));
+        // A call from the second process is refused while the first lives.
+        assert!(matches!(
+            turns.check("mouse_click", "local:stdio:11", at(2)),
+            Verdict::Busy { .. }
+        ));
+        ended.store(true, Ordering::SeqCst);
+        // One second later, not five minutes: the first process ended, the second is next.
+        assert_eq!(holder_of(&turns, 1_000), None);
+        granted(turns.try_take("local:stdio:11", "specs", at(1_001)));
+        assert_eq!(holder_of(&turns, 1_002).as_deref(), Some("local:stdio:11"));
+    }
+
+    #[test]
+    fn a_waiter_whose_process_ended_leaves_the_queue_and_is_never_granted() {
+        let turns = watching(&["local:stdio:20"]);
+        granted(turns.try_take("local:stdio:10", "a", at(0)));
+        // The ended waiter joins and is taken out at the next look.
+        let _ = turns.try_take("local:stdio:20", "b", at(1));
+        assert!(matches!(
+            turns.try_take("local:stdio:30", "c", at(2)),
+            Take::Waiting { position: 1, .. }
+        ));
+        assert_eq!(turns.view("local:stdio:30", at(3))["waiting"], 1);
+        let a = granted(turns.try_take("local:stdio:10", "a", at(4)));
+        assert!(turns.release("local:stdio:10", &a.lease_id, at(5)));
+        granted(turns.try_take("local:stdio:30", "c", at(6)));
+    }
+
+    #[test]
+    fn only_a_stdio_identity_names_a_process() {
+        assert_eq!(stdio_pid("local:stdio:4242"), Some(4242));
+        assert_eq!(stdio_pid("local:stdio:4294967295"), Some(u32::MAX));
+        assert_eq!(stdio_pid("local:stdio:4294967296"), None, "one past u32");
+        assert_eq!(stdio_pid("local:stdio:"), None);
+        assert_eq!(stdio_pid("local:stdio:+5"), None);
+        assert_eq!(stdio_pid("local:stdio:-5"), None);
+        assert_eq!(stdio_pid("local:stdio: 5"), None);
+        assert_eq!(stdio_pid("local:http:5"), None);
+        assert_eq!(stdio_pid("peer:stdio:5"), None);
+        assert_eq!(stdio_pid(""), None);
     }
 
     #[test]
