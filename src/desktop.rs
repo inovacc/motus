@@ -190,6 +190,8 @@ pub struct Report {
     pub operation_id: String,
     pub action: &'static str,
     pub status: Status,
+    /// The fixed value a caller branches on (`crate::code`).
+    pub code: &'static str,
     pub interrupted: bool,
     /// For typing: `verified` (the focused field, read through UI Automation, holds exactly
     /// the text inserted), `mismatch`, `focus_moved` or `not_available` (password fields,
@@ -231,6 +233,8 @@ pub struct Desktop {
     started_ms: u64,
     emergency: AtomicBool,
     executing: AtomicBool,
+    /// Set to end the operation that is running now; cleared when the next one starts.
+    cancel: AtomicBool,
     recording_active: Arc<AtomicBool>,
     /// Serializes desktop-changing actions; held for an action's whole run.
     scheduler: tokio::sync::Mutex<()>,
@@ -293,6 +297,7 @@ impl Desktop {
             started_ms: win32::tick_ms(),
             emergency: AtomicBool::new(false),
             executing: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
             recording_active: Arc::new(AtomicBool::new(false)),
             scheduler: tokio::sync::Mutex::new(()),
             journal: Mutex::new(journal),
@@ -480,7 +485,37 @@ impl Desktop {
     /// With an idempotency key already in the journal, nothing runs: the earlier report comes
     /// back marked `replayed`. The key is checked after the scheduler is taken, so a
     /// duplicate sent while the first is still running waits for it and then replays it.
+    ///
+    /// The operation is its own task: a caller that goes away (a cancelled request, a closed
+    /// connection) does not end it, so the scheduler turn, the border and the recording are
+    /// released only when the action has really ended. Its report stays in the journal.
     pub async fn run(self: &Arc<Self>, action: Action, key: Option<String>) -> Value {
+        let kind = action.kind();
+        let me = Arc::clone(self);
+        match crate::code::to_end(async move { me.run_owned(action, key).await }).await {
+            Some(report) => report,
+            None => serde_json::to_value(blank(
+                &new_id(),
+                kind,
+                Status::Failed,
+                Some("the operation's task ended without a report".into()),
+            ))
+            .unwrap_or(Value::Null),
+        }
+    }
+
+    /// Ends the operation that is running now, if one is: it stops at its next check and
+    /// reports `stopped_by_person`. Returns whether an operation was running.
+    #[allow(dead_code, reason = "called by the node when a peer is stopped (D1b)")]
+    pub fn cancel_running(&self) -> bool {
+        let running = self.executing.load(Ordering::Acquire);
+        if running {
+            self.cancel.store(true, Ordering::Release);
+        }
+        running
+    }
+
+    async fn run_owned(self: &Arc<Self>, action: Action, key: Option<String>) -> Value {
         let operation_id = new_id();
         let kind = action.kind();
         let parameters = action.audit_parameters();
@@ -504,6 +539,7 @@ impl Desktop {
                 "action": kind,
                 "parameters": parameters,
                 "status": "refused",
+                "code": r.code,
                 "elapsed_ms": 0,
                 "recording_error": "invalid idempotency key"
             }));
@@ -519,6 +555,7 @@ impl Desktop {
         let mut recording_frames = 0u64;
         let report = match self.state() {
             State::Available => {
+                self.cancel.store(false, Ordering::Release);
                 self.executing.store(true, Ordering::Release);
                 let monitor = action.monitor();
                 // The border marks the monitor where the action lands, for as long as it runs.
@@ -575,12 +612,15 @@ impl Desktop {
                     ),
                 }
             }
-            other => blank(
-                &operation_id,
-                kind,
-                Status::Refused,
-                Some(format!("not available: {}", describe(&other))),
-            ),
+            other => Report {
+                code: crate::code::for_state(&other),
+                ..blank(
+                    &operation_id,
+                    kind,
+                    Status::Refused,
+                    Some(format!("not available: {}", describe(&other))),
+                )
+            },
         };
         let mut report = report;
         report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -601,6 +641,7 @@ impl Desktop {
             "action": report.action,
             "parameters": parameters,
             "status": format!("{:?}", report.status).to_ascii_lowercase(),
+            "code": report.code,
             "elapsed_ms": report.elapsed_ms,
             "recording_path": clip,
             "recording_frames": recording_frames,
@@ -636,6 +677,7 @@ impl Desktop {
             Err(Stop::Human { at, sent_button }) => Report {
                 final_position: at.map(|p| [p.0, p.1]),
                 interrupted: true,
+                code: guard.code(),
                 ..blank(
                     &operation_id,
                     kind,
@@ -888,6 +930,7 @@ impl Desktop {
             .take_while(|(a, b)| **a == *b)
             .count();
         let stray = buffer.len() - typed;
+        let stopped_by_guard = matches!(outcome, Err(Stop::Human { .. }));
         let (status, interrupted, detail) = match outcome {
             Ok(()) => (Status::Completed, false, None),
             Err(Stop::Human { .. }) if typed == 0 => {
@@ -919,6 +962,11 @@ impl Desktop {
             layout: Some(layout.id),
             typos_corrected: Some(plan.typos),
             typing_seed: typos_allowed.then_some(seed),
+            code: if stopped_by_guard {
+                guard.code()
+            } else {
+                crate::code::for_status(status)
+            },
             ..blank(operation_id, "keyboard_type_text", status, detail)
         }
     }
@@ -1006,10 +1054,21 @@ impl Guard<'_> {
     fn stopped(&self) -> bool {
         self.desktop.activity.epoch() != self.epoch
             || self.desktop.emergency.load(Ordering::Acquire)
+            || self.desktop.cancel.load(Ordering::Acquire)
+    }
+
+    /// The code of a stop this guard reported.
+    fn code(&self) -> &'static str {
+        crate::code::for_stop(
+            self.desktop.cancel.load(Ordering::Acquire),
+            self.desktop.emergency.load(Ordering::Acquire),
+        )
     }
 
     fn why(&self) -> &'static str {
-        if self.desktop.emergency.load(Ordering::Acquire) {
+        if self.desktop.cancel.load(Ordering::Acquire) {
+            "stopped for this caller by the person at this machine"
+        } else if self.desktop.emergency.load(Ordering::Acquire) {
             "emergency stop"
         } else {
             "physical input from the person; agent actions resume after the quiet period"
@@ -1065,6 +1124,7 @@ fn blank(
         operation_id: operation_id.to_owned(),
         action,
         status,
+        code: crate::code::for_status(status),
         interrupted: false,
         verification: "required",
         final_position: None,
