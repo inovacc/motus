@@ -179,6 +179,33 @@ pub struct Evidence {
 pub struct Server {
     /// TCP port on 127.0.0.1 where `/mcp` is served.
     pub port: u16,
+    /// Who drives the desktop through MCP (operator, 2026-12-10): `tools`, the harness alone
+    /// (no objective tools); `agent`, Motus's own agent (objective tools and the tools that
+    /// only look); `hybrid`, both, the harness and Motus's agent together. Default `hybrid`.
+    pub mode: Mode,
+}
+
+/// Who drives the desktop through MCP ([`Server::mode`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// The harness drives: every tool but the objective ones (`motus_execute` and the rest).
+    Tools,
+    /// Motus's agent drives: the objective tools and the tools that only look.
+    Agent,
+    /// Both: every tool.
+    #[default]
+    Hybrid,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tools => "tools",
+            Self::Agent => "agent",
+            Self::Hybrid => "hybrid",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,7 +296,10 @@ pub const BORDER_PIXELS: std::ops::RangeInclusive<i32> = 2..=120;
 
 impl Default for Server {
     fn default() -> Self {
-        Self { port: DEFAULT_PORT }
+        Self {
+            port: DEFAULT_PORT,
+            mode: Mode::default(),
+        }
     }
 }
 

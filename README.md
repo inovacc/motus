@@ -1,5 +1,5 @@
 # Motus
-<!-- rev:011 (RFC 3339) 2026-12-10T13:13:42Z -->
+<!-- rev:012 (RFC 3339) 2026-12-10T15:30:49Z -->
 
 Motus lets an AI agent use a Windows desktop the way a person does: it looks at the screen, finds
 windows and controls, moves the pointer, clicks and types. It runs on your machine as a local
@@ -28,6 +28,23 @@ Windows 10 and 11, 64-bit. Other systems are not supported.
 The credential is optional. Without one, Motus works as an MCP server exactly as it does with one; only the
 built-in agent is off, and a call that needs it answers `ai_key_missing` and does nothing. Both ways can be used
 on the same machine at the same time.
+
+`server.mode` in `config.toml` says which of the two an MCP client gets:
+
+| Mode | Who drives | The MCP tools offered |
+|---|---|---|
+| `tools` | Your harness alone | Every tool except the objective ones (`motus_execute`, `motus_mission_submit` and the rest) |
+| `agent` | Motus's agent; your harness sends the task and watches | The objective tools and the tools that only look (capture, windows, status) |
+| `hybrid` (default) | Both together | Every tool |
+
+A tool the mode does not offer is not listed and is refused with `tool_not_allowed`. Motus's own agent is not
+limited by the mode.
+
+**Debugger mode.** With `debug.record_prompts = true`, Motus keeps every request it sends to its model and every
+answer, one file per call in `debug\prompts` under its data folder, for fine-tuning. The files are sealed for
+your Windows user (DPAPI) because they hold what the model saw on the screen and what it typed. The key is never
+in them, and past 2 GiB the oldest go. `motus debug` says whether it is on and how many there are;
+`motus debug --export prompts.jsonl` writes them as JSON lines.
 
 ## Install
 
