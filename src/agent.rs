@@ -166,6 +166,20 @@ fn offered_by_definition() -> Vec<Value> {
     let person = json!({ "type": "object", "properties": {
         "display_name": { "type": "string" }, "address": { "type": "string" } }, "required": ["display_name"] });
     vec![
+        // Offered only to an agent that lists them, as the pointer tools: the built-in `desktop`
+        // does (`agents::DESKTOP_TOOLS`); an objective with no agent keeps the three.
+        tool(
+            "screen_click_label",
+            "Click an exact visible label in the foreground window when it is missing from the control map. Read screen_text first. The label must occur exactly once in fresh OCR. Afterwards read the new page or menu. Use a screen_text check at finish for visible evidence.",
+            json!({ "window": { "type": "integer" }, "label": { "type": "string" } }),
+            &["window", "label"],
+        ),
+        tool(
+            "windows_activate",
+            "Bring an existing objective window to the foreground. Use the numeric id from windows_list.",
+            json!({ "window_id": { "type": "integer" } }),
+            &["window_id"],
+        ),
         tool(
             "evidence_add",
             "Keep one item of evidence: its text is the lines you name of readings of this run (each \
@@ -328,18 +342,6 @@ fn offered_by_definition() -> Vec<Value> {
 pub fn offered() -> Vec<Value> {
     let window = json!({ "type": "integer", "description": "A window id." });
     vec![
-        tool(
-            "screen_click_label",
-            "Click an exact visible label in the foreground window when it is missing from the control map. Read screen_text first. The label must occur exactly once in fresh OCR. Afterwards read the new page or menu. Use a screen_text check at finish for visible evidence.",
-            json!({ "window": { "type": "integer" }, "label": { "type": "string" } }),
-            &["window", "label"],
-        ),
-        tool(
-            "windows_activate",
-            "Bring an existing objective window to the foreground. Use the numeric id from windows_list.",
-            json!({ "window_id": { "type": "integer" } }),
-            &["window_id"],
-        ),
         tool(
             "windows_list",
             "The open windows: id, title, process.",

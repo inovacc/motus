@@ -148,7 +148,7 @@ impl Definition {
                       approved it. Nothing is ever deleted; do not propose deleting anything. If the \
                       objective names no folder, give up and say so."
                 .into(),
-            keywords: ["organise", "organize", "organizar", "organiza", "ordena", "tidy", "sort the files", "files plan"].iter().map(|k| (*k).to_owned()).collect(),
+            keywords: ["organise", "organize", "organizar", "organiza", "ordena", "tidy", "sort the files", "the plan", "files plan", "el plan"].iter().map(|k| (*k).to_owned()).collect(),
             tools: Some(vec!["files_inventory".into(), "files_plan".into(), "files_apply".into()]),
             max_steps: Some(6),
             ..Self::built_in()
