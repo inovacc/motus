@@ -126,7 +126,7 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 56] = [
+static TABLE: [Entry; 57] = [
     tool!(
         "app_identify",
         false,
@@ -219,6 +219,11 @@ static TABLE: [Entry; 56] = [
     tool!("motus_submit", false, |d, c, a: crate::mcp::ExecuteArgs| {
         motus_submit(&d, &c, a)
     }),
+    tool!(
+        "motus_mission_submit",
+        false,
+        |d, c, a: crate::mcp::MissionSubmitArgs| { motus_mission_submit(&d, &c, a) }
+    ),
     tool!("motus_cancel", false, |d, c, a: crate::mcp::CancelArgs| {
         motus_cancel(&d, &c, a)
     }),
@@ -230,7 +235,7 @@ static TABLE: [Entry; 56] = [
     tool!(
         "motus_execute",
         false,
-        |d, c, a: crate::mcp::ExecuteArgs| { motus_execute(&d, &c, a) }
+        |d, c, a: crate::mcp::ExecuteArgs| { motus_execute_for_mcp(&d, &c, a) }
     ),
     tool!("status", true, |d, c, _a: NoArgs| status(&d, &c)),
     tool!("windows_list", true, |_d, _c, a: WindowsListArgs| {
@@ -517,13 +522,24 @@ impl Tools {
         ) {
             let scope = caller.scope();
             let unix = day_ago_ms() + 86_400_000;
+            let payload_bytes = match serde_json::to_vec(arguments) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    return Err(ToolOutcome::refused(
+                        name,
+                        code::POLICY_DENIED,
+                        "the call could not be bound to an approval payload".into(),
+                    ));
+                }
+            };
+            let payload_sha256 = win32::sha256_hex(&payload_bytes);
             let store = self
                 .guard
                 .approvals
                 .as_deref()
                 .and_then(|path| operations(path).ok());
-            match store.map(|store| store.approval_use(&scope, name, unix)) {
-                // The person approved this caller's next call of this tool: it goes on.
+            match store.map(|store| store.approval_use(&scope, name, Some(&payload_sha256), unix)) {
+                // The person approved this caller's exact call payload: it goes on.
                 Some(Ok(Some(approval))) => self.guard.write(&json!({
                     "at_ms": unix, "caller": scope, "tool": name, "impact": denied.impact.name(),
                     "level": denied.level, "decision": "approved_by_the_person", "approval_id": approval,
@@ -531,7 +547,17 @@ impl Tools {
                 _ => {
                     let asked = store.and_then(|store| {
                         let id = crate::desktop::new_id().chars().take(8).collect::<String>();
-                        store.approval_ask(&id, &scope, name, denied.impact.name(), denied.level, unix).ok()
+                        let home = self.guard.approvals.as_deref()?.parent()?;
+                        crate::approval_preview::save(home, &id, &json!({
+                            "tool": name,
+                            "arguments": arguments,
+                            "payload_sha256": payload_sha256,
+                        })).ok()?;
+                        let actual_id = store.approval_ask(&id, &scope, name, Some(&payload_sha256), denied.impact.name(), denied.level, unix).ok()?;
+                        if actual_id != id {
+                            crate::approval_preview::remove(home, &id);
+                        }
+                        Some(actual_id)
                     });
                     let mut detail = denied.detail(name);
                     if let Some(id) = &asked {
@@ -1116,8 +1142,191 @@ pub(crate) async fn windows_control_act(
     ToolOutcome::of(d.run(action, a.idempotency_key, caller.clone()).await)
 }
 
+/// A request budget shared by the mission and every child-agent objective it starts.
+#[derive(Clone, Copy)]
+enum MissionAiModality {
+    Text,
+    Visual,
+}
+
+struct MissionAiBudget {
+    limit: u32,
+    token_limit: u64,
+    used: std::sync::atomic::AtomicU32,
+    input_tokens: std::sync::atomic::AtomicU64,
+    output_tokens: std::sync::atomic::AtomicU64,
+    reserved_output_tokens: Mutex<u64>,
+    text_requests: std::sync::atomic::AtomicU32,
+    visual_requests: std::sync::atomic::AtomicU32,
+    text_input_tokens: std::sync::atomic::AtomicU64,
+    text_output_tokens: std::sync::atomic::AtomicU64,
+    visual_input_tokens: std::sync::atomic::AtomicU64,
+    visual_output_tokens: std::sync::atomic::AtomicU64,
+    started: std::time::Instant,
+    max_time: std::time::Duration,
+}
+
+impl MissionAiBudget {
+    fn new(limit: u32, token_limit: u64, max_time: std::time::Duration) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
+            token_limit,
+            used: std::sync::atomic::AtomicU32::new(0),
+            input_tokens: std::sync::atomic::AtomicU64::new(0),
+            output_tokens: std::sync::atomic::AtomicU64::new(0),
+            reserved_output_tokens: Mutex::new(0),
+            text_requests: std::sync::atomic::AtomicU32::new(0),
+            visual_requests: std::sync::atomic::AtomicU32::new(0),
+            text_input_tokens: std::sync::atomic::AtomicU64::new(0),
+            text_output_tokens: std::sync::atomic::AtomicU64::new(0),
+            visual_input_tokens: std::sync::atomic::AtomicU64::new(0),
+            visual_output_tokens: std::sync::atomic::AtomicU64::new(0),
+            started: std::time::Instant::now(),
+            max_time,
+        })
+    }
+
+    fn remaining(&self) -> std::time::Duration {
+        self.max_time.saturating_sub(self.started.elapsed())
+    }
+
+    fn take(&self) -> bool {
+        self.used
+            .try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |used| (used < self.limit).then_some(used + 1),
+            )
+            .is_ok()
+    }
+
+    fn begin_request(
+        &self,
+        max_output_tokens: u32,
+        modality: MissionAiModality,
+    ) -> Result<MissionAiReservation<'_>, crate::ai::AiError> {
+        if self.remaining().is_zero() {
+            return Err(crate::ai::AiError::MissionTimeLimit);
+        }
+        let mut reserved = self
+            .reserved_output_tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let remaining = self
+            .token_limit
+            .saturating_sub(self.tokens_used().saturating_add(*reserved));
+        if remaining == 0 {
+            return Err(crate::ai::AiError::Budget {
+                code: "mission_token_limit".into(),
+                retry_after: None,
+            });
+        }
+        if !self.take() {
+            return Err(crate::ai::AiError::Budget {
+                code: "mission_request_limit".into(),
+                retry_after: None,
+            });
+        }
+        let output_allowance = remaining.min(u64::from(max_output_tokens)) as u32;
+        *reserved = reserved.saturating_add(u64::from(output_allowance));
+        drop(reserved);
+        let counter = match modality {
+            MissionAiModality::Text => &self.text_requests,
+            MissionAiModality::Visual => &self.visual_requests,
+        };
+        counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(MissionAiReservation {
+            budget: self,
+            output_allowance,
+            modality,
+        })
+    }
+
+    fn used(&self) -> u32 {
+        self.used.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn tokens_used(&self) -> u64 {
+        self.input_tokens
+            .load(std::sync::atomic::Ordering::Acquire)
+            .saturating_add(
+                self.output_tokens
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )
+    }
+
+    #[cfg(test)]
+    fn tokens_remaining(&self) -> u64 {
+        let reserved = self
+            .reserved_output_tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.token_limit
+            .saturating_sub(self.tokens_used().saturating_add(*reserved))
+    }
+
+    fn record_reserved(
+        &self,
+        answer: &crate::ai::Answer,
+        modality: MissionAiModality,
+        output_allowance: u32,
+    ) {
+        let mut reserved = self
+            .reserved_output_tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *reserved = reserved.saturating_sub(u64::from(output_allowance));
+        self.input_tokens
+            .fetch_add(answer.input_tokens, std::sync::atomic::Ordering::AcqRel);
+        self.output_tokens
+            .fetch_add(answer.output_tokens, std::sync::atomic::Ordering::AcqRel);
+        let (input, output) = match modality {
+            MissionAiModality::Text => (&self.text_input_tokens, &self.text_output_tokens),
+            MissionAiModality::Visual => (&self.visual_input_tokens, &self.visual_output_tokens),
+        };
+        input.fetch_add(answer.input_tokens, std::sync::atomic::Ordering::AcqRel);
+        output.fetch_add(answer.output_tokens, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Holds a mission's output-token allowance while one provider request is in flight.
+struct MissionAiReservation<'a> {
+    budget: &'a MissionAiBudget,
+    output_allowance: u32,
+    modality: MissionAiModality,
+}
+
+impl MissionAiReservation<'_> {
+    fn output_allowance(&self) -> u32 {
+        self.output_allowance
+    }
+
+    fn record(mut self, answer: &crate::ai::Answer) {
+        self.budget
+            .record_reserved(answer, self.modality, self.output_allowance);
+        self.output_allowance = 0;
+    }
+}
+
+impl Drop for MissionAiReservation<'_> {
+    fn drop(&mut self) {
+        if self.output_allowance == 0 {
+            return;
+        }
+        let mut reserved = self
+            .budget
+            .reserved_output_tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *reserved = reserved.saturating_sub(u64::from(self.output_allowance));
+    }
+}
+
 /// Motus's model for an objective: the platform client, called off the async threads.
-struct LiveModel(Arc<crate::ai::Client<crate::ai::Https>>);
+struct LiveModel {
+    client: Arc<crate::ai::Client<crate::ai::Https>>,
+    mission_budget: Option<Arc<MissionAiBudget>>,
+}
 
 impl crate::agent::Model for LiveModel {
     async fn ask(
@@ -1126,18 +1335,47 @@ impl crate::agent::Model for LiveModel {
         messages: Vec<Value>,
         tools: Vec<Value>,
     ) -> Result<crate::ai::Answer, crate::ai::AiError> {
+        let reservation = self
+            .mission_budget
+            .as_ref()
+            .map(|budget| budget.begin_request(1024, MissionAiModality::Text))
+            .transpose()?;
+        let max_output_tokens = reservation
+            .as_ref()
+            .map_or(1024, MissionAiReservation::output_allowance);
         #[cfg(test)]
-        if let Some(stand_in) = stand_in_model().clone() {
-            return Ok(stand_in(&operation_id, &messages));
-        }
-        let client = Arc::clone(&self.0);
-        tokio::task::spawn_blocking(move || client.chat(&operation_id, &messages, &tools, 1024))
+        let answer = if let Some(stand_in) = stand_in_model().clone() {
+            Ok(stand_in(&operation_id, &messages))
+        } else {
+            let client = Arc::clone(&self.client);
+            tokio::task::spawn_blocking(move || {
+                client.chat(&operation_id, &messages, &tools, max_output_tokens)
+            })
             .await
             .unwrap_or_else(|e| {
                 Err(crate::ai::AiError::Unavailable(format!(
                     "the call did not finish: {e}"
                 )))
             })
+        };
+        #[cfg(not(test))]
+        let answer = {
+            let client = Arc::clone(&self.client);
+            tokio::task::spawn_blocking(move || {
+                client.chat(&operation_id, &messages, &tools, max_output_tokens)
+            })
+            .await
+            .unwrap_or_else(|e| {
+                Err(crate::ai::AiError::Unavailable(format!(
+                    "the call did not finish: {e}"
+                )))
+            })
+        };
+        let answer = answer?;
+        if let Some(reservation) = reservation {
+            reservation.record(&answer);
+        }
+        Ok(answer)
     }
 }
 
@@ -1170,7 +1408,20 @@ pub(crate) fn live_tools_for_test(
             approvals: None,
         },
         depth: 0,
+        operation_id: String::new(),
+        mission_budget: None,
+        cancellation: None,
+        pending_approval: Arc::new(Mutex::new(None)),
+        approval_scope: None,
     }
+}
+
+fn child_cancel_token(
+    parent: Option<&Arc<std::sync::atomic::AtomicBool>>,
+) -> Arc<std::sync::atomic::AtomicBool> {
+    parent
+        .cloned()
+        .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(false)))
 }
 
 /// Motus's own tools for an objective, run for the caller that gave it.
@@ -1181,6 +1432,15 @@ struct LiveTools {
     guard: crate::policy::Guard,
     /// 0 for an objective a caller gave; 1 for a run an agent started, which starts none.
     depth: u8,
+    operation_id: String,
+    mission_budget: Option<Arc<MissionAiBudget>>,
+    /// A parent operation's cancellation is shared with its child-agent run.
+    cancellation: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Set by a refused mission action so the owning run can checkpoint and return for approval.
+    pending_approval: Arc<Mutex<Option<String>>>,
+    /// Stable identity across a mission's explicit resumes; prevents another mission from using
+    /// the same caller/tool/argument approval.
+    approval_scope: Option<String>,
 }
 
 impl LiveTools {
@@ -1197,6 +1457,17 @@ impl LiveTools {
                     "agent_run",
                     "agent_depth",
                     "an agent started by an agent starts none".into(),
+                );
+            }
+            if self
+                .mission_budget
+                .as_ref()
+                .is_some_and(|budget| budget.remaining().is_zero())
+            {
+                return code::refusal(
+                    "agent_run",
+                    "time_limit",
+                    "the mission-wide duration limit has elapsed".into(),
                 );
             }
             // It amounts to giving an objective: that tool's gate, for the same caller.
@@ -1230,11 +1501,20 @@ impl LiveTools {
                 then_inputs: None,
                 resume_of: None,
             };
-            match prepare("agent_run", &self.desktop, &self.caller, asked) {
+            match prepare_with_budget(
+                "agent_run",
+                &self.desktop,
+                &self.caller,
+                asked,
+                None,
+                self.mission_budget.clone(),
+            ) {
                 Err(refused) => refused.report,
                 Ok(mut prepared) => {
                     prepared.world.depth = self.depth + 1;
-                    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let cancel = child_cancel_token(self.cancellation.as_ref());
+                    prepared.world.pending_approval = Arc::clone(&self.pending_approval);
+                    prepared.world.approval_scope = self.approval_scope.clone();
                     let id = prepared.id.clone();
                     running().insert(id.clone(), Arc::clone(&cancel));
                     let report = carry_out(prepared, cancel).await;
@@ -1265,7 +1545,41 @@ impl crate::agent::World for LiveTools {
             .guard
             .decide_call(&self.caller.scope(), tool, &arguments, now)
         {
-            return code::refusal(tool, code::POLICY_DENIED, denied.detail(tool));
+            let approval_id = match self.request_mission_approval(tool, &arguments, &denied, now) {
+                Ok(None) => None,
+                Ok(Some(id)) => Some(id),
+                Err(()) => return code::refusal(tool, code::POLICY_DENIED, denied.detail(tool)),
+            };
+            if let Some(approval_id) = approval_id {
+                let text = crate::notices::of_approval(
+                    &approval_id,
+                    &self.caller.scope().to_string(),
+                    tool,
+                    denied.impact.name(),
+                );
+                crate::notices::notices().post(
+                    crate::notices::PERSON,
+                    "critical",
+                    crate::notices::APPROVAL,
+                    &text,
+                    i64::try_from(crate::coordination::Now::real().unix_ms).unwrap_or(i64::MAX),
+                );
+                if let Ok(mut pending) = self.pending_approval.lock() {
+                    *pending = Some(approval_id.clone());
+                }
+                if let Some(cancel) = &self.cancellation {
+                    cancel.store(true, std::sync::atomic::Ordering::Release);
+                }
+                let mut refused = code::refusal(
+                    tool,
+                    code::POLICY_DENIED,
+                    format!(
+                        "this action is waiting for the person's approval; inspect it with `motus approvals show {approval_id}`, approve or deny it, then resume this mission"
+                    ),
+                );
+                refused["approval_id"] = json!(approval_id);
+                return refused;
+            }
         }
         let outcome = match tool {
             "windows_list" => match parse::<WindowsListArgs>(tool, arguments) {
@@ -1316,7 +1630,16 @@ impl crate::agent::World for LiveTools {
                 Err(refused) => refused,
             },
             "screen_capture" => match parse::<CaptureArgs>(tool, arguments) {
-                Ok(a) => screen_capture(&self.desktop, &self.caller, a).await,
+                Ok(a) => {
+                    screen_capture_for_operation(
+                        &self.desktop,
+                        &self.caller,
+                        a,
+                        self.mission_budget.as_ref(),
+                        &self.operation_id,
+                    )
+                    .await
+                }
                 Err(refused) => refused,
             },
             "command_run" => match parse::<crate::mcp::CommandRunArgs>(tool, arguments) {
@@ -1370,6 +1693,93 @@ impl crate::agent::World for LiveTools {
     }
 }
 
+impl LiveTools {
+    /// Consume a one-use approval for these exact mission arguments, or create a local encrypted
+    /// preview and a pending request. The plaintext remains only in this call's memory.
+    fn request_mission_approval(
+        &self,
+        tool: &str,
+        arguments: &Value,
+        denied: &crate::policy::Denied,
+        now_ms: u64,
+    ) -> Result<Option<String>, ()> {
+        // The versioned mission contract owns this pause/resume UX. Preserve the legacy
+        // motus_execute refusal behavior, whose resume contract has no approval checkpoint.
+        if self.mission_budget.is_none() {
+            return Err(());
+        }
+        let path = self.guard.approvals.as_deref().ok_or(())?;
+        let scope = self.caller.scope();
+        let mission_scope = self.approval_scope.as_deref().ok_or(())?;
+        let digest = mission_approval_digest(mission_scope, tool, arguments)?;
+        let now = i64::try_from(now_ms).map_err(|_| ())?;
+        let store = operations(path).map_err(|_| ())?;
+        if let Some(approval_id) = store
+            .approval_use(&scope, tool, Some(&digest), now)
+            .map_err(|_| ())?
+        {
+            self.guard.write(&json!({
+                "at_ms": now,
+                "caller": scope,
+                "tool": tool,
+                "impact": denied.impact.name(),
+                "level": denied.level,
+                "decision": "approved_by_the_person",
+                "approval_id": approval_id,
+            }));
+            return Ok(None);
+        }
+        let home = path.parent().ok_or(())?;
+        let id = crate::desktop::new_id().chars().take(8).collect::<String>();
+        if crate::approval_preview::save(
+            home,
+            &id,
+            &json!({
+                "mission_id": mission_scope,
+                "tool": tool,
+                "arguments": arguments,
+                "payload_sha256": digest,
+            }),
+        )
+        .is_err()
+        {
+            return Err(());
+        }
+        let approval_id = match store
+            .approval_ask(
+                &id,
+                &scope,
+                tool,
+                Some(&digest),
+                denied.impact.name(),
+                denied.level,
+                now,
+            )
+            .map_err(|_| ())
+        {
+            Ok(approval_id) => approval_id,
+            Err(()) => {
+                crate::approval_preview::remove(home, &id);
+                return Err(());
+            }
+        };
+        if approval_id != id {
+            crate::approval_preview::remove(home, &id);
+        }
+        Ok(Some(approval_id))
+    }
+}
+
+fn mission_approval_digest(mission_id: &str, tool: &str, arguments: &Value) -> Result<String, ()> {
+    let payload = serde_json::to_vec(&json!({
+        "mission_id": mission_id,
+        "tool": tool,
+        "arguments": arguments,
+    }))
+    .map_err(|_| ())?;
+    Ok(win32::sha256_hex(&payload))
+}
+
 /// An objective ready to start: checked, with its model, its tools and its record begun.
 struct Prepared {
     objective: String,
@@ -1389,6 +1799,8 @@ struct Prepared {
     id: String,
     /// Where it is recorded, or why it could not be.
     store: Result<&'static crate::operations::Store, String>,
+    mission_budget: Option<Arc<MissionAiBudget>>,
+    allow_clarification: bool,
 }
 
 /// What an operation that takes up an interrupted one starts from: the objective, and what the agent
@@ -1441,6 +1853,27 @@ fn prepare(
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
 ) -> Result<Prepared, ToolOutcome> {
+    prepare_with_budget(action, d, caller, a, None, None)
+}
+
+fn prepare_with_contract(
+    action: &str,
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: crate::mcp::ExecuteArgs,
+    operation_contract: Option<Value>,
+) -> Result<Prepared, ToolOutcome> {
+    prepare_with_budget(action, d, caller, a, operation_contract, None)
+}
+
+fn prepare_with_budget(
+    action: &str,
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: crate::mcp::ExecuteArgs,
+    operation_contract: Option<Value>,
+    inherited_budget: Option<Arc<MissionAiBudget>>,
+) -> Result<Prepared, ToolOutcome> {
     let refuse =
         |code: &'static str, detail: String| ToolOutcome::of(code::refusal(action, code, detail));
     let mut objective = a.objective.trim().to_owned();
@@ -1453,6 +1886,12 @@ fn prepare(
     let (paths, config) = crate::engine::load()
         .map_err(|e| e.to_string())
         .map_err(|why| refuse(code::FAILED, why))?;
+    if !mission_platform_route_allowed(operation_contract.as_ref(), &config.ai.base_url) {
+        return Err(refuse(
+            "model_not_platform",
+            "mission/1 only sends requests to https://ai.inovacc.dev; this machine is configured for another AI host".into(),
+        ));
+    }
     // Taking up an interrupted operation: its owner only, and only in that state.
     let mut resumed = (None, String::new());
     if let Some(of) = a.resume_of.as_deref().map(str::trim) {
@@ -1576,12 +2015,32 @@ fn prepare(
         .route
         .clone()
         .unwrap_or_else(|| config.ai.model.clone());
-    let model = LiveModel(Arc::new(crate::ai::Client::new(
-        &config.ai.base_url,
-        &route,
-        key,
-        crate::ai::Https,
-    )));
+    let mission_budget = inherited_budget.or_else(|| {
+        operation_contract.as_ref().and_then(|contract| {
+            let limits = contract
+                .get("remaining_limits")
+                .unwrap_or(&contract["limits"]);
+            let requests = limits["max_remote_ai_requests"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())?;
+            let duration_ms = limits["max_duration_ms"].as_u64()?;
+            let tokens = limits["max_tokens"].as_u64()?;
+            Some(MissionAiBudget::new(
+                requests,
+                tokens,
+                std::time::Duration::from_millis(duration_ms),
+            ))
+        })
+    });
+    let model = LiveModel {
+        client: Arc::new(crate::ai::Client::new(
+            &config.ai.base_url,
+            &route,
+            key,
+            crate::ai::Https,
+        )),
+        mission_budget: mission_budget.clone(),
+    };
     let limits = crate::agent::Limits {
         // An agent narrows what the caller allows and never widens it.
         allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
@@ -1596,6 +2055,11 @@ fn prepare(
             .min(agent.max_steps.unwrap_or(40)),
         max_time: std::time::Duration::from_millis(
             a.timeout_ms.unwrap_or(180_000).clamp(1_000, 600_000),
+        )
+        .min(
+            mission_budget
+                .as_ref()
+                .map_or(std::time::Duration::MAX, |budget| budget.remaining()),
         ),
         max_tokens: a
             .max_tokens
@@ -1608,7 +2072,12 @@ fn prepare(
     let id = crate::desktop::new_id();
     // The record: begun before the first step, a checkpoint per step, the end with the report.
     let store = operations(&paths.operations).and_then(|store| {
-        match store.begin(&id, &caller.scope().to_string(), &objective) {
+        match store.begin_with_contract(
+            &id,
+            &caller.scope().to_string(),
+            &objective,
+            operation_contract.as_ref(),
+        ) {
             Ok(()) => Ok(store),
             Err(error) => Err(error.to_string()),
         }
@@ -1622,9 +2091,16 @@ fn prepare(
             guard: crate::policy::Guard {
                 policy: config.policy.clone(),
                 trail: Some(paths.audit.clone()),
-                approvals: None,
+                approvals: Some(paths.operations.clone()),
             },
             depth: 0,
+            operation_id: id.clone(),
+            mission_budget: mission_budget.clone(),
+            cancellation: None,
+            pending_approval: Arc::new(Mutex::new(None)),
+            approval_scope: mission_budget
+                .as_ref()
+                .map(|_| resumed.0.clone().unwrap_or_else(|| id.clone())),
         },
         limits,
         agent: crate::agents::Definition {
@@ -1637,7 +2113,16 @@ fn prepare(
         resumed,
         id,
         store,
+        mission_budget,
+        allow_clarification: operation_contract
+            .as_ref()
+            .is_some_and(|contract| contract["version"] == "mission/1"),
     })
+}
+
+fn mission_platform_route_allowed(contract: Option<&Value>, base_url: &str) -> bool {
+    contract.is_none_or(|contract| contract["version"] != "mission/1")
+        || crate::acquisition::on_platform(base_url)
 }
 
 /// Runs a prepared objective to its end, records it and returns its report.
@@ -1645,7 +2130,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     let Prepared {
         objective,
         model,
-        world,
+        mut world,
         limits,
         agent,
         memory,
@@ -1654,7 +2139,11 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         resumed,
         id,
         store,
+        mission_budget,
+        allow_clarification,
     } = p;
+    world.cancellation = Some(Arc::clone(&cancel));
+    world.pending_approval = Arc::new(Mutex::new(None));
     let lost: Mutex<Option<String>> = Mutex::new(None);
     let checkpoint = |n: usize, step: &Value| {
         if let Ok(store) = &store
@@ -1678,6 +2167,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         ),
         tools,
         output_keys: agent.output_keys.clone(),
+        allow_clarification,
     };
     if let Ok(store) = &store {
         for (name, _) in &skills.0 {
@@ -1698,15 +2188,87 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     )
     .await;
     drop(held);
+    let pending_approval = world
+        .pending_approval
+        .lock()
+        .ok()
+        .and_then(|pending| pending.clone());
     report["operation_id"] = json!(id);
+    if let Some(approval_id) = pending_approval {
+        report["status"] = json!("interrupted");
+        report["code"] = json!("awaiting_approval");
+        report["approval_id"] = json!(approval_id);
+        report["summary"] = json!(format!(
+            "mission paused at a policy checkpoint; inspect with `motus approvals show {approval_id}`, approve or deny the exact action, then resume with motus_mission_submit resume_of"
+        ));
+    }
+    if let Some(budget) = &mission_budget {
+        report["usage"]["mission_ai_requests_attempted"] = json!(budget.used());
+        report["usage"]["mission_input_tokens"] = json!(
+            budget
+                .input_tokens
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        report["usage"]["mission_output_tokens"] = json!(
+            budget
+                .output_tokens
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        report["usage"]["mission_text_requests_attempted"] = json!(
+            budget
+                .text_requests
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        report["usage"]["mission_visual_requests_attempted"] = json!(
+            budget
+                .visual_requests
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        report["usage"]["mission_text_input_tokens"] = json!(
+            budget
+                .text_input_tokens
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        report["usage"]["mission_text_output_tokens"] = json!(
+            budget
+                .text_output_tokens
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        report["usage"]["mission_visual_input_tokens"] = json!(
+            budget
+                .visual_input_tokens
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        report["usage"]["mission_visual_output_tokens"] = json!(
+            budget
+                .visual_output_tokens
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+    }
     report["agent"] = json!({ "name": agent.name, "version": agent.version, "route": agent.route });
     if !taken.is_empty() {
         report["agent"]["tools_denied_by_person"] = json!(taken);
     }
-    if let Ok((_, config)) = crate::engine::load()
-        && let Some(cost) = cost_of(&config.ai, agent.route.as_deref(), &report["usage"])
-    {
-        report["usage"]["cost"] = cost;
+    if let Ok((_, config)) = crate::engine::load() {
+        if let Some(budget) = &mission_budget {
+            let text_route = agent.route.as_deref().unwrap_or(&config.ai.model);
+            report["usage"]["mission_text_route"] = json!(text_route);
+            report["usage"]["mission_visual_route"] = json!(config.ai.model);
+            report["usage"]["cost"] = mission_cost_of(
+                &config.ai,
+                text_route,
+                &json!({
+                    "input_tokens": budget.text_input_tokens.load(std::sync::atomic::Ordering::Acquire),
+                    "output_tokens": budget.text_output_tokens.load(std::sync::atomic::Ordering::Acquire),
+                }),
+                &json!({
+                    "input_tokens": budget.visual_input_tokens.load(std::sync::atomic::Ordering::Acquire),
+                    "output_tokens": budget.visual_output_tokens.load(std::sync::atomic::Ordering::Acquire),
+                }),
+            );
+        } else if let Some(cost) = cost_of(&config.ai, agent.route.as_deref(), &report["usage"]) {
+            report["usage"]["cost"] = cost;
+        }
     }
     report["memory_used"] = json!(memory.0);
     if let Some(of) = &resumed.0 {
@@ -1768,6 +2330,14 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         report["code"].as_str().unwrap_or("failed"),
         was_paused,
     );
+    let (to, code) = if report["code"] == "awaiting_approval" {
+        (
+            crate::operations::INTERRUPTED,
+            "awaiting_approval".to_owned(),
+        )
+    } else {
+        (to, code)
+    };
     if code == "paused" {
         report["code"] = json!(code);
         report["summary"] = json!("paused by its owner; resume_of takes it up");
@@ -1805,16 +2375,73 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
 /// The addresses of the evidence one stored operation has, each with the operation and what it
 /// was for: what `resources/list` gives.
 fn resources_of(operation: &Value) -> Vec<Value> {
-    at_level(operation, "summary")["evidence"]
+    let id = operation["operation_id"].as_str().unwrap_or_default();
+    operation["steps"]
         .as_array()
-        .map(|list| {
-            list.iter().map(|uri| json!({ "uri": uri, "operation_id": operation["operation_id"], "objective": operation["objective"] })).collect()
+        .into_iter()
+        .flatten()
+        .filter(|row| !row["step"]["evidence"].is_null())
+        .filter_map(|row| row["n"].as_i64())
+        .map(|n| {
+            json!({
+                "uri": evidence_ref(id, n),
+                "operation_id": operation["operation_id"],
+                "objective": operation["objective"]
+            })
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 pub(crate) const DETAIL_LEVELS: [&str; 5] =
     ["minimal", "summary", "standard", "detailed", "diagnostic"];
+const MAX_OPERATION_RESPONSE_BYTES: usize = 64 * 1024;
+const MAX_OPERATION_SUMMARY_CHARS: usize = 4_000;
+const MAX_RECENT_OBJECTIVE_CHARS: usize = 160;
+
+/// The ordinary mission-polling response is compact unless the caller opts into more detail.
+fn operation_detail(detail: Option<&str>) -> &str {
+    detail.unwrap_or("summary")
+}
+
+fn compact_operation_summary(summary: &str) -> String {
+    let mut chars = summary.chars();
+    let mut compact: String = chars.by_ref().take(MAX_OPERATION_SUMMARY_CHARS).collect();
+    if chars.next().is_some() {
+        compact.pop();
+        compact.push('…');
+    }
+    compact
+}
+
+fn compact_recent_operation(mut operation: Value) -> Value {
+    if let Some(objective) = operation["objective"].as_str() {
+        let mut chars = objective.chars();
+        let mut short: String = chars.by_ref().take(MAX_RECENT_OBJECTIVE_CHARS).collect();
+        if chars.next().is_some() {
+            short.pop();
+            short.push('…');
+        }
+        operation["objective"] = json!(short);
+    }
+    operation
+}
+
+/// Keeps an operation response within the caller-context budget without cutting JSON or evidence.
+fn bound_operation_response(answer: Value) -> Value {
+    // `ToolOutcome::text` uses pretty JSON, so measure that exact wire text rather than compact JSON.
+    let bytes = serde_json::to_string_pretty(&answer).map_or(usize::MAX, |text| text.len());
+    if bytes <= MAX_OPERATION_RESPONSE_BYTES {
+        return answer;
+    }
+    json!({
+        "status": "failed",
+        "code": "operation_response_too_large",
+        "operation_id": answer["operation_id"],
+        "response_bytes": bytes,
+        "maximum_bytes": MAX_OPERATION_RESPONSE_BYTES,
+        "detail": "read operation_id with motus_operation and request a compact detail level or a smaller evidence-record page"
+    })
+}
 
 /// The reference of the evidence of step `n` of operation `id`.
 fn evidence_ref(id: &str, n: i64) -> String {
@@ -1933,6 +2560,32 @@ fn cost_of(ai: &crate::config::Ai, route: Option<&str>, usage: &Value) -> Option
     )
 }
 
+/// A mission may use different configured routes for text and screenshot questions; never charge
+/// their combined usage against one route's local price.
+fn mission_cost_of(
+    ai: &crate::config::Ai,
+    text_route: &str,
+    text_usage: &Value,
+    visual_usage: &Value,
+) -> Value {
+    let text = cost_of(ai, Some(text_route), text_usage);
+    let visual = cost_of(ai, Some(&ai.model), visual_usage);
+    let total = match (&text, &visual) {
+        (Some(text), Some(visual)) if text["currency"] == visual["currency"] => text["micros"]
+            .as_u64()
+            .zip(visual["micros"].as_u64())
+            .map(|(text, visual)| text.saturating_add(visual)),
+        _ => None,
+    };
+    json!({
+        "text": text,
+        "visual": visual,
+        "total_micros": total,
+        "currency": ai.currency,
+        "from": "the prices in the configuration; total is null unless both modality routes are priced"
+    })
+}
+
 /// One picture (`before` or `after`) of the evidence a step left, as the PNG that was kept.
 fn evidence_picture(stored: &Value, n: i64, side: &str) -> Result<Vec<u8>, (&'static str, String)> {
     if !["before", "after"].contains(&side) {
@@ -1971,7 +2624,7 @@ fn evidence_picture(stored: &Value, n: i64, side: &str) -> Result<Vec<u8>, (&'st
 }
 
 /// A stored operation at one of [`DETAIL_LEVELS`]. What says something went wrong or is not over is
-/// at every level: the state, the code, how many steps were not ok, a record that was not stored.
+/// at every level: the state, the code, the count of steps that were not ok, and a record that was not stored.
 fn at_level(operation: &Value, level: &str) -> Value {
     if level == "diagnostic" {
         return operation.clone();
@@ -2002,13 +2655,27 @@ fn at_level(operation: &Value, level: &str) -> Value {
     for key in ["objective", "created_ms", "updated_ms"] {
         out[key] = operation[key].clone();
     }
-    for key in ["summary", "usage", "resumes", "agent"] {
+    if !operation["contract"].is_null() {
+        out["contract"] = operation["contract"].clone();
+    }
+    if let Some(summary) = report["summary"].as_str() {
+        out["summary"] = json!(compact_operation_summary(summary));
+    }
+    if let Some(approval_id) = report["approval_id"].as_str() {
+        out["approval_id"] = json!(approval_id);
+    }
+    for key in ["usage", "numbers", "elapsed_ms", "resumes", "agent"] {
         if !report[key].is_null() {
             out[key] = report[key].clone();
         }
     }
     if let Some(v) = report.get("verification") {
         out["checks_held"] = json!(v["checks_held"].as_array().map_or(0, Vec::len));
+    }
+    if level == "summary" {
+        // A mission summary is fixed-size with respect to observations and recoverable errors.
+        // Step details and evidence are fetched only after opting into a richer detail level.
+        return out;
     }
     // The evidence the steps left, by reference: `motus_operation` with `evidence` answers one.
     let id = operation["operation_id"].as_str().unwrap_or_default();
@@ -2020,10 +2687,6 @@ fn at_level(operation: &Value, level: &str) -> Value {
         .collect();
     if !refs.is_empty() {
         out["evidence"] = json!(refs);
-    }
-    if level == "summary" {
-        out["not_ok"] = json!(not_ok.iter().map(|row| brief(row)).collect::<Vec<_>>());
-        return out;
     }
     if level == "standard" {
         out["step_list"] = json!(steps.iter().map(brief).collect::<Vec<_>>());
@@ -2103,6 +2766,10 @@ fn program_run_end(report: &Value) -> (&'static str, String) {
 /// The state and the code an operation is recorded with, from its report and whether its owner asked a pause.
 fn ended_as(status: &str, code: &str, paused: bool) -> (&'static str, String) {
     match (status, code) {
+        ("interrupted", "needs_clarification") => (
+            crate::operations::INTERRUPTED,
+            "needs_clarification".to_owned(),
+        ),
         ("completed", _) => (crate::operations::COMPLETED, code.to_owned()),
         (_, "cancelled") if paused => (crate::operations::INTERRUPTED, "paused".to_owned()),
         (_, "cancelled") => (crate::operations::CANCELLED, code.to_owned()),
@@ -2204,6 +2871,65 @@ pub(crate) async fn motus_execute(
     .await;
     keep_then(&id, &report);
     ToolOutcome::of(report)
+}
+
+/// The caller-facing objective result: one bounded summary, with step detail available from the
+/// operation record by ID. The in-process Rust API above continues to return the full report.
+pub(crate) async fn motus_execute_for_mcp(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: crate::mcp::ExecuteArgs,
+) -> ToolOutcome {
+    let outcome = motus_execute(d, caller, a).await;
+    if outcome.report["operation_id"].as_str().is_none() {
+        return outcome;
+    }
+    ToolOutcome::of(bound_operation_response(compact_execute_report(
+        &outcome.report,
+    )))
+}
+
+fn compact_execute_report(report: &Value) -> Value {
+    let steps = report["steps"].as_array().cloned().unwrap_or_default();
+    let steps_not_ok = steps
+        .iter()
+        .filter(|step| {
+            step["code"]
+                .as_str()
+                .is_some_and(|code| !["ok", "done", "answered"].contains(&code))
+        })
+        .count();
+    let verification = &report["verification"]["checks_held"];
+    let mut compact = json!({
+        "action": "motus_execute",
+        "status": report["status"],
+        "code": report["code"],
+        "operation_id": report["operation_id"],
+        "objective": report["objective"],
+        "summary": compact_operation_summary(report["summary"].as_str().unwrap_or_default()),
+        "steps": steps.len(),
+        "steps_not_ok": steps_not_ok,
+        "checks_held": verification.as_array().map_or(0, Vec::len),
+        "usage": report["usage"],
+        "numbers": report["numbers"],
+        "elapsed_ms": report["elapsed_ms"],
+        "agent": report["agent"],
+    });
+    if report["record"]["stored"] == false {
+        compact["record"] = report["record"].clone();
+    }
+    if let Some(next) = report.get("then") {
+        compact["then"] = if next["operation_id"].as_str().is_some() {
+            compact_execute_report(next)
+        } else {
+            json!({
+                "status": next["status"],
+                "code": next["code"],
+                "detail": next["detail"]
+            })
+        };
+    }
+    compact
 }
 
 /// The most agents a chain names after the first run: a chain cannot grow without end.
@@ -2376,10 +3102,371 @@ fn handed_on(report: &Value) -> Result<Value, &'static str> {
 }
 
 /// Starts an objective and answers at once; the operation runs in this process.
+fn mission_contract_issue(
+    a: &crate::mcp::MissionSubmitArgs,
+) -> Option<(&'static str, &'static str)> {
+    if a.contract_version != "mission/1" {
+        return Some(("contract_version", "mission/1"));
+    }
+    for (field, actual, supported) in [
+        ("execution_mode", a.execution_mode.as_str(), "autonomous"),
+        (
+            "feedback_policy",
+            a.feedback_policy.as_str(),
+            "essential_only",
+        ),
+        ("context_policy", a.context_policy.as_str(), "isolated"),
+        (
+            "remote_ai_provider",
+            a.remote_ai_provider.as_str(),
+            "inovacc_platform",
+        ),
+        (
+            "privacy_policy",
+            a.privacy_policy.as_str(),
+            "authorized_platform_ai",
+        ),
+    ] {
+        if actual != supported {
+            return Some((field, supported));
+        }
+    }
+    if a.allow_host_inference {
+        return Some((
+            "allow_host_inference",
+            "false; host inference is unsupported",
+        ));
+    }
+    if a.allow_host_sampling {
+        return Some(("allow_host_sampling", "false; host sampling is unsupported"));
+    }
+    if !a.persist_checkpoints {
+        return Some(("persist_checkpoints", "true for mission/1"));
+    }
+    if (a.objective.trim().is_empty() && a.resume_of.is_none())
+        || a.objective.chars().count() > 4000
+    {
+        return Some(("objective", "1 to 4000 characters, or empty when resuming"));
+    }
+    if a.resume_of
+        .as_deref()
+        .is_some_and(|id| id.trim().is_empty() || id.chars().count() > 128)
+    {
+        return Some(("resume_of", "a non-empty operation id up to 128 characters"));
+    }
+    if a.clarification
+        .as_deref()
+        .is_some_and(|answer| answer.trim().is_empty() || answer.chars().count() > 3500)
+    {
+        return Some(("clarification", "1 to 3500 non-whitespace characters"));
+    }
+    if a.clarification.is_some() && a.resume_of.is_none() {
+        return Some(("clarification", "only when resuming a mission"));
+    }
+    if a.max_steps.is_some_and(|n| !(1..=40).contains(&n)) {
+        return Some(("max_steps", "1 to 40"));
+    }
+    if a.max_remote_ai_requests
+        .is_some_and(|n| !(1..=200).contains(&n))
+    {
+        return Some(("max_remote_ai_requests", "1 to 200"));
+    }
+    if a.max_duration_ms
+        .is_some_and(|n| !(1000..=600_000).contains(&n))
+    {
+        return Some(("max_duration_ms", "1000 to 600000"));
+    }
+    if a.max_tokens
+        .is_some_and(|n| !(1000..=2_000_000).contains(&n))
+    {
+        return Some(("max_tokens", "1000 to 2000000"));
+    }
+    None
+}
+
+fn clarification_resume_issue(
+    requested: bool,
+    answer: Option<&str>,
+) -> Option<(&'static str, &'static str)> {
+    match (requested, answer) {
+        (true, None) => Some((
+            "clarification_required",
+            "this mission paused for clarification; provide clarification when resuming",
+        )),
+        (false, Some(_)) => Some((
+            "clarification_unexpected",
+            "this mission did not request clarification",
+        )),
+        _ => None,
+    }
+}
+
+fn remaining_mission_limits(
+    original: &Value,
+    cumulative: &Value,
+    args: &crate::mcp::MissionSubmitArgs,
+    started_ms: u64,
+    now_ms: u64,
+) -> Result<Value, (&'static str, String)> {
+    let cap = |given: Option<u64>, field: &str| -> Result<u64, (&'static str, String)> {
+        let maximum = original[field].as_u64().ok_or_else(|| {
+            (
+                code::INVALID,
+                format!("interrupted mission has no {field} limit"),
+            )
+        })?;
+        let requested = given.unwrap_or(maximum);
+        if requested > maximum {
+            return Err((
+                "mission_budget_widened",
+                format!("{field} cannot exceed the interrupted mission's original limit"),
+            ));
+        }
+        Ok(requested)
+    };
+    let elapsed = now_ms.saturating_sub(started_ms);
+    let remaining = json!({
+        "max_steps": cap(args.max_steps.map(u64::from), "max_steps")?
+            .saturating_sub(cumulative["max_steps"].as_u64().unwrap_or(0)),
+        "max_remote_ai_requests": cap(args.max_remote_ai_requests.map(u64::from), "max_remote_ai_requests")?
+            .saturating_sub(cumulative["max_remote_ai_requests"].as_u64().unwrap_or(0)),
+        "max_duration_ms": cap(args.max_duration_ms, "max_duration_ms")?
+            .min(original["max_duration_ms"].as_u64().unwrap_or(0).saturating_sub(elapsed)),
+        "max_tokens": cap(args.max_tokens, "max_tokens")?
+            .saturating_sub(cumulative["input_tokens"].as_u64().unwrap_or(0))
+            .saturating_sub(cumulative["output_tokens"].as_u64().unwrap_or(0)),
+    });
+    if remaining["max_steps"].as_u64().unwrap_or(0) == 0
+        || remaining["max_remote_ai_requests"].as_u64().unwrap_or(0) == 0
+        || remaining["max_duration_ms"].as_u64().unwrap_or(0) == 0
+        || remaining["max_tokens"].as_u64().unwrap_or(0) == 0
+    {
+        return Err((
+            "budget_limit",
+            "the interrupted mission has no remaining budget".into(),
+        ));
+    }
+    Ok(remaining)
+}
+
+fn mission_usage_complete(usage: &Value) -> bool {
+    [
+        "model_calls",
+        "mission_ai_requests_attempted",
+        "mission_input_tokens",
+        "mission_output_tokens",
+    ]
+    .iter()
+    .all(|key| usage[*key].as_u64().is_some())
+}
+
+/// Carries the original authorization and aggregate limits forward when a mission is resumed.
+/// Usage from each ended segment is accumulated before the next segment is allowed to run.
+fn resumed_mission_contract(
+    args: &crate::mcp::MissionSubmitArgs,
+    caller: &Caller,
+    resume_of: &str,
+) -> Result<Value, ToolOutcome> {
+    let refuse = |code_name, detail: String| {
+        ToolOutcome::of(code::refusal("motus_mission_submit", code_name, detail))
+    };
+    let (paths, _) =
+        crate::engine::load().map_err(|error| refuse(code::FAILED, error.to_string()))?;
+    let store =
+        operations(&paths.operations).map_err(|why| refuse("operations_store_failed", why))?;
+    let previous = store
+        .get(&caller.scope().to_string(), resume_of)
+        .map_err(|error| refuse(error.code(), error.to_string()))?;
+    if previous["state"] != crate::operations::INTERRUPTED {
+        return Err(refuse(
+            "operation_state",
+            format!(
+                "mission is {}; only an interrupted mission can be resumed",
+                previous["state"].as_str().unwrap_or("ended")
+            ),
+        ));
+    }
+    if let Some((code_name, detail)) = clarification_resume_issue(
+        previous["code"] == "needs_clarification",
+        args.clarification.as_deref(),
+    ) {
+        return Err(refuse(code_name, detail.into()));
+    }
+    let old = previous["contract"].clone();
+    if old["version"] != "mission/1" || old["privacy_policy"] != "authorized_platform_ai" {
+        return Err(refuse(
+            code::INVALID,
+            "resume_of is not a mission/1 operation with the required privacy declaration".into(),
+        ));
+    }
+    if old["allow_mutations"].as_bool() != Some(args.allow_mutations) {
+        return Err(refuse(
+            "mission_scope_changed",
+            "allow_mutations must match the interrupted mission".into(),
+        ));
+    }
+    let report_usage = &previous["report"]["usage"];
+    if !mission_usage_complete(report_usage) {
+        return Err(refuse(
+            "mission_usage_unavailable",
+            "the interrupted mission has no complete persisted budget usage; it cannot resume without risking a budget reset".into(),
+        ));
+    }
+    let previous_cumulative = &old["cumulative"];
+    let cumulative = json!({
+        "max_steps": previous_cumulative["max_steps"].as_u64().unwrap_or(0)
+            .saturating_add(report_usage["model_calls"].as_u64().unwrap_or(0)),
+        "max_remote_ai_requests": previous_cumulative["max_remote_ai_requests"].as_u64().unwrap_or(0)
+            .saturating_add(report_usage["mission_ai_requests_attempted"].as_u64().unwrap_or(0)),
+        "input_tokens": previous_cumulative["input_tokens"].as_u64().unwrap_or(0)
+            .saturating_add(report_usage["mission_input_tokens"].as_u64().unwrap_or(0)),
+        "output_tokens": previous_cumulative["output_tokens"].as_u64().unwrap_or(0)
+            .saturating_add(report_usage["mission_output_tokens"].as_u64().unwrap_or(0)),
+    });
+    let started_ms = old["started_ms"].as_u64().unwrap_or_else(|| {
+        previous["created_ms"]
+            .as_u64()
+            .unwrap_or_else(|| crate::coordination::Now::real().unix_ms)
+    });
+    let remaining = remaining_mission_limits(
+        &old["limits"],
+        &cumulative,
+        args,
+        started_ms,
+        crate::coordination::Now::real().unix_ms,
+    )
+    .map_err(|(code_name, detail)| refuse(code_name, detail))?;
+    let mut contract = old;
+    if let Some(value) = args.max_steps {
+        contract["limits"]["max_steps"] = json!(value);
+    }
+    if let Some(value) = args.max_remote_ai_requests {
+        contract["limits"]["max_remote_ai_requests"] = json!(value);
+    }
+    if let Some(value) = args.max_duration_ms {
+        contract["limits"]["max_duration_ms"] = json!(value);
+    }
+    if let Some(value) = args.max_tokens {
+        contract["limits"]["max_tokens"] = json!(value);
+    }
+    contract["cumulative"] = cumulative;
+    contract["started_ms"] = json!(started_ms);
+    contract["remaining_limits"] = remaining;
+    Ok(contract)
+}
+
+pub(crate) async fn motus_mission_submit(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    mut a: crate::mcp::MissionSubmitArgs,
+) -> ToolOutcome {
+    if let Some((field, expected)) = mission_contract_issue(&a) {
+        return ToolOutcome::of(code::refusal(
+            "motus_mission_submit",
+            code::INVALID,
+            format!("{field} must be {expected}"),
+        ));
+    }
+
+    let mut contract = json!({
+        "version": "mission/1",
+        "execution_mode": "autonomous",
+        "feedback_policy": "essential_only",
+        "context_policy": "isolated",
+        "remote_ai_provider": "inovacc_platform",
+        "allow_host_inference": false,
+        "allow_host_sampling": false,
+        "privacy_policy": "authorized_platform_ai",
+        "platform_ai_authorized": true,
+        "allow_mutations": a.allow_mutations,
+        "persist_checkpoints": true,
+        "limits": {
+            "max_steps": a.max_steps.unwrap_or(12),
+            "max_duration_ms": a.max_duration_ms.unwrap_or(180_000),
+            "max_tokens": a.max_tokens.unwrap_or(200_000),
+            "max_remote_ai_requests": a.max_remote_ai_requests.unwrap_or(120),
+        },
+        "cumulative": {"max_steps": 0, "max_remote_ai_requests": 0, "input_tokens": 0, "output_tokens": 0},
+        "started_ms": crate::coordination::Now::real().unix_ms,
+    });
+    if let Some(resume_of) = a.resume_of.as_deref() {
+        let adjusted = match resumed_mission_contract(&a, caller, resume_of) {
+            Ok(adjusted) => adjusted,
+            Err(outcome) => return outcome,
+        };
+        a.max_steps = adjusted["remaining_limits"]["max_steps"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok());
+        a.max_duration_ms = adjusted["remaining_limits"]["max_duration_ms"].as_u64();
+        a.max_remote_ai_requests = adjusted["remaining_limits"]["max_remote_ai_requests"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok());
+        a.max_tokens = adjusted["remaining_limits"]["max_tokens"].as_u64();
+        contract = adjusted;
+    }
+    let submitted = motus_submit_with_contract(
+        d,
+        caller,
+        crate::mcp::ExecuteArgs {
+            objective: a.objective,
+            allow_mutations: Some(a.allow_mutations),
+            acquisition: None,
+            max_steps: a.max_steps,
+            timeout_ms: a.max_duration_ms,
+            max_tokens: a.max_tokens,
+            agent: None,
+            resume_of: a.resume_of.clone(),
+            input: a
+                .clarification
+                .take()
+                .map(|answer| json!({ "clarification": answer })),
+            then_agent: None,
+            then_objectives: None,
+            then_inputs: None,
+        },
+        Some(contract),
+    )
+    .await;
+    if submitted.is_error {
+        let mut result = submitted;
+        result.report["action"] = json!("motus_mission_submit");
+        return result;
+    }
+    let id = submitted
+        .report
+        .get("operation_id")
+        .cloned()
+        .unwrap_or(Value::Null);
+    ToolOutcome::of(json!({
+        "action": "motus_mission_submit",
+        "contract_version": "mission/1",
+        "status": "accepted",
+        "code": code::OK,
+        "mission_id": id,
+        "state": crate::operations::RUNNING,
+        "execution_mode": "autonomous",
+        "feedback_policy": "essential_only",
+        "context_policy": "isolated",
+        "remote_ai_provider": "inovacc_platform",
+        "allow_host_inference": false,
+        "allow_host_sampling": false,
+        "max_remote_ai_requests": a.max_remote_ai_requests.unwrap_or(120),
+    }))
+}
+
 pub(crate) async fn motus_submit(
     d: &Arc<Desktop>,
     caller: &Caller,
     a: crate::mcp::ExecuteArgs,
+) -> ToolOutcome {
+    motus_submit_with_contract(d, caller, a, None).await
+}
+
+async fn motus_submit_with_contract(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    a: crate::mcp::ExecuteArgs,
+    operation_contract: Option<Value>,
 ) -> ToolOutcome {
     if let Some(request) = &a.acquisition {
         return acquisition_submit(d, caller, &a, request);
@@ -2394,7 +3481,7 @@ pub(crate) async fn motus_submit(
         return ToolOutcome::of(code::refusal("motus_submit", code::INVALID, why.to_owned()));
     }
     let follow = follow_of(&a);
-    let prepared = match prepare("motus_submit", d, caller, a) {
+    let prepared = match prepare_with_contract("motus_submit", d, caller, a, operation_contract) {
         Ok(prepared) => prepared,
         Err(refused) => return refused,
     };
@@ -2878,12 +3965,15 @@ fn start_acquirer(
     ))?;
     let key = crate::ai::Key::load(paths, crate::app::open_ai_key)
         .map_err(|error| (error.code(), error.to_string()))?;
-    let model = LiveModel(Arc::new(crate::ai::Client::new(
-        &config.ai.base_url,
-        &config.ai.model,
-        key,
-        crate::ai::Https,
-    )));
+    let model = LiveModel {
+        client: Arc::new(crate::ai::Client::new(
+            &config.ai.base_url,
+            &config.ai.model,
+            key,
+            crate::ai::Https,
+        )),
+        mission_budget: None,
+    };
     let (spent_ms, told) = resumed.map_or((0, String::new()), |r| (r.spent_ms, r.told));
     let desktop = Arc::clone(d);
     let next = Arc::clone(d);
@@ -2898,6 +3988,11 @@ fn start_acquirer(
             approvals: None,
         },
         depth: 1,
+        operation_id: String::new(),
+        mission_budget: None,
+        cancellation: None,
+        pending_approval: Arc::new(Mutex::new(None)),
+        approval_scope: None,
     };
     let limits = crate::agent::Limits {
         allow_mutations: false,
@@ -3059,7 +4154,7 @@ fn admit_requester(
     // approval admits that requester and no other.
     let tool = format!("acquisition:{source}:{requester}");
     let now = day_ago_ms() + 86_400_000;
-    if let Some(approval) = store.approval_use(owner, &tool, now).map_err(Err)? {
+    if let Some(approval) = store.approval_use(owner, &tool, None, now).map_err(Err)? {
         return store
             .requester_admit(requester, source, &approval, now)
             .map_err(Err);
@@ -3070,6 +4165,7 @@ fn admit_requester(
             &id,
             owner,
             &tool,
+            None,
             crate::policy::Impact::External.name(),
             2,
             now,
@@ -4233,6 +5329,11 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             caller,
             guard,
             depth: 0,
+            operation_id: operation.clone(),
+            mission_budget: None,
+            cancellation: None,
+            pending_approval: Arc::new(Mutex::new(None)),
+            approval_scope: None,
         };
         tokio::spawn(async move {
             let report = crate::agent::World::call(&world, tool, arguments).await;
@@ -4369,7 +5470,9 @@ pub(crate) async fn motus_operation(
     // And an acquisition waiting its turn starts once the desktop is free again.
     start_next_acquisition(d);
     let owner = caller.scope().to_string();
-    let level = a.detail.as_deref().unwrap_or("diagnostic");
+    // Polling a submitted mission is the ordinary caller path: keep its default response
+    // compact. Full step arguments and reports remain available by explicit opt-in.
+    let level = operation_detail(a.detail.as_deref());
     if !DETAIL_LEVELS.contains(&level) {
         return refuse(
             code::INVALID,
@@ -4400,7 +5503,7 @@ pub(crate) async fn motus_operation(
                 answer["status"] = json!("completed");
                 answer["code"] = json!(code::OK);
                 let Some(side) = a.picture.as_deref() else {
-                    return ToolOutcome::of(answer);
+                    return ToolOutcome::of(bound_operation_response(answer));
                 };
                 match evidence_picture(&stored, answer["n"].as_i64().unwrap_or(-1), side) {
                     Ok(png) => {
@@ -4442,7 +5545,7 @@ pub(crate) async fn motus_operation(
         }),
         None => store.recent(&owner, 20).and_then(|list| {
             Ok(json!({
-                "operations": list,
+                "operations": list.into_iter().map(compact_recent_operation).collect::<Vec<_>>(),
                 "usage": { "last_24_hours": store.usage(&owner, day_ago_ms())?, "all": store.usage(&owner, 0)? },
             }))
         }),
@@ -4452,7 +5555,7 @@ pub(crate) async fn motus_operation(
             answer["action"] = json!("motus_operation");
             answer["status"] = json!("completed");
             answer["code"] = json!(code::OK);
-            ToolOutcome::of(answer)
+            ToolOutcome::of(bound_operation_response(answer))
         }
         Err(error) => refuse(error.code(), error.to_string()),
     }
@@ -4693,7 +5796,12 @@ fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Gives a picture to Motus's own model with a question and returns what it answered.
-async fn look(png: &[u8], question: &str) -> Result<crate::ai::Answer, crate::ai::AiError> {
+async fn look(
+    png: &[u8],
+    question: &str,
+    operation_id: &str,
+    mission_budget: Option<&MissionAiBudget>,
+) -> Result<crate::ai::Answer, crate::ai::AiError> {
     use base64::Engine as _;
     let loaded = crate::engine::load().map_err(|e| e.to_string());
     let (paths, config) = loaded.map_err(crate::ai::AiError::KeyUnreadable)?;
@@ -4714,14 +5822,33 @@ async fn look(png: &[u8], question: &str) -> Result<crate::ai::Answer, crate::ai
             { "type": "image_url", "image_url": { "url": picture } },
         ] }),
     ];
-    let operation = format!("motus-look-{}", crate::desktop::new_id());
-    tokio::task::spawn_blocking(move || client.chat(&operation, &messages, &[], 700))
-        .await
-        .unwrap_or_else(|e| {
-            Err(crate::ai::AiError::Unavailable(format!(
-                "the call did not finish: {e}"
-            )))
-        })
+    let reservation = mission_budget
+        .map(|budget| budget.begin_request(700, MissionAiModality::Visual))
+        .transpose()?;
+    let max_output_tokens = reservation
+        .as_ref()
+        .map_or(700, MissionAiReservation::output_allowance);
+    let operation = if operation_id.is_empty() {
+        format!("motus-look-{}", crate::desktop::new_id())
+    } else {
+        format!(
+            "{operation_id}-vision-{}",
+            mission_budget.map_or(1, MissionAiBudget::used)
+        )
+    };
+    let answer = tokio::task::spawn_blocking(move || {
+        client.chat(&operation, &messages, &[], max_output_tokens)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        Err(crate::ai::AiError::Unavailable(format!(
+            "the call did not finish: {e}"
+        )))
+    })?;
+    if let Some(reservation) = reservation {
+        reservation.record(&answer);
+    }
+    Ok(answer)
 }
 
 /// A name for the bytes of a picture: 16 hex digits (FNV-1a, 64 bits). It tells one capture from
@@ -4739,6 +5866,16 @@ pub(crate) async fn screen_capture(
     d: &Arc<Desktop>,
     caller: &Caller,
     args: CaptureArgs,
+) -> ToolOutcome {
+    screen_capture_for_operation(d, caller, args, None, "").await
+}
+
+async fn screen_capture_for_operation(
+    d: &Arc<Desktop>,
+    caller: &Caller,
+    args: CaptureArgs,
+    mission_budget: Option<&Arc<MissionAiBudget>>,
+    operation_id: &str,
 ) -> ToolOutcome {
     let invalid =
         |why: String| ToolOutcome::of(code::refusal("screen_capture", code::INVALID, why));
@@ -4823,7 +5960,14 @@ pub(crate) async fn screen_capture(
             .unwrap_or_else(|e| json!({ "code": "ocr_failed", "detail": e.to_string() }));
     }
     if let Some(question) = ask {
-        match look(&png, &question).await {
+        match look(
+            &png,
+            &question,
+            operation_id,
+            mission_budget.map(Arc::as_ref),
+        )
+        .await
+        {
             Ok(answer) => {
                 meta["answer"] = json!(answer.text.unwrap_or_default());
                 meta["usage"] = json!({
@@ -5560,6 +6704,40 @@ input_micros_per_million = 7
     }
 
     #[test]
+    fn a_mission_prices_text_and_visual_usage_on_their_own_routes() {
+        let mut ai = crate::config::Ai {
+            model: "visual-route".into(),
+            currency: "USD".into(),
+            ..Default::default()
+        };
+        ai.prices.insert(
+            "text-route".into(),
+            crate::config::Price {
+                input_micros_per_million: 2,
+                output_micros_per_million: 3,
+            },
+        );
+        ai.prices.insert(
+            "visual-route".into(),
+            crate::config::Price {
+                input_micros_per_million: 7,
+                output_micros_per_million: 11,
+            },
+        );
+        let cost = super::mission_cost_of(
+            &ai,
+            "text-route",
+            &json!({ "input_tokens": 1_000_000, "output_tokens": 1_000_000 }),
+            &json!({ "input_tokens": 2_000_000, "output_tokens": 1_000_000 }),
+        );
+        assert_eq!(cost["text"]["micros"], 5);
+        assert_eq!(cost["text"]["route"], "text-route");
+        assert_eq!(cost["visual"]["micros"], 25);
+        assert_eq!(cost["visual"]["route"], "visual-route");
+        assert_eq!(cost["total_micros"], 30);
+    }
+
+    #[test]
     fn the_agent_that_started_a_run_is_told_its_end_and_not_its_steps() {
         let report = json!({ "status": "completed", "code": "done", "summary": "filled", "agent": { "name": "filler" },
             "usage": { "model_calls": 3 }, "steps": [{ "tool": "windows_inspect" }], "verification": { "checks_held": [] } });
@@ -5660,12 +6838,10 @@ input_micros_per_million = 7
             { "n": 2, "step": { "tool": "keyboard_press_keys", "code": "ok",
                 "evidence": { "before": path(&dir.join("a.png")), "after": path(&dir.join("b.png")), "record": path(&dir.join("c.json")) } } },
         ] });
-        assert_eq!(
-            super::at_level(&stored, "summary")["evidence"],
-            json!([
-                "motus://operations/op/evidence/1",
-                "motus://operations/op/evidence/2"
-            ])
+        assert!(
+            super::at_level(&stored, "summary")
+                .get("evidence")
+                .is_none()
         );
         // The same addresses, as what `resources/list` gives.
         assert_eq!(
@@ -5750,7 +6926,7 @@ input_micros_per_million = 7
         let operation = json!({
             "operation_id": "op", "objective": "write", "state": "failed", "code": "needs_operator", "created_ms": 1, "updated_ms": 2,
             "steps": [
-                { "n": 0, "at_ms": 1, "step": { "tool": "windows_inspect", "arguments": { "window": 7 }, "code": "ok" } },
+                { "n": 0, "at_ms": 1, "step": { "tool": "windows_inspect", "arguments": { "window": 7 }, "code": "ok", "evidence": { "before": "stored" } } },
                 { "n": 1, "at_ms": 2, "step": { "tool": "windows_control_act", "arguments": { "value_chars": 5 }, "code": "disabled" } },
                 { "n": 2, "at_ms": 3, "step": { "tool": "give_up", "code": "needs_operator" } },
             ],
@@ -5765,19 +6941,26 @@ input_micros_per_million = 7
             "steps_not_ok": 2, "record": { "stored": false, "code": "operations_store_failed" } })
         );
         let summary = at("summary");
-        assert_eq!(
-            summary["not_ok"],
-            json!([{ "n": 1, "tool": "windows_control_act", "code": "disabled" }, { "n": 2, "tool": "give_up", "code": "needs_operator" }])
-        );
+        assert_eq!(summary["steps_not_ok"], 2);
+        assert!(summary.get("not_ok").is_none());
         assert_eq!(
             (
                 &summary["summary"],
                 &summary["usage"]["model_calls"],
-                &summary["checks_held"]
+                &summary["checks_held"],
+                &summary["steps_not_ok"]
             ),
-            (&json!("the field is disabled"), &json!(3), &json!(0))
+            (
+                &json!("the field is disabled"),
+                &json!(3),
+                &json!(0),
+                &json!(2)
+            )
         );
+        assert!(summary.get("not_ok").is_none());
+        assert!(summary.get("evidence").is_none());
         assert!(summary.get("step_list").is_none() && summary.get("report").is_none());
+        assert!(at("standard").get("evidence").is_some());
         assert_eq!(
             at("standard")["step_list"][0],
             json!({ "n": 0, "tool": "windows_inspect", "code": "ok" })
@@ -5805,6 +6988,190 @@ input_micros_per_million = 7
     }
 
     #[test]
+    fn compact_summary_does_not_grow_with_successful_observations() {
+        let operation_with_steps = |count: usize| {
+            json!({
+                "operation_id": "op",
+                "objective": "inspect a screen",
+                "state": "completed",
+                "code": "done",
+                "created_ms": 1,
+                "updated_ms": 2,
+                "steps": (0..count).map(|n| json!({
+                    "n": n,
+                    "at_ms": n,
+                    "step": {
+                        "tool": "screen_text",
+                        "code": "ok",
+                        "evidence": { "before": "evidence-ref", "after": "evidence-ref" }
+                    }
+                })).collect::<Vec<_>>(),
+                "report": {
+                    "summary": "screen inspected",
+                    "usage": { "model_calls": 1, "input_tokens": 10, "output_tokens": 5 }
+                }
+            })
+        };
+
+        let sizes: Vec<usize> = [1, 10, 100]
+            .into_iter()
+            .map(|count| {
+                let summary = super::at_level(&operation_with_steps(count), "summary");
+                assert_eq!(summary["steps"], count);
+                assert!(summary.get("evidence").is_none());
+                assert!(summary.get("step_list").is_none());
+                serde_json::to_string_pretty(&summary).unwrap().len()
+            })
+            .collect();
+
+        println!(
+            "synthetic compact-summary pretty-JSON bytes for 1/10/100 observations: {sizes:?}"
+        );
+        assert!(
+            sizes[2] - sizes[0] <= 2,
+            "summary sizes by scale: {sizes:?}"
+        );
+    }
+
+    #[test]
+    fn compact_summary_counts_failures_without_listing_each_failed_step() {
+        let operation = json!({
+            "operation_id": "op",
+            "state": "failed",
+            "code": "needs_operator",
+            "steps": (0..100).map(|n| json!({
+                "n": n,
+                "step": { "tool": "screen_text", "code": "page_not_loaded", "detail": "retryable UI failure" }
+            })).collect::<Vec<_>>(),
+            "report": { "summary": "partial" }
+        });
+        let summary = super::at_level(&operation, "summary");
+        assert_eq!(summary["steps_not_ok"], 100);
+        assert!(summary.get("not_ok").is_none());
+        assert!(summary.get("step_list").is_none());
+        assert!(serde_json::to_string_pretty(&summary).unwrap().len() < 1_000);
+    }
+
+    #[test]
+    fn approval_checkpoint_id_reaches_compact_mission_status_without_arguments() {
+        let operation = json!({
+            "operation_id": "operation-1",
+            "state": "interrupted",
+            "code": "awaiting_approval",
+            "steps": [],
+            "report": {
+                "summary": "Review the proposed action.",
+                "approval_id": "approval-1",
+                "sensitive_arguments": { "text": "must not be projected" }
+            }
+        });
+        let summary = super::at_level(&operation, "summary");
+        assert_eq!(summary["approval_id"], "approval-1");
+        assert_eq!(summary["code"], "awaiting_approval");
+        assert!(summary.get("sensitive_arguments").is_none());
+        assert!(summary.get("report").is_none());
+    }
+
+    #[test]
+    fn synchronous_objective_result_omits_steps_and_evidence_payloads() {
+        let report_with_steps = |count: usize| {
+            json!({
+                "status": "completed",
+                "code": "done",
+                "operation_id": "op",
+                "objective": "inspect a screen",
+                "summary": "screen inspected",
+                "steps": (0..count).map(|n| json!({
+                    "tool": "screen_text",
+                    "code": "ok",
+                    "arguments": { "window": 7 },
+                    "evidence": { "before": format!("C:/private/{n}.png") }
+                })).collect::<Vec<_>>(),
+                "verification": { "checks_held": ["screen present"] },
+                "usage": { "input_tokens": 100, "output_tokens": 20 },
+                "numbers": { "tool_calls": count },
+                "elapsed_ms": 1234,
+                "agent": { "name": "built-in" },
+                "record": { "stored": true }
+            })
+        };
+
+        let sizes: Vec<usize> = [1, 10, 100]
+            .into_iter()
+            .map(|count| {
+                let compact = super::compact_execute_report(&report_with_steps(count));
+                let text = serde_json::to_string_pretty(&compact).unwrap();
+                assert_eq!(compact["steps"], count);
+                assert_eq!(compact["checks_held"], 1);
+                assert_eq!(compact["usage"]["input_tokens"], 100);
+                assert!(compact.get("step_list").is_none());
+                assert!(compact.get("evidence").is_none());
+                assert!(!text.contains("private/"));
+                assert!(text.len() < super::MAX_OPERATION_RESPONSE_BYTES);
+                text.len()
+            })
+            .collect();
+
+        println!("synthetic compact synchronous-result bytes for 1/10/100 observations: {sizes:?}");
+        assert!(sizes[2] - sizes[0] <= 4, "result sizes by scale: {sizes:?}");
+
+        let mut unrecorded = report_with_steps(1);
+        unrecorded["record"] = json!({ "stored": false, "code": "operations_store_failed" });
+        assert_eq!(
+            super::compact_execute_report(&unrecorded)["record"]["stored"],
+            false
+        );
+    }
+
+    #[test]
+    fn operation_polling_defaults_to_compact_summary_and_allows_explicit_detail() {
+        assert_eq!(super::operation_detail(None), "summary");
+        assert_eq!(super::operation_detail(Some("diagnostic")), "diagnostic");
+        let exact = "x".repeat(super::MAX_OPERATION_SUMMARY_CHARS);
+        assert_eq!(super::compact_operation_summary(&exact), exact);
+        let compact =
+            super::compact_operation_summary(&"x".repeat(super::MAX_OPERATION_SUMMARY_CHARS + 1));
+        assert_eq!(compact.chars().count(), super::MAX_OPERATION_SUMMARY_CHARS);
+        assert!(compact.ends_with('…'));
+    }
+
+    #[test]
+    fn the_recent_operation_list_bounds_each_objective() {
+        let recent = super::compact_recent_operation(json!({
+            "operation_id": "op",
+            "state": "running",
+            "objective": "x".repeat(super::MAX_RECENT_OBJECTIVE_CHARS + 10)
+        }));
+        assert_eq!(recent["operation_id"], "op");
+        assert_eq!(recent["state"], "running");
+        assert_eq!(
+            recent["objective"].as_str().unwrap().chars().count(),
+            super::MAX_RECENT_OBJECTIVE_CHARS
+        );
+        assert!(recent["objective"].as_str().unwrap().ends_with('…'));
+    }
+
+    #[test]
+    fn oversized_operation_responses_are_replaced_as_a_whole_json_error() {
+        let oversized = json!({ "operation_id": "operation-1", "payload": "x".repeat(super::MAX_OPERATION_RESPONSE_BYTES) });
+        let bounded = super::bound_operation_response(oversized);
+        assert_eq!(bounded["code"], "operation_response_too_large");
+        assert_eq!(bounded["operation_id"], "operation-1");
+        assert_eq!(
+            bounded["maximum_bytes"],
+            super::MAX_OPERATION_RESPONSE_BYTES
+        );
+        assert!(bounded.to_string().len() < super::MAX_OPERATION_RESPONSE_BYTES);
+
+        let compact = json!({ "operation": "short" });
+        assert_eq!(super::bound_operation_response(compact.clone()), compact);
+
+        let boundary = json!({ "payload": "x".repeat(super::MAX_OPERATION_RESPONSE_BYTES - 5) });
+        let bounded = super::bound_operation_response(boundary);
+        assert_eq!(bounded["code"], "operation_response_too_large");
+    }
+
+    #[test]
     fn a_pause_ends_an_operation_interrupted_and_a_cancel_cancelled() {
         use crate::operations::{CANCELLED, COMPLETED, FAILED, INTERRUPTED};
         assert_eq!(
@@ -5823,6 +7190,10 @@ input_micros_per_million = 7
         assert_eq!(
             super::ended_as("failed", "step_limit", true),
             (FAILED, "step_limit".to_owned())
+        );
+        assert_eq!(
+            super::ended_as("interrupted", "needs_clarification", false),
+            (INTERRUPTED, "needs_clarification".to_owned())
         );
         // What a pause leaves is what resume_of takes up.
         let stored = json!({ "state": INTERRUPTED, "objective": "x", "steps": [] });
@@ -5952,6 +7323,470 @@ mod secret_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mission_approval_digest_binds_mission_tool_and_arguments() {
+        let arguments = serde_json::json!({ "text": "reviewed text" });
+        let first =
+            super::mission_approval_digest("mission-a", "keyboard_type_text", &arguments).unwrap();
+        assert_eq!(
+            first,
+            super::mission_approval_digest("mission-a", "keyboard_type_text", &arguments).unwrap()
+        );
+        assert_ne!(
+            first,
+            super::mission_approval_digest("mission-b", "keyboard_type_text", &arguments).unwrap()
+        );
+        assert_ne!(
+            first,
+            super::mission_approval_digest("mission-a", "mouse_click", &arguments).unwrap()
+        );
+        assert_ne!(
+            first,
+            super::mission_approval_digest(
+                "mission-a",
+                "keyboard_type_text",
+                &serde_json::json!({ "text": "changed text" })
+            )
+            .unwrap()
+        );
+    }
+
+    fn mission_args() -> crate::mcp::MissionSubmitArgs {
+        crate::mcp::MissionSubmitArgs {
+            contract_version: "mission/1".into(),
+            objective: "Read the current window title".into(),
+            allow_mutations: false,
+            resume_of: None,
+            clarification: None,
+            execution_mode: "autonomous".into(),
+            feedback_policy: "essential_only".into(),
+            context_policy: "isolated".into(),
+            remote_ai_provider: "inovacc_platform".into(),
+            allow_host_inference: false,
+            allow_host_sampling: false,
+            privacy_policy: "authorized_platform_ai".into(),
+            max_steps: Some(12),
+            max_remote_ai_requests: Some(120),
+            max_duration_ms: Some(180_000),
+            max_tokens: Some(200_000),
+            persist_checkpoints: true,
+        }
+    }
+
+    #[test]
+    fn mission_contract_accepts_only_the_supported_isolated_autonomous_profile() {
+        assert_eq!(super::mission_contract_issue(&mission_args()), None);
+
+        let mut args = mission_args();
+        args.contract_version = "mission/2".into();
+        assert_eq!(
+            super::mission_contract_issue(&args),
+            Some(("contract_version", "mission/1"))
+        );
+
+        let mut args = mission_args();
+        args.execution_mode = "supervised".into();
+        assert_eq!(
+            super::mission_contract_issue(&args),
+            Some(("execution_mode", "autonomous"))
+        );
+
+        let mut args = mission_args();
+        args.allow_host_sampling = true;
+        assert_eq!(
+            super::mission_contract_issue(&args),
+            Some(("allow_host_sampling", "false; host sampling is unsupported"))
+        );
+
+        let mut args = mission_args();
+        args.privacy_policy = "local_only".into();
+        assert_eq!(
+            super::mission_contract_issue(&args),
+            Some(("privacy_policy", "authorized_platform_ai"))
+        );
+    }
+
+    #[test]
+    fn mission_contract_fails_closed_when_ai_host_is_not_the_platform() {
+        let mission = json!({ "version": "mission/1" });
+        assert!(super::mission_platform_route_allowed(
+            Some(&mission),
+            "https://ai.inovacc.dev/v1"
+        ));
+        assert!(!super::mission_platform_route_allowed(
+            Some(&mission),
+            "https://api.example.com/v1"
+        ));
+        assert!(super::mission_platform_route_allowed(
+            None,
+            "https://api.example.com/v1"
+        ));
+    }
+
+    #[test]
+    fn mission_contract_enforces_budgets_and_nonempty_objectives() {
+        let mut args = mission_args();
+        args.objective.clear();
+        assert_eq!(
+            super::mission_contract_issue(&args),
+            Some(("objective", "1 to 4000 characters, or empty when resuming"))
+        );
+
+        let mut args = mission_args();
+        args.objective.clear();
+        args.resume_of = Some("operation-old".into());
+        assert_eq!(super::mission_contract_issue(&args), None);
+
+        let mut args = mission_args();
+        args.max_steps = Some(41);
+        assert_eq!(
+            super::mission_contract_issue(&args),
+            Some(("max_steps", "1 to 40"))
+        );
+
+        let mut args = mission_args();
+        args.max_remote_ai_requests = Some(201);
+        assert_eq!(
+            super::mission_contract_issue(&args),
+            Some(("max_remote_ai_requests", "1 to 200"))
+        );
+
+        let mut args = mission_args();
+        args.max_duration_ms = Some(999);
+        assert_eq!(
+            super::mission_contract_issue(&args),
+            Some(("max_duration_ms", "1000 to 600000"))
+        );
+
+        let mut args = mission_args();
+        args.clarification = Some("Use the previous calendar week".into());
+        assert_eq!(
+            super::mission_contract_issue(&args),
+            Some(("clarification", "only when resuming a mission"))
+        );
+        args.resume_of = Some("operation-old".into());
+        assert_eq!(super::mission_contract_issue(&args), None);
+        args.clarification = Some("  ".into());
+        assert_eq!(
+            super::mission_contract_issue(&args),
+            Some(("clarification", "1 to 3500 non-whitespace characters"))
+        );
+    }
+
+    #[test]
+    fn clarification_answers_are_required_only_for_a_mission_that_asked() {
+        assert_eq!(
+            super::clarification_resume_issue(true, None),
+            Some((
+                "clarification_required",
+                "this mission paused for clarification; provide clarification when resuming"
+            ))
+        );
+        assert_eq!(
+            super::clarification_resume_issue(false, Some("answer")),
+            Some((
+                "clarification_unexpected",
+                "this mission did not request clarification"
+            ))
+        );
+        assert_eq!(
+            super::clarification_resume_issue(true, Some("answer")),
+            None
+        );
+        assert_eq!(super::clarification_resume_issue(false, None), None);
+    }
+
+    #[test]
+    fn resumed_mission_limits_subtract_prior_usage_and_never_widen() {
+        let args = mission_args();
+        let original = json!({
+            "max_steps": 12,
+            "max_remote_ai_requests": 120,
+            "max_duration_ms": 180000,
+            "max_tokens": 200000
+        });
+        let used = json!({
+            "max_steps": 10,
+            "max_remote_ai_requests": 3,
+            "input_tokens": 1000,
+            "output_tokens": 2000
+        });
+        let remaining = super::remaining_mission_limits(&original, &used, &args, 10_000, 40_000)
+            .expect("a resumed mission with remaining budget");
+        assert_eq!(remaining["max_steps"], 2);
+        assert_eq!(remaining["max_remote_ai_requests"], 117);
+        assert_eq!(remaining["max_duration_ms"], 150_000);
+        assert_eq!(remaining["max_tokens"], 197_000);
+
+        let mut widened = mission_args();
+        widened.max_tokens = Some(200_001);
+        assert_eq!(
+            super::remaining_mission_limits(&original, &used, &widened, 10_000, 40_000)
+                .unwrap_err()
+                .0,
+            "mission_budget_widened"
+        );
+
+        let exhausted = json!({
+            "max_steps": 12,
+            "max_remote_ai_requests": 120,
+            "max_duration_ms": 180000,
+            "max_tokens": 200000
+        });
+        assert_eq!(
+            super::remaining_mission_limits(&original, &exhausted, &args, 10_000, 40_000)
+                .unwrap_err()
+                .0,
+            "budget_limit"
+        );
+    }
+
+    #[test]
+    fn a_mission_resume_requires_all_persisted_usage_counters() {
+        assert!(!super::mission_usage_complete(&Value::Null));
+        assert!(!super::mission_usage_complete(&json!({
+            "model_calls": 2,
+            "mission_ai_requests_attempted": 3,
+            "mission_input_tokens": 100
+        })));
+        assert!(super::mission_usage_complete(&json!({
+            "model_calls": 2,
+            "mission_ai_requests_attempted": 3,
+            "mission_input_tokens": 100,
+            "mission_output_tokens": 40
+        })));
+    }
+
+    #[test]
+    fn mission_contract_deserialization_requires_mutation_scope_and_rejects_unknown_fields() {
+        let valid = json!({
+            "contract_version": "mission/1",
+            "objective": "Read the current window title",
+            "allow_mutations": false,
+            "privacy_policy": "authorized_platform_ai"
+        });
+        assert!(serde_json::from_value::<crate::mcp::MissionSubmitArgs>(valid.clone()).is_ok());
+
+        let mut resumed = valid.clone();
+        resumed["resume_of"] = json!("prior-mission-id");
+        resumed.as_object_mut().unwrap().remove("objective");
+        let resumed = serde_json::from_value::<crate::mcp::MissionSubmitArgs>(resumed)
+            .expect("objective can come from an owned interrupted mission");
+        assert_eq!(super::mission_contract_issue(&resumed), None);
+
+        let mut missing_scope = valid.clone();
+        missing_scope
+            .as_object_mut()
+            .unwrap()
+            .remove("allow_mutations");
+        assert!(serde_json::from_value::<crate::mcp::MissionSubmitArgs>(missing_scope).is_err());
+
+        let mut unsupported = valid.clone();
+        unsupported["allow_host_sampling"] = json!(true);
+        let unsupported = serde_json::from_value::<crate::mcp::MissionSubmitArgs>(unsupported)
+            .expect("declared field parses so the contract validator can refuse it");
+        assert_eq!(
+            super::mission_contract_issue(&unsupported),
+            Some(("allow_host_sampling", "false; host sampling is unsupported"))
+        );
+
+        let mut unknown = valid;
+        unknown["mode"] = json!("supervised");
+        assert!(serde_json::from_value::<crate::mcp::MissionSubmitArgs>(unknown).is_err());
+    }
+
+    #[test]
+    fn a_mission_ai_request_budget_is_shared_and_never_exceeded() {
+        let budget = super::MissionAiBudget::new(2, 100, std::time::Duration::from_secs(1));
+        let answer = crate::ai::Answer {
+            text: None,
+            tool_calls: Vec::new(),
+            finish_reason: "stop".into(),
+            input_tokens: 7,
+            output_tokens: 3,
+            model: None,
+            route: None,
+            message: Value::Null,
+        };
+        let reservation = budget
+            .begin_request(1024, super::MissionAiModality::Text)
+            .unwrap();
+        assert_eq!(reservation.output_allowance(), 100);
+        assert_eq!(budget.tokens_remaining(), 0, "in-flight output is reserved");
+        reservation.record(&answer);
+        assert_eq!(budget.used(), 1);
+        assert_eq!(
+            budget
+                .input_tokens
+                .load(std::sync::atomic::Ordering::Acquire),
+            7
+        );
+        assert_eq!(
+            budget
+                .output_tokens
+                .load(std::sync::atomic::Ordering::Acquire),
+            3
+        );
+        assert_eq!(budget.tokens_used(), 10);
+        assert_eq!(budget.tokens_remaining(), 90);
+        assert_eq!(
+            budget
+                .text_input_tokens
+                .load(std::sync::atomic::Ordering::Acquire),
+            7
+        );
+        assert_eq!(
+            budget
+                .text_output_tokens
+                .load(std::sync::atomic::Ordering::Acquire),
+            3
+        );
+        let token_budget = super::MissionAiBudget::new(2, 100, std::time::Duration::from_secs(1));
+        let first_visual = token_budget
+            .begin_request(700, super::MissionAiModality::Visual)
+            .unwrap();
+        assert_eq!(first_visual.output_allowance(), 100);
+        assert_eq!(
+            token_budget.tokens_remaining(),
+            0,
+            "the active visual call owns its output allowance"
+        );
+        first_visual.record(&crate::ai::Answer {
+            text: None,
+            tool_calls: Vec::new(),
+            finish_reason: "stop".into(),
+            input_tokens: 7,
+            output_tokens: 3,
+            model: None,
+            route: None,
+            message: Value::Null,
+        });
+        let second_visual = token_budget
+            .begin_request(700, super::MissionAiModality::Visual)
+            .unwrap();
+        assert_eq!(second_visual.output_allowance(), 90);
+        assert_eq!(token_budget.used(), 2);
+        assert_eq!(
+            token_budget
+                .visual_requests
+                .load(std::sync::atomic::Ordering::Acquire),
+            2
+        );
+        assert_eq!(
+            token_budget
+                .text_requests
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        assert_eq!(
+            token_budget
+                .visual_input_tokens
+                .load(std::sync::atomic::Ordering::Acquire),
+            7
+        );
+        assert_eq!(
+            token_budget
+                .visual_output_tokens
+                .load(std::sync::atomic::Ordering::Acquire),
+            3
+        );
+        second_visual.record(&crate::ai::Answer {
+            text: None,
+            tool_calls: Vec::new(),
+            finish_reason: "stop".into(),
+            input_tokens: 90,
+            output_tokens: 0,
+            model: None,
+            route: None,
+            message: Value::Null,
+        });
+        assert_eq!(token_budget.tokens_remaining(), 0);
+        let exhausted = token_budget
+            .begin_request(700, super::MissionAiModality::Visual)
+            .err()
+            .expect("the aggregate token cap is exhausted");
+        assert_eq!(exhausted.to_string(), "mission_token_limit");
+        assert_eq!(token_budget.used(), 2);
+    }
+
+    #[test]
+    fn concurrent_mission_calls_reserve_disjoint_output_allowances() {
+        let budget = super::MissionAiBudget::new(3, 100, std::time::Duration::from_secs(1));
+        let first = budget
+            .begin_request(80, super::MissionAiModality::Text)
+            .unwrap();
+        let second = budget
+            .begin_request(80, super::MissionAiModality::Visual)
+            .unwrap();
+        assert_eq!(first.output_allowance(), 80);
+        assert_eq!(second.output_allowance(), 20);
+        assert_eq!(budget.tokens_remaining(), 0);
+
+        drop(second);
+        assert_eq!(budget.tokens_remaining(), 20);
+        let third = budget
+            .begin_request(40, super::MissionAiModality::Visual)
+            .unwrap();
+        assert_eq!(third.output_allowance(), 20);
+        assert_eq!(budget.tokens_remaining(), 0);
+        drop(first);
+        drop(third);
+        assert_eq!(budget.tokens_remaining(), 100);
+    }
+
+    #[test]
+    fn a_child_agent_observes_its_parent_operation_cancellation() {
+        let parent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let child = super::child_cancel_token(Some(&parent));
+        assert!(std::sync::Arc::ptr_eq(&parent, &child));
+        parent.store(true, std::sync::atomic::Ordering::Release);
+        assert!(child.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_mission_budget_refuses_before_calling_platform_ai() {
+        let model = super::LiveModel {
+            client: std::sync::Arc::new(crate::ai::Client::new(
+                "https://invalid.example",
+                "anthropic/test",
+                crate::ai::Key::parse(format!("aik_{}", "a".repeat(64)).as_bytes()).unwrap(),
+                crate::ai::Https,
+            )),
+            mission_budget: Some(super::MissionAiBudget::new(
+                0,
+                100,
+                std::time::Duration::from_secs(1),
+            )),
+        };
+        let error = crate::agent::Model::ask(&model, "operation".into(), vec![], vec![])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "budget_limit");
+        assert_eq!(error.to_string(), "mission_request_limit");
+    }
+
+    #[tokio::test]
+    async fn an_expired_mission_deadline_refuses_before_calling_platform_ai() {
+        let model = super::LiveModel {
+            client: std::sync::Arc::new(crate::ai::Client::new(
+                "https://invalid.example",
+                "anthropic/test",
+                crate::ai::Key::parse(format!("aik_{}", "a".repeat(64)).as_bytes()).unwrap(),
+                crate::ai::Https,
+            )),
+            mission_budget: Some(super::MissionAiBudget::new(
+                1,
+                100,
+                std::time::Duration::ZERO,
+            )),
+        };
+        let error = crate::agent::Model::ask(&model, "operation".into(), vec![], vec![])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "time_limit");
+        assert_eq!(error.to_string(), "mission_time_limit");
+    }
+
     /// The sweep expires the spool of an acquisition that ended more than `days` ago, and only that
     /// one: not one still running, not one inside its days; a second sweep changes nothing.
     #[test]
@@ -6648,6 +8483,54 @@ mod tests {
             "{}",
             moved.report
         );
+    }
+
+    #[test]
+    fn the_tool_gate_does_not_reuse_an_approval_for_changed_typed_text() {
+        let dir = std::env::temp_dir().join(format!("motus-approval-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let database = dir.join("operations.sqlite");
+        let (store, _) = crate::operations::Store::open(&database).unwrap();
+        let tools = Tools::new(testing::desktop()).with_guard(crate::policy::Guard {
+            policy: crate::policy::Policy {
+                level: 0,
+                callers: Default::default(),
+                programs: Default::default(),
+            },
+            trail: None,
+            approvals: Some(database),
+        });
+        let caller = local("payload-approval");
+        let original = json!({ "text": "private draft" });
+        let changed = json!({ "text": "different draft" });
+
+        let denied = match tools.decide_at("keyboard_type_text", &original, &caller, 1) {
+            Err(denied) => denied,
+            Ok(_) => panic!("the first call must wait for approval"),
+        };
+        let first_id = denied.report["approval_id"].as_str().unwrap().to_owned();
+        let now = i64::try_from(crate::coordination::Now::real().unix_ms).unwrap();
+        store.approval_decide(&first_id, true, now).unwrap();
+
+        let changed_denied = match tools.decide_at("keyboard_type_text", &changed, &caller, 2) {
+            Err(denied) => denied,
+            Ok(_) => panic!("changed text must require another approval"),
+        };
+        let changed_id = changed_denied.report["approval_id"].as_str().unwrap();
+        assert_ne!(changed_id, first_id);
+
+        assert!(
+            tools
+                .decide_at("keyboard_type_text", &original, &caller, 3)
+                .is_ok()
+        );
+        let rows = store.approvals(now).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.get("text").is_none()));
+        drop(store);
+        crate::approval_preview::remove(&dir, &first_id);
+        crate::approval_preview::remove(&dir, changed_id);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -7375,5 +9258,23 @@ mod tests {
                 .text();
             assert_eq!(over, direct, "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn mission_contract_validation_is_reached_through_the_http_mcp_route() {
+        let response = over_http(
+            "motus_mission_submit",
+            json!({
+                "contract_version": "mission/2",
+                "objective": "Read a window",
+                "allow_mutations": false,
+                "privacy_policy": "authorized_platform_ai"
+            }),
+        )
+        .await;
+        let response: Value = serde_json::from_str(&response).expect("mission response JSON");
+        assert_eq!(response["action"], "motus_mission_submit");
+        assert_eq!(response["status"], "refused");
+        assert_eq!(response["code"], "invalid");
     }
 }

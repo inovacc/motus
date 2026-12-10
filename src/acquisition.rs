@@ -1369,6 +1369,7 @@ pub fn brief(query: &str) -> crate::agent::Brief {
             .to_vec(),
         ),
         output_keys: Vec::new(),
+        allow_clarification: false,
     }
 }
 
