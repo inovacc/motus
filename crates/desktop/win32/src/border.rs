@@ -46,7 +46,10 @@ pub fn glow_alpha(distance: i32, width: i32) -> u8 {
     if width <= 0 || distance < 0 || distance >= width {
         return 0;
     }
-    let (left, width) = (u32::try_from(width - distance).unwrap_or(0), width.unsigned_abs());
+    let (left, width) = (
+        u32::try_from(width - distance).unwrap_or(0),
+        width.unsigned_abs(),
+    );
     u8::try_from(PEAK * left * left / (width * width)).unwrap_or(u8::MAX)
 }
 
@@ -418,28 +421,31 @@ fn paint(hwnd: HWND, area: Rect, strip: Rect, width: i32) -> Result<(), Error> {
     // SAFETY: a memory DC compatible with the screen, deleted below.
     let dc = unsafe { CreateCompatibleDC(None) };
     if dc.is_invalid() {
-        return Err(Error::new("CreateCompatibleDC(border)", "no device context"));
+        return Err(Error::new(
+            "CreateCompatibleDC(border)",
+            "no device context",
+        ));
     }
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
     // SAFETY: `info` describes a 32-bit top-down bitmap; Windows allocates its pixels and
     // writes their address to `bits`, owned by the bitmap until it is deleted below.
-    let bitmap = match unsafe { CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) }
-    {
-        Ok(bitmap) if !bits.is_null() => bitmap,
-        Ok(bitmap) => {
-            // SAFETY: the bitmap and DC were created above and are released once.
-            unsafe {
-                let _ = DeleteObject(bitmap.into());
-                let _ = DeleteDC(dc);
+    let bitmap =
+        match unsafe { CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) } {
+            Ok(bitmap) if !bits.is_null() => bitmap,
+            Ok(bitmap) => {
+                // SAFETY: the bitmap and DC were created above and are released once.
+                unsafe {
+                    let _ = DeleteObject(bitmap.into());
+                    let _ = DeleteDC(dc);
+                }
+                return Err(Error::new("CreateDIBSection(border)", "no pixels"));
             }
-            return Err(Error::new("CreateDIBSection(border)", "no pixels"));
-        }
-        Err(e) => {
-            // SAFETY: the DC was created above and is released once.
-            let _ = unsafe { DeleteDC(dc) };
-            return Err(Error::os("CreateDIBSection(border)", &e));
-        }
-    };
+            Err(e) => {
+                // SAFETY: the DC was created above and is released once.
+                let _ = unsafe { DeleteDC(dc) };
+                return Err(Error::os("CreateDIBSection(border)", &e));
+            }
+        };
     // SAFETY: the bitmap holds exactly width × height 32-bit pixels (its header above), the
     // same count `glow_pixels` returned; `bits` is aligned for u32 (a DIB section is page
     // aligned) and nothing else writes to it while this runs.
@@ -565,7 +571,11 @@ mod tests {
     #[test]
     fn the_glow_is_strongest_at_the_edge_and_fades_to_nothing_at_its_width() {
         assert_eq!(glow_alpha(0, 40), 200, "the very edge");
-        assert_eq!(glow_alpha(39, 40), 0, "the last pixel: 200 × 1 / 1600 rounds down");
+        assert_eq!(
+            glow_alpha(39, 40),
+            0,
+            "the last pixel: 200 × 1 / 1600 rounds down"
+        );
         assert_eq!(glow_alpha(40, 40), 0, "one past the width");
         assert_eq!(glow_alpha(-1, 40), 0, "outside the screen");
         assert_eq!(glow_alpha(5, 0), 0, "no width, no glow");
@@ -597,11 +607,17 @@ mod tests {
         assert_eq!(corner >> 24, 200);
         assert_eq!(corner & 0xFF, 0xFF * 200 / 255, "blue, premultiplied");
         // Inside the corner the nearest edge wins: 3 in from the left, 6 down from the top.
-        assert_eq!(at(&pixels, top, -97, 56) >> 24, u32::from(glow_alpha(3, 10)));
+        assert_eq!(
+            at(&pixels, top, -97, 56) >> 24,
+            u32::from(glow_alpha(3, 10))
+        );
         // The left strip starts below the top one and holds the same glow as it does there.
         let side = glow_pixels(m, left, 10);
         assert_eq!(at(&side, left, -100, 60) >> 24, 200);
-        assert_eq!(at(&side, left, -91, 100) >> 24, u32::from(glow_alpha(9, 10)));
+        assert_eq!(
+            at(&side, left, -91, 100) >> 24,
+            u32::from(glow_alpha(9, 10))
+        );
     }
 
     /// Draws the glow on the monitor in front for six seconds, for a person to look at: it is
