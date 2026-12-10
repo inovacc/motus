@@ -4,7 +4,8 @@
 //! On only when `debug.record_prompts` is true. One file per call in `debug\prompts`, sealed for
 //! this Windows user with DPAPI, because a request holds what the model was shown (screen text)
 //! and what it asked to type. The key travels in a header and is never in a record. A record that
-//! cannot be written is skipped with a warning: the call itself never fails for it.
+//! cannot be written is skipped with a warning: the call itself never fails for it. Past 2 GiB in
+//! the folder the oldest records are removed.
 //! `motus debug export` reads them back as JSON lines, oldest first.
 
 use std::io::Write;
@@ -15,6 +16,8 @@ use serde_json::{Value, json};
 const ENTROPY: &[u8] = b"motus-prompt-record-v1";
 /// A record past this size (a request with large pictures) is not kept.
 const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
+/// The most the folder keeps; past it the oldest records are removed (2 GiB).
+const MAX_FOLDER_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// The version of a record's shape, written in each one.
 const SHAPE: u32 = 1;
 
@@ -61,8 +64,46 @@ fn file_name(at_ms: u128, unique: &str) -> String {
     format!("{at_ms:020}-{unique}.dpapi")
 }
 
-/// Seals and writes one record into `dir`. Never panics; the error says why nothing was kept.
+/// Seals and writes one record into `dir`, then removes the oldest records while the folder holds
+/// more than [`MAX_FOLDER_BYTES`]. Never panics; the error says why nothing was kept.
 pub(crate) fn keep(dir: &Path, call: &Call<'_>) -> Result<PathBuf, String> {
+    let path = write(dir, call)?;
+    prune(dir, MAX_FOLDER_BYTES, &path);
+    Ok(path)
+}
+
+/// Removes the oldest records, never `kept`, until the folder's records hold at most `most`
+/// bytes. Returns how many were removed.
+fn prune(dir: &Path, most: u64, kept: &Path) -> usize {
+    let Ok(files) = list(dir) else {
+        return 0;
+    };
+    let sized: Vec<(PathBuf, u64)> = files
+        .into_iter()
+        .filter_map(|path| std::fs::metadata(&path).ok().map(|meta| (path, meta.len())))
+        .collect();
+    let mut total: u64 = sized
+        .iter()
+        .map(|(_, size)| *size)
+        .fold(0, u64::saturating_add);
+    let mut removed = 0;
+    for (path, size) in &sized {
+        if total <= most {
+            break;
+        }
+        if path == kept {
+            continue;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total = total.saturating_sub(*size);
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Seals and writes one record into `dir`.
+fn write(dir: &Path, call: &Call<'_>) -> Result<PathBuf, String> {
     let plain = serde_json::to_vec(&shape(call)).map_err(|error| error.to_string())?;
     if plain.len() > MAX_RECORD_BYTES {
         return Err(format!(
@@ -132,8 +173,30 @@ pub(crate) fn export(dir: &Path, out: &mut dyn Write) -> Result<(usize, usize), 
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, export, file_name, keep, list, shape};
+    use super::{Call, export, file_name, keep, list, prune, shape};
     use serde_json::json;
+
+    #[test]
+    fn past_the_folder_limit_the_oldest_records_go_and_the_new_one_stays() {
+        let dir =
+            std::env::temp_dir().join(format!("motus-prompts-prune-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 1..=4 {
+            std::fs::write(dir.join(format!("{n:020}-x.dpapi")), [0u8; 10]).unwrap();
+        }
+        let newest = dir.join(format!("{:020}-x.dpapi", 4));
+        // 40 bytes held, 25 allowed: the two oldest go.
+        assert_eq!(prune(&dir, 25, &newest), 2);
+        let left = list(&dir).unwrap();
+        assert_eq!(left.len(), 2);
+        assert!(left.contains(&newest));
+        // At the limit exactly, nothing goes; one past it, the oldest goes but never the new one.
+        assert_eq!(prune(&dir, 20, &newest), 0);
+        assert_eq!(prune(&dir, 19, &newest), 1);
+        assert_eq!(prune(&dir, 0, &newest), 0);
+        assert_eq!(list(&dir).unwrap(), vec![newest]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn call<'a>(
         request: &'a serde_json::Value,

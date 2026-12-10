@@ -1310,12 +1310,22 @@ pub fn debug(lines: Lines, export: Option<std::path::PathBuf>) -> Outcome {
             return Ok(0);
         };
         let (written, unreadable) = if target.as_os_str() == "-" {
-            let mut buffer = Vec::new();
-            let counted = prompts::export(dir, &mut buffer)?;
-            for line in String::from_utf8_lossy(&buffer).lines() {
-                lines(line);
+            // One record at a time reaches `lines`: the export never holds more than one.
+            struct ToLines<'a>(&'a Lines, Vec<u8>);
+            impl std::io::Write for ToLines<'_> {
+                fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                    self.1.extend_from_slice(bytes);
+                    while let Some(end) = self.1.iter().position(|&b| b == b'\n') {
+                        let line: Vec<u8> = self.1.drain(..=end).collect();
+                        (self.0)(String::from_utf8_lossy(&line[..end]).as_ref());
+                    }
+                    Ok(bytes.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
             }
-            counted
+            prompts::export(dir, &mut ToLines(&lines, Vec::new()))?
         } else {
             let mut file = std::io::BufWriter::new(std::fs::File::create(&target)?);
             let counted = prompts::export(dir, &mut file)?;
