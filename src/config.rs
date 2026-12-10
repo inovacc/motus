@@ -199,6 +199,10 @@ pub enum Mode {
 }
 
 impl Mode {
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn name(self) -> &'static str {
         match self {
             Self::Tools => "tools",
@@ -657,6 +661,23 @@ mod tests {
         assert_eq!(c.server.port, 5000);
         assert_eq!(c.activity.resume_after_seconds, 60);
         assert_eq!(c.endpoint(), "http://127.0.0.1:5000/mcp");
+        assert_eq!(c.server.mode, Mode::Hybrid);
+    }
+
+    #[test]
+    fn the_mode_is_read_by_name_and_an_unknown_one_is_refused() {
+        for (text, mode) in [
+            ("tools", Mode::Tools),
+            ("agent", Mode::Agent),
+            ("hybrid", Mode::Hybrid),
+        ] {
+            let c = Config::parse(&format!("[server]\nmode = \"{text}\"\n")).expect("parses");
+            assert_eq!(c.server.mode, mode);
+            assert_eq!(c.server.mode.name(), text);
+        }
+        assert!(Config::parse("[server]\nmode = \"\"\n").is_err());
+        assert!(Config::parse("[server]\nmode = \"Tools\"\n").is_err());
+        assert!(Config::parse("[server]\nmode = \"both\"\n").is_err());
     }
 
     #[test]
