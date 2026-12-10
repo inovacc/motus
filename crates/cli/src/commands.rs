@@ -67,6 +67,19 @@ pub enum Command {
         #[arg(long)]
         agent: Option<String>,
     },
+    /// Call one MCP tool of the running Motus, with the same gate and desktop turn as an MCP client. Without a name: the tools. Prints the report as JSON; exit code 0 answered, 1 refused or failed, 2 arguments that cannot be read.
+    Tool {
+        /// The tool, as listed by `motus tool`.
+        name: Option<String>,
+        /// Its arguments as one JSON object, as '{"x": 10, "y": 20}'. Not given: {}.
+        arguments: Option<String>,
+        /// Read the calls from standard input, one JSON object per line ({"tool": "...", "arguments": {...}}), and run them in this one process: a desktop turn taken by one call holds for the next ones and ends with the process. One JSON line per call.
+        #[arg(long)]
+        batch: bool,
+        /// Write each image a call returns to this folder, as NNN-<tool>.png, and give its path in the report line.
+        #[arg(long)]
+        images: Option<std::path::PathBuf>,
+    },
     /// Your operations: the last 20. With show: one of them, step by step.
     Operations {
         #[command(subcommand)]

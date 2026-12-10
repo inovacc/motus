@@ -9,6 +9,7 @@ mod doctor;
 mod pair;
 mod peer;
 mod target;
+mod tool;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -54,6 +55,12 @@ fn main() -> ExitCode {
             read_only,
             agent,
         } => motus::objective(out, objective, read_only, agent),
+        Command::Tool {
+            name,
+            arguments,
+            batch,
+            images,
+        } => tool::run(&out, &err, name, arguments, batch, images),
         Command::Panel { open } => motus::panel(out, open),
         Command::Trail { tool, denied, most } => motus::trail(out, tool, denied, most),
         Command::Acquisitions {
