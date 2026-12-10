@@ -102,11 +102,13 @@ pub enum AiError {
     Unavailable(String),
     /// A 200 whose body is not a chat completion Motus can read.
     BadAnswer(String),
+    /// The mission-wide duration budget expired before this request began.
+    MissionTimeLimit,
 }
 
 /// Every code a model call can end with besides success.
 #[cfg(test)]
-pub const CODES: [&str; 8] = [
+pub const CODES: [&str; 9] = [
     "ai_key_missing",
     "ai_key_unreadable",
     "ai_key_rejected",
@@ -115,6 +117,7 @@ pub const CODES: [&str; 8] = [
     "ai_request_refused",
     "model_unavailable",
     "ai_bad_answer",
+    "time_limit",
 ];
 
 impl AiError {
@@ -128,6 +131,7 @@ impl AiError {
             Self::Refused { .. } => "ai_request_refused",
             Self::Unavailable(_) => "model_unavailable",
             Self::BadAnswer(_) => "ai_bad_answer",
+            Self::MissionTimeLimit => "time_limit",
         }
     }
 }
@@ -154,6 +158,7 @@ impl fmt::Display for AiError {
             } => write!(f, "HTTP {status} {code}: {message}"),
             Self::Unavailable(why) => write!(f, "the platform did not answer: {why}"),
             Self::BadAnswer(why) => write!(f, "the answer could not be read: {why}"),
+            Self::MissionTimeLimit => write!(f, "mission_time_limit"),
         }
     }
 }
@@ -478,6 +483,227 @@ impl Transport for Https {
     fn post(&self, url: &str, key: &str, operation_id: &str, body: &str) -> Result<Reply, String> {
         post_via(clients()?, url, key, operation_id, body)
     }
+}
+
+/// Calls the platform's public video-knowledge routes with Motus's sealed application key.
+/// The route is constrained to the documented API surface; the key is never returned to callers.
+pub(crate) fn knowledge_request(
+    base: &str,
+    key: &Key,
+    method: &str,
+    route: &str,
+    operation_id: Option<&str>,
+    content_type: Option<&str>,
+    body: Option<Vec<u8>>,
+) -> Result<Reply, String> {
+    if !base.starts_with("https://")
+        || !route.starts_with("/v1/")
+        || route.contains("..")
+        || route.contains('?')
+        || route.contains('#')
+        || !(route == "/v1/capabilities"
+            || route == "/v1/uploads"
+            || route.starts_with("/v1/uploads/")
+            || route.starts_with("/v1/knowledge/")
+            || route.starts_with("/v1/collections"))
+    {
+        return Err("invalid Platform AI route".into());
+    }
+    let method =
+        reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| "invalid Platform AI method")?;
+    if method != reqwest::Method::GET
+        && method != reqwest::Method::POST
+        && method != reqwest::Method::PUT
+    {
+        return Err("unsupported Platform AI method".into());
+    }
+    let url = format!("{}{}", base.trim_end_matches('/'), route);
+    let clients = clients()?;
+    let client = if is_loopback(&url) {
+        &clients.direct
+    } else {
+        &clients.proxied
+    };
+    let mut request = client
+        .request(method, &url)
+        .header("Authorization", format!("Bearer {}", key.0));
+    if let Some(operation_id) = operation_id {
+        request = request.header("X-Operation-Id", operation_id);
+    }
+    if let Some(content_type) = content_type {
+        request = request.header("Content-Type", content_type);
+    }
+    if let Some(body) = body {
+        request = request.body(body);
+    }
+    let response = request
+        .send()
+        .map_err(|error| classify(error, clients.explicit_proxy && !is_loopback(&url)))?;
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let (model, route_id, retry_after) = (
+        header("x-model"),
+        header("x-route-id"),
+        header("retry-after"),
+    );
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .map_err(|error| classify(error, clients.explicit_proxy && !is_loopback(&url)))?;
+    Ok(Reply {
+        status,
+        body,
+        model,
+        route: route_id,
+        retry_after,
+    })
+}
+
+/// Streams one exact multipart-upload chunk; the request never buffers the whole video.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one value per field of the Platform's part-upload request"
+)]
+pub(crate) fn knowledge_upload_part(
+    base: &str,
+    key: &Key,
+    upload_id: &str,
+    part: u32,
+    operation_id: &str,
+    path: &std::path::Path,
+    offset: u64,
+    length: u64,
+    content_type: &str,
+) -> Result<Reply, String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    if upload_id.is_empty()
+        || !upload_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        || part == 0
+        || length == 0
+        || length > 67_108_864
+    {
+        return Err("invalid Platform AI upload part".into());
+    }
+    let mut file = std::fs::File::open(path).map_err(|_| "video file could not be opened")?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| "video file could not be read")?;
+    let body = reqwest::blocking::Body::new(file.take(length));
+    let route = format!("/v1/uploads/{upload_id}/parts/{part}");
+    let url = format!("{}{}", base.trim_end_matches('/'), route);
+    let clients = clients()?;
+    let client = if is_loopback(&url) {
+        &clients.direct
+    } else {
+        &clients.proxied
+    };
+    let response = client
+        .put(&url)
+        .header("Authorization", format!("Bearer {}", key.0))
+        .header("X-Operation-Id", operation_id)
+        .header("Content-Type", content_type)
+        .header(reqwest::header::CONTENT_LENGTH, length.to_string())
+        .body(body)
+        .send()
+        .map_err(|error| classify(error, clients.explicit_proxy && !is_loopback(&url)))?;
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let (model, route_id, retry_after) = (
+        header("x-model"),
+        header("x-route-id"),
+        header("retry-after"),
+    );
+    let status = response.status().as_u16();
+    let body = response
+        .text()
+        .map_err(|error| classify(error, clients.explicit_proxy && !is_loopback(&url)))?;
+    Ok(Reply {
+        status,
+        body,
+        model,
+        route: route_id,
+        retry_after,
+    })
+}
+
+/// Writes the completed knowledge package to a caller-chosen local file without buffering it.
+pub(crate) fn knowledge_download(
+    base: &str,
+    key: &Key,
+    job_id: &str,
+    destination: &std::path::Path,
+) -> Result<(u16, u64), String> {
+    use std::io::Read as _;
+    const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
+    if job_id.is_empty()
+        || !job_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("invalid Platform AI job id".into());
+    }
+    let url = format!(
+        "{}/v1/knowledge/jobs/{job_id}/download",
+        base.trim_end_matches('/')
+    );
+    let clients = clients()?;
+    let client = if is_loopback(&url) {
+        &clients.direct
+    } else {
+        &clients.proxied
+    };
+    let response = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", key.0))
+        .send()
+        .map_err(|error| classify(error, clients.explicit_proxy && !is_loopback(&url)))?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        let body = response
+            .text()
+            .map_err(|error| classify(error, clients.explicit_proxy && !is_loopback(&url)))?;
+        let code = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|value| value.get("error")?.get("code")?.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "download_refused".to_owned());
+        return Err(format!("Platform AI HTTP {status}: {code}"));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_PACKAGE_BYTES)
+    {
+        return Err("knowledge package exceeds the 512 MiB local limit".into());
+    }
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|_| "knowledge package destination could not be created")?;
+    let size = match std::io::copy(&mut response.take(MAX_PACKAGE_BYTES + 1), &mut output) {
+        Ok(size) if size <= MAX_PACKAGE_BYTES => size,
+        Ok(_) => {
+            drop(output);
+            let _ = std::fs::remove_file(destination);
+            return Err("knowledge package exceeds the 512 MiB local limit".into());
+        }
+        Err(_) => {
+            drop(output);
+            let _ = std::fs::remove_file(destination);
+            return Err("knowledge package download was interrupted".into());
+        }
+    };
+    Ok((status, size))
 }
 
 /// One tool the model asked for.
