@@ -1,5 +1,5 @@
 # Motus
-<!-- rev:010 (RFC 3339) 2026-12-04T01:14:35Z -->
+<!-- rev:011 (RFC 3339) 2026-12-10T13:13:42Z -->
 
 Motus lets an AI agent use a Windows desktop the way a person does: it looks at the screen, finds
 windows and controls, moves the pointer, clicks and types. It runs on your machine as a local
@@ -21,7 +21,7 @@ Windows 10 and 11, 64-bit. Other systems are not supported.
 | | Without a credential | With the platform credential |
 |---|---|---|
 | Who decides the next step | Your own agent (Claude Code or any MCP client) | Motus's built-in agent |
-| How you use it | The MCP tools: capture, windows, controls, pointer, keyboard | `motus do "..."`, or the tools `motus_execute` and `motus_submit`: one objective, Motus does the rest |
+| How you use it | The MCP tools: capture, windows, controls, pointer, keyboard | `motus do "..."`, or the tools `motus_mission_submit`, `motus_execute` and `motus_submit`: one objective, Motus does the rest |
 | What it needs | Nothing beyond Motus | A key of the platform and HTTPS to it |
 | Cost | None from Motus | Model calls, billed to the key's account |
 

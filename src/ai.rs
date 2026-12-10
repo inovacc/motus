@@ -565,6 +565,10 @@ pub(crate) fn knowledge_request(
 }
 
 /// Streams one exact multipart-upload chunk; the request never buffers the whole video.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one value per field of the Platform's part-upload request"
+)]
 pub(crate) fn knowledge_upload_part(
     base: &str,
     key: &Key,

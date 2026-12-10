@@ -737,6 +737,7 @@ impl Store {
 impl Store {
     /// The request of `owner` to call `tool` with one exact argument digest, waiting for the
     /// person: the one already waiting for that digest, or a new one named `id`. Returns its id.
+    #[expect(clippy::too_many_arguments, reason = "one value per column of the row")]
     pub fn approval_ask(
         &self,
         id: &str,
