@@ -153,13 +153,12 @@ fn ai_key_told(stored: &Outcome) -> (String, bool) {
     }
 }
 
-/// The icon and its menu: Pause and Resume drive the emergency stop, Quit stops the server.
+/// The icon and its menu: Resume releases the emergency stop, Quit stops the server.
 fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tray>, Error> {
     use win32::tray::{Tray, TrayEvent};
     let desktop = Arc::clone(desktop);
     let stop = stop.clone();
     let tray = Tray::start(Box::new(move |event| match event {
-        TrayEvent::Pause => desktop.set_emergency(true),
         TrayEvent::Resume => desktop.set_emergency(false),
         TrayEvent::Quit => stop.stop(),
         // Off the icon's thread: the page is written and handed to Windows, as `motus panel --open`.

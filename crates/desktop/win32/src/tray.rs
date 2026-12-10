@@ -49,15 +49,13 @@ pub enum TrayState {
     /// An action is running and its screen recording has started.
     Recording,
     /// Agents are held back: the person is using the machine, the session is locked, or the
-    /// person paused agents from the menu.
+    /// emergency stop is on.
     Held,
 }
 
 /// What the person chose in the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayEvent {
-    /// Hold agents back until released (the emergency stop).
-    Pause,
     /// Release the hold.
     Resume,
     /// Stop Motus.
@@ -85,11 +83,10 @@ const MAX_QUEUED: usize = 8;
 /// A notification waiting to be shown: title and text.
 type Pending = Arc<Mutex<VecDeque<(String, String)>>>;
 const ICON_ID: u32 = 1;
-const CMD_PAUSE: usize = 1;
-const CMD_RESUME: usize = 2;
-const CMD_QUIT: usize = 3;
-const CMD_PANEL: usize = 4;
-const CMD_CREDENTIAL: usize = 5;
+const CMD_RESUME: usize = 1;
+const CMD_QUIT: usize = 2;
+const CMD_PANEL: usize = 3;
+const CMD_CREDENTIAL: usize = 4;
 /// Posted to the icon's thread: how many approval requests (wParam) and notices (lParam) wait.
 const WM_TRAY_WAITING: u32 = WM_APP + 13;
 
@@ -154,7 +151,7 @@ impl Tray {
         }
     }
 
-    /// Shows `state`; `paused` decides whether the menu offers Pause or Resume.
+    /// Shows `state`; `paused` decides whether the menu offers Resume.
     pub fn set(&self, state: TrayState, paused: bool) {
         let code = match state {
             TrayState::Available => 0,
@@ -347,11 +344,9 @@ fn menu(hwnd: HWND) {
             CMD_CREDENTIAL,
             w!("Credencial de la plataforma…"),
         );
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if paused {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, CMD_RESUME, w!("Reanudar agentes"));
-        } else {
-            let _ = AppendMenuW(menu, MF_STRING, CMD_PAUSE, w!("Pausar agentes"));
         }
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Salir de Motus"));
         let mut at = POINT::default();
@@ -373,7 +368,6 @@ fn menu(hwnd: HWND) {
         usize::try_from(cmd.0).unwrap_or(0)
     };
     let event = match chosen {
-        CMD_PAUSE => TrayEvent::Pause,
         CMD_RESUME => TrayEvent::Resume,
         CMD_QUIT => TrayEvent::Quit,
         CMD_PANEL => TrayEvent::Panel,
