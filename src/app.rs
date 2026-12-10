@@ -364,11 +364,11 @@ fn banner(
     ];
     out.push(match (desktop.border_status(), border_error) {
         (Some(true), _) => format!(
-            "  action border  {} px red around the monitor while an action runs (kept out of captures)",
+            "  action border  a {} px glow on the edge of the monitor while an action runs (kept out of captures)",
             config.indicator.border_pixels
         ),
         (Some(false), _) => format!(
-            "  action border  {} px red while an action runs; Windows does not keep it out of captures",
+            "  action border  a {} px glow while an action runs; Windows does not keep it out of captures",
             config.indicator.border_pixels
         ),
         (None, Some(e)) => format!("  action border  unavailable: {e}"),
