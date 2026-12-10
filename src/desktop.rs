@@ -151,6 +151,9 @@ pub enum Status {
     Interrupted,
     /// Stopped part way: some characters or a button press were already delivered.
     Partial,
+    /// Stopped by the embedding program ([`Desktop::cancel`]), at any point; `detail` says
+    /// what had already gone out (a button press, how many characters).
+    Cancelled,
     /// Windows refused or the result did not match (see `detail`).
     Failed,
     /// Not started: the state did not allow it.
@@ -204,6 +207,9 @@ pub struct Desktop {
     started_ms: u64,
     emergency: AtomicBool,
     executing: AtomicBool,
+    /// Advanced by [`Desktop::cancel`]; an action stops when it differs from the value read
+    /// just before the action started, so a cancel never reaches a later action.
+    cancels: AtomicU64,
     /// Serializes desktop-changing actions; held for an action's whole run.
     scheduler: tokio::sync::Mutex<()>,
     journal: Mutex<Journal>,
@@ -243,6 +249,7 @@ impl Desktop {
             started_ms: win32::tick_ms(),
             emergency: AtomicBool::new(false),
             executing: AtomicBool::new(false),
+            cancels: AtomicU64::new(0),
             scheduler: tokio::sync::Mutex::new(()),
             journal: Mutex::new(journal),
             jiggle,
@@ -356,6 +363,18 @@ impl Desktop {
         self.emergency.store(on, Ordering::Release);
     }
 
+    /// Stops the action that is running, if any: it ends at its next check (within a few
+    /// milliseconds), releases what it holds and reports `cancelled`. Returns whether an
+    /// action was running. Nothing sticks: the next action runs normally.
+    pub fn cancel(&self) -> bool {
+        if self.executing.load(Ordering::Acquire) {
+            self.cancels.fetch_add(1, Ordering::AcqRel);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn state(&self) -> State {
         decide(
             win32::tick_ms(),
@@ -434,6 +453,8 @@ impl Desktop {
         let started = Instant::now();
         let report = match self.state() {
             State::Available => {
+                // Read before `executing` turns on, so a cancel that sees it running counts.
+                let cancel_at = self.cancels.load(Ordering::Acquire);
                 self.executing.store(true, Ordering::Release);
                 // The border marks the monitor where the action lands, for as long as it runs.
                 if let Some(border) = &self.border
@@ -443,7 +464,8 @@ impl Desktop {
                 }
                 let me = Arc::clone(self);
                 let id = operation_id.clone();
-                let joined = tokio::task::spawn_blocking(move || me.execute(id, action)).await;
+                let joined =
+                    tokio::task::spawn_blocking(move || me.execute(id, action, cancel_at)).await;
                 if let Some(border) = &self.border {
                     border.hide();
                 }
@@ -480,10 +502,11 @@ impl Desktop {
         self.remember(&report)
     }
 
-    fn execute(&self, operation_id: String, action: Action) -> Report {
+    fn execute(&self, operation_id: String, action: Action, cancel_at: u64) -> Report {
         let guard = Guard {
             desktop: self,
             epoch: self.activity.epoch(),
+            cancel_at,
         };
         let kind = action.kind();
         let result = match action {
@@ -510,12 +533,12 @@ impl Desktop {
                 ..blank(
                     &operation_id,
                     kind,
-                    if sent_button {
-                        Status::Partial
+                    stop_status(guard.cancelled(), sent_button),
+                    Some(if guard.cancelled() && sent_button {
+                        format!("{}; the button press had already been sent", guard.why())
                     } else {
-                        Status::Interrupted
-                    },
-                    Some(guard.why().into()),
+                        guard.why().into()
+                    }),
                 )
             },
             Err(Stop::Os(e)) => blank(&operation_id, kind, Status::Failed, Some(e)),
@@ -761,10 +784,20 @@ impl Desktop {
         let stray = buffer.len() - typed;
         let (status, interrupted, detail) = match outcome {
             Ok(()) => (Status::Completed, false, None),
-            Err(Stop::Human { .. }) if typed == 0 => {
-                (Status::Interrupted, true, Some(guard.why().to_owned()))
-            }
-            Err(Stop::Human { .. }) => (Status::Partial, true, Some(guard.why().to_owned())),
+            Err(Stop::Human { .. }) if guard.cancelled() => (
+                Status::Cancelled,
+                true,
+                Some(format!(
+                    "{}; {typed} of {} characters typed",
+                    guard.why(),
+                    text.chars().count()
+                )),
+            ),
+            Err(Stop::Human { .. }) => (
+                stop_status(false, typed > 0),
+                true,
+                Some(guard.why().to_owned()),
+            ),
             Err(Stop::Os(e)) if typed == 0 => (Status::Failed, false, Some(e)),
             Err(Stop::Os(e)) => (Status::Partial, false, Some(e)),
         };
@@ -871,16 +904,36 @@ impl Stop {
 struct Guard<'a> {
     desktop: &'a Desktop,
     epoch: u64,
+    /// `Desktop::cancels` read just before the action started.
+    cancel_at: u64,
+}
+
+/// How a stop ends: `cancelled` when the embedding program asked, whatever had gone out;
+/// otherwise (the person, the emergency stop) `partial` once something irreversible was
+/// delivered and `interrupted` before that.
+fn stop_status(cancelled: bool, delivered: bool) -> Status {
+    match (cancelled, delivered) {
+        (true, _) => Status::Cancelled,
+        (false, true) => Status::Partial,
+        (false, false) => Status::Interrupted,
+    }
 }
 
 impl Guard<'_> {
+    fn cancelled(&self) -> bool {
+        self.desktop.cancels.load(Ordering::Acquire) != self.cancel_at
+    }
+
     fn stopped(&self) -> bool {
         self.desktop.activity.epoch() != self.epoch
             || self.desktop.emergency.load(Ordering::Acquire)
+            || self.cancelled()
     }
 
     fn why(&self) -> &'static str {
-        if self.desktop.emergency.load(Ordering::Acquire) {
+        if self.cancelled() {
+            "cancelled by the caller"
+        } else if self.desktop.emergency.load(Ordering::Acquire) {
             "emergency stop"
         } else {
             "physical input from the person; agent actions resume after the quiet period"
@@ -983,6 +1036,18 @@ mod tests {
     use super::*;
 
     const RESUME: u64 = 60_000;
+
+    #[test]
+    fn a_cancel_reports_cancelled_whatever_went_out_and_a_person_keeps_the_old_statuses() {
+        assert_eq!(stop_status(true, false), Status::Cancelled);
+        assert_eq!(stop_status(true, true), Status::Cancelled);
+        assert_eq!(stop_status(false, true), Status::Partial);
+        assert_eq!(stop_status(false, false), Status::Interrupted);
+        assert_eq!(
+            serde_json::to_value(Status::Cancelled).ok(),
+            Some(serde_json::json!("cancelled"))
+        );
+    }
 
     #[test]
     fn human_input_pauses_until_the_quiet_period_ends() {

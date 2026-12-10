@@ -74,6 +74,15 @@ impl Hand {
         v
     }
 
+    /// Stops the action that is running, from any thread or task, while its `click`, `type_text`
+    /// or `key` call is still awaiting: that call returns its report with `interrupted: true`
+    /// and `status: "cancelled"` (the `detail` says what had already gone out), after
+    /// releasing any button or key it held. Returns whether an action was running; with none,
+    /// it does nothing and the next action is not affected.
+    pub fn cancel(&self) -> bool {
+        self.desktop.cancel()
+    }
+
     /// The report of an earlier action by operation id.
     pub fn report(&self, operation_id: &str) -> Option<Value> {
         self.desktop.report(operation_id)
