@@ -539,7 +539,14 @@ impl Desktop {
             evidence,
             border,
             border_holds: AtomicUsize::new(0),
-            turns: crate::coordination::Turns::new(),
+            // A `motus mcp stdio` process that ended loses its turn and its place at once (BUG-047).
+            turns: crate::coordination::Turns::watching(
+                crate::coordination::IDLE_MS,
+                std::sync::Arc::new(|id: &str| {
+                    crate::coordination::stdio_pid(id)
+                        .is_some_and(|pid| !win32::pipe::process_running(pid))
+                }),
+            ),
             clipboard: Mutex::new(crate::clipboard::History::default()),
         }
     }

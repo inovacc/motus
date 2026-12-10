@@ -3,9 +3,11 @@
 
 use std::os::windows::io::RawHandle;
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, HANDLE, STILL_ACTIVE};
 use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 use crate::Error;
 use crate::session::{Owned, UserSid, integrity_of_process, integrity_of_self};
@@ -42,6 +44,24 @@ pub fn process_id(handle: RawHandle, side: Side) -> Result<u32, Error> {
     Ok(pid)
 }
 
+/// Whether the process `pid` is still running. A process that no longer exists cannot be opened
+/// (`ERROR_INVALID_PARAMETER`) and is not running. Any other failure (access denied, an exit code
+/// that cannot be read) answers running: a caller must never end a live process's turn on a doubt.
+pub fn process_running(pid: u32) -> bool {
+    // SAFETY: opens a handle with the least access that allows reading the exit code; closed by
+    // `Owned`.
+    let handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => Owned(handle),
+        Err(e) => return e.code() != ERROR_INVALID_PARAMETER.to_hresult(),
+    };
+    let mut code = 0u32;
+    // SAFETY: `handle` is open for the call; `code` is a valid u32.
+    match unsafe { GetExitCodeProcess(handle.0, &mut code) } {
+        Ok(()) => i32::try_from(code).is_ok_and(|code| code == STILL_ACTIVE.0),
+        Err(_) => true,
+    }
+}
+
 /// Whether a peer at integrity level `theirs` may be trusted by a process at `mine`: only when
 /// it is not lower. A sandboxed process of the same user (lower level) could otherwise create
 /// the pipe name first, or connect and drive the desktop.
@@ -72,6 +92,24 @@ pub fn trusted_peer(handle: RawHandle, side: Side) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_process_is_running_and_one_that_ended_is_not() {
+        assert!(process_running(std::process::id()));
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .expect("cmd starts");
+        let pid = child.id();
+        child.wait().expect("cmd ends");
+        drop(child);
+        assert!(
+            !process_running(pid),
+            "an ended process whose handles are closed"
+        );
+        // Not a process id Windows gives out (ids are multiples of 4).
+        assert!(!process_running(u32::MAX - 2));
+    }
 
     #[test]
     fn an_equal_or_higher_integrity_peer_is_allowed_and_a_lower_one_is_not() {
