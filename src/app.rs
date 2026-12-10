@@ -691,10 +691,31 @@ pub(crate) fn status(lines: &Lines) -> Outcome {
     lines(&format!("endpoint  {}", config.endpoint()));
     lines(&format!("listening {}", if up { "yes" } else { "no" }));
     lines(&format!("mode      {}", config.server.mode.name()));
+    for warning in &config.warnings {
+        lines(&format!("warning   {warning}"));
+    }
     Ok(if up { 0 } else { 1 })
 }
 
 pub(crate) fn doctor(lines: &Lines) -> Outcome {
+    match load() {
+        Ok((paths, config)) if config.warnings.is_empty() => {
+            lines(&format!(
+                "config                     ok ({})",
+                paths.config.display()
+            ));
+        }
+        Ok((paths, config)) => {
+            lines(&format!(
+                "config                     {}",
+                paths.config.display()
+            ));
+            for warning in &config.warnings {
+                lines(&format!("  warning                  {warning}"));
+            }
+        }
+        Err(e) => lines(&format!("config                     {e}")),
+    }
     let dpi = win32::make_process_dpi_aware();
     lines(&format!(
         "per-monitor DPI awareness  {}",

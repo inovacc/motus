@@ -31,6 +31,10 @@ pub struct Config {
     pub acquisition: Acquisition,
     /// The debugger mode: what Motus keeps of its own model calls.
     pub debug: Debugger,
+    /// What was set aside while reading the file: a cosmetic setting out of range is replaced by
+    /// its default and named here, so it never stops Motus (BUG-046). Never written.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
 }
 
 /// The acquirer's settings (`docs/designs/observable-evidence.md` 4.1).
@@ -298,6 +302,9 @@ pub const RECORDING_FPS: std::ops::RangeInclusive<u8> = 1..=15;
 /// The narrowest and widest glow accepted (besides 0, off).
 pub const BORDER_PIXELS: std::ops::RangeInclusive<i32> = 2..=120;
 
+/// The longest lead and linger of the glow, in milliseconds.
+pub const BORDER_MS_MAX: u64 = 2000;
+
 impl Default for Server {
     fn default() -> Self {
         Self {
@@ -453,6 +460,9 @@ impl Config {
             },
             other => other,
         })?;
+        for warning in &config.warnings {
+            tracing::warn!(path = %paths.config.display(), "{warning}");
+        }
         if config.sets_idle_jiggle() {
             tracing::warn!(
                 path = %paths.config.display(),
@@ -469,28 +479,74 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        let config: Self = toml::from_str(text).map_err(|e| ConfigError::Parse {
+        let mut config: Self = toml::from_str(text).map_err(|e| ConfigError::Parse {
             path: PathBuf::new(),
             message: e.to_string(),
         })?;
+        config.settle_cosmetic();
         config.validate()?;
         Ok(config)
     }
 
-    fn validate(&self) -> Result<(), ConfigError> {
+    /// Replaces each cosmetic setting out of range (how the glow and the recordings look) by its
+    /// default and names it in `warnings`. Such a value must not take the desktop tools away:
+    /// a file written for a newer Motus, whose ranges are wider, still starts an older one.
+    fn settle_cosmetic(&mut self) {
+        let defaults = Self::default();
+        let mut set_aside = |name: &str, value: String, range: String, default: String| {
+            self.warnings.push(format!(
+                "{name} = {value} is out of range ({range}); {default} is used"
+            ));
+        };
         let border = self.indicator.border_pixels;
         if border != 0 && !BORDER_PIXELS.contains(&border) {
-            return Err(ConfigError::Invalid(format!(
-                "indicator.border_pixels must be 0 (off) or {} to {}",
-                BORDER_PIXELS.start(),
-                BORDER_PIXELS.end()
-            )));
+            let range = format!("0 or {} to {}", BORDER_PIXELS.start(), BORDER_PIXELS.end());
+            let default = defaults.indicator.border_pixels;
+            set_aside(
+                "indicator.border_pixels",
+                border.to_string(),
+                range,
+                default.to_string(),
+            );
+            self.indicator.border_pixels = default;
         }
-        if self.indicator.border_lead_ms > 2000 || self.indicator.border_linger_ms > 2000 {
-            return Err(ConfigError::Invalid(
-                "indicator.border_lead_ms and indicator.border_linger_ms are 0 to 2000".into(),
-            ));
+        let lead = self.indicator.border_lead_ms;
+        if lead > BORDER_MS_MAX {
+            let default = defaults.indicator.border_lead_ms;
+            set_aside(
+                "indicator.border_lead_ms",
+                lead.to_string(),
+                format!("0 to {BORDER_MS_MAX}"),
+                default.to_string(),
+            );
+            self.indicator.border_lead_ms = default;
         }
+        let linger = self.indicator.border_linger_ms;
+        if linger > BORDER_MS_MAX {
+            let default = defaults.indicator.border_linger_ms;
+            set_aside(
+                "indicator.border_linger_ms",
+                linger.to_string(),
+                format!("0 to {BORDER_MS_MAX}"),
+                default.to_string(),
+            );
+            self.indicator.border_linger_ms = default;
+        }
+        let fps = self.recording.frames_per_second;
+        if !RECORDING_FPS.contains(&fps) {
+            let range = format!("{} to {}", RECORDING_FPS.start(), RECORDING_FPS.end());
+            let default = defaults.recording.frames_per_second;
+            set_aside(
+                "recording.frames_per_second",
+                fps.to_string(),
+                range,
+                default.to_string(),
+            );
+            self.recording.frames_per_second = default;
+        }
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
         if !(1..=365).contains(&self.acquisition.spool_days) {
             return Err(ConfigError::Invalid(
                 "acquisition.spool_days must be 1 to 365".into(),
@@ -519,13 +575,6 @@ impl Config {
                 "ai.model must be anthropic/<tier>, for example anthropic/fast; no other provider is used"
                     .into(),
             ));
-        }
-        if !RECORDING_FPS.contains(&self.recording.frames_per_second) {
-            return Err(ConfigError::Invalid(format!(
-                "recording.frames_per_second must be {} to {}",
-                RECORDING_FPS.start(),
-                RECORDING_FPS.end()
-            )));
         }
         Ok(())
     }
@@ -759,23 +808,80 @@ mod tests {
             ),
             (0, 0)
         );
-        assert!(Config::parse("[indicator]\nborder_linger_ms = 2001\n").is_err());
         let off = Config::parse("[indicator]\nborder_pixels = 0\n").expect("0 is off");
         assert_eq!(off.indicator.border_pixels, 0);
+        assert!(off.warnings.is_empty());
         for ok in [2, 120] {
             let text = format!("[indicator]\nborder_pixels = {ok}\n");
-            assert_eq!(
-                Config::parse(&text)
-                    .expect("in range")
-                    .indicator
-                    .border_pixels,
-                ok
-            );
+            let c = Config::parse(&text).expect("in range");
+            assert_eq!(c.indicator.border_pixels, ok);
+            assert!(c.warnings.is_empty(), "{ok}: {:?}", c.warnings);
         }
-        for bad in [1, 121, -3] {
-            let text = format!("[indicator]\nborder_pixels = {bad}\n");
-            assert!(Config::parse(&text).is_err(), "{bad} accepted");
+        for ms in [0, 2000] {
+            let text = format!("[indicator]\nborder_lead_ms = {ms}\nborder_linger_ms = {ms}\n");
+            assert!(Config::parse(&text).expect("in range").warnings.is_empty());
         }
+    }
+
+    #[test]
+    fn a_cosmetic_setting_out_of_range_takes_its_default_and_a_warning_and_never_stops_motus() {
+        // BUG-046: one of these stopped every Motus process, the MCP server included.
+        for (text, warned) in [
+            (
+                "[indicator]\nborder_pixels = 1\n",
+                "indicator.border_pixels = 1",
+            ),
+            (
+                "[indicator]\nborder_pixels = 121\n",
+                "indicator.border_pixels = 121",
+            ),
+            (
+                "[indicator]\nborder_pixels = -3\n",
+                "indicator.border_pixels = -3",
+            ),
+            (
+                "[indicator]\nborder_lead_ms = 2001\n",
+                "indicator.border_lead_ms = 2001",
+            ),
+            (
+                "[indicator]\nborder_linger_ms = 2001\n",
+                "indicator.border_linger_ms = 2001",
+            ),
+            (
+                "[recording]\nframes_per_second = 0\n",
+                "recording.frames_per_second = 0",
+            ),
+            (
+                "[recording]\nframes_per_second = 16\n",
+                "recording.frames_per_second = 16",
+            ),
+        ] {
+            let c = Config::parse(text).expect("a cosmetic value never refuses the file");
+            assert_eq!(c.warnings.len(), 1, "{text}: {:?}", c.warnings);
+            assert!(c.warnings[0].starts_with(warned), "{:?}", c.warnings);
+            assert_eq!(c.indicator, Config::default().indicator, "{text}");
+            assert_eq!(c.recording, Config::default().recording, "{text}");
+        }
+        let c = Config::parse("[indicator]\nborder_pixels = 400\n").expect("parses");
+        assert_eq!(
+            c.warnings,
+            ["indicator.border_pixels = 400 is out of range (0 or 2 to 120); 40 is used"]
+        );
+        // The other settings in the file are kept.
+        let c = Config::parse(
+            "[server]\nport = 5000\n[indicator]\nborder_pixels = 400\nannounce_callers = false\n",
+        )
+        .expect("parses");
+        assert_eq!(c.server.port, 5000);
+        assert!(!c.indicator.announce_callers);
+        // A setting that is not cosmetic still refuses the file, and says which.
+        assert!(matches!(
+            Config::parse("[indicator]\nborder_pixels = 400\n[server]\nport = 0\n"),
+            Err(ConfigError::Invalid(why)) if why.contains("server.port")
+        ));
+        // The warnings are never written back.
+        let shown = c.to_toml().expect("serializes");
+        assert!(!shown.contains("warnings"), "{shown}");
     }
 
     #[test]
