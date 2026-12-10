@@ -28,6 +28,12 @@ pub enum Command {
     Doctor,
     /// Show the configuration in effect and where it lives.
     Config,
+    /// The debugger mode: whether Motus records its model calls (debug.record_prompts), where, and how many records there are.
+    Debug {
+        /// Write every record as JSON lines, oldest first, to this file (`-` for this output): the prompts in plain text, for fine-tuning
+        #[arg(long)]
+        export: Option<std::path::PathBuf>,
+    },
     /// What the policy decided: refusals, your approvals, and calls that sent something out. Newest first.
     Trail {
         /// Only the decisions about this tool

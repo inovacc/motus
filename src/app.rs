@@ -650,7 +650,8 @@ pub(crate) fn ai_check(lines: &Lines) -> Outcome {
         }
     };
     let client =
-        crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https);
+        crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https)
+            .recording(config.debug.record_prompts.then(|| paths.prompts.clone()));
     let operation = format!("motus-check-{}", crate::desktop::new_id());
     let question =
         serde_json::json!({ "role": "user", "content": "Answer with the single word ok." });

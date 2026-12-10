@@ -737,6 +737,8 @@ pub struct Client<T> {
     model: String,
     key: Key,
     transport: T,
+    /// The debugger mode's folder: each call is recorded there when set.
+    record: Option<std::path::PathBuf>,
 }
 
 impl<T: Transport> Client<T> {
@@ -746,7 +748,15 @@ impl<T: Transport> Client<T> {
             model: model.to_owned(),
             key,
             transport,
+            record: None,
         }
+    }
+
+    /// Records each call in `dir` when given (`debug.record_prompts`, [`crate::prompts`]).
+    #[must_use]
+    pub fn recording(mut self, dir: Option<std::path::PathBuf>) -> Self {
+        self.record = dir;
+        self
     }
 
     /// One chat completion. `operation_id` is new for a new call and the same only for a retry
@@ -769,11 +779,30 @@ impl<T: Transport> Client<T> {
             body["tool_choice"] = json!("auto");
         }
         let url = format!("{}/v1/chat/completions", self.base);
-        let reply = self
+        let started = std::time::Instant::now();
+        let sent = self
             .transport
-            .post(&url, &self.key.0, operation_id, &body.to_string())
-            .map_err(AiError::Unavailable)?;
-        read(&reply)
+            .post(&url, &self.key.0, operation_id, &body.to_string());
+        if let Some(dir) = &self.record {
+            let at_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis());
+            let call = crate::prompts::Call {
+                operation_id,
+                model: &self.model,
+                request: &body,
+                reply: sent
+                    .as_ref()
+                    .map(|reply| (reply.status, reply.body.as_str()))
+                    .map_err(String::as_str),
+                at_ms,
+                duration_ms: started.elapsed().as_millis(),
+            };
+            if let Err(error) = crate::prompts::keep(dir, &call) {
+                tracing::warn!(%error, "debugger mode: a model call was not recorded");
+            }
+        }
+        read(&sent.map_err(AiError::Unavailable)?)
     }
 }
 
@@ -1127,6 +1156,43 @@ mod tests {
             tools,
             200,
         )
+    }
+
+    #[test]
+    fn the_debugger_mode_records_each_call_without_the_key_and_only_when_asked() {
+        let dir =
+            std::env::temp_dir().join(format!("motus-ai-record-{}", crate::desktop::new_id()));
+        let fake = Fake::answering(
+            200,
+            json!({ "choices": [{ "message": { "content": "done" } }] }),
+        );
+        let _ = ask(&fake, &[]);
+        assert!(
+            crate::prompts::list(&dir).unwrap().is_empty(),
+            "off by default"
+        );
+        let _ = Client::new("https://example.invalid/", "anthropic/fast", key(), &fake)
+            .recording(Some(dir.clone()))
+            .chat(
+                "motus-test-0002",
+                &[json!({ "role": "user", "content": "press OK" })],
+                &[],
+                200,
+            );
+        let mut out = Vec::new();
+        assert_eq!(crate::prompts::export(&dir, &mut out).unwrap(), (1, 0));
+        let record: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(record["operation_id"], "motus-test-0002");
+        assert_eq!(record["request"]["messages"][0]["content"], "press OK");
+        assert_eq!(
+            record["response"]["choices"][0]["message"]["content"],
+            "done"
+        );
+        assert!(
+            !String::from_utf8_lossy(&out).contains("aik_"),
+            "the key is never recorded"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

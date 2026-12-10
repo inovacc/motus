@@ -29,6 +29,8 @@ pub struct Config {
     pub schedule: Schedule,
     /// Who may ask Motus for evidence, and what opening a message may do (contract acquisition/1).
     pub acquisition: Acquisition,
+    /// The debugger mode: what Motus keeps of its own model calls.
+    pub debug: Debugger,
 }
 
 /// The acquirer's settings (`docs/designs/observable-evidence.md` 4.1).
@@ -231,6 +233,17 @@ impl Default for Indicator {
     }
 }
 
+/// The debugger mode (operator, 2026-12-10). Off unless the person turns it on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Debugger {
+    /// Keep every request Motus sends to its own model and every answer, for fine-tuning later:
+    /// one file per call in `debug\prompts`, sealed for this Windows user (DPAPI), read back with
+    /// `motus debug export`. They hold what the model was shown and asked to type, screen text
+    /// and typed text included; the key is never in them.
+    pub record_prompts: bool,
+}
+
 /// Screen recording for each accepted agent action. Video stays local to the Motus data dir.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -347,6 +360,12 @@ pub struct Paths {
     /// The marker file of the emergency stop (`emergency_stop`): present while it is on, so a
     /// restart does not clear it.
     pub emergency_stop: PathBuf,
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    /// The debugger mode's model calls, one sealed file each (`debug\prompts`).
+    pub prompts: PathBuf,
 }
 
 impl Paths {
@@ -372,6 +391,7 @@ impl Paths {
             recordings: dir.join("recordings"),
             evidence: dir.join("evidence"),
             emergency_stop: dir.join("emergency_stop"),
+            prompts: dir.join("debug").join("prompts"),
         }
     }
 }
