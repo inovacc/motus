@@ -1,8 +1,10 @@
-//! The action indicator: a red border around the whole monitor Motus is acting on, shown only
-//! while an action runs.
+//! The action indicator: a soft glow on the edge of the whole monitor Motus is acting on, shown
+//! only while an action runs. One colour, strongest at the edge of the screen and fading inwards
+//! to nothing (BACKLOG M-38, the operator's "no es degradé, es como una difuminación").
 //!
-//! Four thin top-most popup windows, one per edge, owned by a dedicated thread with a message
-//! loop. They never take focus or clicks (`WS_EX_NOACTIVATE`, layered + `WS_EX_TRANSPARENT`, so
+//! Four top-most popup windows, one per edge, owned by a dedicated thread with a message loop,
+//! each painted with its own alpha for every pixel (`UpdateLayeredWindow`). They never take focus
+//! or clicks (`WS_EX_NOACTIVATE`, layered + `WS_EX_TRANSPARENT`, so
 //! hit-testing passes through to the window below) and are excluded from screen capture
 //! (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004 and later), so an agent's screenshot shows the
 //! desktop as it is, not the border. Callers on any thread move it with [`Border::show`] and
@@ -11,18 +13,20 @@
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DeleteObject, GetMonitorInfoW, HBRUSH, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetMonitorInfoW,
+    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+    SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    GetMessageW, HWND_TOPMOST, LWA_ALPHA, MSG, PostThreadMessageW, RegisterClassExW, SW_HIDE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_QUIT,
+    GetMessageW, HWND_TOPMOST, MSG, PostThreadMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_QUIT,
     WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -30,8 +34,44 @@ use windows::core::w;
 
 use crate::{Error, Rect};
 
-/// The border colour, as COLORREF (0x00BBGGRR): pure red.
-const RED: COLORREF = COLORREF(0x0000_00FF);
+/// The glow's colour, red, green, blue: a clear blue (`#226AFF`).
+const GLOW: (u32, u32, u32) = (0x22, 0x6A, 0xFF);
+/// The glow's opacity at the very edge of the screen, of 255; it falls to 0 at its inner edge.
+const PEAK: u32 = 200;
+
+/// The glow's opacity at `distance` pixels in from the nearest edge of the screen, for a glow
+/// `width` pixels wide: `PEAK` at the edge, falling with the square of the distance, so the
+/// colour thins out quickly and fades to nothing at `width` (a blur, not a band).
+pub fn glow_alpha(distance: i32, width: i32) -> u8 {
+    if width <= 0 || distance < 0 || distance >= width {
+        return 0;
+    }
+    let (left, width) = (
+        u32::try_from(width - distance).unwrap_or(0),
+        width.unsigned_abs(),
+    );
+    u8::try_from(PEAK * left * left / (width * width)).unwrap_or(u8::MAX)
+}
+
+/// The pixels of one strip of the glow around `area` (a monitor), top row first, each a
+/// premultiplied `0xAARRGGBB` as a 32-bit top-down DIB holds it. A pixel's distance is to the
+/// nearest edge of the monitor, so where two strips meet the corner is one glow, not two.
+pub fn glow_pixels(area: Rect, strip: Rect, width: i32) -> Vec<u32> {
+    let (right, bottom) = (area.x + area.width - 1, area.y + area.height - 1);
+    let mut pixels = Vec::with_capacity(
+        usize::try_from(strip.width.max(0)).unwrap_or(0)
+            * usize::try_from(strip.height.max(0)).unwrap_or(0),
+    );
+    for y in strip.y..strip.y + strip.height {
+        for x in strip.x..strip.x + strip.width {
+            let distance = (x - area.x).min(right - x).min(y - area.y).min(bottom - y);
+            let a = u32::from(glow_alpha(distance, width));
+            let (r, g, b) = (GLOW.0 * a / 255, GLOW.1 * a / 255, GLOW.2 * a / 255);
+            pixels.push(a << 24 | r << 16 | g << 8 | b);
+        }
+    }
+    pixels
+}
 /// Thread message that tells the border thread to apply the current target.
 const WM_BORDER_UPDATE: u32 = WM_APP + 1;
 
@@ -269,13 +309,10 @@ fn border_thread(
         // SAFETY: each window was created on this thread and is destroyed once.
         let _ = unsafe { DestroyWindow(hwnd) };
     }
-    // SAFETY: the brush was created by create_windows and no window uses it any more.
-    let _ = unsafe { DeleteObject(HGDIOBJ(windows.brush.0)) };
 }
 
 struct Windows {
     hwnds: [HWND; 4],
-    brush: HBRUSH,
     excluded: bool,
 }
 
@@ -284,13 +321,11 @@ fn create_windows() -> Result<Windows, Error> {
     let module =
         unsafe { GetModuleHandleW(None) }.map_err(|e| Error::os("GetModuleHandleW", &e))?;
     let instance = HINSTANCE(module.0);
-    // SAFETY: creates a GDI brush, deleted when the thread ends.
-    let brush = unsafe { CreateSolidBrush(RED) };
+    // No background brush: every pixel comes from `paint`, with its own alpha.
     let class = WNDCLASSEXW {
         cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>()).unwrap_or(0),
         lpfnWndProc: Some(border_proc),
         hInstance: instance,
-        hbrBackground: brush,
         lpszClassName: w!("MotusActionBorder"),
         ..Default::default()
     };
@@ -322,36 +357,35 @@ fn create_windows() -> Result<Windows, Error> {
             )
         }
         .map_err(|e| Error::os("CreateWindowExW(border)", &e))?;
-        // SAFETY: `hwnd` is the window just created on this thread.
-        unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }
-            .map_err(|e| Error::os("SetLayeredWindowAttributes(border)", &e))?;
+        // No SetLayeredWindowAttributes: a window given one cannot be painted with
+        // UpdateLayeredWindow, which `paint` uses for an alpha per pixel.
         // Kept out of screenshots; on Windows before 10 2004 this fails and the border would
         // appear in captures, which `Border::excluded_from_capture` reports.
         // SAFETY: as above.
         excluded &= unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok();
         *slot = hwnd;
     }
-    Ok(Windows {
-        hwnds,
-        brush,
-        excluded,
-    })
+    Ok(Windows { hwnds, excluded })
 }
 
 fn apply(hwnds: &[HWND; 4], area: Option<Rect>, thickness: i32) {
     match area {
         Some(area) => {
             for (hwnd, r) in hwnds.iter().zip(strips(area, thickness)) {
-                // SAFETY: a window of this thread; shown above everything without activation.
+                if paint(*hwnd, area, r, thickness).is_err() {
+                    continue;
+                }
+                // SAFETY: a window of this thread; `paint` placed it, this raises it above
+                // everything and shows it without activation.
                 let _ = unsafe {
                     SetWindowPos(
                         *hwnd,
                         Some(HWND_TOPMOST),
-                        r.x,
-                        r.y,
-                        r.width,
-                        r.height,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
                     )
                 };
             }
@@ -363,6 +397,100 @@ fn apply(hwnds: &[HWND; 4], area: Option<Rect>, thickness: i32) {
             }
         }
     }
+}
+
+/// Places `hwnd` over `strip` and gives it the glow's pixels, each with its own alpha.
+fn paint(hwnd: HWND, area: Rect, strip: Rect, width: i32) -> Result<(), Error> {
+    if strip.width <= 0 || strip.height <= 0 {
+        return Err(Error::new("paint(border)", "empty strip"));
+    }
+    let pixels = glow_pixels(area, strip, width);
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).unwrap_or(0),
+            biWidth: strip.width,
+            // Negative: top-down, the first row is the top one, as `glow_pixels` writes them.
+            biHeight: -strip.height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: a memory DC compatible with the screen, deleted below.
+    let dc = unsafe { CreateCompatibleDC(None) };
+    if dc.is_invalid() {
+        return Err(Error::new(
+            "CreateCompatibleDC(border)",
+            "no device context",
+        ));
+    }
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: `info` describes a 32-bit top-down bitmap; Windows allocates its pixels and
+    // writes their address to `bits`, owned by the bitmap until it is deleted below.
+    let bitmap =
+        match unsafe { CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) } {
+            Ok(bitmap) if !bits.is_null() => bitmap,
+            Ok(bitmap) => {
+                // SAFETY: the bitmap and DC were created above and are released once.
+                unsafe {
+                    let _ = DeleteObject(bitmap.into());
+                    let _ = DeleteDC(dc);
+                }
+                return Err(Error::new("CreateDIBSection(border)", "no pixels"));
+            }
+            Err(e) => {
+                // SAFETY: the DC was created above and is released once.
+                let _ = unsafe { DeleteDC(dc) };
+                return Err(Error::os("CreateDIBSection(border)", &e));
+            }
+        };
+    // SAFETY: the bitmap holds exactly width × height 32-bit pixels (its header above), the
+    // same count `glow_pixels` returned; `bits` is aligned for u32 (a DIB section is page
+    // aligned) and nothing else writes to it while this runs.
+    unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u32>(), pixels.len()) };
+    // SAFETY: selects the bitmap into the DC; the earlier object is put back below.
+    let earlier = unsafe { SelectObject(dc, HGDIOBJ(bitmap.0)) };
+    let blend = BLENDFUNCTION {
+        BlendOp: u8::try_from(AC_SRC_OVER).unwrap_or(0),
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: u8::try_from(AC_SRC_ALPHA).unwrap_or(1),
+    };
+    let (at, size, from) = (
+        POINT {
+            x: strip.x,
+            y: strip.y,
+        },
+        SIZE {
+            cx: strip.width,
+            cy: strip.height,
+        },
+        POINT { x: 0, y: 0 },
+    );
+    // SAFETY: a layered window of this thread with no SetLayeredWindowAttributes; every pointer
+    // is to a local that outlives the call.
+    let painted = unsafe {
+        UpdateLayeredWindow(
+            hwnd,
+            None,
+            Some(&at),
+            Some(&size),
+            Some(dc),
+            Some(&from),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        )
+    };
+    // SAFETY: puts the DC's earlier object back, then releases the bitmap and the DC once.
+    unsafe {
+        SelectObject(dc, earlier);
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        let _ = DeleteDC(dc);
+    }
+    painted.map_err(|e| Error::os("UpdateLayeredWindow(border)", &e))
 }
 
 #[cfg(test)]
@@ -438,5 +566,70 @@ mod tests {
         };
         let [top, bottom, left, _] = strips(tiny, 50);
         assert_eq!((top.height, bottom.y, left.height), (3, 3, 0));
+    }
+
+    #[test]
+    fn the_glow_is_strongest_at_the_edge_and_fades_to_nothing_at_its_width() {
+        assert_eq!(glow_alpha(0, 40), 200, "the very edge");
+        assert_eq!(
+            glow_alpha(39, 40),
+            0,
+            "the last pixel: 200 × 1 / 1600 rounds down"
+        );
+        assert_eq!(glow_alpha(40, 40), 0, "one past the width");
+        assert_eq!(glow_alpha(-1, 40), 0, "outside the screen");
+        assert_eq!(glow_alpha(5, 0), 0, "no width, no glow");
+        assert_eq!(glow_alpha(0, 1), 200);
+        assert_eq!(glow_alpha(20, 40), 50, "half way in: a quarter of the edge");
+        let fall: Vec<u8> = (0..40).map(|d| glow_alpha(d, 40)).collect();
+        assert!(
+            fall.windows(2).all(|w| w[0] >= w[1]),
+            "never brighter further in: {fall:?}"
+        );
+    }
+
+    #[test]
+    fn the_glow_pixels_are_premultiplied_and_one_glow_at_the_corner() {
+        let m = Rect {
+            x: -100,
+            y: 50,
+            width: 200,
+            height: 100,
+        };
+        let [top, _, left, _] = strips(m, 10);
+        let pixels = glow_pixels(m, top, 10);
+        assert_eq!(pixels.len(), 200 * 10);
+        let at = |pixels: &[u32], strip: Rect, x: i32, y: i32| {
+            pixels[usize::try_from((y - strip.y) * strip.width + (x - strip.x)).unwrap()]
+        };
+        // The top-left corner pixel: the edge, full glow, colour scaled by its alpha.
+        let corner = at(&pixels, top, -100, 50);
+        assert_eq!(corner >> 24, 200);
+        assert_eq!(corner & 0xFF, 0xFF * 200 / 255, "blue, premultiplied");
+        // Inside the corner the nearest edge wins: 3 in from the left, 6 down from the top.
+        assert_eq!(
+            at(&pixels, top, -97, 56) >> 24,
+            u32::from(glow_alpha(3, 10))
+        );
+        // The left strip starts below the top one and holds the same glow as it does there.
+        let side = glow_pixels(m, left, 10);
+        assert_eq!(at(&side, left, -100, 60) >> 24, 200);
+        assert_eq!(
+            at(&side, left, -91, 100) >> 24,
+            u32::from(glow_alpha(9, 10))
+        );
+    }
+
+    /// Draws the glow on the monitor in front for six seconds, for a person to look at: it is
+    /// kept out of captures, so no test can see it. `task test -- -p win32 glow_on_screen --ignored`.
+    #[test]
+    #[ignore = "draws on the real screen for a person to look at"]
+    fn glow_on_screen() {
+        let monitor = foreground_monitor().expect("a monitor");
+        let border = Border::start(40).expect("the border starts");
+        border.show(monitor);
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        border.hide();
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
 }

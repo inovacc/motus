@@ -9,7 +9,7 @@ windows and controls, moves the pointer, clicks and types. It runs on your machi
   keyboard, and actions on a control without the pointer (press, set text, select).
 - **An agent of its own.** Give Motus an objective in your words (`motus do "..."`) and it carries it out,
   checking each step. This needs a credential of the model platform: see [docs/CREDENTIAL.md](docs/CREDENTIAL.md).
-- **The person comes first.** Your input pauses the agent. A red border marks the screen while it acts, and a
+- **The person comes first.** Your input pauses the agent. A soft blue glow on the edge of the screen marks it while it acts, and a
   tray icon says who is using it.
 - **Local by default.** The server listens on `127.0.0.1` behind a token. Nothing leaves the machine except the
   model calls of Motus's own agent, when you use it.

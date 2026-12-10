@@ -205,8 +205,8 @@ pub struct Idle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Indicator {
-    /// Thickness of the red border drawn around the monitor while an action runs, in physical
-    /// pixels; 0 turns it off.
+    /// Width of the glow drawn on the edge of the monitor while an action runs, in physical
+    /// pixels: strongest at the edge, fading to nothing this far in (BACKLOG M-38); 0 turns it off.
     pub border_pixels: i32,
     /// How long the border is up before the act it marks, in milliseconds, when it was not up
     /// already; 0 to 2000.
@@ -223,7 +223,7 @@ pub struct Indicator {
 impl Default for Indicator {
     fn default() -> Self {
         Self {
-            border_pixels: 3,
+            border_pixels: 40,
             border_lead_ms: 500,
             border_linger_ms: 1500,
             announce_callers: true,
@@ -251,8 +251,8 @@ impl Default for Recording {
 
 pub const RECORDING_FPS: std::ops::RangeInclusive<u8> = 1..=15;
 
-/// The thinnest and thickest border accepted (besides 0, off).
-pub const BORDER_PIXELS: std::ops::RangeInclusive<i32> = 2..=20;
+/// The narrowest and widest glow accepted (besides 0, off).
+pub const BORDER_PIXELS: std::ops::RangeInclusive<i32> = 2..=120;
 
 impl Default for Server {
     fn default() -> Self {
@@ -662,15 +662,15 @@ mod tests {
         assert_eq!(old.indicator.border_pixels, 5);
         let off = Config::parse("[indicator]\nannounce_callers = false\n").expect("parses");
         assert!(!off.indicator.announce_callers);
-        assert_eq!(off.indicator.border_pixels, 3);
+        assert_eq!(off.indicator.border_pixels, 40);
         // `motus config` prints this text.
         let shown = Config::default().to_toml().expect("serializes");
         assert!(shown.contains("announce_callers = true"), "{shown}");
     }
 
     #[test]
-    fn the_action_border_defaults_to_three_pixels_and_has_bounds() {
-        assert_eq!(Config::default().indicator.border_pixels, 3);
+    fn the_action_glow_defaults_to_forty_pixels_and_has_bounds() {
+        assert_eq!(Config::default().indicator.border_pixels, 40);
         // The border is seen half a second before an act and stays half a second after it.
         assert_eq!(
             (
@@ -691,7 +691,7 @@ mod tests {
         assert!(Config::parse("[indicator]\nborder_linger_ms = 2001\n").is_err());
         let off = Config::parse("[indicator]\nborder_pixels = 0\n").expect("0 is off");
         assert_eq!(off.indicator.border_pixels, 0);
-        for ok in [2, 20] {
+        for ok in [2, 120] {
             let text = format!("[indicator]\nborder_pixels = {ok}\n");
             assert_eq!(
                 Config::parse(&text)
@@ -701,7 +701,7 @@ mod tests {
                 ok
             );
         }
-        for bad in [1, 21, -3] {
+        for bad in [1, 121, -3] {
             let text = format!("[indicator]\nborder_pixels = {bad}\n");
             assert!(Config::parse(&text).is_err(), "{bad} accepted");
         }
