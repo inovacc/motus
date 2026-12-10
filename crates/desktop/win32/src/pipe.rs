@@ -3,10 +3,10 @@
 
 use std::os::windows::io::RawHandle;
 
-use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, HANDLE, STILL_ACTIVE};
+use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
 use crate::Error;
@@ -45,21 +45,20 @@ pub fn process_id(handle: RawHandle, side: Side) -> Result<u32, Error> {
 }
 
 /// Whether the process `pid` is still running. A process that no longer exists cannot be opened
-/// (`ERROR_INVALID_PARAMETER`) and is not running. Any other failure (access denied, an exit code
-/// that cannot be read) answers running: a caller must never end a live process's turn on a doubt.
+/// (`ERROR_INVALID_PARAMETER`) and is not running; one that can be opened is running until its
+/// handle is signalled (its exit code is not read: an ended process may have exited with 259,
+/// `STILL_ACTIVE`). Any other failure (access denied, a failed wait) answers running: a caller
+/// must never end a live process's turn on a doubt.
 pub fn process_running(pid: u32) -> bool {
-    // SAFETY: opens a handle with the least access that allows reading the exit code; closed by
-    // `Owned`.
-    let handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    // SAFETY: opens a handle with the least access that allows waiting on it; closed by `Owned`.
+    let handle = match unsafe { OpenProcess(access, false, pid) } {
         Ok(handle) => Owned(handle),
         Err(e) => return e.code() != ERROR_INVALID_PARAMETER.to_hresult(),
     };
-    let mut code = 0u32;
-    // SAFETY: `handle` is open for the call; `code` is a valid u32.
-    match unsafe { GetExitCodeProcess(handle.0, &mut code) } {
-        Ok(()) => i32::try_from(code).is_ok_and(|code| code == STILL_ACTIVE.0),
-        Err(_) => true,
-    }
+    // SAFETY: `handle` is open for the call, with SYNCHRONIZE access; a zero timeout never blocks.
+    let waited = unsafe { WaitForSingleObject(handle.0, 0) };
+    waited != WAIT_OBJECT_0
 }
 
 /// Whether a peer at integrity level `theirs` may be trusted by a process at `mine`: only when
@@ -107,6 +106,15 @@ mod tests {
             !process_running(pid),
             "an ended process whose handles are closed"
         );
+        // Ended with the code a running process reports (259, STILL_ACTIVE), its handle still
+        // open: it is told apart by its signalled handle, not by its code.
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 259"])
+            .spawn()
+            .expect("cmd starts");
+        assert_eq!(child.wait().expect("cmd ends").code(), Some(259));
+        assert!(!process_running(child.id()), "ended with 259");
+        drop(child);
         // Not a process id Windows gives out (ids are multiples of 4).
         assert!(!process_running(u32::MAX - 2));
     }
