@@ -17,9 +17,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 16] = [
+pub(crate) const TOOLS: [&str; 18] = [
     "agent_run",
     "screen_text",
+    "screen_click_label",
     "screen_changed",
     "command_run",
     "control_scroll",
@@ -27,6 +28,7 @@ pub(crate) const TOOLS: [&str; 16] = [
     "control_click",
     "screen_ask",
     "windows_list",
+    "windows_activate",
     "windows_inspect",
     "windows_control_act",
     "files_inventory",
@@ -41,8 +43,9 @@ pub(crate) const DEFAULT_TOOLS: [&str; 3] =
 /// The tools of the built-in agent `desktop`: the three, the pointer and the keyboard aimed through
 /// the map, and the text of a window read on this machine. Nothing that starts a program, moves
 /// files or sends a picture to a model.
-pub(crate) const DESKTOP_TOOLS: [&str; 9] = [
+pub(crate) const DESKTOP_TOOLS: [&str; 11] = [
     "windows_list",
+    "windows_activate",
     "windows_inspect",
     "windows_control_act",
     "control_click",
@@ -51,6 +54,7 @@ pub(crate) const DESKTOP_TOOLS: [&str; 9] = [
     "keyboard_press_keys",
     "keyboard_type_text",
     "screen_text",
+    "screen_click_label",
 ];
 /// The agent built in for organising a folder (BACKLOG M-30).
 pub(crate) const FILES: &str = "files";
@@ -144,7 +148,7 @@ impl Definition {
                       approved it. Nothing is ever deleted; do not propose deleting anything. If the \
                       objective names no folder, give up and say so."
                 .into(),
-            keywords: ["organise", "organize", "organizar", "organiza", "ordena", "tidy", "sort the files", "the plan", "files plan", "el plan"].iter().map(|k| (*k).to_owned()).collect(),
+            keywords: ["organise", "organize", "organizar", "organiza", "ordena", "tidy", "sort the files", "files plan"].iter().map(|k| (*k).to_owned()).collect(),
             tools: Some(vec!["files_inventory".into(), "files_plan".into(), "files_apply".into()]),
             max_steps: Some(6),
             ..Self::built_in()

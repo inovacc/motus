@@ -1272,6 +1272,10 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => windows_list(a).await,
                 Err(refused) => refused,
             },
+            "windows_activate" => match parse::<crate::mcp::ActivateArgs>(tool, arguments) {
+                Ok(a) => windows_activate(&self.desktop, &self.caller, a).await,
+                Err(refused) => refused,
+            },
             "windows_inspect" => match parse::<crate::mcp::InspectArgs>(tool, arguments) {
                 Ok(a) => windows_inspect(a).await,
                 Err(refused) => refused,
@@ -1583,7 +1587,11 @@ fn prepare(
         allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
         max_model_calls: a
             .max_steps
-            .unwrap_or(12)
+            .unwrap_or(if agent.name == crate::agents::BUILT_IN {
+                24
+            } else {
+                12
+            })
             .clamp(1, 40)
             .min(agent.max_steps.unwrap_or(40)),
         max_time: std::time::Duration::from_millis(
@@ -4863,7 +4871,8 @@ fn text_report(read: Result<(Vec<win32::ocr::Line>, bool), win32::ocr::OcrError>
     use win32::ocr::OcrError;
     match read {
         Ok((lines, truncated)) => json!({
-            "lines": lines.iter().map(|line| json!({ "text": line.text, "place": line.place })).collect::<Vec<_>>(),
+            "lines": lines.iter().map(|line| json!({ "text": line.text, "place": line.place,
+                "words": line.words.iter().map(|word| json!({"text": word.text, "place": word.place})).collect::<Vec<_>>() })).collect::<Vec<_>>(),
             "truncated": truncated,
         }),
         Err(OcrError::NoLanguage) => json!({ "code": "ocr_no_language",
@@ -5024,6 +5033,7 @@ mod episode_tests {
         use win32::ocr::{Line, OcrError};
         let read = super::text_report(Ok((
             vec![Line {
+                words: Vec::new(),
                 text: "Invoice 4217".into(),
                 place: [20, 24, 310, 70],
             }],
@@ -5031,7 +5041,7 @@ mod episode_tests {
         )));
         assert_eq!(
             read,
-            json!({ "lines": [{ "text": "Invoice 4217", "place": [20, 24, 310, 70] }], "truncated": false })
+            json!({ "lines": [{ "text": "Invoice 4217", "place": [20, 24, 310, 70], "words": [] }], "truncated": false })
         );
         assert_eq!(
             super::text_report(Err(OcrError::NoLanguage))["code"],

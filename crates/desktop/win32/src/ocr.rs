@@ -11,8 +11,15 @@ use crate::capture::Bgra;
 /// One line of text read from a picture, and the box around it in the picture's pixels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
+    pub words: Vec<Word>,
     pub text: String,
     /// left, top, right, bottom.
+    pub place: [i32; 4],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Word {
+    pub text: String,
     pub place: [i32; 4],
 }
 
@@ -110,9 +117,20 @@ fn read_here(width: u32, height: u32, pixels: &[u8]) -> Result<(Vec<Line>, bool)
             break;
         }
         let mut place: Option<[f32; 4]> = None;
+        let mut words = Vec::new();
         for word in line.Words().map_err(os("Words"))? {
             let r = word.BoundingRect().map_err(os("BoundingRect"))?;
             let (right, bottom) = (r.X + r.Width, r.Y + r.Height);
+            #[allow(clippy::cast_possible_truncation)]
+            words.push(Word {
+                text: word.Text().map_err(os("Text"))?.to_string(),
+                place: [
+                    r.X.floor() as i32,
+                    r.Y.floor() as i32,
+                    right.ceil() as i32,
+                    bottom.ceil() as i32,
+                ],
+            });
             place = Some(match place {
                 None => [r.X, r.Y, right, bottom],
                 Some([l, t, rr, b]) => [l.min(r.X), t.min(r.Y), rr.max(right), b.max(bottom)],
@@ -121,6 +139,7 @@ fn read_here(width: u32, height: u32, pixels: &[u8]) -> Result<(Vec<Line>, bool)
         let [l, t, r, b] = place.unwrap_or_default();
         #[allow(clippy::cast_possible_truncation)]
         lines.push(Line {
+            words,
             text: line.Text().map_err(os("Text"))?.to_string(),
             place: [
                 l.floor() as i32,
