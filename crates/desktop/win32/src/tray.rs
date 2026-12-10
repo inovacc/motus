@@ -27,13 +27,15 @@ use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    HICON, ICONINFO, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostThreadMessageW,
-    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP,
-    WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    AppendMenuW, CS_DBLCLKS, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    GetSystemMetrics, HICON, ICONINFO, KillTimer, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON,
+    SetForegroundWindow, SetTimer, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_QUIT,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -64,6 +66,8 @@ pub enum TrayEvent {
     Quit,
     /// Show the panel: what waits for the person, and the rest of what Motus keeps.
     Panel,
+    /// Open the Lumi chat (the menu item, or a double click on the icon).
+    Chat,
     /// Give the credential of the platform Motus's own model is called through.
     Credential,
 }
@@ -90,6 +94,9 @@ const CMD_RESUME: usize = 2;
 const CMD_QUIT: usize = 3;
 const CMD_PANEL: usize = 4;
 const CMD_CREDENTIAL: usize = 5;
+const CMD_CHAT: usize = 6;
+/// The one-shot timer that tells a single left click (the menu) from a double click (the chat).
+const LEFT_CLICK_TIMER: usize = 1;
 /// Posted to the icon's thread: how many approval requests (wParam) and notices (lParam) wait.
 const WM_TRAY_WAITING: u32 = WM_APP + 13;
 
@@ -341,6 +348,7 @@ fn menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(waits.as_ptr()));
         }
         let _ = AppendMenuW(menu, MF_STRING, CMD_PANEL, w!("Abrir el panel de Motus"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_CHAT, w!("Abrir el chat de Lumi"));
         let _ = AppendMenuW(
             menu,
             MF_STRING,
@@ -377,6 +385,7 @@ fn menu(hwnd: HWND) {
         CMD_RESUME => TrayEvent::Resume,
         CMD_QUIT => TrayEvent::Quit,
         CMD_PANEL => TrayEvent::Panel,
+        CMD_CHAT => TrayEvent::Chat,
         CMD_CREDENTIAL => TrayEvent::Credential,
         _ => return,
     };
@@ -395,9 +404,31 @@ unsafe extern "system" fn tray_proc(
 ) -> LRESULT {
     if msg == WM_TRAY_ICON {
         let mouse = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
-        if mouse == WM_RBUTTONUP || mouse == WM_LBUTTONUP || mouse == WM_CONTEXTMENU {
+        if mouse == WM_LBUTTONUP {
+            // Wait for the double-click interval before treating a left click as a menu click.
+            // A second click arrives as WM_LBUTTONDBLCLK and cancels this timer.
+            // SAFETY: the timer belongs to this tray window and carries no callback pointer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), LEFT_CLICK_TIMER);
+                SetTimer(Some(hwnd), LEFT_CLICK_TIMER, GetDoubleClickTime(), None);
+            }
+        } else if mouse == WM_LBUTTONDBLCLK {
+            // SAFETY: this window owns the click timer; its numeric id is local to the window.
+            let _ = unsafe { KillTimer(Some(hwnd), LEFT_CLICK_TIMER) };
+            CTX.with(|c| {
+                if let Some(ctx) = c.borrow().as_ref() {
+                    (ctx.on_event)(TrayEvent::Chat);
+                }
+            });
+        } else if mouse == WM_RBUTTONUP || mouse == WM_CONTEXTMENU {
             menu(hwnd);
         }
+        return LRESULT(0);
+    }
+    if msg == WM_TIMER && wparam.0 == LEFT_CLICK_TIMER {
+        // SAFETY: stop this window's one-shot click timer before opening a synchronous menu.
+        let _ = unsafe { KillTimer(Some(hwnd), LEFT_CLICK_TIMER) };
+        menu(hwnd);
         return LRESULT(0);
     }
     let restarted = CTX.with(|c| {
@@ -430,6 +461,7 @@ fn tray_thread(
         let instance = HINSTANCE(module.0);
         let class = WNDCLASSEXW {
             cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>()).unwrap_or(0),
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(tray_proc),
             hInstance: instance,
             lpszClassName: w!("MotusTray"),

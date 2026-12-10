@@ -1,0 +1,3 @@
+[submodule "shared/specs"]
+	path = shared/specs
+	url = https://github.com/inovacc-shared/specs.git
