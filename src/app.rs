@@ -168,6 +168,23 @@ fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tr
                 let _ = crate::panel(Arc::new(|_: &str| {}), true);
             });
         }
+        // Off the icon's thread: `motus-chat.exe`, installed beside this program, is started.
+        TrayEvent::Chat => {
+            std::thread::spawn(|| {
+                let result = std::env::current_exe()
+                    .map(|path| path.with_file_name("motus-chat.exe"))
+                    .map_err(|e| e.to_string())
+                    .and_then(|path| {
+                        std::process::Command::new(&path)
+                            .spawn()
+                            .map(|_| ())
+                            .map_err(|e| format!("{}: {e}", path.display()))
+                    });
+                if let Err(error) = result {
+                    tracing::error!(%error, "Lumi chat could not be opened");
+                }
+            });
+        }
         // Off the icon's thread: the dialog waits for the person.
         TrayEvent::Credential => {
             std::thread::spawn(ask_ai_key);

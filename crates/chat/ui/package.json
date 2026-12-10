@@ -1,0 +1,21 @@
+{
+  "name": "motus-lumi-chat-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "test": "node --experimental-strip-types --test"
+  },
+  "dependencies": {
+    "panel": "file:../../../shared/specs/lumi/core/web/panel",
+    "tokens": "file:../../../shared/specs/lumi/core/web/tokens",
+    "@tauri-apps/api": "^2.8.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.6.0",
+    "typescript": "~5.8.3",
+    "vite": "^6.3.5"
+  }
+}

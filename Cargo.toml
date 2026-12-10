@@ -1,9 +1,9 @@
 # Its own workspace and Cargo.lock, like gate/ and codegraph/, so a consumer adding it never moves
 # another crate's dependency resolution. Consumed from the monorepo as crates/inovacc/motus.
 [workspace]
-members = [".", "crates/desktop/win32", "crates/build", "crates/link", "crates/cli"]
+members = [".", "crates/desktop/win32", "crates/build", "crates/link", "crates/cli", "crates/chat"]
 # `cargo build`, `cargo test` and `cargo clippy` with no `-p` cover every package, not only the root.
-default-members = [".", "crates/desktop/win32", "crates/build", "crates/link", "crates/cli"]
+default-members = [".", "crates/desktop/win32", "crates/build", "crates/link", "crates/cli", "crates/chat"]
 # The demo projects are fixtures with their own workspaces (demo/README.md).
 exclude = ["demo"]
 resolver = "3"
