@@ -92,6 +92,8 @@ mod panel;
 #[cfg(all(windows, feature = "server"))]
 mod presence;
 #[cfg(all(windows, feature = "server"))]
+mod prompts;
+#[cfg(all(windows, feature = "server"))]
 mod server;
 #[cfg(all(windows, feature = "server"))]
 mod skills;
@@ -394,7 +396,8 @@ pub fn platform_ai_video_plan(document: &str) -> Result<String, String> {
     }
     let (paths, config) = engine::load().map_err(|error| error.to_string())?;
     let key = ai::Key::load(&paths, app::open_ai_key).map_err(|error| error.to_string())?;
-    let client = ai::Client::new(&config.ai.base_url, &config.ai.model, key, ai::Https);
+    let client = ai::Client::new(&config.ai.base_url, &config.ai.model, key, ai::Https)
+        .recording(config.debug.record_prompts.then(|| paths.prompts.clone()));
     let messages = vec![
         serde_json::json!({
             "role": "system",
@@ -1279,6 +1282,61 @@ pub fn show_config(lines: Lines) -> Outcome {
     #[cfg(not(windows))]
     {
         let _ = lines;
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
+/// The debugger mode: whether model calls are recorded, where, and how many records there are.
+/// With `export`, every record is written there (a file, or `-` for this output) as JSON lines,
+/// oldest first: the plain text of the prompts, for fine-tuning.
+pub fn debug(lines: Lines, export: Option<std::path::PathBuf>) -> Outcome {
+    #[cfg(windows)]
+    {
+        let (paths, config) = engine::load()?;
+        let dir = &paths.prompts;
+        let Some(target) = export else {
+            let on = if config.debug.record_prompts {
+                "on"
+            } else {
+                "off"
+            };
+            lines(&format!(
+                "record prompts  {on}  (debug.record_prompts in {})",
+                paths.config.display()
+            ));
+            lines(&format!("folder          {}", dir.display()));
+            lines(&format!("records         {}", prompts::list(dir)?.len()));
+            return Ok(0);
+        };
+        let (written, unreadable) = if target.as_os_str() == "-" {
+            let mut buffer = Vec::new();
+            let counted = prompts::export(dir, &mut buffer)?;
+            for line in String::from_utf8_lossy(&buffer).lines() {
+                lines(line);
+            }
+            counted
+        } else {
+            let mut file = std::io::BufWriter::new(std::fs::File::create(&target)?);
+            let counted = prompts::export(dir, &mut file)?;
+            std::io::Write::flush(&mut file)?;
+            lines(&format!(
+                "{} records written to {}",
+                counted.0,
+                target.display()
+            ));
+            counted
+        };
+        if unreadable > 0 {
+            lines(&format!(
+                "{unreadable} records could not be read and were left out"
+            ));
+        }
+        Ok(u8::from(written == 0 && unreadable > 0))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, export);
         Err(not_windows())
     }
 }

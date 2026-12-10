@@ -28,6 +28,7 @@ fn main() -> ExitCode {
         Command::Status => motus::status(out),
         Command::Doctor => motus::doctor(out),
         Command::Config => motus::show_config(out),
+        Command::Debug { export } => motus::debug(out, export),
         Command::Approvals { action } => match action {
             Some(commands::ApprovalAction::Show { id }) => motus::approval_preview(out, id),
             action => motus::approvals(

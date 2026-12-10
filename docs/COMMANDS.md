@@ -28,6 +28,14 @@ Check what Motus needs from this Windows session
 
 Show the configuration in effect and where it lives
 
+## `motus debug`
+
+The debugger mode: whether Motus records its model calls (debug.record_prompts), where, and how many records there are
+
+| Option | What it does |
+|---|---|
+| `--export` | Write every record as JSON lines, oldest first, to this file (`-` for this output): the prompts in plain text, for fine-tuning |
+
 ## `motus trail`
 
 What the policy decided: refusals, your approvals, and calls that sent something out. Newest first

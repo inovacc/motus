@@ -2033,12 +2033,10 @@ fn prepare_with_budget(
         })
     });
     let model = LiveModel {
-        client: Arc::new(crate::ai::Client::new(
-            &config.ai.base_url,
-            &route,
-            key,
-            crate::ai::Https,
-        )),
+        client: Arc::new(
+            crate::ai::Client::new(&config.ai.base_url, &route, key, crate::ai::Https)
+                .recording(config.debug.record_prompts.then(|| paths.prompts.clone())),
+        ),
         mission_budget: mission_budget.clone(),
     };
     let limits = crate::agent::Limits {
@@ -3966,12 +3964,10 @@ fn start_acquirer(
     let key = crate::ai::Key::load(paths, crate::app::open_ai_key)
         .map_err(|error| (error.code(), error.to_string()))?;
     let model = LiveModel {
-        client: Arc::new(crate::ai::Client::new(
-            &config.ai.base_url,
-            &config.ai.model,
-            key,
-            crate::ai::Https,
-        )),
+        client: Arc::new(
+            crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https)
+                .recording(config.debug.record_prompts.then(|| paths.prompts.clone())),
+        ),
         mission_budget: None,
     };
     let (spent_ms, told) = resumed.map_or((0, String::new()), |r| (r.spent_ms, r.told));
@@ -5807,7 +5803,8 @@ async fn look(
     let (paths, config) = loaded.map_err(crate::ai::AiError::KeyUnreadable)?;
     let key = crate::ai::Key::load(&paths, crate::app::open_ai_key)?;
     let client =
-        crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https);
+        crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https)
+            .recording(config.debug.record_prompts.then(|| paths.prompts.clone()));
     let picture = format!(
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(png)
