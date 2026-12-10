@@ -2030,6 +2030,22 @@ impl ServerHandler for MotusMcp {
         evidence_contents(outcome, uri)
     }
 
+    /// The router's tools that this server's mode offers (`server.mode`): a tool it does not
+    /// offer is neither listed nor admitted.
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        Ok(ListToolsResult::with_all_items(
+            self.tool_router
+                .list_all()
+                .into_iter()
+                .filter(|tool| self.tools.offers(&tool.name))
+                .collect(),
+        ))
+    }
+
     /// What the macro would write, with the client's declared name read from this request and
     /// carried in a copy of the session that serves it, so the gate can tell the person who is
     /// using Motus. The copy is cheap and shares the engine.

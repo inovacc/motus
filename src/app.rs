@@ -63,7 +63,8 @@ pub(crate) fn run(
                 policy: config.policy.clone(),
                 trail: Some(paths.audit.clone()),
                 approvals: Some(paths.operations.clone()),
-            }),
+            })
+            .with_mode(config.server.mode),
         );
         let server = tokio::spawn(crate::server::serve(
             listener,
@@ -286,11 +287,13 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
         let watcher = tokio::spawn(watch_state(Arc::clone(&desktop), Arc::clone(&lines), None));
         let jobs = tokio::spawn(crate::tools::job_ticker(Arc::clone(&desktop)));
         let tools = Arc::new(
-            Tools::new(Arc::clone(&desktop)).with_guard(crate::policy::Guard {
-                policy: config.policy.clone(),
-                trail: Some(paths.audit.clone()),
-                approvals: Some(paths.operations.clone()),
-            }),
+            Tools::new(Arc::clone(&desktop))
+                .with_guard(crate::policy::Guard {
+                    policy: config.policy.clone(),
+                    trail: Some(paths.audit.clone()),
+                    approvals: Some(paths.operations.clone()),
+                })
+                .with_mode(config.server.mode),
         );
         let served = serve_stdio(crate::mcp::MotusMcp::new(tools, "stdio".into()), &stop).await;
         watcher.abort();
@@ -687,6 +690,7 @@ pub(crate) fn status(lines: &Lines) -> Outcome {
     .is_ok();
     lines(&format!("endpoint  {}", config.endpoint()));
     lines(&format!("listening {}", if up { "yes" } else { "no" }));
+    lines(&format!("mode      {}", config.server.mode.name()));
     Ok(if up { 0 } else { 1 })
 }
 

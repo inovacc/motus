@@ -179,6 +179,37 @@ pub struct Evidence {
 pub struct Server {
     /// TCP port on 127.0.0.1 where `/mcp` is served.
     pub port: u16,
+    /// Who drives the desktop through MCP (operator, 2026-12-10): `tools`, the harness alone
+    /// (no objective tools); `agent`, Motus's own agent (objective tools and the tools that
+    /// only look); `hybrid`, both, the harness and Motus's agent together. Default `hybrid`.
+    pub mode: Mode,
+}
+
+/// Who drives the desktop through MCP ([`Server::mode`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// The harness drives: every tool but the objective ones (`motus_execute` and the rest).
+    Tools,
+    /// Motus's agent drives: the objective tools and the tools that only look.
+    Agent,
+    /// Both: every tool.
+    #[default]
+    Hybrid,
+}
+
+impl Mode {
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tools => "tools",
+            Self::Agent => "agent",
+            Self::Hybrid => "hybrid",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,7 +300,10 @@ pub const BORDER_PIXELS: std::ops::RangeInclusive<i32> = 2..=120;
 
 impl Default for Server {
     fn default() -> Self {
-        Self { port: DEFAULT_PORT }
+        Self {
+            port: DEFAULT_PORT,
+            mode: Mode::default(),
+        }
     }
 }
 
@@ -627,6 +661,23 @@ mod tests {
         assert_eq!(c.server.port, 5000);
         assert_eq!(c.activity.resume_after_seconds, 60);
         assert_eq!(c.endpoint(), "http://127.0.0.1:5000/mcp");
+        assert_eq!(c.server.mode, Mode::Hybrid);
+    }
+
+    #[test]
+    fn the_mode_is_read_by_name_and_an_unknown_one_is_refused() {
+        for (text, mode) in [
+            ("tools", Mode::Tools),
+            ("agent", Mode::Agent),
+            ("hybrid", Mode::Hybrid),
+        ] {
+            let c = Config::parse(&format!("[server]\nmode = \"{text}\"\n")).expect("parses");
+            assert_eq!(c.server.mode, mode);
+            assert_eq!(c.server.mode.name(), text);
+        }
+        assert!(Config::parse("[server]\nmode = \"\"\n").is_err());
+        assert!(Config::parse("[server]\nmode = \"Tools\"\n").is_err());
+        assert!(Config::parse("[server]\nmode = \"both\"\n").is_err());
     }
 
     #[test]

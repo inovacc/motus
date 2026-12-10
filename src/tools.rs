@@ -385,6 +385,22 @@ pub(crate) struct Tools {
     infos: Vec<ToolInfo>,
     /// What each caller may do, and the trail of the decisions.
     guard: crate::policy::Guard,
+    /// Who drives the desktop through MCP: which tools are offered ([`offered_in`]).
+    mode: crate::config::Mode,
+}
+
+/// Whether `tool` is offered to an MCP caller in `mode`. Motus's own agent does not pass this
+/// gate: its acts are not MCP calls.
+pub(crate) fn offered_in(mode: crate::config::Mode, tool: &str) -> bool {
+    use crate::config::Mode;
+    let objective = crate::capabilities::TABLE
+        .iter()
+        .any(|capability| capability.name == "objective" && capability.tools.contains(&tool));
+    match mode {
+        Mode::Hybrid => true,
+        Mode::Tools => !objective,
+        Mode::Agent => objective || crate::policy::impact(tool) == crate::policy::Impact::Read,
+    }
 }
 
 /// What tells the person who is using Motus: called with the sentence that names the caller
@@ -403,6 +419,17 @@ impl Tools {
     pub(crate) fn with_guard(mut self, guard: crate::policy::Guard) -> Self {
         self.guard = guard;
         self
+    }
+
+    /// The same tools in this mode: only what [`offered_in`] admits is listed and admitted.
+    pub(crate) fn with_mode(mut self, mode: crate::config::Mode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Whether this server offers `tool` to an MCP caller.
+    pub(crate) fn offers(&self, tool: &str) -> bool {
+        offered_in(self.mode, tool)
     }
 
     pub(crate) fn with_announcer(desktop: Arc<Desktop>, announcer: Option<Announcer>) -> Self {
@@ -428,6 +455,7 @@ impl Tools {
             presence: Mutex::new(Presence::default()),
             announcer,
             infos,
+            mode: crate::config::Mode::default(),
         }
     }
 
@@ -453,7 +481,11 @@ impl Tools {
     }
 
     pub(crate) fn list(&self) -> Vec<ToolInfo> {
-        self.infos.clone()
+        self.infos
+            .iter()
+            .filter(|info| self.offers(&info.name))
+            .cloned()
+            .collect()
     }
 
     /// Steps 1 to 3 of the gate: the tool exists, this kind of caller may call it, and the
@@ -512,6 +544,16 @@ impl Tools {
                 name,
                 code::TOOL_NOT_ALLOWED,
                 format!("{name} is not a tool a peer may call"),
+            ));
+        }
+        if !self.offers(name) {
+            return Err(ToolOutcome::refused(
+                name,
+                code::TOOL_NOT_ALLOWED,
+                format!(
+                    "{name} is not offered in the {} mode (server.mode in config.toml)",
+                    self.mode.name()
+                ),
             ));
         }
         if let Err(denied) = self.guard.decide_call(
@@ -8421,6 +8463,76 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn each_mode_offers_its_own_tools() {
+        use crate::config::Mode;
+        for entry in &TABLE {
+            assert!(
+                super::offered_in(Mode::Hybrid, entry.name),
+                "{}",
+                entry.name
+            );
+        }
+        // The harness drives: no objective tool, every desktop tool.
+        assert!(!super::offered_in(Mode::Tools, "motus_execute"));
+        assert!(!super::offered_in(Mode::Tools, "motus_mission_submit"));
+        assert!(!super::offered_in(Mode::Tools, "motus_operation"));
+        assert!(super::offered_in(Mode::Tools, "mouse_click"));
+        assert!(super::offered_in(Mode::Tools, "keyboard_type_text"));
+        assert!(super::offered_in(Mode::Tools, "screen_capture"));
+        // Motus's agent drives: the objective tools and what only looks; nothing that acts.
+        assert!(super::offered_in(Mode::Agent, "motus_execute"));
+        assert!(super::offered_in(Mode::Agent, "motus_cancel"));
+        assert!(super::offered_in(Mode::Agent, "screen_capture"));
+        assert!(super::offered_in(Mode::Agent, "status"));
+        assert!(!super::offered_in(Mode::Agent, "mouse_click"));
+        assert!(!super::offered_in(Mode::Agent, "keyboard_type_text"));
+        assert!(!super::offered_in(Mode::Agent, "mouse_move"));
+        // Every tool is offered in at least one of the two narrow modes.
+        for entry in &TABLE {
+            assert!(
+                super::offered_in(Mode::Tools, entry.name)
+                    || super::offered_in(Mode::Agent, entry.name),
+                "{} is offered in no narrow mode",
+                entry.name
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tool_the_mode_does_not_offer_is_neither_listed_nor_admitted() {
+        let tools = Tools::new(testing::desktop()).with_mode(crate::config::Mode::Agent);
+        let listed: Vec<String> = tools.list().into_iter().map(|info| info.name).collect();
+        assert!(listed.iter().any(|name| name == "motus_execute"));
+        assert!(!listed.iter().any(|name| name == "mouse_click"));
+        let refused = tools
+            .dispatch(
+                "mouse_click",
+                json!({"x": 1, "y": 1}),
+                Caller::local("s", None),
+            )
+            .await;
+        assert_eq!(
+            refused.report["code"],
+            code::TOOL_NOT_ALLOWED,
+            "{}",
+            refused.report
+        );
+        assert_eq!(
+            refused.report["detail"],
+            "mouse_click is not offered in the agent mode (server.mode in config.toml)"
+        );
+        let read = tools
+            .dispatch("status", json!({}), Caller::local("s", None))
+            .await;
+        assert_ne!(
+            read.report["code"],
+            code::TOOL_NOT_ALLOWED,
+            "{}",
+            read.report
+        );
     }
 
     #[test]
