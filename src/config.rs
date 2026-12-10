@@ -1,5 +1,5 @@
 //! Configuration (`config.toml`) and the MCP bearer token, both under the user's
-//! `%APPDATA%\motus` (or `MOTUS_HOME` when set, which tests use).
+//! `%LOCALAPPDATA%\Motus` (or `MOTUS_HOME` when set, which tests use).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -290,7 +290,7 @@ pub enum ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoHome => write!(f, "neither MOTUS_HOME nor APPDATA is set"),
+            Self::NoHome => write!(f, "neither MOTUS_HOME nor LOCALAPPDATA is set"),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Parse { path, message } => write!(f, "{}: {message}", path.display()),
             Self::Invalid(why) => write!(f, "invalid configuration: {why}"),
@@ -353,7 +353,7 @@ impl Paths {
     pub fn locate() -> Result<Self, ConfigError> {
         let dir = std::env::var_os("MOTUS_HOME")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("motus")))
+            .or_else(|| std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("Motus")))
             .ok_or(ConfigError::NoHome)?;
         Ok(Self::under(&dir))
     }

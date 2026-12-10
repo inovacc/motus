@@ -40,7 +40,7 @@ What the policy decided: refusals, your approvals, and calls that sent something
 
 ## `motus approvals`
 
-What callers asked to do above their autonomy level, and your answer. Without a word: the list
+What callers asked to do above their autonomy level, bound to the exact argument payload, and your answer. Previews are encrypted locally and shown only on request. Without a word: the list
 
 ## `motus approvals list`
 
@@ -61,6 +61,14 @@ Refuse the request
 | Option | What it does |
 |---|---|
 | `<id>` | The request's id, as the refused call and the list give it |
+
+## `motus approvals show`
+
+Show the exact sensitive arguments of one pending request
+
+| Option | What it does |
+|---|---|
+| `<id>` | The request's id |
 
 ## `motus skills`
 

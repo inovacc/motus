@@ -5,11 +5,12 @@
 //! admits every class up to its own; `Security` is admitted by no level.
 //!
 //! A call the policy refuses leaves a request the person answers with `motus approvals`; an
-//! approval admits that caller's next call of that tool, once, within ten minutes (the tool gate
-//! does this, see `Tools::decide_at`).
+//! approval admits that caller's exact argument payload for that tool, once, within ten minutes
+//! (the tool gate stores only a SHA-256 digest, see `Tools::decide_at`).
 //!
-//! Not here yet (BACKLOG M-24): a class decided from the arguments of a call (a click is
-//! `Privileged` whatever it lands on), so an approval is for a tool and not for one exact call.
+//! A class is also raised by selected arguments (for example, a close-window key chord is
+//! `Irreversible`). An approval never stores those raw arguments; the digest binds later use to
+//! the same serialized payload.
 
 #![cfg_attr(
     not(all(windows, feature = "server")),
@@ -98,7 +99,9 @@ pub(crate) fn impact(tool: &str) -> Impact {
         | "files_plan"
         | "app_remember"
         | "clipboard_copy" => Impact::Reversible,
-        "motus_execute" | "motus_submit" | "motus_schedule" => Impact::External,
+        "motus_execute" | "motus_submit" | "motus_mission_submit" | "motus_schedule" => {
+            Impact::External
+        }
         "mouse_click"
         | "mouse_double_click"
         | "mouse_drag"

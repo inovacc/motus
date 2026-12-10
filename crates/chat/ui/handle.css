@@ -1,0 +1,4 @@
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+button { width: 44px; height: 44px; display: grid; place-items: center; padding: 0; border: 1px solid transparent; border-radius: 15px; color: #e7f1ff; font: 22px "Segoe UI Variable", "Segoe UI", sans-serif; cursor: move; background: linear-gradient(#0d1729,#0d1729) padding-box, conic-gradient(from 20deg,#264d89,#83b8ff,#355bc1,#a4ceff,#264d89) border-box; box-shadow: 0 4px 18px rgba(17,42,81,.54), 0 0 16px rgba(87,151,255,.29); }
+button:hover { filter: brightness(1.2); }

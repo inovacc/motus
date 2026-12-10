@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
-const SCHEMA: i64 = 13;
+const SCHEMA: i64 = 15;
 
 /// The kinds of a note about an application.
 pub const APP_KINDS: [&str; 5] = ["window", "control", "success", "error", "note"];
@@ -308,6 +308,22 @@ impl Store {
                  COMMIT;",
             )?;
         }
+        if found < 14 {
+            db.execute_batch(
+                "BEGIN;
+                 ALTER TABLE operations ADD COLUMN contract TEXT;
+                 PRAGMA user_version = 14;
+                 COMMIT;",
+            )?;
+        }
+        if found < 15 {
+            db.execute_batch(
+                "BEGIN;
+                 ALTER TABLE approvals ADD COLUMN payload_sha256 TEXT;
+                 PRAGMA user_version = 15;
+                 COMMIT;",
+            )?;
+        }
         // No run of a job outlives its process.
         db.execute("UPDATE jobs SET running = 0 WHERE running = 1", [])?;
         let cut = db.execute(
@@ -326,11 +342,29 @@ impl Store {
 
     /// A new operation, `running`.
     pub fn begin(&self, id: &str, owner: &str, objective: &str) -> Result<(), StoreError> {
+        self.begin_with_contract(id, owner, objective, None)
+    }
+
+    /// A new operation, `running`, with optional versioned contract metadata.
+    pub fn begin_with_contract(
+        &self,
+        id: &str,
+        owner: &str,
+        objective: &str,
+        contract: Option<&Value>,
+    ) -> Result<(), StoreError> {
         let now = now_ms();
         self.db().execute(
-            "INSERT INTO operations (id, owner, objective, state, created_ms, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![id, owner, objective, RUNNING, now],
+            "INSERT INTO operations (id, owner, objective, state, created_ms, updated_ms, contract)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+            params![
+                id,
+                owner,
+                objective,
+                RUNNING,
+                now,
+                contract.map(Value::to_string)
+            ],
         )?;
         Ok(())
     }
@@ -629,7 +663,7 @@ impl Store {
         let db = self.db();
         let found = db
             .query_row(
-                "SELECT objective, state, code, created_ms, updated_ms, report
+                "SELECT objective, state, code, created_ms, updated_ms, report, contract
                  FROM operations WHERE id = ?1 AND owner = ?2",
                 params![id, owner],
                 |r| {
@@ -640,11 +674,12 @@ impl Store {
                         r.get::<_, i64>(3)?,
                         r.get::<_, i64>(4)?,
                         r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
                     ))
                 },
             )
             .optional()?;
-        let (objective, state, code, created, updated, report) =
+        let (objective, state, code, created, updated, report, contract) =
             found.ok_or(StoreError::Unknown)?;
         let mut read =
             db.prepare("SELECT n, at_ms, body FROM steps WHERE operation_id = ?1 ORDER BY n")?;
@@ -671,6 +706,7 @@ impl Store {
             "updated_ms": updated,
             "steps": steps,
             "report": report.and_then(|text| serde_json::from_str::<Value>(&text).ok()),
+            "contract": contract.and_then(|text| serde_json::from_str::<Value>(&text).ok()),
         }))
     }
 
@@ -699,13 +735,14 @@ impl Store {
 }
 
 impl Store {
-    /// The request of `owner` to call `tool`, waiting for the person: the one already waiting, or
-    /// a new one named `id`. Returns its id.
+    /// The request of `owner` to call `tool` with one exact argument digest, waiting for the
+    /// person: the one already waiting for that digest, or a new one named `id`. Returns its id.
     pub fn approval_ask(
         &self,
         id: &str,
         owner: &str,
         tool: &str,
+        payload_sha256: Option<&str>,
         impact: &str,
         level: u8,
         now: i64,
@@ -713,9 +750,9 @@ impl Store {
         let db = self.db();
         let waiting: Option<String> = db
             .query_row(
-                "SELECT id FROM approvals WHERE owner = ?1 AND tool = ?2 AND state = 'pending' AND created_ms >= ?3
+                "SELECT id FROM approvals WHERE owner = ?1 AND tool = ?2 AND payload_sha256 IS ?3 AND state = 'pending' AND created_ms >= ?4
                  ORDER BY created_ms DESC LIMIT 1",
-                params![owner, tool, now - ASK_MS],
+                params![owner, tool, payload_sha256, now - ASK_MS],
                 |r| r.get(0),
             )
             .optional()?;
@@ -723,26 +760,27 @@ impl Store {
             return Ok(waiting);
         }
         db.execute(
-            "INSERT INTO approvals (id, owner, tool, impact, level, state, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
-            params![id, owner, tool, impact, level, now],
+            "INSERT INTO approvals (id, owner, tool, payload_sha256, impact, level, state, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+            params![id, owner, tool, payload_sha256, impact, level, now],
         )?;
         Ok(id.to_owned())
     }
 
-    /// Uses the approval the person gave `owner` for `tool`, if one is waiting to be used: one
-    /// approval admits one call. Returns its id.
+    /// Uses the approval the person gave `owner` for `tool` and that argument digest, if one is
+    /// waiting to be used. Returns its id.
     pub fn approval_use(
         &self,
         owner: &str,
         tool: &str,
+        payload_sha256: Option<&str>,
         now: i64,
     ) -> Result<Option<String>, StoreError> {
         let db = self.db();
         let id: Option<String> = db
             .query_row(
-                "SELECT id FROM approvals WHERE owner = ?1 AND tool = ?2 AND state = 'approved' AND decided_ms >= ?3
+                "SELECT id FROM approvals WHERE owner = ?1 AND tool = ?2 AND payload_sha256 IS ?3 AND state = 'approved' AND decided_ms >= ?4
                  ORDER BY decided_ms LIMIT 1",
-                params![owner, tool, now - USE_MS],
+                params![owner, tool, payload_sha256, now - USE_MS],
                 |r| r.get(0),
             )
             .optional()?;
@@ -758,14 +796,14 @@ impl Store {
     pub fn approval_decide(&self, id: &str, approve: bool, now: i64) -> Result<Value, StoreError> {
         let db = self.db();
         let to = if approve { "approved" } else { "denied" };
-        let found: Option<(String, i64, String, String)> = db
+        let found: Option<(String, i64, String, String, Option<String>)> = db
             .query_row(
-                "SELECT state, created_ms, owner, tool FROM approvals WHERE id = ?1",
+                "SELECT state, created_ms, owner, tool, payload_sha256 FROM approvals WHERE id = ?1",
                 params![id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        let Some((state, created, owner, tool)) = found else {
+        let Some((state, created, owner, tool, payload_sha256)) = found else {
             return Err(StoreError::Unknown);
         };
         if state != "pending" || created < now - ASK_MS {
@@ -783,7 +821,13 @@ impl Store {
             "UPDATE approvals SET state = ?2, decided_ms = ?3 WHERE id = ?1",
             params![id, to, now],
         )?;
-        Ok(json!({ "approval_id": id, "caller": owner, "tool": tool, "state": to }))
+        Ok(json!({
+            "approval_id": id,
+            "caller": owner,
+            "tool": tool,
+            "payload_sha256": payload_sha256,
+            "state": to
+        }))
     }
 
     /// The last 50 requests, newest first; one that waited too long, asked or approved, says
@@ -791,18 +835,19 @@ impl Store {
     pub fn approvals(&self, now: i64) -> Result<Vec<Value>, StoreError> {
         let db = self.db();
         let mut read = db.prepare(
-            "SELECT id, owner, tool, impact, level, state, created_ms, decided_ms FROM approvals
+            "SELECT id, owner, tool, payload_sha256, impact, level, state, created_ms, decided_ms FROM approvals
              ORDER BY created_ms DESC, rowid DESC LIMIT 50",
         )?;
         let rows = read
             .query_map([], |r| {
-                let (state, created, decided): (String, i64, Option<i64>) = (r.get(5)?, r.get(6)?, r.get(7)?);
+                let (state, created, decided): (String, i64, Option<i64>) = (r.get(6)?, r.get(7)?, r.get(8)?);
                 let late = (state == "pending" && created < now - ASK_MS)
                     || (state == "approved" && decided.is_some_and(|at| at < now - USE_MS));
                 Ok(json!({
                     "approval_id": r.get::<_, String>(0)?, "caller": r.get::<_, String>(1)?,
-                    "tool": r.get::<_, String>(2)?, "impact": r.get::<_, String>(3)?,
-                    "level": r.get::<_, i64>(4)?, "state": if late { "expired".to_owned() } else { state },
+                    "tool": r.get::<_, String>(2)?, "payload_sha256": r.get::<_, Option<String>>(3)?,
+                    "impact": r.get::<_, String>(4)?, "level": r.get::<_, i64>(5)?,
+                    "state": if late { "expired".to_owned() } else { state },
                     "created_ms": created, "decided_ms": decided,
                 }))
             })?
@@ -1624,6 +1669,28 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_versioned_mission_contract_is_stored_and_returned_with_its_operation() {
+        let store = Store::in_memory();
+        let contract = json!({
+            "version": "mission/1",
+            "execution_mode": "autonomous",
+            "platform_ai_authorized": true,
+            "allow_mutations": false,
+        });
+        store
+            .begin_with_contract("mission-1", "local", "read a window", Some(&contract))
+            .unwrap();
+        assert_eq!(
+            store.get("local", "mission-1").unwrap()["contract"],
+            contract
+        );
+        assert!(matches!(
+            store.get("other", "mission-1"),
+            Err(StoreError::Unknown)
+        ));
+    }
 
     #[test]
     fn a_request_sent_twice_starts_one_execution_and_a_changed_body_is_refused() {
@@ -2622,30 +2689,32 @@ mod tests {
     fn an_approval_is_asked_once_decided_by_the_person_and_admits_one_call_within_its_time() {
         let store = Store::in_memory();
         assert_eq!(
-            store.approval_use("local", "mouse_click", 0).unwrap(),
+            store.approval_use("local", "mouse_click", None, 0).unwrap(),
             None,
             "nothing was approved"
         );
         let id = store
-            .approval_ask("a1", "local", "mouse_click", "privileged", 1, 1_000)
+            .approval_ask("a1", "local", "mouse_click", None, "privileged", 1, 1_000)
             .unwrap();
         assert_eq!(id, "a1");
         assert_eq!(
             store
-                .approval_ask("a2", "local", "mouse_click", "privileged", 1, 2_000)
+                .approval_ask("a2", "local", "mouse_click", None, "privileged", 1, 2_000)
                 .unwrap(),
             "a1",
             "the same request waits"
         );
         assert_eq!(
             store
-                .approval_ask("a3", "peer:x", "mouse_click", "privileged", 1, 2_000)
+                .approval_ask("a3", "peer:x", "mouse_click", None, "privileged", 1, 2_000)
                 .unwrap(),
             "a3",
             "another caller asks for itself"
         );
         assert_eq!(
-            store.approval_use("local", "mouse_click", 3_000).unwrap(),
+            store
+                .approval_use("local", "mouse_click", None, 3_000)
+                .unwrap(),
             None,
             "asked is not approved"
         );
@@ -2661,24 +2730,30 @@ mod tests {
             "operation_state"
         );
         assert_eq!(
-            store.approval_use("peer:x", "mouse_click", 5_000).unwrap(),
+            store
+                .approval_use("peer:x", "mouse_click", None, 5_000)
+                .unwrap(),
             None,
             "it is the caller's own"
         );
         assert_eq!(
-            store.approval_use("local", "windows_close", 5_000).unwrap(),
+            store
+                .approval_use("local", "windows_close", None, 5_000)
+                .unwrap(),
             None,
             "and for that tool only"
         );
         assert_eq!(
             store
-                .approval_use("local", "mouse_click", 5_000)
+                .approval_use("local", "mouse_click", None, 5_000)
                 .unwrap()
                 .as_deref(),
             Some("a1")
         );
         assert_eq!(
-            store.approval_use("local", "mouse_click", 5_001).unwrap(),
+            store
+                .approval_use("local", "mouse_click", None, 5_001)
+                .unwrap(),
             None,
             "one approval, one call"
         );
@@ -2687,7 +2762,9 @@ mod tests {
             "denied"
         );
         assert_eq!(
-            store.approval_use("peer:x", "mouse_click", 6_001).unwrap(),
+            store
+                .approval_use("peer:x", "mouse_click", None, 6_001)
+                .unwrap(),
             None
         );
         assert_eq!(
@@ -2696,17 +2773,33 @@ mod tests {
         );
         // An approval not used in time, and a request not answered in time.
         store
-            .approval_ask("b1", "local", "windows_close", "irreversible", 3, 10_000)
+            .approval_ask(
+                "b1",
+                "local",
+                "windows_close",
+                None,
+                "irreversible",
+                3,
+                10_000,
+            )
             .unwrap();
         store.approval_decide("b1", true, 11_000).unwrap();
         assert_eq!(
             store
-                .approval_use("local", "windows_close", 11_000 + USE_MS + 1)
+                .approval_use("local", "windows_close", None, 11_000 + USE_MS + 1)
                 .unwrap(),
             None
         );
         store
-            .approval_ask("c1", "local", "clipboard_read", "privileged", 1, 20_000)
+            .approval_ask(
+                "c1",
+                "local",
+                "clipboard_read",
+                None,
+                "privileged",
+                1,
+                20_000,
+            )
             .unwrap();
         assert_eq!(
             store
@@ -2728,6 +2821,60 @@ mod tests {
             })
             .collect();
         assert_eq!(states, ["c1:expired", "b1:expired", "a3:denied", "a1:used"]);
+    }
+
+    #[test]
+    fn an_approval_is_bound_to_the_exact_payload_digest_without_storing_the_payload() {
+        let store = Store::in_memory();
+        store
+            .approval_ask(
+                "payload1",
+                "local",
+                "keyboard_type_text",
+                Some("sha256-original"),
+                "privileged",
+                1,
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .approval_ask(
+                    "payload2",
+                    "local",
+                    "keyboard_type_text",
+                    Some("sha256-changed"),
+                    "privileged",
+                    1,
+                    1_001,
+                )
+                .unwrap(),
+            "payload2",
+            "a different payload has a separate approval request"
+        );
+        store.approval_decide("payload1", true, 2_000).unwrap();
+        assert_eq!(
+            store
+                .approval_use("local", "keyboard_type_text", Some("sha256-changed"), 3_000,)
+                .unwrap(),
+            None,
+            "an approved payload cannot admit changed text"
+        );
+        assert_eq!(
+            store
+                .approval_use(
+                    "local",
+                    "keyboard_type_text",
+                    Some("sha256-original"),
+                    3_001,
+                )
+                .unwrap()
+                .as_deref(),
+            Some("payload1")
+        );
+        let rows = store.approvals(3_001).unwrap();
+        assert_eq!(rows[1]["payload_sha256"], "sha256-original");
+        assert!(rows[1].get("text").is_none());
     }
 
     #[test]

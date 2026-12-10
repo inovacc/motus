@@ -11,27 +11,26 @@
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DeleteObject, GetMonitorInfoW, HBRUSH, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+    BeginPaint, EndPaint, GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V, GRADIENT_RECT,
+    GetMonitorInfoW, GradientFill, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    MonitorFromWindow, PAINTSTRUCT, TRIVERTEX,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    GetMessageW, HWND_TOPMOST, LWA_ALPHA, MSG, PostThreadMessageW, RegisterClassExW, SW_HIDE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
-    SetWindowPos, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_QUIT,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
+    GetForegroundWindow, GetMessageW, HWND_TOPMOST, LWA_ALPHA, MSG, PostThreadMessageW,
+    RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE,
+    WM_APP, WM_ERASEBKGND, WM_PAINT, WM_QUIT, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
 use crate::{Error, Rect};
 
-/// The border colour, as COLORREF (0x00BBGGRR): pure red.
-const RED: COLORREF = COLORREF(0x0000_00FF);
 /// Thread message that tells the border thread to apply the current target.
 const WM_BORDER_UPDATE: u32 = WM_APP + 1;
 
@@ -233,6 +232,59 @@ unsafe extern "system" fn border_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    if msg == WM_PAINT {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = unsafe { BeginPaint(hwnd, &mut paint) };
+        {
+            let mut area = RECT::default();
+            if unsafe { GetClientRect(hwnd, &mut area) }.is_ok() {
+                let horizontal = area.right - area.left >= area.bottom - area.top;
+                let vertices = [
+                    TRIVERTEX {
+                        x: area.left,
+                        y: area.top,
+                        Red: 0x2200,
+                        Green: 0x6A00,
+                        Blue: 0xFF00,
+                        Alpha: 0xFF00,
+                    },
+                    TRIVERTEX {
+                        x: area.right,
+                        y: area.bottom,
+                        Red: 0xA800,
+                        Green: 0xD800,
+                        Blue: 0xFF00,
+                        Alpha: 0xFF00,
+                    },
+                ];
+                let mesh = GRADIENT_RECT {
+                    UpperLeft: 0,
+                    LowerRight: 1,
+                };
+                let mode = if horizontal {
+                    GRADIENT_FILL_RECT_H
+                } else {
+                    GRADIENT_FILL_RECT_V
+                };
+                // SAFETY: the vertices and mesh remain alive for the synchronous GDI call.
+                let _ = unsafe {
+                    GradientFill(
+                        dc,
+                        &vertices,
+                        &mesh as *const GRADIENT_RECT as *const _,
+                        1,
+                        mode,
+                    )
+                };
+            }
+        }
+        // SAFETY: `paint` was initialised by BeginPaint for this window.
+        let _ = unsafe { EndPaint(hwnd, &paint) };
+        return LRESULT(0);
+    }
     // SAFETY: default handling for a window of this thread, arguments passed through unchanged.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
@@ -269,13 +321,10 @@ fn border_thread(
         // SAFETY: each window was created on this thread and is destroyed once.
         let _ = unsafe { DestroyWindow(hwnd) };
     }
-    // SAFETY: the brush was created by create_windows and no window uses it any more.
-    let _ = unsafe { DeleteObject(HGDIOBJ(windows.brush.0)) };
 }
 
 struct Windows {
     hwnds: [HWND; 4],
-    brush: HBRUSH,
     excluded: bool,
 }
 
@@ -284,13 +333,10 @@ fn create_windows() -> Result<Windows, Error> {
     let module =
         unsafe { GetModuleHandleW(None) }.map_err(|e| Error::os("GetModuleHandleW", &e))?;
     let instance = HINSTANCE(module.0);
-    // SAFETY: creates a GDI brush, deleted when the thread ends.
-    let brush = unsafe { CreateSolidBrush(RED) };
     let class = WNDCLASSEXW {
         cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>()).unwrap_or(0),
         lpfnWndProc: Some(border_proc),
         hInstance: instance,
-        hbrBackground: brush,
         lpszClassName: w!("MotusActionBorder"),
         ..Default::default()
     };
@@ -331,11 +377,7 @@ fn create_windows() -> Result<Windows, Error> {
         excluded &= unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok();
         *slot = hwnd;
     }
-    Ok(Windows {
-        hwnds,
-        brush,
-        excluded,
-    })
+    Ok(Windows { hwnds, excluded })
 }
 
 fn apply(hwnds: &[HWND; 4], area: Option<Rect>, thickness: i32) {

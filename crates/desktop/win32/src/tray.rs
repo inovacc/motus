@@ -1,10 +1,10 @@
 //! The notification-area (tray) icon: shows that Motus is running and what it is doing, and
-//! gives the person a menu to pause agents or quit.
+//! gives the person a menu to open Motus surfaces, manage platform credentials, or quit.
 //!
 //! A hidden window on a dedicated thread owns the icon and its message loop. The icon is a
 //! filled circle drawn at run time (no resource file): green when agents may act, red while an
-//! action runs, grey while agents are held back (by the person's own input, the menu's pause,
-//! or a locked session). Menu choices reach the caller through the callback given to
+//! action runs, grey while agents are held back by the person's input, an emergency stop, or a
+//! locked session. Menu choices reach the caller through the callback given to
 //! [`Tray::start`]; state changes reach the icon through [`Tray::set`], which only posts a
 //! message. Explorer restarts are followed: the icon is added again on `TaskbarCreated`.
 //! [`Tray::notify`] shows one notification (the icon's balloon, which Windows 10 and 11 present
@@ -23,17 +23,19 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    HICON, ICONINFO, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostThreadMessageW,
-    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP,
-    WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    AppendMenuW, CS_DBLCLKS, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    GetSystemMetrics, HICON, ICONINFO, KillTimer, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON,
+    SetForegroundWindow, SetTimer, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_QUIT,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -48,27 +50,24 @@ pub enum TrayState {
     Acting,
     /// An action is running and its screen recording has started.
     Recording,
-    /// Agents are held back: the person is using the machine, the session is locked, or the
-    /// person paused agents from the menu.
+    /// Agents are held back by physical input, a session lock, or an emergency stop.
     Held,
 }
 
 /// What the person chose in the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayEvent {
-    /// Hold agents back until released (the emergency stop).
-    Pause,
-    /// Release the hold.
-    Resume,
     /// Stop Motus.
     Quit,
     /// Show the panel: what waits for the person, and the rest of what Motus keeps.
     Panel,
+    /// Open the Lumi mini chat.
+    Chat,
     /// Give the credential of the platform Motus's own model is called through.
     Credential,
 }
 
-/// Thread message: apply the state in wparam (0, 1, 2) with the paused flag in lparam.
+/// Thread message: apply the state in wparam (0, 1, 2, 3).
 const WM_TRAY_SET: u32 = WM_APP + 10;
 /// The icon's callback message.
 const WM_TRAY_ICON: u32 = WM_APP + 11;
@@ -85,11 +84,11 @@ const MAX_QUEUED: usize = 8;
 /// A notification waiting to be shown: title and text.
 type Pending = Arc<Mutex<VecDeque<(String, String)>>>;
 const ICON_ID: u32 = 1;
-const CMD_PAUSE: usize = 1;
-const CMD_RESUME: usize = 2;
 const CMD_QUIT: usize = 3;
 const CMD_PANEL: usize = 4;
 const CMD_CREDENTIAL: usize = 5;
+const CMD_CHAT: usize = 6;
+const LEFT_CLICK_TIMER: usize = 1;
 /// Posted to the icon's thread: how many approval requests (wParam) and notices (lParam) wait.
 const WM_TRAY_WAITING: u32 = WM_APP + 13;
 
@@ -154,8 +153,8 @@ impl Tray {
         }
     }
 
-    /// Shows `state`; `paused` decides whether the menu offers Pause or Resume.
-    pub fn set(&self, state: TrayState, paused: bool) {
+    /// Shows the current agent state.
+    pub fn set(&self, state: TrayState) {
         let code = match state {
             TrayState::Available => 0,
             TrayState::Acting => 1,
@@ -163,14 +162,7 @@ impl Tray {
             TrayState::Held => 2,
         };
         // SAFETY: a thread message carrying two integers; failure means the thread is gone.
-        let _ = unsafe {
-            PostThreadMessageW(
-                self.thread_id,
-                WM_TRAY_SET,
-                WPARAM(code),
-                LPARAM(isize::from(paused)),
-            )
-        };
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_TRAY_SET, WPARAM(code), LPARAM(0)) };
     }
 
     /// Tells the menu how many approval requests and notices wait for the person.
@@ -260,7 +252,6 @@ impl Drop for Tray {
 struct Ctx {
     on_event: Callback,
     state: TrayState,
-    paused: bool,
     /// Approval requests and notices that wait for the person.
     waiting: (usize, usize),
     icons: [HICON; 3],
@@ -271,15 +262,14 @@ thread_local! {
     static CTX: RefCell<Option<Ctx>> = const { RefCell::new(None) };
 }
 
-fn tooltip(state: TrayState, paused: bool) -> &'static str {
-    match (state, paused) {
-        (_, true) => "Motus: en pausa (agentes detenidos desde el menú)",
-        (TrayState::Acting, false) => "Motus: actuando",
-        (TrayState::Recording, false) => "Motus: actuando y grabando pantalla",
-        (TrayState::Held, false) => {
-            "Motus: en espera (estás usando el equipo o la sesión está bloqueada)"
+fn tooltip(state: TrayState) -> &'static str {
+    match state {
+        TrayState::Acting => "Motus: actuando",
+        TrayState::Recording => "Motus: actuando y grabando pantalla",
+        TrayState::Held => {
+            "Motus: agentes en espera (actividad, sesión bloqueada o parada de emergencia)"
         }
-        (TrayState::Available, false) => "Motus: disponible para agentes",
+        TrayState::Available => "Motus: disponible para agentes",
     }
 }
 
@@ -308,31 +298,28 @@ fn notify(
 fn show(hwnd: HWND) {
     CTX.with(|c| {
         if let Some(ctx) = c.borrow().as_ref() {
-            let icon = ctx.icons[match (ctx.state, ctx.paused) {
-                (_, true) | (TrayState::Held, _) => 2,
-                (TrayState::Acting, _) => 1,
-                (TrayState::Recording, _) => 1,
-                (TrayState::Available, _) => 0,
+            let icon = ctx.icons[match ctx.state {
+                TrayState::Held => 2,
+                TrayState::Acting | TrayState::Recording => 1,
+                TrayState::Available => 0,
             }];
-            notify(hwnd, NIM_MODIFY, icon, tooltip(ctx.state, ctx.paused));
+            notify(hwnd, NIM_MODIFY, icon, tooltip(ctx.state));
         }
     });
 }
 
 fn menu(hwnd: HWND) {
-    let (paused, state, waiting) = CTX.with(|c| {
+    let (state, waiting) = CTX.with(|c| {
         c.borrow()
             .as_ref()
-            .map_or((false, TrayState::Available, (0, 0)), |x| {
-                (x.paused, x.state, x.waiting)
-            })
+            .map_or((TrayState::Available, (0, 0)), |x| (x.state, x.waiting))
     });
     // SAFETY: a popup menu created, shown and destroyed on this thread; strings are static.
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let status: Vec<u16> = tooltip(state, paused).encode_utf16().chain([0]).collect();
+        let status: Vec<u16> = tooltip(state).encode_utf16().chain([0]).collect();
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status.as_ptr()));
         // What waits for the person, when something does, and the way to see it.
         let waits: Option<Vec<u16>> =
@@ -341,6 +328,7 @@ fn menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(waits.as_ptr()));
         }
         let _ = AppendMenuW(menu, MF_STRING, CMD_PANEL, w!("Abrir el panel de Motus"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_CHAT, w!("Abrir el chat de Lumi"));
         let _ = AppendMenuW(
             menu,
             MF_STRING,
@@ -348,11 +336,6 @@ fn menu(hwnd: HWND) {
             w!("Credencial de la plataforma…"),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        if paused {
-            let _ = AppendMenuW(menu, MF_STRING, CMD_RESUME, w!("Reanudar agentes"));
-        } else {
-            let _ = AppendMenuW(menu, MF_STRING, CMD_PAUSE, w!("Pausar agentes"));
-        }
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Salir de Motus"));
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
@@ -373,10 +356,9 @@ fn menu(hwnd: HWND) {
         usize::try_from(cmd.0).unwrap_or(0)
     };
     let event = match chosen {
-        CMD_PAUSE => TrayEvent::Pause,
-        CMD_RESUME => TrayEvent::Resume,
         CMD_QUIT => TrayEvent::Quit,
         CMD_PANEL => TrayEvent::Panel,
+        CMD_CHAT => TrayEvent::Chat,
         CMD_CREDENTIAL => TrayEvent::Credential,
         _ => return,
     };
@@ -395,9 +377,31 @@ unsafe extern "system" fn tray_proc(
 ) -> LRESULT {
     if msg == WM_TRAY_ICON {
         let mouse = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
-        if mouse == WM_RBUTTONUP || mouse == WM_LBUTTONUP || mouse == WM_CONTEXTMENU {
+        if mouse == WM_LBUTTONUP {
+            // Wait for the double-click interval before treating a left click as a menu click.
+            // A second click arrives as WM_LBUTTONDBLCLK and cancels this timer.
+            // SAFETY: the timer belongs to this tray window and carries no callback pointer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), LEFT_CLICK_TIMER);
+                SetTimer(Some(hwnd), LEFT_CLICK_TIMER, GetDoubleClickTime(), None);
+            }
+        } else if mouse == WM_LBUTTONDBLCLK {
+            // SAFETY: this window owns the click timer; its numeric id is local to the window.
+            let _ = unsafe { KillTimer(Some(hwnd), LEFT_CLICK_TIMER) };
+            CTX.with(|c| {
+                if let Some(ctx) = c.borrow().as_ref() {
+                    (ctx.on_event)(TrayEvent::Chat);
+                }
+            });
+        } else if mouse == WM_RBUTTONUP || mouse == WM_CONTEXTMENU {
             menu(hwnd);
         }
+        return LRESULT(0);
+    }
+    if msg == WM_TIMER && wparam.0 == LEFT_CLICK_TIMER {
+        // SAFETY: stop this window's one-shot click timer before opening a synchronous menu.
+        let _ = unsafe { KillTimer(Some(hwnd), LEFT_CLICK_TIMER) };
+        menu(hwnd);
         return LRESULT(0);
     }
     let restarted = CTX.with(|c| {
@@ -409,7 +413,7 @@ unsafe extern "system" fn tray_proc(
         // Explorer restarted: the icon is gone and must be added again.
         let icon = CTX.with(|c| c.borrow().as_ref().map(|x| x.icons[0]));
         if let Some(icon) = icon {
-            notify(hwnd, NIM_ADD, icon, tooltip(TrayState::Available, false));
+            notify(hwnd, NIM_ADD, icon, tooltip(TrayState::Available));
             show(hwnd);
         }
         return LRESULT(0);
@@ -430,6 +434,7 @@ fn tray_thread(
         let instance = HINSTANCE(module.0);
         let class = WNDCLASSEXW {
             cbSize: u32::try_from(std::mem::size_of::<WNDCLASSEXW>()).unwrap_or(0),
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(tray_proc),
             hInstance: instance,
             lpszClassName: w!("MotusTray"),
@@ -476,18 +481,12 @@ fn tray_thread(
         *c.borrow_mut() = Some(Ctx {
             on_event,
             state: TrayState::Available,
-            paused: false,
             waiting: (0, 0),
             icons,
             taskbar_created,
         });
     });
-    if !notify(
-        hwnd,
-        NIM_ADD,
-        icons[0],
-        tooltip(TrayState::Available, false),
-    ) {
+    if !notify(hwnd, NIM_ADD, icons[0], tooltip(TrayState::Available)) {
         let _ = ready.send(Err(Error::new(
             "Shell_NotifyIconW(NIM_ADD)",
             "the icon was not added",
@@ -516,12 +515,10 @@ fn tray_thread(
                 3 => TrayState::Recording,
                 _ => TrayState::Available,
             };
-            let paused = msg.lParam.0 != 0;
             let changed = CTX.with(|c| {
                 c.borrow_mut().as_mut().is_some_and(|x| {
-                    let changed = x.state != state || x.paused != paused;
+                    let changed = x.state != state;
                     x.state = state;
-                    x.paused = paused;
                     changed
                 })
             });

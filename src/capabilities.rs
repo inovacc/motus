@@ -123,6 +123,7 @@ pub(crate) const TABLE: [Capability; 14] = [
         tools: &[
             "motus_execute",
             "motus_submit",
+            "motus_mission_submit",
             "motus_cancel",
             "motus_operation",
             "motus_schedule",

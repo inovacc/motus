@@ -39,7 +39,7 @@ pub(crate) fn run(
         // The icon first: the tools are told which notification, if any, to show when the
         // application using Motus changes.
         let tray = if options.tray {
-            match start_tray(&desktop, &stop) {
+            match start_tray(&stop) {
                 Ok(tray) => Some(tray),
                 Err(e) => {
                     lines(&format!("tray icon unavailable: {e}"));
@@ -153,19 +153,32 @@ fn ai_key_told(stored: &Outcome) -> (String, bool) {
     }
 }
 
-/// The icon and its menu: Pause and Resume drive the emergency stop, Quit stops the server.
-fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tray>, Error> {
+/// The icon and its menu: the menu opens Motus surfaces and Quit stops the server.
+fn start_tray(stop: &Stop) -> Result<Arc<win32::tray::Tray>, Error> {
     use win32::tray::{Tray, TrayEvent};
-    let desktop = Arc::clone(desktop);
     let stop = stop.clone();
     let tray = Tray::start(Box::new(move |event| match event {
-        TrayEvent::Pause => desktop.set_emergency(true),
-        TrayEvent::Resume => desktop.set_emergency(false),
         TrayEvent::Quit => stop.stop(),
         // Off the icon's thread: the page is written and handed to Windows, as `motus panel --open`.
         TrayEvent::Panel => {
             std::thread::spawn(|| {
                 let _ = crate::panel(Arc::new(|_: &str| {}), true);
+            });
+        }
+        TrayEvent::Chat => {
+            std::thread::spawn(|| {
+                let result = std::env::current_exe()
+                    .map(|path| path.with_file_name("motus-chat.exe"))
+                    .map_err(|e| e.to_string())
+                    .and_then(|path| {
+                        std::process::Command::new(&path)
+                            .spawn()
+                            .map(|_| ())
+                            .map_err(|e| format!("{}: {e}", path.display()))
+                    });
+                if let Err(error) = result {
+                    tracing::error!(%error, "Lumi chat could not be opened");
+                }
             });
         }
         // Off the icon's thread: the dialog waits for the person.
@@ -252,12 +265,9 @@ async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
             }
         }
         let state = desktop.state();
-        let shown = (
-            tray_state(&state, desktop.recording_active()),
-            state == State::EmergencyStop,
-        );
+        let shown = tray_state(&state, desktop.recording_active());
         if last != Some(shown) {
-            tray.set(shown.0, shown.1);
+            tray.set(shown);
             last = Some(shown);
         }
     }

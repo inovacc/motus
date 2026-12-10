@@ -1,9 +1,10 @@
 # Motus
-<!-- rev:010 (RFC 3339) 2026-12-04T01:14:35Z -->
+<!-- rev:013 (RFC 3339) 2026-12-06T21:23:26Z -->
 
 Motus lets an AI agent use a Windows desktop the way a person does: it looks at the screen, finds
 windows and controls, moves the pointer, clicks and types. It runs on your machine as a local
-[MCP](https://modelcontextprotocol.io) server, and it stops the moment you touch the keyboard or the mouse.
+[MCP](https://modelcontextprotocol.io) server. Your input takes priority: Motus stops issuing further synthetic
+events after it detects keyboard or mouse input; an event already delivered to Windows cannot be undone.
 
 - **Tools for an agent you already use.** Screen capture, window list, a map of a window's controls, pointer,
   keyboard, and actions on a control without the pointer (press, set text, select).
@@ -21,13 +22,16 @@ Windows 10 and 11, 64-bit. Other systems are not supported.
 | | Without a credential | With the platform credential |
 |---|---|---|
 | Who decides the next step | Your own agent (Claude Code or any MCP client) | Motus's built-in agent |
-| How you use it | The MCP tools: capture, windows, controls, pointer, keyboard | `motus do "..."`, or the tools `motus_execute` and `motus_submit`: one objective, Motus does the rest |
+| How you use it | The MCP tools: capture, windows, controls, pointer, keyboard | `motus do "..."`, or the tools `motus_mission_submit`, `motus_execute` and `motus_submit`: one objective, Motus does the rest |
 | What it needs | Nothing beyond Motus | A key of the platform and HTTPS to it |
 | Cost | None from Motus | Model calls, billed to the key's account |
 
 The credential is optional. Without one, Motus works as an MCP server exactly as it does with one; only the
 built-in agent is off, and a call that needs it answers `ai_key_missing` and does nothing. Both ways can be used
 on the same machine at the same time.
+
+The current objective API, polling details and autonomy limits are described in
+[MOTUS_AUTONOMY_GUIDE.md](MOTUS_AUTONOMY_GUIDE.md).
 
 ## Install
 

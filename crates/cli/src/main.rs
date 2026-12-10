@@ -28,14 +28,18 @@ fn main() -> ExitCode {
         Command::Status => motus::status(out),
         Command::Doctor => motus::doctor(out),
         Command::Config => motus::show_config(out),
-        Command::Approvals { action } => motus::approvals(
-            out,
-            match action {
-                None | Some(commands::ApprovalAction::List) => None,
-                Some(commands::ApprovalAction::Approve { id }) => Some((id, true)),
-                Some(commands::ApprovalAction::Deny { id }) => Some((id, false)),
-            },
-        ),
+        Command::Approvals { action } => match action {
+            Some(commands::ApprovalAction::Show { id }) => motus::approval_preview(out, id),
+            action => motus::approvals(
+                out,
+                match action {
+                    None | Some(commands::ApprovalAction::List) => None,
+                    Some(commands::ApprovalAction::Approve { id }) => Some((id, true)),
+                    Some(commands::ApprovalAction::Deny { id }) => Some((id, false)),
+                    Some(commands::ApprovalAction::Show { .. }) => unreachable!(),
+                },
+            ),
+        },
         Command::Skills { action } => motus::skills(
             out,
             match action {

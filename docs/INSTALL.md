@@ -79,8 +79,7 @@ Optional: `ffmpeg` on `PATH` lets Motus keep an MP4 of each action.
 
 | What | Where |
 |---|---|
-| Configuration, the sealed credential, the local database | `%APPDATA%\motus` |
-| The AutoItX library a lone `motus.exe` unpacks | `%LOCALAPPDATA%\motus\autoitx` |
+| Configuration, the sealed credential, the local database and AutoItX support files | `%LOCALAPPDATA%\Motus` |
 | The program, when installed by the script | `%LOCALAPPDATA%\Programs\Motus` |
 
 `motus config` prints the exact paths on your machine.
@@ -93,4 +92,4 @@ Stop Motus first (tray menu, *Salir de Motus*): Windows does not replace a runni
 ## Removing
 
 Quit Motus (*Salir de Motus*), delete `motus.exe` (or `cargo uninstall cli`), remove its folder from your user `PATH`, and delete
-`%APPDATA%\motus` and `%LOCALAPPDATA%\motus` if you also want its data and the stored credential gone.
+`%LOCALAPPDATA%\Motus` if you also want its data and the stored credential gone.

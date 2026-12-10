@@ -377,7 +377,7 @@ The same `code` field appears on local reports, including the hand-built ones (`
   their offer (name, certificate) before revealing it, then derive the nine-digit code from both offers under the
   label `motus-pair/1`. Each person compares and confirms on their own machine, then chooses the grants the other
   machine gets. Declining stores nothing.
-- **Peers.** `%APPDATA%\motus\link\peers\<name>.toml`: name, certificate pin, host name, last address, grants,
+- **Peers.** `%LOCALAPPDATA%\Motus\link\peers\<name>.toml`: name, certificate pin, host name, last address, grants,
   `suspended`. Names match `[a-z0-9-]{1,32}`, never a Windows device name. Written by rename over a temporary file,
   under a lock file, because the CLI, the tray and pairing all write.
 - **Finding a peer after pairing.** Dial the stored host name; if it does not resolve, the last address that
@@ -435,10 +435,10 @@ captured one machine and clicks on another by mistake. It is not a security cont
 
 ### Tasks
 
-The person at the target writes `%APPDATA%\motus\tasks.toml` once:
+The person at the target writes `%LOCALAPPDATA%\Motus\tasks.toml` once:
 
 ```toml
-runner = ["claude", "-p", "--mcp-config", "C:\\Users\\<user>\\AppData\\Roaming\\motus\\task-mcp.json",
+runner = ["claude", "-p", "--mcp-config", "C:\\Users\\<user>\\AppData\\Local\\Motus\\task-mcp.json",
           "--allowed-tools", "mcp__motus__*"]
 timeout_s = 1800
 ```
@@ -449,7 +449,7 @@ environment; `motus mcp stdio` reads them and marks its calls `Caller::Task`, wh
 step history. States: `queued` → `running` → `done` (exit 0) | `failed` (other exit code) | `cancelled` |
 `expired` (timeout; the process tree is killed). One task runs at a time; up to 8 wait. The summary is the last
 4 KiB of standard output. It is text produced on another machine, so `task show` and `task_status` label it as
-such. State is appended to `%APPDATA%\motus\link\tasks.jsonl` by the node only.
+such. State is appended to `%LOCALAPPDATA%\Motus\link\tasks.jsonl` by the node only.
 
 The `full` grant means the peer can make this machine run the runner with text it chose. The label on the text
 tells the runner's agent where it came from; it is not a control.
@@ -468,7 +468,7 @@ as managed, run the real `cargo` with the exit code passed through, write a run 
 marked. `motus build <cargo arguments>` is the one entry; nothing is forwarded to Cargo at the root of the command
 tree, so `motus run` keeps meaning "serve Motus". The governor works with no link configured.
 
-Settings: `%APPDATA%\motus\build.toml`, parsed by `build` (Motus's `config.toml` is `deny_unknown_fields` and is
+Settings: `%LOCALAPPDATA%\Motus\build.toml`, parsed by `build` (Motus's `config.toml` is `deny_unknown_fields` and is
 not touched, so an older binary and every `Hand` embedder still start). Order: defaults < `build.toml` < the
 repository's `motus.toml` < `MOTUS_BUILD_*` variables < command line. A repository file may set `jobs`,
 `incremental` and `sccache`, never a path to an executable; on a target it can lower the job cap and never raise it.
@@ -484,7 +484,7 @@ A build belongs to its sender; only the sender or the person at the target ends 
 
 ### The records on the target
 
-`%APPDATA%\motus\link\remote.jsonl`, one line per call from a peer: time, peer name, certificate pin, source
+`%LOCALAPPDATA%\Motus\link\remote.jsonl`, one line per call from a peer: time, peer name, certificate pin, source
 address, method, grant used, task id, tool name with the audit parameters the step history already keeps (counts
 and coordinates, never text or pixels), code, operation id. Rotated at 16 MiB, four files kept; not compacted to
 256 entries like the journal. `motus link log` prints it. Tool calls also land in the step history with their

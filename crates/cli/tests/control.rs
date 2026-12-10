@@ -245,6 +245,7 @@ fn the_tool_list() -> Vec<String> {
         "motus_execute",
         "motus_operation",
         "motus_submit",
+        "motus_mission_submit",
         "keyboard_type_file",
         "mouse_scroll",
         "mouse_drag",

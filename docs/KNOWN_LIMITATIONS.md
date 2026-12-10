@@ -27,12 +27,12 @@
 - **Typing profile** is multi-finger for every call; one- and two-finger timing exists but is
   not selectable yet.
 - **Link key.** The private key of this machine's link certificate is sealed with DPAPI for the current
-  Windows user (`%APPDATA%\motus\link\identity.key`). That covers a copied disk and other Windows users. A
+  Windows user (`%LOCALAPPDATA%\Motus\link\identity.key`). That covers a copied disk and other Windows users. A
   program running as the same user can unseal it and act as this machine toward its peers. An identity
   left half made (one of the two files missing) is an error and is not made again; there is no reset
   command yet.
 - **Token storage.** The bearer token is sealed with DPAPI for the current Windows user
-  (`%APPDATA%\motus\token.dpapi`). DPAPI protects it from other users and from a copied disk,
+  (`%LOCALAPPDATA%\Motus\token.dpapi`). DPAPI protects it from other users and from a copied disk,
   not from another process running as the same user, which can unseal it; and Claude Code keeps
   the token in plain text in its own config as a header after `motus mcp setup`.
 - **Control pipe.** The pipe `motus run` serves for `motus mcp stdio` is bounded by the Windows user and the
