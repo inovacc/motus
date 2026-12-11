@@ -9,12 +9,12 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, WM_CLOSE,
-    WS_EX_TOPMOST,
+    BringWindowToTop, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, PostMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
+    ShowWindow, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -125,6 +125,72 @@ pub fn list_windows() -> Result<Vec<WindowInfo>, Error> {
         // The list is what a person would call open windows; window_info still answers for any window.
         .filter(|w| !too_small(w.bounds, w.minimized))
         .collect())
+}
+
+/// One shown top-level window in the Z order, for what covers what (BUG-055): every visible,
+/// uncloaked one, titled or not, whatever its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layer {
+    pub id: WindowId,
+    /// The visible frame, in physical pixels.
+    pub bounds: Rect,
+    pub minimized: bool,
+    /// Its owner, the owner's owner and so on (a menu, a dropdown or a dialog of a window is owned
+    /// by it), at most eight.
+    pub owners: Vec<WindowId>,
+}
+
+/// Every shown top-level window, topmost first, but the taskbar and click-through overlays (a
+/// window with `WS_EX_TRANSPARENT`, such as Motus's border): what a capture of a window's
+/// rectangle may meet over it.
+pub fn z_stack() -> Result<Vec<Layer>, Error> {
+    let mut handles: Vec<HWND> = Vec::new();
+    // SAFETY: `collect` only pushes into the Vec passed through lparam, which outlives the call.
+    unsafe {
+        EnumWindows(
+            Some(collect),
+            LPARAM(&mut handles as *mut Vec<HWND> as isize),
+        )
+    }
+    .map_err(|e| Error::os("EnumWindows", &e))?;
+    Ok(handles.into_iter().filter_map(layer).collect())
+}
+
+fn layer(hwnd: HWND) -> Option<Layer> {
+    // SAFETY: the calls below only read properties of a window handle; a stale handle makes them
+    // fail, which is handled.
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || is_cloaked(hwnd) {
+            return None;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if style & WS_EX_TRANSPARENT.0 != 0 {
+            return None;
+        }
+        let class = read_text(|b| GetClassNameW(hwnd, b));
+        if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
+            return None;
+        }
+        let bounds = frame_bounds(hwnd)?;
+        let minimized = IsIconic(hwnd).as_bool();
+        let mut owners = Vec::new();
+        let mut at = hwnd;
+        while owners.len() < 8 {
+            match GetWindow(at, GW_OWNER) {
+                Ok(owner) if !owner.is_invalid() => {
+                    owners.push(WindowId(owner.0 as isize as i64));
+                    at = owner;
+                }
+                _ => break,
+            }
+        }
+        Some(Layer {
+            id: WindowId(hwnd.0 as isize as i64),
+            bounds,
+            minimized,
+            owners,
+        })
+    }
 }
 
 /// The current state of one window, `None` when it no longer exists or is not shown.

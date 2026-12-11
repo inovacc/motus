@@ -146,12 +146,73 @@ fn intersect(a: win32::Rect, b: win32::Rect) -> Option<win32::Rect> {
     })
 }
 
+/// Why a capture was not taken: refused before any pixel was read, or failed.
+enum NotTaken {
+    Refused(&'static str, String),
+    Failed(String),
+}
+
+impl From<String> for NotTaken {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+/// How many windows above `target` in the Z order (`stack`, topmost first) cover part of `bounds`,
+/// leaving out minimized ones and those `target` owns (its menus, dropdowns and dialogs belong in
+/// its picture). `None` when `target` is not in the stack: not shown on this desktop.
+pub(super) fn covering(
+    stack: &[win32::window::Layer],
+    target: i64,
+    bounds: win32::Rect,
+) -> Option<usize> {
+    let at = stack.iter().position(|layer| layer.id.0 == target)?;
+    Some(
+        stack[..at]
+            .iter()
+            .filter(|layer| {
+                !layer.minimized
+                    && !layer.owners.iter().any(|owner| owner.0 == target)
+                    && intersect(layer.bounds, bounds).is_some()
+            })
+            .count(),
+    )
+}
+
+/// The refusal when something other than `id` and its own windows is over `area` now.
+fn covered(id: i64, area: win32::Rect) -> Result<(), NotTaken> {
+    let stack = win32::window::z_stack().map_err(|e| e.to_string())?;
+    match covering(&stack, id, area) {
+        Some(0) => Ok(()),
+        Some(over) => Err(NotTaken::Refused(
+            code::WINDOW_COVERED,
+            format!(
+                "window {id} is covered in part by {over} other window(s); no picture is returned. \
+                 Bring it in front with windows_activate, then capture it"
+            ),
+        )),
+        None => Err(NotTaken::Refused(
+            code::WINDOW_COVERED,
+            format!("window {id} is not shown on this desktop; no picture is returned"),
+        )),
+    }
+}
+
 /// Reads the pixels and encodes them. A peer's image is held to the budget: when the PNG is
 /// larger than the limit it is encoded again at three quarters of the side, down to 256.
-fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, String> {
+fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTaken> {
     let screen = win32::virtual_screen();
     let (area, target) = locate(request, screen)?;
+    // A window's capture is its rectangle on screen: a window over it would be read instead
+    // (BUG-055: a covered window gave the person's browser). Checked just before the pixels.
+    if let Some(id) = request.window {
+        covered(id, area)?;
+    }
     let shot = win32::capture::capture(area).map_err(|e| e.to_string())?;
+    // Again after the pixels: a window that came over it meanwhile would be in them.
+    if let Some(id) = request.window {
+        covered(id, area)?;
+    }
     let mut side = side;
     loop {
         let (img, scale) = image::fit(shot.width, shot.height, &shot.pixels, side);
@@ -305,7 +366,8 @@ impl Desktop {
         };
         let shot = match done {
             Ok(Ok(shot)) => shot,
-            Ok(Err(why)) => return failed(why),
+            Ok(Err(NotTaken::Refused(code, why))) => return refuse(code, &why),
+            Ok(Err(NotTaken::Failed(why))) => return failed(why),
             Err(e) => return failed(e.to_string()),
         };
         step(
@@ -363,6 +425,55 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-055: a window with another over part of it is not captured; one over nothing of it, one
+    /// minimized, or one below it does not count.
+    #[test]
+    fn a_window_is_covered_only_by_a_shown_window_above_it_that_overlaps_it() {
+        use win32::window::{Layer, WindowId};
+        let r = |x, y, width, height| win32::Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let layer = |id, bounds, minimized, owners: &[i64]| Layer {
+            id: WindowId(id),
+            bounds,
+            minimized,
+            owners: owners.iter().map(|o| WindowId(*o)).collect(),
+        };
+        let target = r(100, 100, 400, 300);
+        let stack = [
+            layer(1, r(0, 0, 50, 50), false, &[]),      // above, elsewhere
+            layer(2, r(450, 350, 200, 200), true, &[]), // above, overlaps, minimized
+            layer(5, r(150, 150, 100, 100), false, &[3]), // above, overlaps, owned by it (a menu)
+            layer(6, r(150, 150, 100, 100), false, &[5, 3]), // owned through its menu
+            layer(3, target, false, &[]),               // the window
+            layer(4, r(0, 0, 2000, 2000), false, &[]),  // below it
+        ];
+        assert_eq!(covering(&stack, 3, target), Some(0));
+        let mut over = stack.to_vec();
+        over[1].minimized = false;
+        assert_eq!(covering(&over, 3, target), Some(1));
+        // A window owned by another one is not the target's: it covers.
+        over[2].owners = vec![WindowId(9)];
+        assert_eq!(covering(&over, 3, target), Some(2));
+        // Touching edges are not an overlap; one pixel inside is.
+        let edge = [
+            layer(1, r(500, 100, 10, 10), false, &[]),
+            layer(3, target, false, &[]),
+        ];
+        assert_eq!(covering(&edge, 3, target), Some(0));
+        let inside = [
+            layer(1, r(499, 100, 10, 10), false, &[]),
+            layer(3, target, false, &[]),
+        ];
+        assert_eq!(covering(&inside, 3, target), Some(1));
+        // The topmost window; and one not shown on this desktop, which is refused.
+        assert_eq!(covering(&stack, 1, r(0, 0, 50, 50)), Some(0));
+        assert_eq!(covering(&stack, 9, target), None);
+    }
 
     #[test]
     fn a_peer_is_held_to_1568_and_a_local_caller_keeps_its_clamp() {

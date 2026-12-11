@@ -142,7 +142,7 @@ pub struct Region {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CaptureArgs {
-    /// Capture this window (an `id` from windows_list). Pixels covering it are captured too.
+    /// Capture this window (an `id` from windows_list). When another window covers part of it the capture is refused with window_covered; bring it in front with windows_activate first.
     pub window: Option<i64>,
     /// Capture this rectangle, in screen coordinates. Ignored when `window` is given.
     pub region: Option<Region>,
