@@ -2086,11 +2086,12 @@ fn prepare_with_budget(
         }
     }
     let (agents, _) = crate::agents::load(&paths.dir.join("agents"));
-    let mut agent = crate::agents::pick(
+    let mut agent = crate::agents::pick_for(
         &agents,
         a.agent.as_deref(),
         &objective,
         a.allow_mutations.unwrap_or(true),
+        a.browse.unwrap_or(false),
     )
     .map_err(|why| refuse("agent_unknown", why))?
     .clone();

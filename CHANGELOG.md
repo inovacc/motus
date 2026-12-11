@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Under `--browse` the agent may bring a window to the front, so a covered window can be read (BUG-060), and a
+  browsing objective is given an agent that offers `browser_go`, never the reader (BUG-061).
 - Motus's agent is told in its key tool that the Windows key is refused except win+tab, and to open Start with
   ctrl+esc, before it spends a step on win+r (BUG-039).
 ## 0.3.1 - 2026-12-11

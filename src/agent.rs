@@ -1754,7 +1754,10 @@ pub async fn run_as<M: Model, W: World>(
             } {
                 "windows_list" => world.call("windows_list", json!({})).await,
                 "windows_activate" => match call.arguments["window_id"].as_i64() {
-                    Some(window) if limits.allow_mutations && !limits.acquisition => {
+                    // Browsing may bring a window to the front (BUG-060): a covered window cannot be read.
+                    Some(window)
+                        if (limits.allow_mutations || limits.browse) && !limits.acquisition =>
+                    {
                         world
                             .call(
                                 "windows_activate",
@@ -3006,6 +3009,7 @@ mod tests {
                 [
                     "browser_go",
                     "windows_list",
+                    "windows_activate",
                     "control_click",
                     "windows_control_act",
                 ]
@@ -3136,6 +3140,26 @@ mod tests {
             "{report}"
         );
         assert!(desk_calls(&calls).is_empty(), "{report}");
+    }
+
+    /// BUG-060: browsing may bring a window to the front, so a covered window can be read; without
+    /// browse or changes it may not.
+    #[tokio::test]
+    async fn browsing_may_activate_a_window() {
+        let activate = vec![("windows_activate", json!({ "window_id": 7 }))];
+        let (report, calls) = browsing("msedge.exe", browse_limits(), activate.clone()).await;
+        assert_eq!(desk_calls(&calls), ["windows_activate"], "{report}");
+        let off = Limits {
+            allow_mutations: false,
+            browse: false,
+            ..limits()
+        };
+        let (report, calls) = browsing("msedge.exe", off, activate).await;
+        assert!(desk_calls(&calls).is_empty(), "{report}");
+        assert_eq!(
+            report["steps"][0]["code"], "mutation_not_allowed",
+            "{report}"
+        );
     }
 
     #[tokio::test]
