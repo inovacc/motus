@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A tool call with an argument the tool does not take names it in the report (`ignored_arguments`) instead of
+  passing over it; from 2027-01-15 a local caller's unknown argument will be refused, as a peer's already is
+  (BUG-055, deprecation).
 - Test only: the stdio start-up test picks a port nothing answers on instead of failing when another process
   took the free port it was given (BUG-051).
 - `status` marks each recent operation `yours: true` or `false`: every local session shares one scope, and another
