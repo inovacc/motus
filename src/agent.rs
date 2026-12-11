@@ -511,6 +511,8 @@ struct Run<'a, W> {
     acted: u32,
     /// The hash of the last picture `screen_changed` took of each window in this run.
     looks: BTreeMap<i64, String>,
+    /// The hash of each window before the next act on it, apart from `screen_changed`'s (M-50, Codex).
+    before_acts: BTreeMap<i64, String>,
     /// The hash of the picture and the answer of each `screen_ask` (window, question) in this run.
     asked: BTreeMap<(i64, String), (String, String)>,
     /// The `screen_ask` readings answered again without the model (M-50).
@@ -1642,6 +1644,7 @@ pub async fn run_as<M: Model, W: World>(
         last_window: None,
         acted: 0,
         looks: BTreeMap::new(),
+        before_acts: BTreeMap::new(),
         asked: BTreeMap::new(),
         skipped: 0,
         started: 0,
@@ -1772,12 +1775,12 @@ pub async fn run_as<M: Model, W: World>(
                     .or_else(|| call.arguments["window"].as_i64())
             })
             .flatten();
-            if let Some(window) = acted_on.filter(|w| !state.looks.contains_key(w)) {
+            if let Some(window) = acted_on.filter(|w| !state.before_acts.contains_key(w)) {
                 let before = world
                     .call("screen_capture", json!({ "window": window }))
                     .await;
                 if let Some(hash) = before["hash"].as_str() {
-                    state.looks.insert(window, hash.to_owned());
+                    state.before_acts.insert(window, hash.to_owned());
                 }
             }
             // A tool this agent is not offered is one that is not there.
@@ -2089,7 +2092,7 @@ pub async fn run_as<M: Model, W: World>(
             };
             let mut report = report;
             if let (Some(window), true) = (acted_on, report["code"] == "ok")
-                && let Some(last) = state.looks.get(&window).cloned()
+                && let Some(last) = state.before_acts.get(&window).cloned()
             {
                 tokio::time::sleep(std::time::Duration::from_millis(AFTER_ACT_MS)).await;
                 let after = world
@@ -2104,7 +2107,7 @@ pub async fn run_as<M: Model, W: World>(
                     report["screen_note"] =
                         json!("the window looks as before this act: it changed nothing visible");
                 } else if let Some(hash) = after["hash"].as_str() {
-                    state.looks.insert(window, hash.to_owned());
+                    state.before_acts.insert(window, hash.to_owned());
                     // The window changed: an act that changed nothing before may change it now.
                     unchanged_acts.clear();
                 }
