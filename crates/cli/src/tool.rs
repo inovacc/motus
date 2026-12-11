@@ -168,7 +168,13 @@ pub fn run(
         }
         let mut calls = Vec::new();
         for (n, line) in std::io::stdin().lock().lines().enumerate() {
-            let line = line.map_err(|e| format!("standard input: {e}"))?;
+            let line = match line {
+                Ok(line) => line,
+                Err(e) => {
+                    err(&format!("standard input could not be read: {e}"));
+                    return Ok(2);
+                }
+            };
             match batch_line(&line) {
                 Ok(Some(call)) => calls.push(call),
                 Ok(None) => {}
