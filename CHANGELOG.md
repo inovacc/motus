@@ -17,6 +17,12 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Motus's own agent minimizes, maximizes, restores and closes a window with `windows_set_state` and
+  `windows_close`, as the harness does, instead of moving the pointer to the frame buttons. The built-in `desktop`
+  agent has both; an agent a person defines lists them. An objective that may only read, and an acquisition, change
+  no window.
+- The installer says Motus starts at sign-in when the Run key holds it, instead of only when `-Autostart` was passed.
+
 ## 0.2.2 - 2026-12-11
 
 - Every notification is off by default (operator, 2026-12-11): `indicator.announce_callers` (which application is

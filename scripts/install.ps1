@@ -132,7 +132,11 @@ if ($restartFrom) {
 } elseif ($running.Count -gt 0) {
     Write-Host 'A Motus is running: quit it from its tray icon and start it again (motus run) to use the new version.'
 }
-if (-not $Autostart) {
+# What starts at sign-in is read from the Run key itself, not from the switches of this run (Planchet, 0.2.2).
+$atSignIn = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Motus -ErrorAction SilentlyContinue).Motus
+if ($atSignIn) {
+    Write-Host "Motus starts when you sign in: $atSignIn"
+} else {
     Write-Host 'Motus does not start by itself when you sign in: motus autostart on, or run this with -Autostart.'
 }
 Write-Host 'Next: motus doctor, then motus run. The platform credential: docs/CREDENTIAL.md in the repository.'

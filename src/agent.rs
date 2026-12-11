@@ -194,6 +194,20 @@ fn offered_by_definition() -> Vec<Value> {
             &["window_id"],
         ),
         tool(
+            "windows_set_state",
+            "Minimize, maximize or restore a window without the pointer: never click its title bar \
+             or its frame buttons for that. state is minimized, maximized or restored.",
+            json!({ "window_id": { "type": "integer" }, "state": { "type": "string", "enum": ["minimized", "maximized", "restored"] } }),
+            &["window_id", "state"],
+        ),
+        tool(
+            "windows_close",
+            "Close a window as its close button would, without the pointer. The program may still \
+             ask to save; read the window again afterwards.",
+            json!({ "window_id": { "type": "integer" } }),
+            &["window_id"],
+        ),
+        tool(
             "evidence_add",
             "Keep one item of evidence: its text is the lines you name of readings of this run (each \
              windows_inspect or screen_text answer has a reading_id; an element's `line` and \
@@ -1588,6 +1602,30 @@ pub async fn run_as<M: Model, W: World>(
                     ),
                     None => refused("invalid", "window_id is required"),
                 },
+                // The frame of a window, without the pointer (BACKLOG M-45): as windows_activate, only
+                // an objective that may change things, and never an acquisition.
+                "windows_set_state" | "windows_close" => {
+                    let tool = if call.name == "windows_close" {
+                        "windows_close"
+                    } else {
+                        "windows_set_state"
+                    };
+                    match call.arguments["window_id"].as_i64() {
+                        Some(window) if limits.allow_mutations && !limits.acquisition => {
+                            let mut arguments =
+                                json!({"window_id": window, "idempotency_key": state.key()});
+                            if tool == "windows_set_state" {
+                                arguments["state"] = call.arguments["state"].clone();
+                            }
+                            world.call(tool, arguments).await
+                        }
+                        Some(_) => refused(
+                            "mutation_not_allowed",
+                            "this objective may not change a window",
+                        ),
+                        None => refused("invalid", "window_id is required"),
+                    }
+                }
                 "windows_inspect" => match call.arguments["window"].as_i64() {
                     Some(window) => state.inspect(window).await,
                     None => refused("invalid", "window is required"),
@@ -2518,6 +2556,82 @@ mod tests {
             "{report}"
         );
         assert!(desk.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_frame_of_a_window_is_set_without_the_pointer_and_only_where_changes_are_allowed() {
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(
+                ["windows_set_state", "windows_close"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            allow_clarification: false,
+        };
+        let frame = vec![
+            (
+                "windows_set_state",
+                json!({ "window_id": 7, "state": "minimized" }),
+            ),
+            ("windows_close", json!({ "window_id": 8 })),
+        ];
+        let brief = &brief;
+        let run_with = |limits: Limits| {
+            let script = Script::of(vec![
+                Ok(frame.clone()),
+                Ok(vec![("give_up", json!({ "reason": "done looking" }))]),
+            ]);
+            async move {
+                let desk = Desk::new();
+                let report = run_as(
+                    brief,
+                    "minimize and close",
+                    limits,
+                    "motus-exec-test",
+                    &script,
+                    &desk,
+                    &|_, _| {},
+                    &AtomicBool::new(false),
+                )
+                .await;
+                let calls = desk.calls.lock().unwrap().clone();
+                (report, calls)
+            }
+        };
+
+        // Each goes to its own window tool, never to the pointer.
+        let (report, calls) = run_with(limits()).await;
+        let tools: Vec<&str> = calls.iter().map(|(tool, _)| *tool).collect();
+        assert_eq!(tools, ["windows_set_state", "windows_close"], "{report}");
+        assert_eq!(calls[0].1["window_id"], 7);
+        assert_eq!(calls[0].1["state"], "minimized");
+        assert_eq!(calls[1].1["window_id"], 8);
+        assert!(calls.iter().all(|(_, a)| a["idempotency_key"].is_string()));
+
+        // An objective that may only read, or an acquisition, changes no window.
+        for limits in [
+            Limits {
+                allow_mutations: false,
+                ..limits()
+            },
+            Limits {
+                acquisition: true,
+                ..limits()
+            },
+        ] {
+            let (report, calls) = run_with(limits).await;
+            assert!(calls.is_empty(), "{report}");
+            assert_eq!(
+                report["steps"][0]["code"], "mutation_not_allowed",
+                "{report}"
+            );
+            assert_eq!(
+                report["steps"][1]["code"], "mutation_not_allowed",
+                "{report}"
+            );
+        }
     }
 
     #[tokio::test]
