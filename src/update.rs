@@ -30,9 +30,15 @@ pub fn version_of(tag: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(version)
 }
 
-/// This program's version.
+/// A version without its candidate suffix: `0.3.5-rc.1` is `0.3.5`.
+pub fn without_suffix(version: &str) -> &str {
+    version.split('-').next().unwrap_or(version)
+}
+
+/// This program's version. A candidate (`0.3.5-rc.1`) counts as the version it is a candidate
+/// of, so it is never offered an older release as an update.
 pub fn current() -> (u64, u64, u64) {
-    version_of(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0))
+    version_of(without_suffix(env!("CARGO_PKG_VERSION"))).unwrap_or((0, 0, 0))
 }
 
 /// The SHA-256 a `.sha256` file publishes: its first word, 64 hexadecimal characters.
@@ -307,8 +313,16 @@ mod tests {
             "one past u64"
         );
         assert_eq!(
-            version_of(concat!("v", env!("CARGO_PKG_VERSION"))),
+            version_of(without_suffix(env!("CARGO_PKG_VERSION"))),
             Some(current())
+        );
+        assert_ne!(current(), (0, 0, 0), "this program's version is read");
+        assert_eq!(without_suffix("0.3.5-rc.1"), "0.3.5");
+        assert_eq!(without_suffix("0.3.5"), "0.3.5");
+        assert_eq!(
+            version_of("v0.3.5-rc.1"),
+            None,
+            "a tag with a suffix is not a release"
         );
     }
 
