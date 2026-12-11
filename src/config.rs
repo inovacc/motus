@@ -251,6 +251,17 @@ pub struct Indicator {
     /// How long the border stays after an act, in milliseconds; an act that starts within that
     /// time finds it up, so a run of acts shows one border and not one flash for each. 0 to 2000.
     pub border_linger_ms: u64,
+    /// The glow's colour, `#RRGGBB`, for an act the caller asked for itself through a tool
+    /// (BACKLOG M-43).
+    #[serde(deserialize_with = "any_text")]
+    pub colour_tools: String,
+    /// The glow's colour for an act of Motus's agent in an operation its caller is talking with
+    /// (`motus_message`).
+    #[serde(deserialize_with = "any_text")]
+    pub colour_hybrid: String,
+    /// The glow's colour for an act of Motus's agent working alone on an objective.
+    #[serde(deserialize_with = "any_text")]
+    pub colour_agent: String,
     /// Whether the tray icon shows a notification, "<name> está usando Motus", when the
     /// application using Motus changes, or comes back after 5 minutes without using it. Needs
     /// the tray icon: there is none with `--no-tray`.
@@ -263,6 +274,9 @@ impl Default for Indicator {
             border_pixels: 40,
             border_lead_ms: 500,
             border_linger_ms: 1500,
+            colour_tools: "#0072B2".into(),
+            colour_hybrid: "#E69F00".into(),
+            colour_agent: "#CC79A7".into(),
             announce_callers: true,
         }
     }
@@ -531,6 +545,33 @@ impl Config {
                 default.to_string(),
             );
             self.indicator.border_linger_ms = default;
+        }
+        for (name, value, default) in [
+            (
+                "indicator.colour_tools",
+                &mut self.indicator.colour_tools,
+                &defaults.indicator.colour_tools,
+            ),
+            (
+                "indicator.colour_hybrid",
+                &mut self.indicator.colour_hybrid,
+                &defaults.indicator.colour_hybrid,
+            ),
+            (
+                "indicator.colour_agent",
+                &mut self.indicator.colour_agent,
+                &defaults.indicator.colour_agent,
+            ),
+        ] {
+            if rgb(value).is_none() {
+                set_aside(
+                    name,
+                    format!("{value:?}"),
+                    "#RRGGBB".into(),
+                    default.clone(),
+                );
+                value.clone_from(default);
+            }
         }
         let fps = self.recording.frames_per_second;
         if !RECORDING_FPS.contains(&fps) {
@@ -1021,5 +1062,59 @@ spool_days = -1
             )
             .is_err()
         );
+    }
+}
+
+/// Reads any TOML value as text, so that a colour written as a number or a table reaches
+/// `settle_cosmetic`, which replaces it with its default and a warning, instead of stopping Motus.
+fn any_text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = <toml::Value as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(match value {
+        toml::Value::String(text) => text,
+        other => other.to_string(),
+    })
+}
+
+/// A colour written `#RRGGBB` (the `#` may be left out), as red, green and blue.
+pub fn rgb(text: &str) -> Option<[u8; 3]> {
+    let hex = text.trim();
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let part = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
+    Some([part(0)?, part(2)?, part(4)?])
+}
+
+#[cfg(test)]
+mod colour_tests {
+    use super::*;
+
+    #[test]
+    fn a_colour_is_read_from_six_hex_digits_with_or_without_the_hash() {
+        assert_eq!(rgb("#0072B2"), Some([0x00, 0x72, 0xB2]));
+        assert_eq!(rgb(" e69f00 "), Some([0xE6, 0x9F, 0x00]));
+        assert_eq!(rgb("#FFFFFF"), Some([0xFF; 3]));
+        for bad in [
+            "", "#", "#12345", "#1234567", "#GGGGGG", "#+12345", "blue", "#12 345",
+        ] {
+            assert_eq!(rgb(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_colour_that_is_not_one_takes_its_default_and_a_warning() {
+        let config =
+            Config::parse("[indicator]\ncolour_tools = \"azul\"\ncolour_agent = \"#112233\"\n")
+                .expect("a cosmetic setting never stops Motus");
+        assert_eq!(config.indicator.colour_tools, "#0072B2");
+        assert_eq!(config.indicator.colour_agent, "#112233");
+        assert_eq!(config.indicator.colour_hybrid, "#E69F00");
+        assert_eq!(config.warnings.len(), 1, "{:?}", config.warnings);
+        assert!(config.warnings[0].starts_with("indicator.colour_tools = \"azul\""));
+        let number = Config::parse("[indicator]\ncolour_hybrid = 123\n")
+            .expect("a colour that is not text never stops Motus either");
+        assert_eq!(number.indicator.colour_hybrid, "#E69F00");
+        assert_eq!(number.warnings.len(), 1, "{:?}", number.warnings);
     }
 }

@@ -34,8 +34,10 @@ use windows::core::w;
 
 use crate::{Error, Rect};
 
-/// The glow's colour, red, green, blue: a clear blue (`#226AFF`).
-const GLOW: (u32, u32, u32) = (0x22, 0x6A, 0xFF);
+/// A glow colour: red, green, blue.
+pub type Rgb = [u8; 3];
+/// The colour of an act the caller asked for itself (BACKLOG M-43): blue, `#0072B2`.
+pub const TOOLS_GLOW: Rgb = [0x00, 0x72, 0xB2];
 /// The glow's opacity at the very edge of the screen, of 255; it falls to 0 at its inner edge.
 const PEAK: u32 = 200;
 
@@ -56,7 +58,8 @@ pub fn glow_alpha(distance: i32, width: i32) -> u8 {
 /// The pixels of one strip of the glow around `area` (a monitor), top row first, each a
 /// premultiplied `0xAARRGGBB` as a 32-bit top-down DIB holds it. A pixel's distance is to the
 /// nearest edge of the monitor, so where two strips meet the corner is one glow, not two.
-pub fn glow_pixels(area: Rect, strip: Rect, width: i32) -> Vec<u32> {
+pub fn glow_pixels(area: Rect, strip: Rect, width: i32, colour: Rgb) -> Vec<u32> {
+    let [cr, cg, cb] = colour.map(u32::from);
     let (right, bottom) = (area.x + area.width - 1, area.y + area.height - 1);
     let mut pixels = Vec::with_capacity(
         usize::try_from(strip.width.max(0)).unwrap_or(0)
@@ -66,7 +69,7 @@ pub fn glow_pixels(area: Rect, strip: Rect, width: i32) -> Vec<u32> {
         for x in strip.x..strip.x + strip.width {
             let distance = (x - area.x).min(right - x).min(y - area.y).min(bottom - y);
             let a = u32::from(glow_alpha(distance, width));
-            let (r, g, b) = (GLOW.0 * a / 255, GLOW.1 * a / 255, GLOW.2 * a / 255);
+            let (r, g, b) = (cr * a / 255, cg * a / 255, cb * a / 255);
             pixels.push(a << 24 | r << 16 | g << 8 | b);
         }
     }
@@ -144,7 +147,7 @@ fn monitor_rect(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> Option<Rect
 pub struct Border {
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
-    target: Arc<Mutex<Option<Rect>>>,
+    target: Arc<Mutex<Option<(Rect, Rgb)>>>,
     excluded: bool,
     /// Whether the border is drawn now.
     up: Arc<std::sync::atomic::AtomicBool>,
@@ -191,13 +194,13 @@ impl Border {
         }
     }
 
-    /// Draws the border around `area` (a monitor). True when it was not drawn before: the caller
+    /// Draws the border around `area` (a monitor) in `colour`. True when it was not drawn before: the caller
     /// then waits [`Border::lead`] before it acts, so the border is seen first.
-    pub fn show(&self, area: Rect) -> bool {
+    pub fn show(&self, area: Rect, colour: Rgb) -> bool {
         use std::sync::atomic::Ordering;
         self.turn.fetch_add(1, Ordering::AcqRel);
         let fresh = !self.up.swap(true, Ordering::AcqRel);
-        self.set(Some(area));
+        self.set(Some((area, colour)));
         fresh
     }
 
@@ -242,13 +245,13 @@ impl Border {
         self.set(None);
     }
 
-    fn set(&self, area: Option<Rect>) {
+    fn set(&self, area: Option<(Rect, Rgb)>) {
         post(&self.target, self.thread_id, area);
     }
 }
 
 /// Tells the border's thread what to draw.
-fn post(target: &Mutex<Option<Rect>>, thread_id: u32, area: Option<Rect>) {
+fn post(target: &Mutex<Option<(Rect, Rgb)>>, thread_id: u32, area: Option<(Rect, Rgb)>) {
     if let Ok(mut target) = target.lock() {
         *target = area;
     }
@@ -279,7 +282,7 @@ unsafe extern "system" fn border_proc(
 
 fn border_thread(
     thickness: i32,
-    target: &Mutex<Option<Rect>>,
+    target: &Mutex<Option<(Rect, Rgb)>>,
     ready: &mpsc::SyncSender<Result<(u32, bool), Error>>,
 ) {
     let windows = match create_windows() {
@@ -368,11 +371,11 @@ fn create_windows() -> Result<Windows, Error> {
     Ok(Windows { hwnds, excluded })
 }
 
-fn apply(hwnds: &[HWND; 4], area: Option<Rect>, thickness: i32) {
+fn apply(hwnds: &[HWND; 4], area: Option<(Rect, Rgb)>, thickness: i32) {
     match area {
-        Some(area) => {
+        Some((area, colour)) => {
             for (hwnd, r) in hwnds.iter().zip(strips(area, thickness)) {
-                if paint(*hwnd, area, r, thickness).is_err() {
+                if paint(*hwnd, area, r, thickness, colour).is_err() {
                     continue;
                 }
                 // SAFETY: a window of this thread; `paint` placed it, this raises it above
@@ -400,11 +403,11 @@ fn apply(hwnds: &[HWND; 4], area: Option<Rect>, thickness: i32) {
 }
 
 /// Places `hwnd` over `strip` and gives it the glow's pixels, each with its own alpha.
-fn paint(hwnd: HWND, area: Rect, strip: Rect, width: i32) -> Result<(), Error> {
+fn paint(hwnd: HWND, area: Rect, strip: Rect, width: i32, colour: Rgb) -> Result<(), Error> {
     if strip.width <= 0 || strip.height <= 0 {
         return Err(Error::new("paint(border)", "empty strip"));
     }
-    let pixels = glow_pixels(area, strip, width);
+    let pixels = glow_pixels(area, strip, width, colour);
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).unwrap_or(0),
@@ -597,7 +600,7 @@ mod tests {
             height: 100,
         };
         let [top, _, left, _] = strips(m, 10);
-        let pixels = glow_pixels(m, top, 10);
+        let pixels = glow_pixels(m, top, 10, [0x10, 0x80, 0xFF]);
         assert_eq!(pixels.len(), 200 * 10);
         let at = |pixels: &[u32], strip: Rect, x: i32, y: i32| {
             pixels[usize::try_from((y - strip.y) * strip.width + (x - strip.x)).unwrap()]
@@ -606,13 +609,23 @@ mod tests {
         let corner = at(&pixels, top, -100, 50);
         assert_eq!(corner >> 24, 200);
         assert_eq!(corner & 0xFF, 0xFF * 200 / 255, "blue, premultiplied");
+        assert_eq!(
+            (corner >> 8) & 0xFF,
+            0x80 * 200 / 255,
+            "green, premultiplied"
+        );
+        assert_eq!(
+            (corner >> 16) & 0xFF,
+            0x10 * 200 / 255,
+            "red, premultiplied"
+        );
         // Inside the corner the nearest edge wins: 3 in from the left, 6 down from the top.
         assert_eq!(
             at(&pixels, top, -97, 56) >> 24,
             u32::from(glow_alpha(3, 10))
         );
         // The left strip starts below the top one and holds the same glow as it does there.
-        let side = glow_pixels(m, left, 10);
+        let side = glow_pixels(m, left, 10, [0x10, 0x80, 0xFF]);
         assert_eq!(at(&side, left, -100, 60) >> 24, 200);
         assert_eq!(
             at(&side, left, -91, 100) >> 24,
@@ -620,15 +633,18 @@ mod tests {
         );
     }
 
-    /// Draws the glow on the monitor in front for six seconds, for a person to look at: it is
-    /// kept out of captures, so no test can see it. `task test -- -p win32 glow_on_screen --ignored`.
+    /// Draws the glow on the monitor in front, two seconds in each of the three colours of the
+    /// modes (tools, hybrid, agent), for a person to look at: it is kept out of captures, so no
+    /// test can see it. `task test -- -p win32 glow_on_screen --ignored`.
     #[test]
     #[ignore = "draws on the real screen for a person to look at"]
     fn glow_on_screen() {
         let monitor = foreground_monitor().expect("a monitor");
         let border = Border::start(40).expect("the border starts");
-        border.show(monitor);
-        std::thread::sleep(std::time::Duration::from_secs(6));
+        for colour in [TOOLS_GLOW, [0xE6, 0x9F, 0x00], [0xCC, 0x79, 0xA7]] {
+            border.show(monitor, colour);
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
         border.hide();
         std::thread::sleep(std::time::Duration::from_millis(300));
     }

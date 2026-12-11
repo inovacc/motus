@@ -468,9 +468,11 @@ pub struct Desktop {
     recording_fps: u8,
     /// The picture before and after every action; it has no off switch.
     evidence: crate::evidence::Evidence,
-    /// The red border around the monitor being acted on; `None` when turned off or when its
+    /// The glow on the edge of the monitor being acted on; `None` when turned off or when its
     /// windows could not be created.
     border: Option<win32::border::Border>,
+    /// The glow's colour for each mode (BACKLOG M-43).
+    glow: crate::origin::Glow,
     /// The operations running now that keep the border up between their acts ([`Desktop::hold_border`]).
     border_holds: AtomicUsize,
     /// Who holds the turn of the desktop and who waits for it.
@@ -490,6 +492,8 @@ pub struct EngineParts {
     pub recording_fps: u8,
     pub evidence: crate::evidence::Evidence,
     pub border: Option<win32::border::Border>,
+    /// The glow's colour for each mode (BACKLOG M-43).
+    pub glow: crate::origin::Glow,
     /// The marker file of the emergency stop; `None` keeps it in memory only. The stop starts
     /// on when the file exists.
     pub emergency_file: Option<PathBuf>,
@@ -507,6 +511,7 @@ impl Desktop {
             recording_fps,
             evidence,
             border,
+            glow,
             emergency_file,
         } = parts;
         let stop_file = StopFile::new(emergency_file);
@@ -538,6 +543,7 @@ impl Desktop {
             recording_fps,
             evidence,
             border,
+            glow,
             border_holds: AtomicUsize::new(0),
             // A `motus mcp stdio` process that ended loses its turn and its place at once (BUG-047).
             turns: crate::coordination::Turns::watching(
@@ -897,7 +903,7 @@ impl Desktop {
                 // The border marks the monitor where the action lands, for as long as it runs.
                 if let Some(border) = &self.border
                     && let Some(area) = monitor
-                    && border.show(area)
+                    && border.show(area, self.glow.of_mode(crate::origin::now()))
                     && !border.lead.is_zero()
                 {
                     // The border is seen before the act, not at the same instant.

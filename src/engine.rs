@@ -53,6 +53,7 @@ pub(crate) fn engine(
             config.evidence.debug || crate::evidence::debug_from_env(),
         ),
         border,
+        glow: crate::origin::Glow::of(&config.indicator),
         emergency_file: Some(paths.emergency_stop.clone()),
     }));
     Ok((desktop, border_error))

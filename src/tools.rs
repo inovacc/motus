@@ -1586,7 +1586,12 @@ impl crate::agent::World for LiveTools {
         if self.operation_id.is_empty() {
             return Vec::new();
         }
-        crate::conversation::global().take(&self.operation_id)
+        let messages = crate::conversation::global().take(&self.operation_id);
+        if !messages.is_empty() {
+            // From now on its acts are hybrid: two agents work on this operation.
+            crate::origin::heard();
+        }
+        messages
     }
 
     fn tell_caller(&self, text: &str) -> Result<(), String> {
@@ -2241,7 +2246,8 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     }
     // One border from the first act of the objective to its end, not one flash per act.
     let held = world.desktop.hold_border();
-    let mut report = crate::agent::run_as(
+    // Its acts are the agent's, and hybrid once its caller speaks to it (BACKLOG M-43).
+    let mut report = crate::origin::run_as_agent(crate::agent::run_as(
         &brief,
         &objective,
         limits,
@@ -2250,7 +2256,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         &world,
         &checkpoint,
         &cancel,
-    )
+    ))
     .await;
     drop(held);
     let pending_approval = world
@@ -4094,7 +4100,7 @@ fn start_acquirer(
                     pause: &|| desktop.pause_code(),
                 };
                 let operation = format!("motus-acq-{id}");
-                crate::agent::run_as(
+                crate::origin::run_as_agent(crate::agent::run_as(
                     &brief,
                     &objective,
                     limits,
@@ -4103,7 +4109,7 @@ fn start_acquirer(
                     &world,
                     &|_, _| {},
                     &cancel,
-                )
+                ))
                 .await
             }
             Ok(Err(why)) => {
