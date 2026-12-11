@@ -10,7 +10,8 @@
 //! `{"id": n, "error": "..."}`; a call's `ok` is `{"report": {...}, "is_error": bool,
 //! "png_base64": "..."?}`. An unknown operation is an error reply, not a dropped connection:
 //! later deliverables add operations. `{"id": n, "op": "quit"}` is answered `{"quitting": true}` and then
-//! stops this Motus as Quit in its tray menu does (motus restart); an older Motus refuses it. Requests on one connection may overlap: each call runs as
+//! stops this Motus as Quit in its tray menu does (motus restart); an older Motus refuses it. `{"id": n, "op":
+//! "version"}` is answered `{"version": "a.b.c"}`; a Motus older than 0.3.5 refuses it. Requests on one connection may overlap: each call runs as
 //! its own task and its reply carries the id.
 //!
 //! Only the same Windows user is served, and only the same user is served *by*: each end checks
@@ -306,6 +307,11 @@ pub async fn serve_connection<S>(
                     drop(permit);
                 });
             }
+            Some("version") => {
+                // The version of this Motus, so a newer program can tell it is running an old one.
+                let reply = json!({ "id": id, "ok": { "version": env!("CARGO_PKG_VERSION") } });
+                let _ = send(&out, reply, max).await;
+            }
             Some("quit") => {
                 // As Quit in the tray menu: the same stop, once the answer is written. A newer
                 // program asks it to make room for itself (motus restart).
@@ -510,6 +516,17 @@ impl PipeForward {
 }
 
 impl motus::Forward for PipeForward {
+    fn version(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async move {
+            match self.ask(json!({ "id": 1, "op": "version" })).await {
+                Ok(ok) => Ok(ok["version"].as_str().map(str::to_owned)),
+                // A Motus older than the operation refuses it: it does not tell.
+                Err(e) if e.contains("refused the request") => Ok(None),
+                Err(e) => Err(format!("version: {e}")),
+            }
+        })
+    }
+
     fn tools(&self) -> BoxFuture<'_, Result<Vec<ToolInfo>, String>> {
         Box::pin(async move {
             let ok = self
@@ -1087,6 +1104,11 @@ mod tests {
         }
         assert_eq!(ours, Probe::Ours);
         let forward = PipeForward::new(name.clone());
+        // The running Motus tells its version (BUG-072).
+        assert_eq!(
+            motus::Forward::version(&forward).await,
+            Ok(Some(env!("CARGO_PKG_VERSION").to_owned()))
+        );
         let tools = forward.tools().await.expect("tools");
         assert_eq!(tools[0].name, "status");
         let outcome = forward

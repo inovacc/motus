@@ -997,17 +997,31 @@ pub trait Forward: Send + Sync + 'static {
         arguments: serde_json::Value,
         client: Option<String>,
     ) -> BoxFuture<'_, Result<ToolOutcome, String>>;
+    /// The version of that engine; `None` when it does not tell (a Motus older than 0.3.5).
+    fn version(&self) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// The MCP server that has no engine: it publishes and runs the tools of a [`Forward`]. It never
 /// falls back to an engine of its own in the middle of a session.
 pub(crate) struct ForwardMcp {
     forward: Arc<dyn Forward>,
+    /// The version of the running Motus, given to the client as the server's: the tools it
+    /// answers are that Motus's. [`ENGINE_TOO_OLD_TO_TELL`] when it does not tell.
+    engine_version: String,
 }
 
+/// The version a forwarding server gives when the running Motus does not tell its own: one
+/// older than every version that tells, so a client sees it is older (BUG-072).
+pub const ENGINE_TOO_OLD_TO_TELL: &str = "0.0.0";
+
 impl ForwardMcp {
-    pub(crate) fn new(forward: Arc<dyn Forward>) -> Self {
-        Self { forward }
+    pub(crate) fn new(forward: Arc<dyn Forward>, engine_version: Option<String>) -> Self {
+        Self {
+            forward,
+            engine_version: engine_version.unwrap_or_else(|| ENGINE_TOO_OLD_TO_TELL.to_owned()),
+        }
     }
 }
 
@@ -1044,7 +1058,7 @@ fn went_away(tool: &str) -> CallToolResult {
 
 impl ServerHandler for ForwardMcp {
     fn get_info(&self) -> ServerConfig {
-        server_config()
+        server_config().with_server_info(Implementation::new("motus", self.engine_version.clone()))
     }
 
     async fn list_resource_templates(
@@ -2307,7 +2321,7 @@ mod tests {
         let waiting = tokio::spawn({
             let fixed = Arc::clone(&fixed);
             async move {
-                let service = ForwardMcp::new(fixed)
+                let service = ForwardMcp::new(fixed, Some("9.9.9".into()))
                     .serve((server_read, server_write))
                     .await
                     .expect("the server starts");

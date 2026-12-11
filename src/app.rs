@@ -402,7 +402,18 @@ pub(crate) fn mcp_stdio_forward(
             "motus {} serving MCP on stdio, forwarding every tool call to the running Motus",
             env!("CARGO_PKG_VERSION")
         ));
-        serve_stdio(crate::mcp::ForwardMcp::new(forward), &stop, port).await
+        // The running Motus's version, asked once: the client is told it, not this program's.
+        // When the question itself fails, nothing is known: this program's own version is given.
+        let engine_version = match forward.version().await {
+            Ok(version) => version,
+            Err(_) => Some(env!("CARGO_PKG_VERSION").to_owned()),
+        };
+        serve_stdio(
+            crate::mcp::ForwardMcp::new(forward, engine_version),
+            &stop,
+            port,
+        )
+        .await
     })?;
     Ok(0)
 }
