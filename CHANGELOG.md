@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- An act on a window the agent holds no current map of (after a page changed, or before any reading) reads the window
+  itself and goes on, instead of answering `inspect_first` (BUG-054: after navigating, the model met it again and
+  again and the objective ended `needs_operator`). An elevated window answers `elevated_window` at once.
 ## 0.2.5 - 2026-12-11
 
 - In agent mode, `screen_ask` asked the same question about a window whose picture has not changed (same hash) is
