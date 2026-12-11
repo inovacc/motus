@@ -38,6 +38,26 @@ pub fn arguments(text: Option<&str>) -> Result<Value, String> {
 
 /// One line of `--batch`: `{"tool": "...", "arguments": {...}}`, the arguments optional. A blank
 /// line is `None`.
+/// The refusal for calls that take the turn of the desktop and do not give it back: this process
+/// ends after them, and a turn its caller cannot release would hold the desktop until it is
+/// idle (BUG-052). `None` when every `desktop_acquire` has a `desktop_release` after it.
+pub fn lone_turn(calls: &[Call]) -> Option<String> {
+    let mut held = false;
+    for call in calls {
+        match call.tool.as_str() {
+            "desktop_acquire" => held = true,
+            "desktop_release" => held = false,
+            _ => {}
+        }
+    }
+    held.then(|| {
+        "desktop_acquire would take a turn of the desktop that ends with this process and that no other \
+         process can release; give the acquire, the acts and desktop_release in one call: \
+         motus tool --batch, one call per line"
+            .to_owned()
+    })
+}
+
 pub fn batch_line(line: &str) -> Result<Option<Call>, String> {
     if line.trim().is_empty() {
         return Ok(None);
@@ -197,6 +217,10 @@ pub fn run(
             None => None,
         }
     };
+    if let Some(why) = calls.as_deref().and_then(lone_turn) {
+        err(&why);
+        return Ok(2);
+    }
     let forward = Arc::new(reach()?);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -227,6 +251,37 @@ mod tests {
     use motus::{BoxFuture, ToolInfo};
 
     use super::*;
+
+    /// BUG-052: a turn this process takes must be given back in the same call.
+    #[test]
+    fn a_desktop_acquire_without_a_release_after_it_is_refused() {
+        let call = |tool: &str| Call {
+            tool: tool.into(),
+            arguments: json!({}),
+        };
+        let calls = |tools: &[&str]| tools.iter().map(|t| call(t)).collect::<Vec<_>>();
+        assert!(lone_turn(&calls(&["desktop_acquire"])).is_some());
+        assert!(lone_turn(&calls(&["desktop_acquire", "screen_capture"])).is_some());
+        assert!(
+            lone_turn(&calls(&[
+                "desktop_acquire",
+                "desktop_release",
+                "desktop_acquire"
+            ]))
+            .is_some()
+        );
+        assert!(
+            lone_turn(&calls(&[
+                "desktop_acquire",
+                "screen_capture",
+                "desktop_release"
+            ]))
+            .is_none()
+        );
+        assert!(lone_turn(&calls(&["desktop_release"])).is_none());
+        assert!(lone_turn(&calls(&["status"])).is_none());
+        assert!(lone_turn(&[]).is_none());
+    }
 
     #[test]
     fn the_arguments_are_a_json_object_and_none_is_empty() {
