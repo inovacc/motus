@@ -20,6 +20,8 @@ uploaded. `motus --version` prints the number.
 - In agent mode, `screen_ask` asked the same question about a window whose picture has not changed (same hash) is
   answered again without the model (M-50): the answer carries `unchanged: true`, `model_call_skipped: true` and the
   `hash`, the step records `model_call_skipped`, and the objective's `usage` counts `model_calls_skipped`.
+- The `hash` of `screen_capture` is the picture's SHA-256 (64 hex digits; it was a 16-digit FNV-1a), so two different
+  pictures cannot share it. A hash kept from an earlier version no longer matches: the next capture is taken whole.
 ## 0.2.4 - 2026-12-11
 
 - `windows_list` leaves out windows smaller than 32 pixels on a side unless minimized (BUG-050): a 16x16 helper

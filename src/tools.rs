@@ -5987,15 +5987,11 @@ async fn look(
     Ok(answer)
 }
 
-/// A name for the bytes of a picture: 16 hex digits (FNV-1a, 64 bits). It tells one capture from
-/// the next for the caller that took both; it is not a proof of anything to anyone else.
+/// A name for the bytes of a picture: their SHA-256, 64 hex digits. An agent answers a reading again
+/// without the model when two pictures have the same name (M-50), so two different pictures must
+/// not share one: a 64-bit hash left that to chance (Codex on #116).
 fn picture_hash(png: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in png {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    crate::update::sha256_hex(png)
 }
 
 pub(crate) async fn screen_capture(
@@ -8536,8 +8532,11 @@ mod tests {
 
     #[test]
     fn the_hash_of_a_picture_is_the_same_for_the_same_bytes_and_another_for_one_changed_byte() {
-        assert_eq!(picture_hash(b""), "cbf29ce484222325");
-        assert_eq!(picture_hash(b"a"), "af63dc4c8601ec8c");
+        assert_eq!(
+            picture_hash(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(picture_hash(b"a").len(), 64);
         assert_eq!(picture_hash(&[1, 2, 3]), picture_hash(&[1, 2, 3]));
         assert_ne!(picture_hash(&[1, 2, 3]), picture_hash(&[1, 2, 4]));
     }
