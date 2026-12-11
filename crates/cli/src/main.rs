@@ -34,6 +34,7 @@ fn main() -> ExitCode {
         Command::Doctor => motus::doctor(out),
         Command::Autostart { action } => autostart::autostart(out, action),
         Command::Restart => restart(out),
+        Command::Update { check } => motus::update(out, check),
         Command::Config => motus::show_config(out),
         Command::Debug { export } => motus::debug(out, export),
         Command::Approvals { action } => match action {

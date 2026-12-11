@@ -15,6 +15,11 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- `motus update` and *Buscar actualizaciones* in the tray menu: when a newer release is published, it is downloaded,
+  checked against its published SHA-256, put in place of the running program (the old one kept as
+  `motus.exe.<version>.bak`) and Motus restarts from it. `motus update --check` only says whether one exists.
+- `install.ps1 -UpdateRunning` names the copy it replaced outside its folder as a second copy that may be deleted.
+
 ## 0.2.1 - 2026-12-11
 
 - `motus autostart on|off|status`: Motus starts when you sign in (the user's Run key, no administrator rights).

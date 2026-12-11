@@ -286,6 +286,36 @@ fn build_client(
         })
 }
 
+/// A client that downloads public files (Motus's releases, src/update.rs): the same trust and proxies as
+/// the model's client, a longer timeout for a program of tens of megabytes, and redirects followed (a
+/// release asset is served from another host), at most five and only to HTTPS. It carries no key.
+pub(crate) fn download_client() -> Result<reqwest::blocking::Client, String> {
+    let mozilla = webpki_root_certs::TLS_SERVER_ROOT_CERTS.to_vec();
+    let https_only = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            attempt.error("more than five redirects")
+        } else if attempt.url().scheme() != "https" {
+            attempt.error("a redirect away from HTTPS")
+        } else {
+            attempt.follow()
+        }
+    });
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(https_only)
+        .dns_resolver(Arc::new(Ipv4First))
+        .user_agent(concat!("motus/", env!("CARGO_PKG_VERSION")))
+        .tls_backend_preconfigured(tls_config(mozilla)?)
+        .build()
+        .map_err(|e| {
+            format!(
+                "the download client could not be built: {}",
+                chain(&e.without_url())
+            )
+        })
+}
+
 /// The host's IPv4 addresses are tried before its IPv6 ones: on a machine with no IPv6 route a connect to an
 /// IPv6 address waits 21 s before it fails (BUG-023), and the connector tries them in order.
 struct Ipv4First;

@@ -29,6 +29,12 @@ pub enum Command {
     Status,
     /// Check what Motus needs from this Windows session.
     Doctor,
+    /// Whether a newer Motus is published; without --check, put it in place of this program and restart the running Motus from it. Exit code 0 up to date or updated, 1 a newer one exists (--check).
+    Update {
+        /// Only say whether a newer one exists; change nothing
+        #[arg(long)]
+        check: bool,
+    },
     /// Quit the Motus that is running and start this program in its place, as after an update. Exit code 0 started, 1 the running Motus is too old to quit on request.
     Restart,
     /// Whether Motus starts when you sign in to Windows (the user's Run key, no administrator rights). Without an action, the state.

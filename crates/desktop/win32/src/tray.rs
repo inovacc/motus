@@ -66,6 +66,8 @@ pub enum TrayEvent {
     Panel,
     /// Give the credential of the platform Motus's own model is called through.
     Credential,
+    /// Look for a newer Motus and, when there is one, put it in place and restart.
+    Update,
 }
 
 /// Thread message: apply the state in wparam (0, 1, 2) with the paused flag in lparam.
@@ -90,6 +92,7 @@ const CMD_RESUME: usize = 2;
 const CMD_QUIT: usize = 3;
 const CMD_PANEL: usize = 4;
 const CMD_CREDENTIAL: usize = 5;
+const CMD_UPDATE: usize = 6;
 /// Posted to the icon's thread: how many approval requests (wParam) and notices (lParam) wait.
 const WM_TRAY_WAITING: u32 = WM_APP + 13;
 
@@ -347,6 +350,7 @@ fn menu(hwnd: HWND) {
             CMD_CREDENTIAL,
             w!("Credencial de la plataforma…"),
         );
+        let _ = AppendMenuW(menu, MF_STRING, CMD_UPDATE, w!("Buscar actualizaciones"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if paused {
             let _ = AppendMenuW(menu, MF_STRING, CMD_RESUME, w!("Reanudar agentes"));
@@ -378,6 +382,7 @@ fn menu(hwnd: HWND) {
         CMD_QUIT => TrayEvent::Quit,
         CMD_PANEL => TrayEvent::Panel,
         CMD_CREDENTIAL => TrayEvent::Credential,
+        CMD_UPDATE => TrayEvent::Update,
         _ => return,
     };
     CTX.with(|c| {

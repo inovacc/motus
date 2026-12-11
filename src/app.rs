@@ -177,6 +177,13 @@ fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tr
         TrayEvent::Credential => {
             std::thread::spawn(ask_ai_key);
         }
+        // Off the icon's thread: the check and the download talk to the release source.
+        TrayEvent::Update => {
+            std::thread::spawn(|| {
+                let (text, warning) = crate::update::update_now();
+                win32::person::tell("Motus", &text, warning);
+            });
+        }
     }))?;
     Ok(Arc::new(tray))
 }

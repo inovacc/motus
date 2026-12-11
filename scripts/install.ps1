@@ -88,6 +88,7 @@ try {
                 Install-Over $path
                 if (-not $restartFrom) { $restartFrom = $path }
                 Write-Host "Put $($release.tag_name) in place of the running $path (the old file is kept as .bak)."
+                Write-Host "  The PATH (and autostart, with -Autostart) point at ${target}; once the restart is done, $path is a second copy you may delete."
             } catch {
                 Write-Warning "Could not replace the running $path. ($($_.Exception.Message))"
             }

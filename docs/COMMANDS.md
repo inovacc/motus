@@ -24,6 +24,14 @@ Say whether a Motus server listens on the configured port; exit code 0 yes, 1 no
 
 Check what Motus needs from this Windows session
 
+## `motus update`
+
+Whether a newer Motus is published; without --check, put it in place of this program and restart the running Motus from it. Exit code 0 up to date or updated, 1 a newer one exists (--check)
+
+| Option | What it does |
+|---|---|
+| `--check` | Only say whether a newer one exists; change nothing |
+
 ## `motus restart`
 
 Quit the Motus that is running and start this program in its place, as after an update. Exit code 0 started, 1 the running Motus is too old to quit on request
