@@ -116,6 +116,14 @@ pub(crate) struct Definition {
 impl Definition {
     /// Whether this agent can change anything: it is not `allow_mutations = false` and it is offered
     /// at least one of [`ACTING_TOOLS`] (with no list, [`DEFAULT_TOOLS`], which act).
+    /// Whether this agent may browse: it is not limited to reading and its tools offer `browser_go`.
+    pub(crate) fn can_browse(&self) -> bool {
+        self.allow_mutations != Some(false)
+            && self
+                .own_tools()
+                .is_some_and(|tools| tools.iter().any(|t| t == "browser_go"))
+    }
+
     pub(crate) fn can_act(&self) -> bool {
         self.allow_mutations != Some(false)
             && self
@@ -324,11 +332,25 @@ pub(crate) fn load(folder: &Path) -> (Vec<Definition>, Vec<(String, String)>) {
 /// the objective (the first by name when two have as many), else the built-in one. When the objective
 /// `may_act`, only an agent that [`Definition::can_act`] is picked by keywords: a reader given a
 /// navigation objective could only fail (BUG-053). A name always decides.
+#[cfg(test)]
 pub(crate) fn pick<'a>(
     agents: &'a [Definition],
     asked: Option<&str>,
     objective: &str,
     may_act: bool,
+) -> Result<&'a Definition, String> {
+    pick_for(agents, asked, objective, may_act, false)
+}
+
+/// As [`pick`]; an objective that `may_browse` is given only an agent that offers `browser_go`
+/// (BUG-061: the reader was picked for a browsing objective). With none matching by words, the
+/// built-in, which offers it.
+pub(crate) fn pick_for<'a>(
+    agents: &'a [Definition],
+    asked: Option<&str>,
+    objective: &str,
+    may_act: bool,
+    may_browse: bool,
 ) -> Result<&'a Definition, String> {
     if let Some(name) = asked {
         return agents
@@ -356,6 +378,7 @@ pub(crate) fn pick<'a>(
     let best = agents
         .iter()
         .filter(|agent| !may_act || agent.can_act())
+        .filter(|agent| !may_browse || agent.can_browse())
         .map(|agent| (score(agent), agent))
         .filter(|(score, _)| *score > 0)
         .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.name.cmp(&a.1.name)));
@@ -614,7 +637,22 @@ mod tests {
                 pick(&agents, Some("reader"), objective, true).unwrap().name,
                 "reader"
             );
+            // BUG-061: a browsing objective that may not change things is not given the reader.
+            assert!(!agents[1].can_browse());
+            assert_eq!(
+                pick_for(&agents, None, objective, false, true)
+                    .unwrap()
+                    .name,
+                BUILT_IN
+            );
+            assert_eq!(
+                pick_for(&agents, Some("reader"), objective, false, true)
+                    .unwrap()
+                    .name,
+                "reader"
+            );
         }
+        assert!(Definition::built_in().can_browse());
         // One acting tool is enough, and no list means the default tools, which act.
         for one in [
             reader(
