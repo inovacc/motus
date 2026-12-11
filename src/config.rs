@@ -263,14 +263,17 @@ pub struct Indicator {
     #[serde(deserialize_with = "any_text")]
     pub colour_agent: String,
     /// Whether the tray icon shows a notification, "<name> está usando Motus", when the
-    /// application using Motus changes, or comes back after 5 minutes without using it. Needs
-    /// the tray icon: there is none with `--no-tray`.
+    /// application using Motus changes, or comes back after 5 minutes without using it. Off by
+    /// default: every notification of Motus is turned on here, one key each (operator,
+    /// 2026-12-11). Needs the tray icon: there is none with `--no-tray`.
     pub announce_callers: bool,
     /// Whether the tray icon also shows a notification naming the act and its mode, "Clic · modo
-    /// herramientas", once for a run of acts (BACKLOG M-44). Off by default: the notice of
-    /// `announce_callers`, one per application with a 5-minute quiet, is the one the person asked
-    /// for (operator, 2026-12-11). Needs the tray icon and the glow.
+    /// herramientas", once for a run of acts (BACKLOG M-44). Off by default. Needs the tray icon
+    /// and the glow.
     pub announce_acts: bool,
+    /// Whether what needs the person (a request to approve, an agent that stopped for them) is
+    /// also shown as a notification. Off by default; the tray menu counts it either way.
+    pub announce_notices: bool,
 }
 
 impl Default for Indicator {
@@ -282,8 +285,9 @@ impl Default for Indicator {
             colour_tools: "#0072B2".into(),
             colour_hybrid: "#E69F00".into(),
             colour_agent: "#CC79A7".into(),
-            announce_callers: true,
+            announce_callers: false,
             announce_acts: false,
+            announce_notices: false,
         }
     }
 }
@@ -821,18 +825,32 @@ mod tests {
     }
 
     #[test]
-    fn announcing_callers_defaults_on_can_be_turned_off_and_is_shown() {
-        assert!(Config::default().indicator.announce_callers);
-        // A file written before the key existed keeps the default.
+    fn every_notification_is_off_by_default_and_each_turns_on_with_its_key() {
+        // Operator, 2026-12-11: the notifications are born off, and a key of the file turns each on.
+        let born = Config::default().indicator;
+        assert!(!born.announce_callers && !born.announce_acts && !born.announce_notices);
+        // A file written before the keys existed gets the defaults.
         let old = Config::parse("[indicator]\nborder_pixels = 5\n").expect("parses");
-        assert!(old.indicator.announce_callers);
+        assert!(!old.indicator.announce_callers && !old.indicator.announce_notices);
         assert_eq!(old.indicator.border_pixels, 5);
-        let off = Config::parse("[indicator]\nannounce_callers = false\n").expect("parses");
-        assert!(!off.indicator.announce_callers);
-        assert_eq!(off.indicator.border_pixels, 40);
+        for key in ["announce_callers", "announce_acts", "announce_notices"] {
+            let on = Config::parse(&format!("[indicator]\n{key} = true\n")).expect("parses");
+            let set = [
+                on.indicator.announce_callers,
+                on.indicator.announce_acts,
+                on.indicator.announce_notices,
+            ];
+            assert_eq!(
+                set.iter().filter(|on| **on).count(),
+                1,
+                "{key} turns on only itself"
+            );
+            assert_eq!(on.indicator.border_pixels, 40);
+        }
         // `motus config` prints this text.
         let shown = Config::default().to_toml().expect("serializes");
-        assert!(shown.contains("announce_callers = true"), "{shown}");
+        assert!(shown.contains("announce_callers = false"), "{shown}");
+        assert!(shown.contains("announce_notices = false"), "{shown}");
     }
 
     #[test]

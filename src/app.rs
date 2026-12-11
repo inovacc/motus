@@ -83,9 +83,13 @@ pub(crate) fn run(
             Some(state_tx),
         ));
         let jobs = tokio::spawn(crate::tools::job_ticker(Arc::clone(&desktop)));
-        let tray_updater = tray
-            .as_ref()
-            .map(|t| tokio::spawn(follow_tray(Arc::clone(&desktop), Arc::clone(t))));
+        let tray_updater = tray.as_ref().map(|t| {
+            tokio::spawn(follow_tray(
+                Arc::clone(&desktop),
+                Arc::clone(t),
+                config.indicator.announce_notices,
+            ))
+        });
         let handle = EngineHandle::new(
             tools,
             state_rx,
@@ -244,7 +248,9 @@ fn tray_state(state: &State, recording: bool) -> win32::tray::TrayState {
 }
 
 /// Keeps the icon on the current state, posting only changes.
-async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
+/// The person's notices are shown as notifications only with `show_notices`
+/// (`indicator.announce_notices`); the menu counts them either way.
+async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>, show_notices: bool) {
     let mut last = None;
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     // The person's notices are shown on the icon: those posted from now on (BACKLOG M-21).
@@ -268,7 +274,9 @@ async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>) {
                 .pop();
             if let Some((at, text)) = newest {
                 shown_ms = at;
-                tray.notify("Motus", &text);
+                if show_notices {
+                    tray.notify("Motus", &text);
+                }
             }
         }
         let state = desktop.state();
@@ -400,6 +408,11 @@ fn banner(
         "  caller notice  a tray notification when another application starts using Motus".into()
     } else {
         "  caller notice  off (set indicator.announce_callers = true to enable)".into()
+    });
+    out.push(if config.indicator.announce_notices {
+        "  notices        a tray notification for what needs you (the menu counts them either way)".into()
+    } else {
+        "  notices        off in notifications, counted in the menu (indicator.announce_notices = true to enable)".into()
     });
     out.push(if config.indicator.announce_acts {
         "  act notice     a tray notification naming the act and its mode when the glow comes up"
