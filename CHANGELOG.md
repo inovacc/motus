@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus doctor` names another `motus.exe` that comes before this one on PATH, so `motus` typed at a prompt does
+  not silently run an old build (BUG-049).
 ## 0.3.2 - 2026-12-11
 
 - `motus run` (the autostart Run key, a shortcut, the installer) lets go of a console opened only for it, as a
