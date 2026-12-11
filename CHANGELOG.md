@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-11
+
 - `motus tool` refuses a `desktop_acquire` with no `desktop_release` after it in the same call (exit 2): the turn would
   outlive the process and no other process could release it (BUG-052). Use `motus tool --batch`, one call per line.
 - `screen_capture` of a window that another window covers in part is refused with `window_covered`, before any pixel
