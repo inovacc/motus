@@ -6410,13 +6410,15 @@ pub(crate) async fn actions_status(
     let scope = caller.scope();
     match a.operation_id {
         Some(id) => match d.report(&scope, &id) {
-            Some(report) => ToolOutcome::of(report),
+            Some(report) => ToolOutcome::of(mark_yours(vec![report], caller).remove(0)),
             None => ToolOutcome::of(code::refused(
                 "actions_status",
                 "no operation with that id (Motus keeps the latest 256)".into(),
             )),
         },
-        None => ToolOutcome::of(json!({ "operations": d.recent_reports(&scope, 10) })),
+        None => ToolOutcome::of(
+            json!({ "operations": mark_yours(d.recent_reports(&scope, 10), caller) }),
+        ),
     }
 }
 
