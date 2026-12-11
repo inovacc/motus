@@ -1816,12 +1816,12 @@ pub async fn run_as<M: Model, W: World>(
                     .await;
                 if now["unchanged"] == true {
                     repeats_unchanged = true;
-                } else {
-                    if let Some(hash) = now["hash"].as_str() {
-                        state.before_acts.insert(window, hash.to_owned());
-                    }
+                } else if let Some(hash) = now["hash"].as_str() {
+                    state.before_acts.insert(window, hash.to_owned());
                     unchanged_acts.clear();
                 }
+                // A picture that could not be taken says nothing: the act runs (Motus cannot tell
+                // it would change nothing), and what was remembered stays.
             }
             // A tool this agent is not offered is one that is not there.
             let report = if repeats_unchanged {
