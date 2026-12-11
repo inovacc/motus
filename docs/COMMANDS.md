@@ -24,6 +24,26 @@ Say whether a Motus server listens on the configured port; exit code 0 yes, 1 no
 
 Check what Motus needs from this Windows session
 
+## `motus restart`
+
+Quit the Motus that is running and start this program in its place, as after an update. Exit code 0 started, 1 the running Motus is too old to quit on request
+
+## `motus autostart`
+
+Whether Motus starts when you sign in to Windows (the user's Run key, no administrator rights). Without an action, the state
+
+## `motus autostart on`
+
+Start this program, `motus run`, when you sign in
+
+## `motus autostart off`
+
+Do not start Motus when you sign in
+
+## `motus autostart status`
+
+Say whether it starts, and which program
+
 ## `motus config`
 
 Show the configuration in effect and where it lives

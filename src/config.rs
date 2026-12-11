@@ -266,9 +266,10 @@ pub struct Indicator {
     /// application using Motus changes, or comes back after 5 minutes without using it. Needs
     /// the tray icon: there is none with `--no-tray`.
     pub announce_callers: bool,
-    /// Whether the tray icon shows a notification naming the act that starts and its mode, "Clic ·
-    /// modo herramientas", when an act starts with the glow down (BACKLOG M-44). Needs the tray
-    /// icon and the glow.
+    /// Whether the tray icon also shows a notification naming the act and its mode, "Clic · modo
+    /// herramientas", once for a run of acts (BACKLOG M-44). Off by default: the notice of
+    /// `announce_callers`, one per application with a 5-minute quiet, is the one the person asked
+    /// for (operator, 2026-12-11). Needs the tray icon and the glow.
     pub announce_acts: bool,
 }
 
@@ -282,7 +283,7 @@ impl Default for Indicator {
             colour_hybrid: "#E69F00".into(),
             colour_agent: "#CC79A7".into(),
             announce_callers: true,
-            announce_acts: true,
+            announce_acts: false,
         }
     }
 }

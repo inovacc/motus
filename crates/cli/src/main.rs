@@ -2,6 +2,7 @@
 //! engine, the server and the tray are the library's. Output lines go to stdout, except for
 //! `mcp stdio`, where stdout carries the protocol and the lines go to stderr.
 
+mod autostart;
 mod build;
 mod commands;
 mod control;
@@ -19,6 +20,9 @@ use commands::{AiAction, AiKeyAction, Cli, Command, Mcp};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if std::env::args().nth(1).as_deref() == Some("serve") {
+        eprintln!("motus: `serve` is now `run`; `serve` stops working after 2027-01-31.");
+    }
     let out: motus::Lines = Arc::new(|line| println!("{line}"));
     let err: motus::Lines = Arc::new(|line| eprintln!("{line}"));
     // No command is a double click (or `motus` alone): the icon in the notification area and
@@ -28,6 +32,8 @@ fn main() -> ExitCode {
         Command::Run { no_tray } => run(out, no_tray),
         Command::Status => motus::status(out),
         Command::Doctor => motus::doctor(out),
+        Command::Autostart { action } => autostart::autostart(out, action),
+        Command::Restart => restart(out),
         Command::Config => motus::show_config(out),
         Command::Debug { export } => motus::debug(out, export),
         Command::Approvals { action } => match action {
@@ -176,6 +182,64 @@ fn run(out: motus::Lines, no_tray: bool) -> motus::Outcome {
             motus::run(out, motus::Stop::new(), options)
         }
     }
+}
+
+/// `motus restart`: the Motus running now quits, as Quit in its tray menu does, and this program starts
+/// in its place. After an update renamed the running file aside and put the new one at its path, this
+/// program is the new one (M-46). With none running, this program starts.
+fn restart(out: motus::Lines) -> motus::Outcome {
+    let name = motus::control_pipe_name()?;
+    match control::probe(&name) {
+        control::Probe::Ours => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            match runtime.block_on(control::ask_quit(&name)) {
+                Ok(true) => {}
+                Ok(false) => {
+                    out(
+                        "the running Motus is older than motus restart and does not quit on request: quit it from its tray icon, then run motus restart again",
+                    );
+                    return Ok(1);
+                }
+                Err(e) => {
+                    return Err(format!("could not ask the running Motus to quit: {e}").into());
+                }
+            }
+            let pause = std::time::Duration::from_millis(100);
+            let tries = u32::try_from(control::QUIT_WAIT.as_millis() / pause.as_millis())
+                .unwrap_or(u32::MAX);
+            let mut gone = false;
+            for _ in 0..tries {
+                if control::probe(&name) == control::Probe::Absent {
+                    gone = true;
+                    break;
+                }
+                std::thread::sleep(pause);
+            }
+            if !gone {
+                return Err(format!(
+                    "the running Motus did not let go of the control pipe within {} s",
+                    control::QUIT_WAIT.as_secs()
+                )
+                .into());
+            }
+        }
+        control::Probe::Absent => {}
+        control::Probe::Foreign(why) => {
+            return Err(format!("the control pipe is not this user's ({why})").into());
+        }
+    }
+    let pid =
+        control::start_host_and_wait(&name).map_err(|why| format!("Motus did not start: {why}"))?;
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    out(&format!(
+        "Motus {} runs from {exe} (process {pid})",
+        env!("CARGO_PKG_VERSION")
+    ));
+    Ok(0)
 }
 
 /// `motus mcp stdio`: every tool call is forwarded to the one Motus in the notification area and

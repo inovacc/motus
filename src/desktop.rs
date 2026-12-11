@@ -476,6 +476,8 @@ pub struct Desktop {
     /// Tells the person which act starts and in which mode, when it starts with the glow down
     /// (BACKLOG M-44); `None` without a tray icon or with `indicator.announce_acts` off.
     act_notice: Mutex<Option<ActNotice>>,
+    /// Which acts are announced: one per run of acts or change of mode ([`crate::origin::NoticeGate`]).
+    notice_gate: Mutex<crate::origin::NoticeGate>,
     /// The operations running now that keep the border up between their acts ([`Desktop::hold_border`]).
     border_holds: AtomicUsize,
     /// Who holds the turn of the desktop and who waits for it.
@@ -548,6 +550,7 @@ impl Desktop {
             border,
             glow,
             act_notice: Mutex::new(None),
+            notice_gate: Mutex::new(crate::origin::NoticeGate::default()),
             border_holds: AtomicUsize::new(0),
             // A `motus mcp stdio` process that ended loses its turn and its place at once (BUG-047).
             turns: crate::coordination::Turns::watching(
@@ -910,13 +913,11 @@ impl Desktop {
                     && let Some(area) = monitor
                 {
                     let mode = crate::origin::now();
-                    if border.show(area, self.glow.of_mode(mode)) {
-                        // A run of acts keeps one glow and one notice: only the first is told.
-                        self.tell_act(kind, mode);
-                        if !border.lead.is_zero() {
-                            // The border is seen before the act, not at the same instant.
-                            tokio::time::sleep(border.lead).await;
-                        }
+                    let shown = border.show(area, self.glow.of_mode(mode));
+                    self.tell_act(kind, mode);
+                    if shown && !border.lead.is_zero() {
+                        // The border is seen before the act, not at the same instant.
+                        tokio::time::sleep(border.lead).await;
                     }
                 }
                 let mut recorder = if self.recording_enabled {
@@ -1820,11 +1821,20 @@ impl Desktop {
         }
     }
 
-    /// Tells the person which act starts and in which mode. Nothing here can fail or hold up the
+    /// Tells the person which act starts and in which mode, once for a run of acts. Nothing here can fail or hold up the
     /// act: a poisoned lock is no notice, and a panic in the notice is caught.
     fn tell_act(&self, kind: &str, mode: crate::origin::Mode) {
         let notice = self.act_notice.lock().ok().and_then(|slot| slot.clone());
         if let Some(notice) = notice {
+            // One notice for a run of acts, not one each time the glow comes back up. Only acts that
+            // could be told count: with no notice set, nothing is recorded.
+            let due = self
+                .notice_gate
+                .lock()
+                .is_ok_and(|mut gate| gate.act(mode, std::time::Instant::now()));
+            if !due {
+                return;
+            }
             let sentence = crate::origin::act_sentence(kind, mode);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notice(&sentence)));
         }

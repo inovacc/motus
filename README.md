@@ -1,5 +1,5 @@
 # Motus
-<!-- rev:015 (RFC 3339) 2026-12-11T00:58:32Z -->
+<!-- rev:016 (RFC 3339) 2026-12-11T09:03:36Z -->
 
 Motus lets an AI agent use a Windows desktop the way a person does: it looks at the screen, finds
 windows and controls, moves the pointer, clicks and types. It runs on your machine as a local
@@ -12,8 +12,9 @@ windows and controls, moves the pointer, clicks and types. It runs on your machi
 - **The person comes first.** Your input pauses the agent. A soft glow on the edge of the screen marks it while it acts, its colour
   saying who decided the act: blue when a harness called a tool, purple when Motus's own agent works on an objective,
   orange when the harness and that agent are talking (`indicator.colour_tools`, `colour_agent`, `colour_hybrid` in
-  `config.toml`, as `#RRGGBB`). A tray icon says who is using it, and when the glow comes up a notification from
-  "Motus" names the act and its mode ("Clic · modo herramientas"; `indicator.announce_acts`).
+  `config.toml`, as `#RRGGBB`). A notification from "Motus" says which application is using it ("Claude Code
+  está usando Motus"), once, and again only after 5 minutes without it. A notice per run of acts, naming the act
+  and its mode, is off unless `indicator.announce_acts = true`.
 - **Local by default.** The server listens on `127.0.0.1` behind a token. Nothing leaves the machine except the
   model calls of Motus's own agent, when you use it.
 

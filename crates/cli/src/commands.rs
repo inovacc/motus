@@ -17,6 +17,9 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Serve the MCP tools on 127.0.0.1 until Ctrl+C or Quit in the tray menu.
+    // `serve` was its name before 0.1.0; kept until 2027-01-31 for a tray or a Run key that
+    // still starts `motus serve` (docs/BACKLOG.md).
+    #[command(alias = "serve")]
     Run {
         /// Run without the notification-area icon and its menu.
         #[arg(long)]
@@ -26,6 +29,13 @@ pub enum Command {
     Status,
     /// Check what Motus needs from this Windows session.
     Doctor,
+    /// Quit the Motus that is running and start this program in its place, as after an update. Exit code 0 started, 1 the running Motus is too old to quit on request.
+    Restart,
+    /// Whether Motus starts when you sign in to Windows (the user's Run key, no administrator rights). Without an action, the state.
+    Autostart {
+        #[command(subcommand)]
+        action: Option<AutostartAction>,
+    },
     /// Show the configuration in effect and where it lives.
     Config,
     /// The debugger mode: whether Motus records its model calls (debug.record_prompts), where, and how many records there are.
@@ -264,6 +274,16 @@ pub struct BuildArgs {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum AutostartAction {
+    /// Start this program, `motus run`, when you sign in.
+    On,
+    /// Do not start Motus when you sign in.
+    Off,
+    /// Say whether it starts, and which program.
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum ApprovalAction {
     /// The last requests and their state.
     List,
@@ -498,6 +518,24 @@ fn section(page: &mut String, command: &clap::Command, path: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn serve_still_starts_the_server_as_run_does() {
+        use clap::Parser as _;
+        let cli =
+            super::Cli::try_parse_from(["motus", "serve", "--no-tray"]).expect("serve parses");
+        assert!(matches!(
+            cli.command,
+            Some(super::Command::Run { no_tray: true })
+        ));
+        let cli = super::Cli::try_parse_from(["motus", "autostart", "on"]).expect("parses");
+        assert!(matches!(
+            cli.command,
+            Some(super::Command::Autostart {
+                action: Some(super::AutostartAction::On)
+            })
+        ));
+    }
+
     #[test]
     fn motus_alone_is_a_command_line_and_names_no_command() {
         use clap::Parser as _;
