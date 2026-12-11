@@ -10,8 +10,10 @@ repository carry one version, changed together in their `Cargo.toml` files. Whil
   stored data.
 
 A change that a user can notice goes under **Unreleased** in the pull request that makes it. A release moves
-those lines under its number and date, sets the version in the `Cargo.toml` files, and is tagged `vX.Y.Z`; the
-program attached to the release is built from that tag. `motus --version` prints the number.
+those lines under its number and date, sets the version in the `Cargo.toml` files, and is tagged `vX.Y.Z` (an annotated tag whose message is
+the release notes). Pushing the tag runs `.github/workflows/release.yml`, which builds the program on GitHub's
+Windows runner, runs `task check`, and publishes the release with it: a program built on someone's machine is never
+uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
