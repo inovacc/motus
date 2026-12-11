@@ -158,21 +158,44 @@ impl From<String> for NotTaken {
     }
 }
 
-/// How many windows above `target` in the Z order (`stack`, topmost first: id, frame, minimized)
-/// cover part of `bounds`. `None` when `target` is not in the stack (a window the list leaves out,
-/// such as one without a title): nothing is known about what covers it.
+/// How many windows above `target` in the Z order (`stack`, topmost first) cover part of `bounds`,
+/// leaving out minimized ones and those `target` owns (its menus, dropdowns and dialogs belong in
+/// its picture). `None` when `target` is not in the stack: not shown on this desktop.
 pub(super) fn covering(
-    stack: &[(i64, win32::Rect, bool)],
+    stack: &[win32::window::Layer],
     target: i64,
     bounds: win32::Rect,
 ) -> Option<usize> {
-    let at = stack.iter().position(|(id, _, _)| *id == target)?;
+    let at = stack.iter().position(|layer| layer.id.0 == target)?;
     Some(
         stack[..at]
             .iter()
-            .filter(|(_, frame, minimized)| !minimized && intersect(*frame, bounds).is_some())
+            .filter(|layer| {
+                !layer.minimized
+                    && !layer.owners.iter().any(|owner| owner.0 == target)
+                    && intersect(layer.bounds, bounds).is_some()
+            })
             .count(),
     )
+}
+
+/// The refusal when something other than `id` and its own windows is over `area` now.
+fn covered(id: i64, area: win32::Rect) -> Result<(), NotTaken> {
+    let stack = win32::window::z_stack().map_err(|e| e.to_string())?;
+    match covering(&stack, id, area) {
+        Some(0) => Ok(()),
+        Some(over) => Err(NotTaken::Refused(
+            code::WINDOW_COVERED,
+            format!(
+                "window {id} is covered in part by {over} other window(s); no picture is returned. \
+                 Bring it in front with windows_activate, then capture it"
+            ),
+        )),
+        None => Err(NotTaken::Refused(
+            code::WINDOW_COVERED,
+            format!("window {id} is not shown on this desktop; no picture is returned"),
+        )),
+    }
 }
 
 /// Reads the pixels and encodes them. A peer's image is held to the budget: when the PNG is
@@ -183,22 +206,13 @@ fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTake
     // A window's capture is its rectangle on screen: a window over it would be read instead
     // (BUG-055: a covered window gave the person's browser). Checked just before the pixels.
     if let Some(id) = request.window {
-        let stack: Vec<(i64, win32::Rect, bool)> = win32::window::list_windows()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|w| (w.id.0, w.bounds, w.minimized))
-            .collect();
-        if let Some(over) = covering(&stack, id, area).filter(|over| *over > 0) {
-            return Err(NotTaken::Refused(
-                code::WINDOW_COVERED,
-                format!(
-                    "window {id} is covered in part by {over} other window(s); no pixel was read. \
-                     Bring it in front with windows_activate, then capture it"
-                ),
-            ));
-        }
+        covered(id, area)?;
     }
     let shot = win32::capture::capture(area).map_err(|e| e.to_string())?;
+    // Again after the pixels: a window that came over it meanwhile would be in them.
+    if let Some(id) = request.window {
+        covered(id, area)?;
+    }
     let mut side = side;
     loop {
         let (img, scale) = image::fit(shot.width, shot.height, &shot.pixels, side);
@@ -416,29 +430,47 @@ mod tests {
     /// minimized, or one below it does not count.
     #[test]
     fn a_window_is_covered_only_by_a_shown_window_above_it_that_overlaps_it() {
+        use win32::window::{Layer, WindowId};
         let r = |x, y, width, height| win32::Rect {
             x,
             y,
             width,
             height,
         };
+        let layer = |id, bounds, minimized, owners: &[i64]| Layer {
+            id: WindowId(id),
+            bounds,
+            minimized,
+            owners: owners.iter().map(|o| WindowId(*o)).collect(),
+        };
         let target = r(100, 100, 400, 300);
         let stack = [
-            (1, r(0, 0, 50, 50), false),      // above, elsewhere
-            (2, r(450, 350, 200, 200), true), // above, overlaps, minimized
-            (3, target, false),               // the window
-            (4, r(0, 0, 2000, 2000), false),  // below it
+            layer(1, r(0, 0, 50, 50), false, &[]),      // above, elsewhere
+            layer(2, r(450, 350, 200, 200), true, &[]), // above, overlaps, minimized
+            layer(5, r(150, 150, 100, 100), false, &[3]), // above, overlaps, owned by it (a menu)
+            layer(6, r(150, 150, 100, 100), false, &[5, 3]), // owned through its menu
+            layer(3, target, false, &[]),               // the window
+            layer(4, r(0, 0, 2000, 2000), false, &[]),  // below it
         ];
         assert_eq!(covering(&stack, 3, target), Some(0));
         let mut over = stack.to_vec();
-        over[1].2 = false;
+        over[1].minimized = false;
         assert_eq!(covering(&over, 3, target), Some(1));
+        // A window owned by another one is not the target's: it covers.
+        over[2].owners = vec![WindowId(9)];
+        assert_eq!(covering(&over, 3, target), Some(2));
         // Touching edges are not an overlap; one pixel inside is.
-        let edge = [(1, r(500, 100, 10, 10), false), (3, target, false)];
+        let edge = [
+            layer(1, r(500, 100, 10, 10), false, &[]),
+            layer(3, target, false, &[]),
+        ];
         assert_eq!(covering(&edge, 3, target), Some(0));
-        let inside = [(1, r(499, 100, 10, 10), false), (3, target, false)];
+        let inside = [
+            layer(1, r(499, 100, 10, 10), false, &[]),
+            layer(3, target, false, &[]),
+        ];
         assert_eq!(covering(&inside, 3, target), Some(1));
-        // The topmost window, or one the list does not hold.
+        // The topmost window; and one not shown on this desktop, which is refused.
         assert_eq!(covering(&stack, 1, r(0, 0, 50, 50)), Some(0));
         assert_eq!(covering(&stack, 9, target), None);
     }
