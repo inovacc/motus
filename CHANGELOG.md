@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.3.2 - 2026-12-11
+
 - `windows_inspect` lists a window's own controls (a browser's address bar, its tabs) before the content of its
   documents, so a long page no longer uses up the 200 elements first (BUG-062).
 - Under `--browse` the agent may bring a window to the front, so a covered window can be read (BUG-060), and a
