@@ -1496,7 +1496,9 @@ pub async fn run_as<M: Model, W: World>(
     // (tool, arguments, code) of every step that was not ok: the same one twice ends the run.
     let mut refusals: Vec<(String, String, String)> = Vec::new();
     // The elevated_window answers per window, and the last window that gave one: a step that names
-    // no window (a key press) went to the window in front, counted as that one.
+    // no window (a key press) went to the window in front, counted as that one, or together with the
+    // other such steps when none is known (no key can be sent while an elevated window stays in
+    // front); a successful windows_activate starts those again.
     let mut elevated: std::collections::HashMap<Option<i64>, usize> =
         std::collections::HashMap::new();
     let mut last_elevated: Option<i64> = None;
@@ -1962,6 +1964,12 @@ pub async fn run_as<M: Model, W: World>(
                 }
                 refusals.push(seen);
             }
+            // A window brought to the front on purpose: answers that named no window start again, and
+            // they no longer count against the window that answered last.
+            if code == "ok" && call.name == "windows_activate" {
+                elevated.remove(&None);
+                last_elevated = None;
+            }
             if code == "ok" {
                 dropped += drop_older_readings(
                     &mut messages,
@@ -2261,6 +2269,9 @@ mod tests {
                     { "selector": "[CLASS:Edit; INSTANCE:2]", "kind": "password",
                       "text_withheld": true, "actions": ["set_text"] },
                 ] }),
+                "keyboard_press_keys" if self.act_code != "ok" => {
+                    json!({ "status": "refused", "code": self.act_code })
+                }
                 "windows_control_act" if self.act_code != "ok" => {
                     json!({ "status": "refused", "code": self.act_code })
                 }
@@ -3859,6 +3870,61 @@ a" })]
             report["usage"]["model_calls"], 4,
             "the fourth request is not asked"
         );
+    }
+
+    #[tokio::test]
+    async fn bringing_a_window_forward_starts_the_windowless_count_again() {
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(
+                ["keyboard_press_keys", "windows_activate"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            allow_clarification: false,
+        };
+        let run = |script| {
+            let brief = &brief;
+            async move {
+                let desk = {
+                    let mut desk = Desk::new();
+                    desk.act_code = "elevated_window";
+                    desk
+                };
+                run_as(
+                    brief,
+                    "keys",
+                    limits(),
+                    "motus-exec-test",
+                    &script,
+                    &desk,
+                    &|_, _| {},
+                    &AtomicBool::new(false),
+                )
+                .await
+            }
+        };
+        let script = Script::of(vec![
+            Ok(vec![key("tab")]),
+            Ok(vec![key("enter")]),
+            Ok(vec![("windows_activate", json!({ "window_id": 7 }))]),
+            Ok(vec![key("esc")]),
+            Ok(vec![("give_up", json!({ "reason": "moved on" }))]),
+        ]);
+        let report = run(script).await;
+        assert_eq!(report["summary"], "moved on", "{report}");
+        // Without bringing a window forward, the third windowless answer ends the objective.
+        let stuck = Script::of(vec![
+            Ok(vec![key("tab")]),
+            Ok(vec![key("enter")]),
+            Ok(vec![key("esc")]),
+            Ok(vec![("give_up", json!({ "reason": "never asked" }))]),
+        ]);
+        let report = run(stuck).await;
+        assert_eq!(report["code"], "needs_operator", "{report}");
+        assert_eq!(report["usage"]["model_calls"], 3);
     }
 
     #[tokio::test]
