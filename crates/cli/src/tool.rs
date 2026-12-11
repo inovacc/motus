@@ -133,7 +133,7 @@ pub async fn call_each(
 
 /// The running Motus, started in the notification area when none is up, as `motus mcp stdio`
 /// does. A pipe that is not this user's is refused.
-fn reach() -> Result<control::PipeForward, String> {
+pub(crate) fn reach() -> Result<control::PipeForward, String> {
     let name = motus::control_pipe_name().map_err(|e| e.to_string())?;
     match control::probe(&name) {
         control::Probe::Ours => {}

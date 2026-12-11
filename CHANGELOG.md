@@ -17,6 +17,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus clipboard copy|read|paste`: the running Motus's clipboard from the command line, as `Get-Clipboard` and
+  `Set-Clipboard`. `copy` takes standard input or `--file`; `paste` copies and presses Ctrl+V in the window in front,
+  or in `--window <id>` / `--name <app>` brought to the front first, inside one desktop turn released at the end. The
+  text goes through no agent; `copy` and `paste` print counts, never the text.
 - Motus keeps its data in `%LOCALAPPDATA%\Motus` (was `%APPDATA%\motus`). The first start copies from the old folder
   what the new one lacks, never overwriting a file already there and never changing the old folder, and notes it in
   `carried-over.txt`; the sealed credential and token still open (same user, same machine). `motus status` shows the
