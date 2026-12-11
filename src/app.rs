@@ -432,8 +432,9 @@ pub(crate) const SERIAL_EXIT_METHOD: &str = "notifications/motus/exit";
 
 /// Whether `line` is the exit notification.
 fn is_serial_exit(line: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(line)
-        .is_ok_and(|v| v["method"] == SERIAL_EXIT_METHOD && v.get("id").is_none())
+    serde_json::from_slice::<serde_json::Value>(line).is_ok_and(|v| {
+        v["jsonrpc"] == "2.0" && v["method"] == SERIAL_EXIT_METHOD && v.get("id").is_none()
+    })
 }
 
 /// Opens the serial port named, if any, and writes [`SERIAL_READY`] on it.
@@ -1065,6 +1066,7 @@ mod tests {
         for other in [
             &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"notifications/motus/exit\"}\n"[..],
             b"{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"id\":2}\n",
+            b"{\"method\":\"notifications/motus/exit\"}\n",
             b"notifications/motus/exit\n",
             b"\n",
         ] {

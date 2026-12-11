@@ -120,6 +120,9 @@ impl Relay {
 
 /// A reply line as a [`Reply`], or the relay's own error.
 fn read_reply(reply: &Value) -> Result<Reply, String> {
+    if reply["v"] != 1 {
+        return Err("the model relay answered with another contract version".into());
+    }
     if let Some(error) = reply["error"].as_str() {
         return Err(format!("the model relay answered: {error}"));
     }
@@ -130,7 +133,7 @@ fn read_reply(reply: &Value) -> Result<Reply, String> {
     let text = |key: &str| reply[key].as_str().map(str::to_owned);
     Ok(Reply {
         status,
-        body: text("body").unwrap_or_default(),
+        body: text("body").ok_or("the model relay's reply has no body")?,
         model: text("model"),
         route: text("route"),
         retry_after: text("retry_after"),
@@ -213,6 +216,17 @@ mod tests {
         assert!(error.contains("host refused"), "{error}");
         let (mut relay, _) = fake_relay("{\"v\":1,\"id\":\"op-1\",\"body\":\"x\"}\n");
         assert!(relay.post(URL, "op", "{}", Duration::from_secs(1)).is_err());
+        for wrong in [
+            "{\"v\":2,\"id\":\"op-1\",\"status\":200,\"body\":\"x\"}\n",
+            "{\"id\":\"op-1\",\"status\":200,\"body\":\"x\"}\n",
+            "{\"v\":1,\"id\":\"op-1\",\"status\":200}\n",
+        ] {
+            let (mut relay, _) = fake_relay(wrong);
+            assert!(
+                relay.post(URL, "op", "{}", Duration::from_secs(1)).is_err(),
+                "{wrong}"
+            );
+        }
     }
 
     #[test]
