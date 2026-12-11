@@ -208,18 +208,37 @@ pub fn swap(exe: &Path, incoming: &Path, aside: &Path) -> Result<PathBuf, String
 
 /// Starts `motus restart` from the program at `exe`, on its own: it asks the running Motus to
 /// quit and starts in its place.
+/// This process's standard handles are the caller's (a terminal, or the pipes of a program that
+/// reads the output): they are not passed on. Windows starts a program with every inheritable
+/// handle, and the `motus run` that `motus restart` starts lives on, so a caller reading this
+/// output through a pipe would never see it end (BUG-048). `control::start_host` does the same.
+/// It also leaves this process's job when the job allows it: PowerShell's `Start-Process -Wait` waits for
+/// every process of its job, and the Motus that `motus restart` starts lives on. Windows refuses
+/// `CREATE_BREAKAWAY_FROM_JOB` with "access denied" when the job does not allow it; it then starts inside.
 pub fn restart_from(exe: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt as _;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    std::process::Command::new(exe)
-        .arg("restart")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .spawn()
-        .map(|_| ())
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let _ = win32::handle::not_inherited(&std::io::stdin());
+    let _ = win32::handle::not_inherited(&std::io::stdout());
+    let _ = win32::handle::not_inherited(&std::io::stderr());
+    let spawn = |flags: u32| {
+        std::process::Command::new(exe)
+            .arg("restart")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(flags)
+            .spawn()
+            .map(|_| ())
+    };
+    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    match spawn(flags | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => spawn(flags),
+        started => started,
+    }
 }
 
 /// The whole update: check, install over the running program, restart. What the person is told,

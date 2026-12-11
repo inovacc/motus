@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus update` returns to a caller that reads its output through a pipe (BUG-048): the update no longer passes its
+  standard handles to `motus restart`, so the new `motus run` does not hold the caller's pipe open. It also starts
+  `motus restart` out of the caller's job when the job allows it, so `Start-Process -Wait` on `motus update` can return.
 - An objective ends with `needs_operator` after three steps answer `elevated_window` (BUG-037), instead of
   running to the step limit: only the person, or a Motus started elevated, can act on an elevated window.
 ## 0.2.3 - 2026-12-11
