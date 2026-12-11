@@ -612,8 +612,13 @@ impl<W: World> Run<'_, W> {
     /// Reads `window` when this run holds no current map of it, so an act after the page changed
     /// goes on instead of answering `inspect_first` (BUG-054: the model met it again and again after
     /// navigating, and the objective ended `needs_operator`). An elevated window is not read again.
+    /// An acquisition reads nothing on its own: its acts are checked against the source first, and
+    /// a window the model names is read only when it asks (Codex review of BUG-054).
     async fn ensure_map(&mut self, window: i64) {
-        if !self.maps.contains_key(&window) && !self.elevated.contains(&window) {
+        if !self.limits.acquisition
+            && !self.maps.contains_key(&window)
+            && !self.elevated.contains(&window)
+        {
             self.inspect(window).await;
         }
     }
@@ -3909,6 +3914,43 @@ a" })]
         assert_eq!(report["steps"][2]["code"], "checks_failed");
         // A changed control with no check that covers it is refused too.
         assert_eq!(report["steps"][3]["code"], "checks_missing");
+    }
+
+    /// BUG-054 and its Codex review: an act on a window with no map reads it first, except in an
+    /// acquisition, which reads nothing the model did not ask for and still answers inspect_first.
+    #[tokio::test]
+    async fn an_act_without_a_map_reads_the_window_itself_except_in_an_acquisition() {
+        let press = (
+            "windows_control_act",
+            json!({ "window_id": 7, "selector": BOX, "action": "check" }),
+        );
+        let script = Script::of(vec![
+            Ok(vec![press.clone()]),
+            Ok(vec![("give_up", json!({ "reason": "stop" }))]),
+        ]);
+        let desk = Desk::new();
+        let report = go(&script, &desk, limits()).await;
+        let tools: Vec<&str> = desk.calls.lock().unwrap().iter().map(|(t, _)| *t).collect();
+        // Read first (no map), the act, then the reading after it that every act already makes.
+        assert_eq!(
+            tools,
+            ["windows_inspect", "windows_control_act", "windows_inspect"],
+            "{report}"
+        );
+        assert_eq!(report["steps"][0]["code"], "ok", "{report}");
+
+        let script = Script::of(vec![
+            Ok(vec![press]),
+            Ok(vec![("give_up", json!({ "reason": "stop" }))]),
+        ]);
+        let desk = Desk::new();
+        let acquiring = Limits {
+            acquisition: true,
+            ..limits()
+        };
+        let report = go(&script, &desk, acquiring).await;
+        assert!(desk.calls.lock().unwrap().is_empty(), "{report}");
+        assert_eq!(report["steps"][0]["code"], "inspect_first", "{report}");
     }
 
     /// BUG-036: Device Manager runs elevated; after its reading is refused, an act on it says so, never
