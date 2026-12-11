@@ -105,6 +105,8 @@ mod skills;
 mod testing;
 #[cfg(all(windows, feature = "server"))]
 mod tools;
+#[cfg(all(windows, feature = "server"))]
+mod update;
 #[cfg_attr(
     not(feature = "server"),
     allow(dead_code, reason = "used by the MCP server only")
@@ -1287,6 +1289,43 @@ pub fn show_config(lines: Lines) -> Outcome {
     {
         let _ = lines;
         Err(not_windows())
+    }
+}
+
+#[cfg(all(windows, feature = "server"))]
+/// `motus update`: whether a newer Motus is published and, unless `check_only`, puts it in place of
+/// this program and restarts the running Motus from it (BACKLOG M-47). Exit code 0 up to date or
+/// updated, 1 a newer one exists (with `check_only`), an error otherwise.
+pub fn update(lines: Lines, check_only: bool) -> Outcome {
+    match update::check()? {
+        update::Checked::UpToDate(tag) => {
+            lines(&format!(
+                "Motus {} is up to date (latest release {tag})",
+                env!("CARGO_PKG_VERSION")
+            ));
+            Ok(0)
+        }
+        update::Checked::Newer(release) if check_only => {
+            lines(&format!(
+                "Motus {} is published; this is {}",
+                release.tag,
+                env!("CARGO_PKG_VERSION")
+            ));
+            Ok(1)
+        }
+        update::Checked::Newer(release) => {
+            let exe = std::env::current_exe()?;
+            let aside = update::install(&release, &exe)?;
+            lines(&format!(
+                "Motus {} is at {} (the previous program is {})",
+                release.tag,
+                exe.display(),
+                aside.display()
+            ));
+            update::restart_from(&exe)?;
+            lines("motus restart started: the running Motus quits and the new one starts");
+            Ok(0)
+        }
     }
 }
 

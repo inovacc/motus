@@ -1,5 +1,5 @@
 # Installing Motus
-<!-- rev:006 (RFC 3339) 2026-12-11T09:23:31Z -->
+<!-- rev:007 (RFC 3339) 2026-12-11T09:43:58Z -->
 
 Motus is one program, `motus.exe`, for 64-bit Windows 10 and 11. It needs no administrator rights and no
 installer. Pick one of the three ways below.
@@ -69,7 +69,8 @@ motus config      # the configuration in effect and where its file lives
 
 Double-clicking `motus.exe` is `motus run` without a console window: only the tray icon appears. Its menu, in
 Spanish for now, opens the panel (*Abrir el panel de Motus*), takes the platform credential (*Credencial de la
-plataforma…*), pauses the agents (*Pausar agentes*) and quits (*Salir de Motus*).
+plataforma…*), updates Motus (*Buscar actualizaciones*), pauses the agents (*Pausar agentes*) and quits (*Salir de
+Motus*).
 
 There is one Motus per Windows user. Started again while one runs, it starts nothing more. `motus mcp stdio`,
 which an MCP client launches, sends every call to that Motus and starts it in the notification area when none
@@ -89,6 +90,11 @@ motus autostart off
 It is one value, `Motus`, under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 
 ## Updating a running Motus
+
+*Buscar actualizaciones* in the tray menu, or `motus update`, asks the releases of `inovacc/motus` for a newer
+Motus. When there is one it downloads `motus.exe`, checks it against the published SHA-256, renames the running
+program to `motus.exe.<version>.bak`, puts the new one at its name and runs `motus restart` from it. `motus update
+--check` only says whether one exists.
 
 `motus restart`, run from the new program, asks the Motus that is running to quit (over its control pipe, as
 *Salir de Motus* does) and starts the new one in its place. A Motus older than 0.2.1 does not quit on request:

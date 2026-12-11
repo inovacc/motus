@@ -1,5 +1,5 @@
 # Motus known limitations
-<!-- rev:014 (RFC 3339) 2026-11-27T16:26:12Z -->
+<!-- rev:015 (RFC 3339) 2026-12-11T09:57:16Z -->
 
 - **Physical vs synthetic input.** Only the OS "injected" flag separates them. Input from other
   programs that inject (AutoHotkey, another agent) is ignored as non-human. Input through Remote
@@ -82,3 +82,8 @@
   Motus restarts and is cleared by the emergency stop. It is one history for the machine: any local caller
   can read what another local caller copied. Reading the history does not wait for an action in progress.
   A paste interrupted after the clipboard was written leaves that text on the clipboard.
+- **An update is trusted as far as the release is.** `motus update`, *Buscar actualizaciones* and `install.ps1`
+  check the downloaded `motus.exe` against the SHA-256 published in the same release. That catches a damaged
+  download, not a release whose program and checksum were both replaced by whoever can publish to
+  `inovacc/motus`. The program is not code-signed. A signature checked against a key built into Motus is
+  BACKLOG M-49.
