@@ -1721,7 +1721,7 @@ impl Desktop {
         let mut outcome: Result<(), Stop> = Ok(());
         // The window the text is for: the one in front at the first key. Each key goes only
         // while it is still in front (BUG-045).
-        let target = win32::window::foreground().map(|f| (f.id.0, f.pid));
+        let mut target = win32::window::foreground().map(|f| (f.id.0, f.pid));
         let mut moved_to: Option<Option<win32::window::Foreground>> = None;
         for (i, op) in plan.ops.iter().enumerate() {
             if i > 0
@@ -1735,7 +1735,13 @@ impl Desktop {
                 break;
             }
             let now = win32::window::foreground();
-            if front_moved(target, now.as_ref().map(|f| (f.id.0, f.pid))) {
+            let seen = now.as_ref().map(|f| (f.id.0, f.pid));
+            // No window was in front at the start (a moment of transition): the first one seen at a
+            // key becomes the target, so a later move is still seen.
+            if target.is_none() {
+                target = seen;
+            }
+            if front_moved(target, seen) {
                 moved_to = Some(now);
                 break;
             }
