@@ -5991,33 +5991,47 @@ async fn look(
 const MOST_UNCHANGED_PER_THOUSAND: u32 = 50;
 /// How many of the last pictures Motus holds to measure a later one against.
 const RECENT_PICTURES: usize = 8;
+/// The most bytes those pictures may hold together; a larger picture is not kept (Codex on #117).
+const RECENT_BYTES: usize = 32 * 1024 * 1024;
 
-/// The last pictures, oldest first, each with its hash.
-type Recent = std::collections::VecDeque<(String, Arc<Vec<u8>>)>;
+/// The last pictures, oldest first: what was captured and for whom, its hash, its bytes.
+type Recent = std::collections::VecDeque<(String, String, Arc<Vec<u8>>)>;
+
+/// Who asked and what was captured: a picture is only ever measured against one taken for the same
+/// caller of the same window or region (Codex on #117).
+fn picture_subject(caller: &Caller, args: &CaptureArgs) -> String {
+    let region = args.region.as_ref().map(|r| (r.x, r.y, r.width, r.height));
+    format!("{}|{:?}|{:?}", caller.presence_key(), args.window, region)
+}
 
 fn recent_pictures() -> &'static Mutex<Recent> {
     static RECENT: std::sync::OnceLock<Mutex<Recent>> = std::sync::OnceLock::new();
     RECENT.get_or_init(Mutex::default)
 }
 
-fn remember_picture(hash: &str, png: &[u8]) {
+fn remember_picture(subject: &str, hash: &str, png: &[u8]) {
+    if png.len() > RECENT_BYTES {
+        return;
+    }
     let mut recent = recent_pictures()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    recent.retain(|(kept, _)| kept != hash);
-    recent.push_back((hash.to_owned(), Arc::new(png.to_vec())));
-    while recent.len() > RECENT_PICTURES {
+    recent.retain(|(who, kept, _)| !(who == subject && kept == hash));
+    recent.push_back((subject.to_owned(), hash.to_owned(), Arc::new(png.to_vec())));
+    while recent.len() > RECENT_PICTURES
+        || recent.iter().map(|(_, _, png)| png.len()).sum::<usize>() > RECENT_BYTES
+    {
         recent.pop_front();
     }
 }
 
-fn recent_picture(hash: &str) -> Option<Arc<Vec<u8>>> {
+fn recent_picture(subject: &str, hash: &str) -> Option<Arc<Vec<u8>>> {
     recent_pictures()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .iter()
-        .find(|(kept, _)| kept == hash)
-        .map(|(_, png)| Arc::clone(png))
+        .find(|(who, kept, _)| who == subject && kept == hash)
+        .map(|(_, _, png)| Arc::clone(png))
 }
 
 /// The pixels of `after` that differ from `before`, per thousand, rounded up; `None` when either
@@ -6055,6 +6069,8 @@ async fn screen_capture_for_operation(
     mission_budget: Option<&Arc<MissionAiBudget>>,
     operation_id: &str,
 ) -> ToolOutcome {
+    // Taken first: the region is moved into the request below.
+    let subject = picture_subject(caller, &args);
     let invalid =
         |why: String| ToolOutcome::of(code::refusal("screen_capture", code::INVALID, why));
     let save_to = match args.save_to.as_deref().map(|path| save_path(path, caller)) {
@@ -6115,7 +6131,10 @@ async fn screen_capture_for_operation(
         None => false,
         Some(earlier) if earlier == hash => true,
         // Measured against the picture the earlier hash names, when Motus still holds it (M-50).
-        Some(earlier) => match (args.unchanged_up_to_per_thousand, recent_picture(earlier)) {
+        Some(earlier) => match (
+            args.unchanged_up_to_per_thousand,
+            recent_picture(&subject, earlier),
+        ) {
             (Some(most), Some(before)) => {
                 let after = png.clone();
                 let measured =
@@ -6140,7 +6159,7 @@ async fn screen_capture_for_operation(
             is_error: false,
         };
     }
-    remember_picture(&hash, &png);
+    remember_picture(&subject, &hash, &png);
     if let Some(path) = save_to {
         let written = tokio::task::spawn_blocking({
             let (path, bytes) = (path.clone(), png.clone());
@@ -8633,13 +8652,26 @@ mod tests {
         assert_eq!(changed_per_thousand(&before, &small), None, "sizes differ");
         assert_eq!(changed_per_thousand(b"not a picture", &before), None);
         // Motus holds its last RECENT_PICTURES pictures by hash.
-        let first = format!("test-first-{}", std::process::id());
-        remember_picture(&first, &before);
-        assert!(recent_picture(&first).is_some());
+        let (subject, other) = (
+            format!("test-caller-{}|Some(7)|None", std::process::id()),
+            format!("test-caller-{}|Some(8)|None", std::process::id()),
+        );
+        remember_picture(&subject, "h-first", &before);
+        assert!(recent_picture(&subject, "h-first").is_some());
+        assert!(
+            recent_picture(&other, "h-first").is_none(),
+            "another window or caller never measures against it"
+        );
         for n in 0..RECENT_PICTURES {
-            remember_picture(&format!("test-other-{n}-{}", std::process::id()), &caret);
+            remember_picture(&subject, &format!("h-other-{n}"), &caret);
         }
-        assert!(recent_picture(&first).is_none(), "the oldest is let go");
+        assert!(
+            recent_picture(&subject, "h-first").is_none(),
+            "the oldest is let go"
+        );
+        // A picture larger than the whole budget is not kept.
+        remember_picture(&subject, "h-huge", &vec![0u8; RECENT_BYTES + 1]);
+        assert!(recent_picture(&subject, "h-huge").is_none());
     }
 
     #[test]
