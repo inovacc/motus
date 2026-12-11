@@ -146,11 +146,58 @@ fn intersect(a: win32::Rect, b: win32::Rect) -> Option<win32::Rect> {
     })
 }
 
+/// Why a capture was not taken: refused before any pixel was read, or failed.
+enum NotTaken {
+    Refused(&'static str, String),
+    Failed(String),
+}
+
+impl From<String> for NotTaken {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+/// How many windows above `target` in the Z order (`stack`, topmost first: id, frame, minimized)
+/// cover part of `bounds`. `None` when `target` is not in the stack (a window the list leaves out,
+/// such as one without a title): nothing is known about what covers it.
+pub(super) fn covering(
+    stack: &[(i64, win32::Rect, bool)],
+    target: i64,
+    bounds: win32::Rect,
+) -> Option<usize> {
+    let at = stack.iter().position(|(id, _, _)| *id == target)?;
+    Some(
+        stack[..at]
+            .iter()
+            .filter(|(_, frame, minimized)| !minimized && intersect(*frame, bounds).is_some())
+            .count(),
+    )
+}
+
 /// Reads the pixels and encodes them. A peer's image is held to the budget: when the PNG is
 /// larger than the limit it is encoded again at three quarters of the side, down to 256.
-fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, String> {
+fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTaken> {
     let screen = win32::virtual_screen();
     let (area, target) = locate(request, screen)?;
+    // A window's capture is its rectangle on screen: a window over it would be read instead
+    // (BUG-055: a covered window gave the person's browser). Checked just before the pixels.
+    if let Some(id) = request.window {
+        let stack: Vec<(i64, win32::Rect, bool)> = win32::window::list_windows()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|w| (w.id.0, w.bounds, w.minimized))
+            .collect();
+        if let Some(over) = covering(&stack, id, area).filter(|over| *over > 0) {
+            return Err(NotTaken::Refused(
+                code::WINDOW_COVERED,
+                format!(
+                    "window {id} is covered in part by {over} other window(s); no pixel was read. \
+                     Bring it in front with windows_activate, then capture it"
+                ),
+            ));
+        }
+    }
     let shot = win32::capture::capture(area).map_err(|e| e.to_string())?;
     let mut side = side;
     loop {
@@ -305,7 +352,8 @@ impl Desktop {
         };
         let shot = match done {
             Ok(Ok(shot)) => shot,
-            Ok(Err(why)) => return failed(why),
+            Ok(Err(NotTaken::Refused(code, why))) => return refuse(code, &why),
+            Ok(Err(NotTaken::Failed(why))) => return failed(why),
             Err(e) => return failed(e.to_string()),
         };
         step(
@@ -363,6 +411,37 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-055: a window with another over part of it is not captured; one over nothing of it, one
+    /// minimized, or one below it does not count.
+    #[test]
+    fn a_window_is_covered_only_by_a_shown_window_above_it_that_overlaps_it() {
+        let r = |x, y, width, height| win32::Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let target = r(100, 100, 400, 300);
+        let stack = [
+            (1, r(0, 0, 50, 50), false),      // above, elsewhere
+            (2, r(450, 350, 200, 200), true), // above, overlaps, minimized
+            (3, target, false),               // the window
+            (4, r(0, 0, 2000, 2000), false),  // below it
+        ];
+        assert_eq!(covering(&stack, 3, target), Some(0));
+        let mut over = stack.to_vec();
+        over[1].2 = false;
+        assert_eq!(covering(&over, 3, target), Some(1));
+        // Touching edges are not an overlap; one pixel inside is.
+        let edge = [(1, r(500, 100, 10, 10), false), (3, target, false)];
+        assert_eq!(covering(&edge, 3, target), Some(0));
+        let inside = [(1, r(499, 100, 10, 10), false), (3, target, false)];
+        assert_eq!(covering(&inside, 3, target), Some(1));
+        // The topmost window, or one the list does not hold.
+        assert_eq!(covering(&stack, 1, r(0, 0, 50, 50)), Some(0));
+        assert_eq!(covering(&stack, 9, target), None);
+    }
 
     #[test]
     fn a_peer_is_held_to_1568_and_a_local_caller_keeps_its_clamp() {

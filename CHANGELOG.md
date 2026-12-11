@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `screen_capture` of a window that another window covers in part is refused with `window_covered`, before any pixel
+  is read; it used to return the covering window's pixels, such as the person's browser (BUG-055). Bring the window
+  in front with `windows_activate` first.
 - `keyboard_type_text` and `keyboard_type_file` take `by: "paste"`: the text or the file is put on the clipboard and
   pasted with one Ctrl+V instead of typed key by key. Motus's agent pastes by itself a text of several lines or over
   80 characters, such as a script for a developer console (operator, 2026-12-11). The default still types.

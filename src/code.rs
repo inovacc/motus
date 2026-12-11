@@ -32,6 +32,13 @@ pub const INVALID: &str = "invalid";
 pub const FAILED: &str = "failed";
 /// An elevated window is in front: Windows drops the input an unelevated program sends to it.
 pub const ELEVATED_WINDOW: &str = "elevated_window";
+/// A capture asked for a window another window covers in part: its pixels would be the other
+/// window's (BUG-055). Bring it in front first.
+#[cfg_attr(
+    not(feature = "capture"),
+    allow(dead_code, reason = "used by the screen capture")
+)]
+pub const WINDOW_COVERED: &str = "window_covered";
 /// Windows would not put the window in front: another one is still there after the attempt.
 pub const FOREGROUND_REFUSED: &str = "foreground_refused";
 /// Another window took the front while text was being typed: typing stopped there (BUG-045).
