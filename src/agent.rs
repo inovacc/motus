@@ -73,6 +73,18 @@ pub trait Model {
 pub trait World {
     /// Runs one tool and returns its report.
     fn call(&self, tool: &'static str, arguments: Value) -> impl Future<Output = Value> + Send;
+
+    /// What the caller sent this run while it works (the hybrid mode), oldest first; each
+    /// message is given once. None where no caller can write to the run.
+    fn messages(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Keeps `text` for the caller, who reads it with `motus_operation`; why not, when it was
+    /// not kept. Nowhere to keep it where no caller can read the run.
+    fn tell_caller(&self, _text: &str) -> Result<(), String> {
+        Err("no caller reads this run's messages".into())
+    }
 }
 
 /// What the caller allows.
@@ -343,6 +355,14 @@ fn offered_by_definition() -> Vec<Value> {
 pub fn offered() -> Vec<Value> {
     let window = json!({ "type": "integer", "description": "A window id." });
     vec![
+        tool(
+            "message_caller",
+            "Say something to the caller who gave you this objective while you go on: an answer to \
+             its message, or what it should know now. It is read with motus_operation; it does not \
+             pause the run. Not for the final summary: that goes to finish.",
+            json!({ "text": { "type": "string" } }),
+            &["text"],
+        ),
         tool(
             "windows_list",
             "The open windows: id, title, process.",
@@ -1390,7 +1410,7 @@ impl Brief {
     }
 
     fn offers(&self, tool: &str) -> bool {
-        if ["finish", "give_up"].contains(&tool) {
+        if ["finish", "give_up", "message_caller"].contains(&tool) {
             return true;
         }
         if tool == "ask_clarification" {
@@ -1504,6 +1524,11 @@ pub async fn run_as<M: Model, W: World>(
                 Vec::new(),
             );
         }
+        // The caller's messages sent while the run works (the hybrid mode), next to the objective.
+        for text in world.messages() {
+            messages
+                .push(json!({ "role": "user", "content": crate::conversation::for_agent(&text) }));
+        }
         calls += 1;
         history_sent += messages
             .iter()
@@ -1589,6 +1614,15 @@ pub async fn run_as<M: Model, W: World>(
                         report
                     }
                     _ => refused("invalid", "window and question are required"),
+                },
+                "message_caller" => match call.arguments["text"].as_str() {
+                    Some(text) => match world.tell_caller(text) {
+                        Ok(()) => {
+                            json!({ "action": "message_caller", "status": "completed", "code": "ok" })
+                        }
+                        Err(why) => refused("not_available", why),
+                    },
+                    None => refused("invalid", "text is required"),
                 },
                 "keyboard_press_keys" => {
                     state
@@ -1901,7 +1935,7 @@ pub async fn run_as<M: Model, W: World>(
 }
 
 /// What an objective cost besides tokens, counted from its steps: the calls of tools (the two
-/// that end an objective are not tools of the desktop and are not counted), how many were not
+/// that end an objective and message_caller are not tools of the desktop and are not counted), how many were not
 /// `ok`, how many of those were followed by an `ok` call of the same tool (a recovery), the calls
 /// per tool, and where the time went. `model_percent` is the share of the time spent waiting for
 /// the model; the rest is Motus's own work.
@@ -1909,7 +1943,7 @@ fn numbers(steps: &[Value], model_ms: u64, elapsed_ms: u64) -> Value {
     let tool = |step: &Value| step["tool"].as_str().unwrap_or_default().to_owned();
     let calls: Vec<&Value> = steps
         .iter()
-        .filter(|step| !["finish", "give_up"].contains(&tool(step).as_str()))
+        .filter(|step| !["finish", "give_up", "message_caller"].contains(&tool(step).as_str()))
         .collect();
     let not_ok = |step: &Value| step["code"].as_str().is_some_and(|code| code != "ok");
     let recovered = calls
@@ -1991,7 +2025,11 @@ mod tests {
             .iter()
             .map(|t| t["function"]["name"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(names, ["windows_list", "finish", "give_up"]);
+        // The two endings and message_caller come with every list: a run can always answer its caller.
+        assert_eq!(
+            names,
+            ["message_caller", "windows_list", "finish", "give_up"]
+        );
         assert!(!reader.offers("windows_control_act") && reader.offers("finish"));
         assert!(!reader.offers("ask_clarification"));
         assert!(
@@ -2011,7 +2049,13 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["finish", "give_up", "files_inventory", "files_plan"]
+            [
+                "message_caller",
+                "finish",
+                "give_up",
+                "files_inventory",
+                "files_plan"
+            ]
         );
         let mission = Brief {
             allow_clarification: true,
@@ -3140,6 +3184,114 @@ mod tests {
             "{report}"
         );
         assert!(screen.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_callers_message_reaches_the_model_once_and_the_agent_answers_it() {
+        /// A run a caller writes to: one message waits before the second model request.
+        struct Talk {
+            inbox: Mutex<Vec<Vec<String>>>,
+            told: Mutex<Vec<String>>,
+        }
+        impl World for Talk {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                json!({ "status": "completed", "code": "ok", "windows": [] })
+            }
+            fn messages(&self) -> Vec<String> {
+                self.inbox.lock().unwrap().pop().unwrap_or_default()
+            }
+            fn tell_caller(&self, text: &str) -> Result<(), String> {
+                self.told.lock().unwrap().push(text.to_owned());
+                Ok(())
+            }
+        }
+        let talk = Talk {
+            // Popped from the end: nothing before the first request, one message before the
+            // second, nothing after.
+            inbox: Mutex::new(vec![
+                Vec::new(),
+                Vec::new(),
+                vec!["use the second window instead".to_owned()],
+                Vec::new(),
+            ]),
+            told: Mutex::new(Vec::new()),
+        };
+        let script = Script::of(vec![
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![(
+                "message_caller",
+                json!({ "text": "switching to the second window" }),
+            )]),
+            Ok(vec![("message_caller", json!({}))]),
+            Ok(vec![("give_up", json!({ "reason": "nothing to do" }))]),
+        ]);
+        let brief = Brief {
+            tools: Some(vec!["windows_list".into()]),
+            ..Brief::default()
+        };
+        let report = run_as(
+            &brief,
+            "look",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &talk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let seen = script.seen.lock().unwrap();
+        let given = |request: &Vec<Value>| {
+            request
+                .iter()
+                .filter(|m| {
+                    m["role"] == "user"
+                        && m["content"]
+                            .as_str()
+                            .is_some_and(|c| c.ends_with("use the second window instead"))
+                })
+                .count()
+        };
+        assert_eq!(given(&seen[0]), 0, "not before it was sent");
+        assert_eq!(given(&seen[1]), 1, "given before the next request");
+        assert_eq!(
+            given(&seen[3]),
+            1,
+            "once: kept in the history, not repeated"
+        );
+        assert_eq!(
+            *talk.told.lock().unwrap(),
+            ["switching to the second window"]
+        );
+        // message_caller is offered even to an agent with a tool list, and needs its text.
+        assert_eq!(report["steps"][1]["code"], "ok", "{report}");
+        assert_eq!(report["steps"][2]["code"], "invalid", "{report}");
+    }
+
+    #[tokio::test]
+    async fn a_run_no_caller_reads_refuses_message_caller() {
+        struct Plain;
+        impl World for Plain {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                json!({ "status": "completed", "code": "ok" })
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("message_caller", json!({ "text": "hello" }))]),
+            Ok(vec![("give_up", json!({ "reason": "done" }))]),
+        ]);
+        let report = run_as(
+            &Brief::default(),
+            "look",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Plain,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][0]["code"], "not_available", "{report}");
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 # Motus
-<!-- rev:012 (RFC 3339) 2026-12-10T15:30:49Z -->
+<!-- rev:013 (RFC 3339) 2026-12-11T00:09:00Z -->
 
 Motus lets an AI agent use a Windows desktop the way a person does: it looks at the screen, finds
 windows and controls, moves the pointer, clicks and types. It runs on your machine as a local
@@ -39,6 +39,10 @@ on the same machine at the same time.
 
 A tool the mode does not offer is not listed and is refused with `tool_not_allowed`. Motus's own agent is not
 limited by the mode.
+
+In `hybrid` the two agents also talk while an operation runs: `motus_message` sends your words to one of your running
+operations, its agent reads them before its next model request, and what it answers with `message_caller` is in
+`messages_to_caller` of `motus_operation`. The messages live in memory while Motus runs.
 
 **Debugger mode.** With `debug.record_prompts = true`, Motus keeps every request it sends to its model and every
 answer, one file per call in `debug\prompts` under its data folder, for fine-tuning. The files are sealed for

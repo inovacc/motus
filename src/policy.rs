@@ -94,6 +94,7 @@ pub(crate) fn impact(tool: &str) -> Impact {
         | "desktop_acquire"
         | "desktop_release"
         | "motus_cancel"
+        | "motus_message"
         | "motus_jobs"
         | "motus_remember"
         | "files_plan"

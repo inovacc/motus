@@ -69,6 +69,8 @@ mod capabilities;
 mod command;
 #[cfg(windows)]
 mod control;
+#[cfg(all(windows, feature = "server"))]
+mod conversation;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]

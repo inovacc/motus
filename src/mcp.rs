@@ -720,6 +720,15 @@ pub struct StoredOperationArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct MessageArgs {
+    /// The `operation_id` of one of your running operations, as motus_submit, motus_execute or
+    /// motus_mission_submit gave it.
+    pub operation_id: String,
+    /// What you say to its agent, up to 2000 characters.
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CancelArgs {
     /// The `operation_id` motus_submit or motus_execute gave.
     pub operation_id: String,
@@ -1843,6 +1852,18 @@ impl MotusMcp {
                 &self.caller(),
                 |d, c| async move { tools::motus_mission_submit(&d, &c, a).await },
             )
+            .await
+            .text()
+    }
+
+    #[tool(
+        description = "Send a message to one of your running operations while its agent works (the hybrid mode): Motus's agent is given it as your words before its next model request, and may answer with messages you read in motus_operation (messages_to_caller). Use it to add to or correct the objective, answer the agent, or ask how it goes. Up to 5 messages wait at once, each up to 2000 characters; messages_unread in motus_operation counts those the agent has not read, which a run that ended never reads. Codes: ok (waiting tells how many wait), invalid, operation_unknown, operation_state (it is not running), message_queue_full, operations_store_failed."
+    )]
+    async fn motus_message(&self, Parameters(a): Parameters<MessageArgs>) -> String {
+        self.tools
+            .gated("motus_message", &self.caller(), |d, c| async move {
+                tools::motus_message(&d, &c, a).await
+            })
             .await
             .text()
     }
