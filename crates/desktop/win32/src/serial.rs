@@ -16,8 +16,9 @@ use crate::Error;
 pub const BAUD: u32 = 115_200;
 
 /// How long one read waits for a first byte before it returns empty, in milliseconds. An empty
-/// read is not the end of the stream: the caller reads again.
-pub const READ_WAIT_MS: u32 = 1_000;
+/// read is not the end of the stream: the caller reads again. Short, because Windows runs the I/O
+/// of one synchronous port one call at a time: a write waits at most this long behind a read (Codex).
+pub const READ_WAIT_MS: u32 = 50;
 
 /// `COM1` to `COM256`, any case; anything else is refused before Windows is asked.
 pub fn port_name(name: &str) -> Option<u16> {
