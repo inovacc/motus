@@ -778,7 +778,11 @@ impl<W: World> Run<'_, W> {
             steps.push(match value.filter(|value| !value.is_empty()) {
                 Some(value) => (
                     "keyboard_type_text",
-                    json!({ "text": value, "idempotency_key": part(3) }),
+                    if pasted(value) {
+                        json!({ "text": value, "by": "paste", "idempotency_key": part(3) })
+                    } else {
+                        json!({ "text": value, "idempotency_key": part(3) })
+                    },
                 ),
                 None => (
                     "keyboard_press_keys",

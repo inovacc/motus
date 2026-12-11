@@ -7583,6 +7583,18 @@ mod tests {
         );
     }
 
+    /// The agent adds `by: paste` before its call reaches the approval check (LiveTools::call), so an
+    /// approval for a typed text does not cover the same text pasted, and the other way round.
+    #[test]
+    fn an_approval_binds_whether_the_text_is_typed_or_pasted() {
+        let typed = serde_json::json!({ "text": "a\nb", "idempotency_key": "k" });
+        let pasted = serde_json::json!({ "text": "a\nb", "by": "paste", "idempotency_key": "k" });
+        assert_ne!(
+            super::mission_approval_digest("m", "keyboard_type_text", &typed).unwrap(),
+            super::mission_approval_digest("m", "keyboard_type_text", &pasted).unwrap()
+        );
+    }
+
     #[test]
     fn mission_approval_digest_binds_mission_tool_and_arguments() {
         let arguments = serde_json::json!({ "text": "reviewed text" });
