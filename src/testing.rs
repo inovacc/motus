@@ -37,6 +37,7 @@ fn fixture() -> &'static Fixture {
             recording_fps: 10,
             evidence: crate::evidence::Evidence::new(dir.join("evidence"), false),
             border: None,
+            glow: crate::origin::Glow::default(),
             emergency_file: None,
         }));
         let tools = Arc::new(Tools::new(Arc::clone(&desktop)));

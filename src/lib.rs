@@ -35,6 +35,8 @@ mod keys;
 #[cfg(feature = "server")]
 mod limit;
 mod motion;
+#[cfg(windows)]
+mod origin;
 mod policy;
 #[cfg(windows)]
 mod recording;
