@@ -1826,12 +1826,13 @@ impl Desktop {
 /// Whether the window in front is no longer the application the text is for: another process, or
 /// no window at all (a key sent then goes to no known window). A window of the same process (an
 /// autocomplete list, an IME candidate window, a dialog of the application) is not a move. When
-/// Windows did not give a process (0), the window itself is compared. Nothing is known when there
-/// was no window in front at the start. Not seen: a move between two windows of one process.
+/// Windows did not give a process (0), the window itself is compared. A key is never sent with
+/// no window in front. Not seen: a move between two windows of one process.
 fn front_moved(target: Option<(i64, u32)>, now: Option<(i64, u32)>) -> bool {
     match (target, now) {
-        (None, _) => false,
-        (Some(_), None) => true,
+        // No window in front now: a key would go to no known window.
+        (_, None) => true,
+        (None, Some(_)) => false,
         (Some((_, pid)), Some((_, now_pid))) if pid != 0 && now_pid != 0 => pid != now_pid,
         (Some((id, _)), Some((now_id, _))) => id != now_id,
     }
@@ -2212,8 +2213,8 @@ mod tests {
         // No process known: the window decides.
         assert!(front_moved(Some((7, 0)), Some((8, 0))));
         assert!(!front_moved(Some((7, 0)), Some((7, 100))));
-        // No window in front at the first key: nothing to compare with.
-        assert!(!front_moved(None, None));
+        // No window in front now: never a key, whatever came before.
+        assert!(front_moved(None, None));
         assert!(!front_moved(None, Some((8, 200))));
     }
 
