@@ -2199,7 +2199,8 @@ fn prepare_with_budget(
     let limits = crate::agent::Limits {
         // An agent narrows what the caller allows and never widens it.
         allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
-        browse: a.browse.unwrap_or(false),
+        // An agent that may not change things may not browse either (Codex review of M-51).
+        browse: a.browse.unwrap_or(false) && agent.allow_mutations.unwrap_or(true),
         max_model_calls: a
             .max_steps
             .unwrap_or(if agent.name == crate::agents::BUILT_IN {

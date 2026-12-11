@@ -1195,6 +1195,17 @@ impl<W: World> Run<'_, W> {
             if call["idempotency_key"].is_null() {
                 call["idempotency_key"] = json!(format!("{}-b{n}", self.key()));
             }
+            // A key goes only to the browser: if another window came to the front after the
+            // activation, the address is not typed there (Codex review of M-51).
+            if tool != "windows_activate" {
+                let front = self.world.call("windows_list", json!({})).await;
+                if front["foreground_window_id"].as_i64() != Some(window) {
+                    return refused(
+                        "focus_moved",
+                        "the browser window is no longer in front; nothing more was sent",
+                    );
+                }
+            }
             report = self.world.call(tool, call).await;
             if report["status"] != "completed" {
                 return report;
@@ -2923,14 +2934,26 @@ mod tests {
     struct Browser {
         process: &'static str,
         calls: Mutex<Vec<(&'static str, Value)>>,
+        /// After this many key calls another window (9) is in front.
+        steal_after: usize,
     }
 
     impl World for Browser {
         async fn call(&self, tool: &'static str, arguments: Value) -> Value {
             self.calls.lock().unwrap().push((tool, arguments));
             match tool {
-                "windows_list" => json!({ "status": "completed", "code": "ok", "windows": [
-                    { "id": 7, "title": "a page", "process": self.process } ] }),
+                "windows_list" => {
+                    let keyed = self
+                        .calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(t, _)| t.starts_with("keyboard_"))
+                        .count();
+                    let front = if keyed < self.steal_after { 7 } else { 9 };
+                    json!({ "status": "completed", "code": "ok", "foreground_window_id": front, "windows": [
+                        { "id": 7, "title": "a page", "process": self.process } ] })
+                }
                 _ => json!({ "status": "completed", "code": "ok" }),
             }
         }
@@ -2950,6 +2973,15 @@ mod tests {
         process: &'static str,
         limits: Limits,
         asked: Vec<(&'static str, Value)>,
+    ) -> (Value, Vec<(&'static str, Value)>) {
+        browsing_until(process, limits, asked, usize::MAX).await
+    }
+
+    async fn browsing_until(
+        process: &'static str,
+        limits: Limits,
+        asked: Vec<(&'static str, Value)>,
+        steal_after: usize,
     ) -> (Value, Vec<(&'static str, Value)>) {
         let brief = Brief {
             tools: Some(
@@ -2971,6 +3003,7 @@ mod tests {
         let desk = Browser {
             process,
             calls: Mutex::new(Vec::new()),
+            steal_after,
         };
         let report = run_as(
             &brief,
@@ -2985,6 +3018,24 @@ mod tests {
         .await;
         let calls = desk.calls.lock().unwrap().clone();
         (report, calls)
+    }
+
+    /// Codex review of M-51: a window that comes to the front after the activation gets no key.
+    #[tokio::test]
+    async fn browsing_stops_when_another_window_comes_to_the_front() {
+        let (report, calls) = browsing_until(
+            "msedge.exe",
+            browse_limits(),
+            go_to("https://example.com"),
+            1,
+        )
+        .await;
+        assert_eq!(
+            desk_calls(&calls),
+            ["windows_activate", "keyboard_press_keys"],
+            "{report}"
+        );
+        assert!(report.to_string().contains("focus_moved"), "{report}");
     }
 
     fn go_to(to: &str) -> Vec<(&'static str, Value)> {
@@ -3014,8 +3065,12 @@ mod tests {
             ],
             "{report}"
         );
-        let args: Vec<&Value> = calls.iter().map(|(_, a)| a).collect();
-        let (activate, ctrl_l, typed, enter) = (args[1], args[2], args[3], args[4]);
+        let args: Vec<&Value> = calls
+            .iter()
+            .filter(|(tool, _)| *tool != "windows_list")
+            .map(|(_, a)| a)
+            .collect();
+        let (activate, ctrl_l, typed, enter) = (args[0], args[1], args[2], args[3]);
         assert_eq!(activate["window_id"], 7);
         assert_eq!(ctrl_l["keys"], "ctrl+l");
         assert_eq!(typed["text"], "https://example.com");
