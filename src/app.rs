@@ -825,11 +825,14 @@ pub(crate) fn doctor(lines: &Lines) -> Outcome {
         Ok((x, y)) => format!("pointer                    ({x}, {y})"),
         Err(e) => format!("pointer                    {e}"),
     });
-    let this = std::env::current_exe().ok();
+    // Both sides canonical: the same file can be spelled with an 8.3 name, a link or `\\?\` (Codex).
+    let real = |p: std::path::PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let this = std::env::current_exe().ok().map(real);
     let path = std::env::var_os("PATH").unwrap_or_default();
     let found: Vec<std::path::PathBuf> = std::env::split_paths(&path)
         .map(|dir| dir.join("motus.exe"))
         .filter(|candidate| candidate.is_file())
+        .map(real)
         .collect();
     lines(&path_report(this.as_deref(), &found));
     Ok(0)
@@ -839,6 +842,10 @@ pub(crate) fn doctor(lines: &Lines) -> Outcome {
 /// this program's own path (BUG-049: an old `~\.cargo\bin\motus.exe` came first and answered
 /// instead of the installed one). Names the other file; Motus never deletes it.
 fn path_report(this: Option<&std::path::Path>, found: &[std::path::PathBuf]) -> String {
+    let shown = |p: &std::path::Path| {
+        let p = p.display().to_string();
+        p.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(p)
+    };
     let same = |a: &std::path::Path, b: &std::path::Path| {
         a.to_string_lossy()
             .eq_ignore_ascii_case(&b.to_string_lossy())
@@ -848,15 +855,15 @@ fn path_report(this: Option<&std::path::Path>, found: &[std::path::PathBuf]) -> 
             "motus on PATH              none: `motus` typed at a prompt is not found".into()
         }
         (Some(first), Some(this)) if same(first, this) => {
-            format!("motus on PATH              ok ({})", first.display())
+            format!("motus on PATH              ok ({})", shown(first))
         }
         (Some(first), Some(this)) => format!(
             "motus on PATH              {} comes first, not this program ({}): remove it or put \
              this folder before it in PATH",
-            first.display(),
-            this.display()
+            shown(first),
+            shown(this)
         ),
-        (Some(first), None) => format!("motus on PATH              {}", first.display()),
+        (Some(first), None) => format!("motus on PATH              {}", shown(first)),
     }
 }
 
@@ -928,6 +935,13 @@ mod tests {
         let upper = PathBuf::from(installed.to_string_lossy().to_uppercase());
         assert!(super::path_report(Some(&installed), &[upper]).contains(" ok "));
         assert!(super::path_report(Some(&installed), &[]).contains("none"));
+        let prefixed = PathBuf::from(r"\\?\C:\x\motus.exe");
+        let other = PathBuf::from(r"\\?\C:\y\motus.exe");
+        let said = super::path_report(Some(&other), &[prefixed]);
+        assert!(
+            said.contains(r"C:\x\motus.exe") && !said.contains(r"\\?\"),
+            "{said}"
+        );
     }
 
     use std::sync::Mutex;
