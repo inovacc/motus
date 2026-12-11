@@ -139,7 +139,9 @@ fn main() -> ExitCode {
                 Some(commands::MemoryAction::Delete { id }) => motus::MemoryAction::Delete(id),
             },
         ),
-        Command::Mcp(Mcp::Stdio { own_engine }) => mcp_stdio(err, own_engine),
+        Command::Mcp(Mcp::Stdio { own_engine, port }) => {
+            mcp_stdio(err, own_engine, port.as_deref())
+        }
         Command::Mcp(Mcp::Setup) => motus::mcp_setup(out),
         // Cargo's exit code goes out as the system gave it (a crash code is wider than a u8),
         // and the lines of `motus build` are Cargo's own plus a few on stderr.
@@ -271,20 +273,21 @@ fn restart(out: motus::Lines) -> motus::Outcome {
 /// started does this process have its own engine, and it says why. A pipe that exists and is not
 /// this user's is an error: no engine is started beside it. With `own_engine` none is started:
 /// with no Motus up, this process has its own engine, as before.
-fn mcp_stdio(err: motus::Lines, own_engine: bool) -> motus::Outcome {
+fn mcp_stdio(err: motus::Lines, own_engine: bool, port: Option<&str>) -> motus::Outcome {
     let name = motus::control_pipe_name()?;
     let forward = |err: motus::Lines, name: String| {
-        motus::mcp_stdio_forward(
+        motus::mcp_stdio_forward_on(
             err,
             motus::Stop::new(),
             std::sync::Arc::new(control::PipeForward::new(name)),
+            port,
         )
     };
     match control::probe(&name) {
         control::Probe::Ours => forward(err, name),
         control::Probe::Absent if own_engine => {
             err("no Motus is running and --own-engine was given; this process has its own engine");
-            motus::mcp_stdio(err, motus::Stop::new())
+            motus::mcp_stdio_on(err, motus::Stop::new(), port)
         }
         control::Probe::Absent => match control::start_host_and_wait(&name) {
             Ok(pid) => {
@@ -297,7 +300,7 @@ fn mcp_stdio(err: motus::Lines, own_engine: bool) -> motus::Outcome {
                 err(&format!(
                     "no Motus is running and none could be started in the notification area ({why}); this process has its own engine"
                 ));
-                motus::mcp_stdio(err, motus::Stop::new())
+                motus::mcp_stdio_on(err, motus::Stop::new(), port)
             }
         },
         control::Probe::Foreign(why) => Err(format!(

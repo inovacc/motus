@@ -333,7 +333,9 @@ async fn follow_tray(desktop: Arc<Desktop>, tray: Arc<win32::tray::Tray>, show_n
 /// Serves the same tools over stdin/stdout for the one client that started this process (a
 /// Claude Code subagent's inline MCP server). No port and no token: the pipe belongs to the
 /// parent alone. stdout carries the protocol, so `lines` must not write there.
-pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
+pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop, port: Option<&str>) -> Outcome {
+    // The port first: a wrong or busy port fails before any engine is built.
+    let port = open_port(port)?;
     let (paths, config) = load()?;
     let (desktop, border_error) = engine(&paths, &config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -361,7 +363,12 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop) -> Outcome {
                 })
                 .with_mode(config.server.mode),
         );
-        let served = serve_stdio(crate::mcp::MotusMcp::new(tools, "stdio".into()), &stop).await;
+        let served = serve_stdio(
+            crate::mcp::MotusMcp::new(tools, "stdio".into()),
+            &stop,
+            port,
+        )
+        .await;
         watcher.abort();
         jobs.abort();
         served
@@ -375,7 +382,9 @@ pub(crate) fn mcp_stdio_forward(
     lines: &Lines,
     stop: Stop,
     forward: Arc<dyn crate::mcp::Forward>,
+    port: Option<&str>,
 ) -> Outcome {
+    let port = open_port(port)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -385,16 +394,113 @@ pub(crate) fn mcp_stdio_forward(
             "motus {} serving MCP on stdio, forwarding every tool call to the running Motus",
             env!("CARGO_PKG_VERSION")
         ));
-        serve_stdio(crate::mcp::ForwardMcp::new(forward), &stop).await
+        serve_stdio(crate::mcp::ForwardMcp::new(forward), &stop, port).await
     })?;
     Ok(0)
 }
 
-/// Serves `handler` on stdin/stdout until the client closes them or `stop`.
-async fn serve_stdio<H: rmcp::ServerHandler>(handler: H, stop: &Stop) -> Result<(), Error> {
+/// Serves `handler` on stdin/stdout, or on the serial port `port` (`COM2`), until the client
+/// closes them or `stop`.
+async fn serve_stdio<H: rmcp::ServerHandler>(
+    handler: H,
+    stop: &Stop,
+    port: Option<std::fs::File>,
+) -> Result<(), Error> {
+    match port {
+        None => serve_on(handler, rmcp::transport::stdio(), stop).await,
+        Some(port) => serve_on(handler, serial_streams(port)?, stop).await,
+    }
+}
+
+/// The line Motus writes on a serial port as soon as it is open, before anything else: bytes a
+/// client wrote before the port was open are lost (planchet, a virtual machine's port), so a
+/// client waits for this line and only then sends `initialize`. A JSON-RPC notification.
+pub(crate) const SERIAL_READY: &str =
+    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/motus/ready\"}";
+
+/// Opens the serial port named, if any, and writes [`SERIAL_READY`] on it.
+fn open_port(name: Option<&str>) -> Result<Option<std::fs::File>, Error> {
+    use std::io::Write;
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let mut port = win32::serial::open(name).map_err(|e| e.to_string())?;
+    port.write_all(format!("{SERIAL_READY}\n").as_bytes())
+        .and_then(|()| port.flush())
+        .map_err(|e| format!("{name} took no line: {e}"))?;
+    Ok(Some(port))
+}
+
+/// The serial port `name` as the two halves of a stream. Two threads carry the bytes, because a
+/// read of the port blocks: from the port to the server (an empty read is the port's wait running
+/// out, not the end, so it reads again), and from the server to the port. The framing is the
+/// stdio one, a JSON-RPC message per line; nothing here reads it.
+fn serial_streams(
+    port: std::fs::File,
+) -> Result<
+    (
+        tokio::io::ReadHalf<tokio::io::DuplexStream>,
+        tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    ),
+    Error,
+> {
+    use std::io::{Read, Write};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut from_port = port.try_clone().map_err(|e| {
+        format!("the serial port could not be shared between reading and writing: {e}")
+    })?;
+    let mut to_port = port;
+    let (ours, theirs) = tokio::io::duplex(64 * 1024);
+    let (mut their_read, mut their_write) = tokio::io::split(theirs);
+    let runtime = tokio::runtime::Handle::current();
+    let inbound = runtime.clone();
+    std::thread::spawn(move || {
+        let mut buffer = vec![0u8; 4096];
+        loop {
+            match from_port.read(&mut buffer) {
+                Ok(0) => {}
+                Ok(n) => {
+                    if inbound
+                        .block_on(their_write.write_all(&buffer[..n]))
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        let mut buffer = vec![0u8; 4096];
+        loop {
+            match runtime.block_on(their_read.read(&mut buffer)) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    if to_port
+                        .write_all(&buffer[..n])
+                        .and_then(|()| to_port.flush())
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    Ok(tokio::io::split(ours))
+}
+
+/// Serves `handler` on `transport` until the client closes it or `stop`.
+async fn serve_on<H, T, E, A>(handler: H, transport: T, stop: &Stop) -> Result<(), Error>
+where
+    H: rmcp::ServerHandler,
+    T: rmcp::transport::IntoTransport<rmcp::RoleServer, E, A> + 'static,
+    E: std::error::Error + Send + Sync + 'static,
+{
     use rmcp::ServiceExt;
     let service = handler
-        .serve(rmcp::transport::stdio())
+        .serve(transport)
         .await
         .map_err(|e| format!("MCP over stdio did not start: {e}"))?;
     let cancel = service.cancellation_token();
@@ -918,6 +1024,15 @@ pub(crate) fn setup(lines: &Lines) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    /// The line written on a serial port before anything else is one JSON-RPC notification.
+    #[test]
+    fn the_serial_ready_line_is_a_json_rpc_notification() {
+        let line: serde_json::Value = serde_json::from_str(super::SERIAL_READY).expect("json");
+        assert_eq!(line["jsonrpc"], "2.0");
+        assert_eq!(line["method"], "notifications/motus/ready");
+        assert!(line.get("id").is_none() && !super::SERIAL_READY.contains('\n'));
+    }
+
     /// BUG-049: doctor names an older motus.exe that comes first on PATH.
     #[test]
     fn doctor_names_another_motus_first_on_path() {

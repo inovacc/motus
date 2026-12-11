@@ -499,6 +499,10 @@ pub enum Mcp {
         /// Do not start a Motus in the notification area: with none up, this process has its own engine.
         #[arg(long)]
         own_engine: bool,
+        /// Serve on this serial port (COM1 to COM256, opened at 115200 8N1) instead of stdin and stdout: for a
+        /// machine with no network, such as a virtual machine whose port is a named pipe on its host.
+        #[arg(long, value_name = "COMn")]
+        port: Option<String>,
     },
     /// Register the endpoint with Claude Code; the token is never printed.
     Setup,
