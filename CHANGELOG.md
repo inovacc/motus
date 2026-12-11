@@ -19,6 +19,8 @@ uploaded. `motus --version` prints the number.
 
 - `motus do` and the other commands that call the running Motus say when it is older than the program and name
   `motus restart`, instead of passing on the old one's error (BUG-072).
+  The control pipe answers a new `version` operation, and `motus mcp stdio` gives the client the running Motus's version
+  as its own.
 - The agent does not run again an act that changed nothing on the screen while the window has not changed: it is
   refused with `repeats_unchanged` and told to reach the element another way (screen_click_label, another control).
   Refused twice for the same request, the run ends `needs_operator` (BUG-070).

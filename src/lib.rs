@@ -1109,6 +1109,12 @@ fn engine_call(
         if let Some(running) = hello["result"]["serverInfo"]["version"].as_str()
             && older_than(running, env!("CARGO_PKG_VERSION"))
         {
+            // "0.0.0" is mcp::ENGINE_TOO_OLD_TO_TELL: the running Motus did not tell its version.
+            let running = if running == "0.0.0" {
+                "older than 0.3.5".to_owned()
+            } else {
+                running.to_owned()
+            };
             return Err(format!(
                 "the Motus that is running is {running}, older than this program ({}): run `motus restart`",
                 env!("CARGO_PKG_VERSION")
