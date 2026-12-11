@@ -17,7 +17,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 20] = [
+pub(crate) const TOOLS: [&str; 21] = [
+    "browser_go",
     "windows_set_state",
     "windows_close",
     "agent_run",
@@ -62,8 +63,10 @@ pub(crate) const DEFAULT_TOOLS: [&str; 3] =
 /// The tools of the built-in agent `desktop`: the three, the pointer and the keyboard aimed through
 /// the map, and the text of a window read on this machine. Nothing that starts a program, moves
 /// files or sends a picture to a model.
-pub(crate) const DESKTOP_TOOLS: [&str; 13] = [
+pub(crate) const DESKTOP_TOOLS: [&str; 14] = [
     "windows_list",
+    // Opens an address, goes back or forward in a browser window; allowed to a read-only run that browses (M-51).
+    "browser_go",
     "windows_activate",
     // The frame of a window without the pointer (BACKLOG M-45): AutoIt-style window acts, not clicks.
     "windows_set_state",

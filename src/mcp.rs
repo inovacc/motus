@@ -399,6 +399,8 @@ pub struct ExecuteArgs {
     /// When false nothing that changes the desktop is run; the objective can only be answered
     /// from what is read. Default true.
     pub allow_mutations: Option<bool>,
+    /// With allow_mutations false, still lets the agent open an http(s) address, go back and forward in a browser window (browser_go); nothing else that changes the desktop. Default false.
+    pub browse: Option<bool>,
     /// The most requests Motus makes to its model (1-40). Default 12.
     pub max_steps: Option<u32>,
     /// The most time, in milliseconds (1000-600000). Default 180000.

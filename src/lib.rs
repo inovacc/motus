@@ -955,9 +955,15 @@ pub fn panel(lines: Lines, open: bool) -> Outcome {
 /// (which joins the Motus that is running, or is its own engine) and calls `motus_execute` as a
 /// harness would, so the policy, the limits and the record are the same. Exit code 0 when the
 /// objective completed, 1 when it did not.
-pub fn objective(lines: Lines, text: String, read_only: bool, agent: Option<String>) -> Outcome {
-    let arguments =
-        serde_json::json!({ "objective": text, "allow_mutations": !read_only, "agent": agent });
+pub fn objective(
+    lines: Lines,
+    text: String,
+    read_only: bool,
+    browse: bool,
+    agent: Option<String>,
+) -> Outcome {
+    // `browse` reads only, besides the web addresses it may open (BACKLOG M-51).
+    let arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "agent": agent });
     let report = engine_call("motus-do", "motus_execute", &arguments)?;
     let text = |key: &str| report[key].as_str().unwrap_or_default().to_owned();
     lines(&format!("{} ({})", text("status"), text("code")));

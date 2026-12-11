@@ -1609,6 +1609,8 @@ impl LiveTools {
                 objective: objective.to_owned(),
                 agent: Some(agent.to_owned()),
                 allow_mutations: Some(arguments["allow_mutations"].as_bool().unwrap_or(false)),
+                // The run it starts browses only if the one that started it may (Codex review of M-51).
+                browse: Some(arguments["browse"].as_bool().unwrap_or(false)),
                 max_steps: None,
                 timeout_ms: None,
                 max_tokens: None,
@@ -2198,6 +2200,8 @@ fn prepare_with_budget(
     let limits = crate::agent::Limits {
         // An agent narrows what the caller allows and never widens it.
         allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
+        // An agent that may not change things may not browse either (Codex review of M-51).
+        browse: a.browse.unwrap_or(false) && agent.allow_mutations.unwrap_or(true),
         max_model_calls: a
             .max_steps
             .unwrap_or(if agent.name == crate::agents::BUILT_IN {
@@ -3163,6 +3167,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         then_objectives: later.filter(|_| rest.is_some()),
         then_inputs: later_inputs.filter(|_| rest.is_some()),
         allow_mutations: a.allow_mutations,
+        browse: a.browse,
         max_steps: a.max_steps,
         timeout_ms: a.timeout_ms,
         max_tokens: a.max_tokens,
@@ -3565,6 +3570,7 @@ pub(crate) async fn motus_mission_submit(
         crate::mcp::ExecuteArgs {
             objective: a.objective,
             allow_mutations: Some(a.allow_mutations),
+            browse: None,
             acquisition: None,
             max_steps: a.max_steps,
             timeout_ms: a.max_duration_ms,
@@ -4148,6 +4154,7 @@ fn start_acquirer(
         approval_scope: None,
     };
     let limits = crate::agent::Limits {
+        browse: false,
         allow_mutations: false,
         max_model_calls: 60,
         // The duration counts executing time only: a resumed run has what the paused ones left.
@@ -6534,6 +6541,7 @@ mod episode_tests {
             acquisition: None,
             objective: "fill the form".into(),
             allow_mutations: Some(true),
+            browse: None,
             max_steps: Some(7),
             timeout_ms: None,
             max_tokens: Some(9000),

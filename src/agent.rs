@@ -92,6 +92,9 @@ pub trait World {
 pub struct Limits {
     /// When false, nothing that changes the desktop is run.
     pub allow_mutations: bool,
+    /// With `allow_mutations` false, the agent may still open an http(s) address, go back and go
+    /// forward in a browser window (`browser_go`, BACKLOG M-51); nothing else that changes the desktop.
+    pub browse: bool,
     /// Requests to the model.
     pub max_model_calls: u32,
     pub max_time: Duration,
@@ -115,6 +118,17 @@ const ELEVATED_MOST: usize = 3;
 /// The changed pixels per thousand up to which a window still looks as when a `screen_ask` was last
 /// answered (M-50): a caret or a hover changes a few, a new page or dialog many more.
 const SAME_SCREEN_PER_THOUSAND: u32 = 3;
+/// The longest address `browser_go` types.
+const BROWSER_ADDRESS_CHARS: usize = 2048;
+/// The programs `browser_go` drives: the file name `windows_list` gives as `process`.
+const BROWSERS: [&str; 6] = [
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+];
 /// The characters above which the agent pastes a text instead of typing it key by key (operator,
 /// 2026-12-11: a script for a developer console is pasted with one Ctrl+V, not typed).
 const PASTE_ABOVE_CHARS: usize = 80;
@@ -216,6 +230,14 @@ fn offered_by_definition() -> Vec<Value> {
              or its frame buttons for that. state is minimized, maximized or restored.",
             json!({ "window_id": { "type": "integer" }, "state": { "type": "string", "enum": ["minimized", "maximized", "restored"] } }),
             &["window_id", "state"],
+        ),
+        tool(
+            "browser_go",
+            "In a browser window (a window whose process is a browser, as windows_list shows), open \
+             an address in its address bar, or go back or forward. `to` is an http:// or https:// \
+             address, or exactly back or forward. Read the window again afterwards.",
+            json!({ "window_id": { "type": "integer" }, "to": { "type": "string" } }),
+            &["window_id", "to"],
         ),
         tool(
             "windows_close",
@@ -1110,6 +1132,91 @@ impl<W: World> Run<'_, W> {
         report
     }
 
+    /// `browser_go` (BACKLOG M-51): an address, back or forward in a browser window, through the same
+    /// window and keyboard tools. Allowed to an objective that may change things or that may browse,
+    /// never to an acquisition. A click on a page link is not part of it: a link can be a sign-out.
+    async fn browser_go(&mut self, arguments: &Value) -> Value {
+        if !(self.limits.allow_mutations || self.limits.browse) || self.limits.acquisition {
+            return refused("mutation_not_allowed", "this objective may not browse");
+        }
+        let (Some(window), Some(to)) = (arguments["window_id"].as_i64(), arguments["to"].as_str())
+        else {
+            return refused("invalid", "window_id and to are required");
+        };
+        let keys: &str = match to {
+            "back" => "alt+left",
+            "forward" => "alt+right",
+            address => {
+                let web = address.starts_with("http://") || address.starts_with("https://");
+                if !web
+                    || address.chars().count() > BROWSER_ADDRESS_CHARS
+                    || address.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return refused(
+                        "invalid",
+                        "to is back, forward, or an http:// or https:// address of at most 2048 characters with no spaces",
+                    );
+                }
+                ""
+            }
+        };
+        let listed = self.world.call("windows_list", json!({})).await;
+        let is_browser = listed["windows"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"].as_i64() == Some(window)))
+            .and_then(|row| row["process"].as_str())
+            .is_some_and(|process| {
+                let name = process.rsplit(['\\', '/']).next().unwrap_or(process);
+                BROWSERS.iter().any(|b| name.eq_ignore_ascii_case(b))
+            });
+        if !is_browser {
+            return refused(
+                "not_a_browser",
+                "window_id is not a window of a browser (or is not listed)",
+            );
+        }
+        let mut sequence = vec![(
+            "windows_activate",
+            json!({"window_id": window, "idempotency_key": self.key()}),
+        )];
+        if keys.is_empty() {
+            sequence.push(("keyboard_press_keys", json!({ "keys": "ctrl+l" })));
+            let mut typed = json!({ "text": to });
+            if pasted(to) {
+                typed["by"] = json!("paste");
+            }
+            sequence.push(("keyboard_type_text", typed));
+            sequence.push(("keyboard_press_keys", json!({ "keys": "enter" })));
+        } else {
+            sequence.push(("keyboard_press_keys", json!({ "keys": keys })));
+        }
+        let mut report = Value::Null;
+        for (n, (tool, mut call)) in sequence.into_iter().enumerate() {
+            if call["idempotency_key"].is_null() {
+                call["idempotency_key"] = json!(format!("{}-b{n}", self.key()));
+            }
+            // A key goes only to the browser: if another window came to the front after the
+            // activation, the address is not typed there (Codex review of M-51).
+            if tool != "windows_activate" {
+                let front = self.world.call("windows_list", json!({})).await;
+                if front["foreground_window_id"].as_i64() != Some(window) {
+                    return refused(
+                        "focus_moved",
+                        "the browser window is no longer in front; nothing more was sent",
+                    );
+                }
+            }
+            report = self.world.call(tool, call).await;
+            if report["status"] != "completed" {
+                return report;
+            }
+        }
+        self.acted += 1;
+        self.keyed = true;
+        self.maps.clear();
+        report
+    }
+
     /// `finish`: reads the windows again and compares. `Ok` is the list of checks that held.
     async fn verify(&mut self, arguments: &Value) -> Result<Vec<Value>, Value> {
         let empty = Vec::new();
@@ -1364,7 +1471,7 @@ fn origin_of(row: &Value, client: Option<(i64, i64)>) -> Option<(i64, i64)> {
 /// project_context, related_entities) by whether it was given.
 fn recorded(arguments: &Value) -> Value {
     let mut kept = arguments.clone();
-    for field in ["label", "value", "text", "stdin"] {
+    for field in ["label", "value", "text", "stdin", "to"] {
         if let Some(value) = arguments[field].as_str() {
             kept[format!("{field}_chars")] = json!(value.chars().count());
             if let Some(map) = kept.as_object_mut() {
@@ -1744,6 +1851,7 @@ pub async fn run_as<M: Model, W: World>(
                     },
                     None => refused("invalid", "text is required"),
                 },
+                "browser_go" => state.browser_go(&call.arguments).await,
                 "keyboard_press_keys" => {
                     state
                         .keyboard("keyboard_press_keys", "keys", &call.arguments)
@@ -1780,7 +1888,7 @@ pub async fn run_as<M: Model, W: World>(
                     {
                         state.started += 1;
                         // The run it starts changes the desktop only if this objective may.
-                        world.call("agent_run", json!({ "agent": agent, "objective": objective, "allow_mutations": limits.allow_mutations })).await
+                        world.call("agent_run", json!({ "agent": agent, "objective": objective, "allow_mutations": limits.allow_mutations, "browse": limits.browse })).await
                     }
                     _ => refused("invalid", "agent and objective are required"),
                 },
@@ -2372,6 +2480,7 @@ mod tests {
 
     fn limits() -> Limits {
         Limits {
+            browse: false,
             allow_mutations: true,
             max_model_calls: 6,
             max_time: Duration::from_secs(60),
@@ -2440,6 +2549,7 @@ mod tests {
         ]);
         let desk = Desk::new();
         let reading = Limits {
+            browse: false,
             allow_mutations: false,
             ..limits()
         };
@@ -2721,6 +2831,7 @@ mod tests {
         ]);
         let desk = Desk::new();
         let reading = Limits {
+            browse: false,
             allow_mutations: false,
             ..limits()
         };
@@ -2797,6 +2908,7 @@ mod tests {
         // An objective that may only read, or an acquisition, changes no window.
         for limits in [
             Limits {
+                browse: false,
                 allow_mutations: false,
                 ..limits()
             },
@@ -2816,6 +2928,278 @@ mod tests {
                 "{report}"
             );
         }
+    }
+
+    /// A browser (or not) as window 7; it records what is asked of it (BACKLOG M-51).
+    struct Browser {
+        process: &'static str,
+        calls: Mutex<Vec<(&'static str, Value)>>,
+        /// After this many key calls another window (9) is in front.
+        steal_after: usize,
+    }
+
+    impl World for Browser {
+        async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+            self.calls.lock().unwrap().push((tool, arguments));
+            match tool {
+                "windows_list" => {
+                    let keyed = self
+                        .calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(t, _)| t.starts_with("keyboard_"))
+                        .count();
+                    let front = if keyed < self.steal_after { 7 } else { 9 };
+                    json!({ "status": "completed", "code": "ok", "foreground_window_id": front, "windows": [
+                        { "id": 7, "title": "a page", "process": self.process } ] })
+                }
+                _ => json!({ "status": "completed", "code": "ok" }),
+            }
+        }
+    }
+
+    fn browse_limits() -> Limits {
+        Limits {
+            allow_mutations: false,
+            browse: true,
+            ..limits()
+        }
+    }
+
+    /// Runs `asked` for an agent offered `browser_go` and two acting tools; answers the report and
+    /// the calls the desk received.
+    async fn browsing(
+        process: &'static str,
+        limits: Limits,
+        asked: Vec<(&'static str, Value)>,
+    ) -> (Value, Vec<(&'static str, Value)>) {
+        browsing_until(process, limits, asked, usize::MAX).await
+    }
+
+    async fn browsing_until(
+        process: &'static str,
+        limits: Limits,
+        asked: Vec<(&'static str, Value)>,
+        steal_after: usize,
+    ) -> (Value, Vec<(&'static str, Value)>) {
+        let brief = Brief {
+            tools: Some(
+                [
+                    "browser_go",
+                    "windows_list",
+                    "control_click",
+                    "windows_control_act",
+                ]
+                .map(String::from)
+                .to_vec(),
+            ),
+            ..Brief::default()
+        };
+        let script = Script::of(vec![
+            Ok(asked),
+            Ok(vec![("give_up", json!({ "reason": "done looking" }))]),
+        ]);
+        let desk = Browser {
+            process,
+            calls: Mutex::new(Vec::new()),
+            steal_after,
+        };
+        let report = run_as(
+            &brief,
+            "look at a page",
+            limits,
+            "motus-exec-test",
+            &script,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let calls = desk.calls.lock().unwrap().clone();
+        (report, calls)
+    }
+
+    /// Codex review of M-51: a window that comes to the front after the activation gets no key.
+    #[tokio::test]
+    async fn browsing_stops_when_another_window_comes_to_the_front() {
+        let (report, calls) = browsing_until(
+            "msedge.exe",
+            browse_limits(),
+            go_to("https://example.com"),
+            1,
+        )
+        .await;
+        assert_eq!(
+            desk_calls(&calls),
+            ["windows_activate", "keyboard_press_keys"],
+            "{report}"
+        );
+        assert!(report.to_string().contains("focus_moved"), "{report}");
+    }
+
+    fn go_to(to: &str) -> Vec<(&'static str, Value)> {
+        vec![("browser_go", json!({ "window_id": 7, "to": to }))]
+    }
+
+    fn desk_calls(calls: &[(&'static str, Value)]) -> Vec<&'static str> {
+        calls
+            .iter()
+            .map(|(tool, _)| *tool)
+            .filter(|tool| *tool != "windows_list")
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_browsing_objective_that_may_not_change_things_opens_an_address_in_a_browser() {
+        let (report, calls) =
+            browsing("msedge.exe", browse_limits(), go_to("https://example.com")).await;
+        assert_eq!(report["steps"][0]["code"], "ok", "{report}");
+        assert_eq!(
+            desk_calls(&calls),
+            [
+                "windows_activate",
+                "keyboard_press_keys",
+                "keyboard_type_text",
+                "keyboard_press_keys"
+            ],
+            "{report}"
+        );
+        let args: Vec<&Value> = calls
+            .iter()
+            .filter(|(tool, _)| *tool != "windows_list")
+            .map(|(_, a)| a)
+            .collect();
+        let (activate, ctrl_l, typed, enter) = (args[0], args[1], args[2], args[3]);
+        assert_eq!(activate["window_id"], 7);
+        assert_eq!(ctrl_l["keys"], "ctrl+l");
+        assert_eq!(typed["text"], "https://example.com");
+        assert_eq!(enter["keys"], "enter");
+        assert!(
+            [activate, ctrl_l, typed, enter]
+                .iter()
+                .all(|a| a["idempotency_key"].is_string())
+        );
+        // The address is not kept in the report.
+        assert!(!report.to_string().contains("example.com"), "{report}");
+        // A path in a folder of a browser is still a browser.
+        let (report, _) = browsing(
+            "Chrome.EXE",
+            browse_limits(),
+            go_to("http://localhost:8080/x?y=1"),
+        )
+        .await;
+        assert_eq!(report["steps"][0]["code"], "ok", "{report}");
+    }
+
+    #[tokio::test]
+    async fn browsing_does_not_allow_a_click_or_a_control_act() {
+        let (report, calls) = browsing(
+            "msedge.exe",
+            browse_limits(),
+            vec![
+                (
+                    "control_click",
+                    json!({ "window": 7, "selector": "[CLASS:A]" }),
+                ),
+                (
+                    "windows_control_act",
+                    json!({ "window_id": 7, "selector": "[CLASS:A]", "action": "press" }),
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(
+            report["steps"][0]["code"], "mutation_not_allowed",
+            "{report}"
+        );
+        assert_eq!(
+            report["steps"][1]["code"], "mutation_not_allowed",
+            "{report}"
+        );
+        assert!(desk_calls(&calls).is_empty(), "{report}");
+    }
+
+    #[tokio::test]
+    async fn without_browse_or_changes_browser_go_is_refused_and_touches_nothing() {
+        let off = Limits {
+            allow_mutations: false,
+            browse: false,
+            ..limits()
+        };
+        let (report, calls) = browsing("msedge.exe", off, go_to("https://example.com")).await;
+        assert_eq!(
+            report["steps"][0]["code"], "mutation_not_allowed",
+            "{report}"
+        );
+        assert!(calls.is_empty(), "{report}");
+    }
+
+    #[tokio::test]
+    async fn browser_go_takes_only_http_addresses_back_and_forward_in_a_browser() {
+        let longest = format!("https://a.example/{}", "x".repeat(2048 - 18));
+        assert_eq!(longest.chars().count(), 2048);
+        let too_long = format!("{longest}x");
+        for bad in [
+            "javascript:alert(1)",
+            "file:///c:/x",
+            "https://a b",
+            "https://a\tb",
+            "https://a\u{7}b",
+            "",
+            "ftp://example.com",
+            too_long.as_str(),
+        ] {
+            let (report, calls) = browsing("msedge.exe", browse_limits(), go_to(bad)).await;
+            assert_eq!(report["steps"][0]["code"], "invalid", "{bad:?} {report}");
+            assert!(calls.is_empty(), "{bad:?} {report}");
+        }
+        let (report, calls) = browsing("msedge.exe", browse_limits(), go_to(&longest)).await;
+        assert_eq!(report["steps"][0]["code"], "ok", "{report}");
+        assert_eq!(desk_calls(&calls).len(), 4, "{report}");
+        // Another program is not a browser, and nothing is pressed in it.
+        let (report, calls) =
+            browsing("notepad.exe", browse_limits(), go_to("https://example.com")).await;
+        assert_eq!(report["steps"][0]["code"], "not_a_browser", "{report}");
+        assert!(desk_calls(&calls).is_empty(), "{report}");
+        // Neither is a window that is not listed.
+        let (report, _) = browsing(
+            "msedge.exe",
+            browse_limits(),
+            vec![("browser_go", json!({ "window_id": 8, "to": "back" }))],
+        )
+        .await;
+        assert_eq!(report["steps"][0]["code"], "not_a_browser", "{report}");
+    }
+
+    #[tokio::test]
+    async fn back_and_forward_press_alt_left_and_alt_right() {
+        for (to, keys) in [("back", "alt+left"), ("forward", "alt+right")] {
+            let (report, calls) = browsing("firefox.exe", browse_limits(), go_to(to)).await;
+            assert_eq!(report["steps"][0]["code"], "ok", "{report}");
+            assert_eq!(
+                desk_calls(&calls),
+                ["windows_activate", "keyboard_press_keys"],
+                "{report}"
+            );
+            assert_eq!(calls.last().unwrap().1["keys"], keys);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_acquisition_may_not_browse() {
+        let acquiring = Limits {
+            acquisition: true,
+            allow_mutations: false,
+            browse: true,
+            ..limits()
+        };
+        let (report, calls) = browsing("msedge.exe", acquiring, go_to("https://example.com")).await;
+        assert_eq!(
+            report["steps"][0]["code"], "mutation_not_allowed",
+            "{report}"
+        );
+        assert!(calls.is_empty(), "{report}");
     }
 
     #[tokio::test]
@@ -2852,6 +3236,7 @@ mod tests {
         ]);
         let world = Starter(Mutex::new(Vec::new()));
         let reading = Limits {
+            browse: false,
             allow_mutations: false,
             ..limits()
         };
@@ -2881,8 +3266,8 @@ mod tests {
         assert_eq!(
             *world.0.lock().unwrap(),
             [
-                json!({ "agent": "filler", "objective": "fill the form", "allow_mutations": false }),
-                json!({ "agent": "filler", "objective": "check the form", "allow_mutations": false }),
+                json!({ "agent": "filler", "objective": "fill the form", "allow_mutations": false, "browse": false }),
+                json!({ "agent": "filler", "objective": "check the form", "allow_mutations": false, "browse": false }),
             ]
         );
         // What the started run answered reached the model.
@@ -2943,6 +3328,7 @@ mod tests {
         ]);
         let eyes = Eyes(Mutex::new(Vec::new()));
         let reading = Limits {
+            browse: false,
             allow_mutations: false,
             ..limits()
         };
@@ -3010,6 +3396,7 @@ mod tests {
         ]);
         let eyes = Eyes(Mutex::new(Vec::new()));
         let reading = Limits {
+            browse: false,
             allow_mutations: false,
             ..limits()
         };
@@ -3369,6 +3756,7 @@ mod tests {
         ]);
         let screen = Screen(Mutex::new(Vec::new()));
         let reading = Limits {
+            browse: false,
             allow_mutations: false,
             ..limits()
         };
@@ -3550,6 +3938,7 @@ mod tests {
         ]);
         let screen = Screen(Mutex::new(Vec::new()));
         let reading = Limits {
+            browse: false,
             allow_mutations: false,
             ..limits()
         };
@@ -3742,6 +4131,7 @@ a" })]
         ]);
         let shell = Shell(Mutex::new(Vec::new()));
         let reading = Limits {
+            browse: false,
             allow_mutations: false,
             ..limits()
         };
@@ -3861,6 +4251,7 @@ a" })]
         ]);
         let eyes = Eyes(Mutex::new(Vec::new()));
         let reading = Limits {
+            browse: false,
             allow_mutations: false,
             ..limits()
         };
