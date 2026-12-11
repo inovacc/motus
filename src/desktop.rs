@@ -1721,7 +1721,7 @@ impl Desktop {
         let mut outcome: Result<(), Stop> = Ok(());
         // The window the text is for: the one in front at the first key. Each key goes only
         // while it is still in front (BUG-045).
-        let target = win32::window::foreground().map(|f| f.id.0);
+        let target = win32::window::foreground().map(|f| (f.id.0, f.pid));
         let mut moved_to: Option<Option<win32::window::Foreground>> = None;
         for (i, op) in plan.ops.iter().enumerate() {
             if i > 0
@@ -1735,7 +1735,7 @@ impl Desktop {
                 break;
             }
             let now = win32::window::foreground();
-            if front_moved(target, now.as_ref().map(|f| f.id.0)) {
+            if front_moved(target, now.as_ref().map(|f| (f.id.0, f.pid))) {
                 moved_to = Some(now);
                 break;
             }
@@ -1817,22 +1817,29 @@ impl Desktop {
     }
 }
 
-/// Whether the window in front is no longer the one the text is for. Nothing is known when
-/// there was no window in front at the start; a moment with none in front counts as moved: a key
-/// sent then goes to no known window.
-fn front_moved(target: Option<i64>, now: Option<i64>) -> bool {
-    target.is_some() && now != target
+/// Whether the window in front is no longer the application the text is for: another process, or
+/// no window at all (a key sent then goes to no known window). A window of the same process (an
+/// autocomplete list, an IME candidate window, a dialog of the application) is not a move. When
+/// Windows did not give a process (0), the window itself is compared. Nothing is known when there
+/// was no window in front at the start. Not seen: a move between two windows of one process.
+fn front_moved(target: Option<(i64, u32)>, now: Option<(i64, u32)>) -> bool {
+    match (target, now) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some((_, pid)), Some((_, now_pid))) if pid != 0 && now_pid != 0 => pid != now_pid,
+        (Some((id, _)), Some((now_id, _))) => id != now_id,
+    }
 }
 
 /// What the report says when typing stopped because another window took the front: counts and
 /// window ids, and the process name of the window that took it; never the text.
 fn focus_moved_detail(
-    target: Option<i64>,
+    target: Option<(i64, u32)>,
     to: Option<&win32::window::Foreground>,
     typed: usize,
     total: usize,
 ) -> String {
-    let from = target.map_or_else(|| "none".to_owned(), |id| id.to_string());
+    let from = target.map_or_else(|| "none".to_owned(), |(id, _)| id.to_string());
     let to = to.map_or_else(
         || "no window".to_owned(),
         |f| {
@@ -2190,12 +2197,18 @@ mod tests {
 
     #[test]
     fn typing_goes_on_only_while_the_window_it_began_in_is_in_front() {
-        assert!(!front_moved(Some(7), Some(7)));
-        assert!(front_moved(Some(7), Some(8)));
-        assert!(front_moved(Some(7), None));
+        assert!(!front_moved(Some((7, 100)), Some((7, 100))));
+        // Another application took the front.
+        assert!(front_moved(Some((7, 100)), Some((8, 200))));
+        assert!(front_moved(Some((7, 100)), None));
+        // A window of the same process (an autocomplete list, an IME window) is not a move.
+        assert!(!front_moved(Some((7, 100)), Some((9, 100))));
+        // No process known: the window decides.
+        assert!(front_moved(Some((7, 0)), Some((8, 0))));
+        assert!(!front_moved(Some((7, 0)), Some((7, 100))));
         // No window in front at the first key: nothing to compare with.
         assert!(!front_moved(None, None));
-        assert!(!front_moved(None, Some(8)));
+        assert!(!front_moved(None, Some((8, 200))));
     }
 
     #[test]
@@ -2205,11 +2218,11 @@ mod tests {
             pid: 1,
             process: Some("casement.exe".into()),
         };
-        let detail = focus_moved_detail(Some(7), Some(&to), 120, 1295);
+        let detail = focus_moved_detail(Some((7, 100)), Some(&to), 120, 1295);
         assert!(detail.contains("window 7"), "{detail}");
         assert!(detail.contains("window 8 (casement.exe)"), "{detail}");
         assert!(detail.contains("after 120 of 1295 characters"), "{detail}");
-        let none = focus_moved_detail(Some(7), None, 0, 5);
+        let none = focus_moved_detail(Some((7, 100)), None, 0, 5);
         assert!(none.contains("to no window"), "{none}");
     }
 
