@@ -503,6 +503,10 @@ pub enum Mcp {
         /// machine with no network, such as a virtual machine whose port is a named pipe on its host.
         #[arg(long, value_name = "COMn")]
         port: Option<String>,
+        /// Send Motus's model calls over this serial port to a relay on the host, which adds the key and
+        /// makes the call (for a machine with no network). No key is needed in this machine.
+        #[arg(long, value_name = "COMn")]
+        relay: Option<String>,
     },
     /// Register the endpoint with Claude Code; the token is never printed.
     Setup,

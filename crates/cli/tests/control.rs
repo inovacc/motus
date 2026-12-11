@@ -488,3 +488,22 @@ fn a_stdio_server_on_a_wrong_or_missing_serial_port_says_why_and_ends() {
         assert!(out.stdout.is_empty(), "{port}: nothing goes to stdout");
     }
 }
+
+/// `--relay` on a port that is not there ends at once with the reason, before any engine.
+#[test]
+fn a_stdio_server_with_a_missing_relay_port_says_why_and_ends() {
+    let data = quiet_home();
+    let out = motus(
+        data.path(),
+        &["mcp", "stdio", "--port", "COM254", "--relay", "COM255"],
+    )
+    .output()
+    .expect("motus mcp stdio");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("model relay") && said.contains("COM255"),
+        "{said}"
+    );
+    assert!(out.stdout.is_empty());
+}

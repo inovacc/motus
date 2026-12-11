@@ -56,6 +56,11 @@ impl Key {
         paths: &Paths,
         open: impl Fn(&[u8]) -> Result<Vec<u8>, String>,
     ) -> Result<Self, AiError> {
+        // With a model relay the key is the relay's, on the host: none is stored here, and this
+        // stand-in is never sent (Https::post goes over the relay without it).
+        if crate::relay::active() {
+            return Ok(Self(format!("aik_{}", "0".repeat(64))));
+        }
         let sealed = match std::fs::read(&paths.ai_key) {
             Ok(sealed) => sealed,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(AiError::KeyMissing),
@@ -511,12 +516,25 @@ fn post_via(
 
 impl Transport for Https {
     fn post(&self, url: &str, key: &str, operation_id: &str, body: &str) -> Result<Reply, String> {
+        // With a model relay (a machine with no network) the call goes over its line, without the key.
+        if let Some(reply) = crate::relay::post(url, operation_id, body) {
+            return reply;
+        }
         post_via(clients()?, url, key, operation_id, body)
     }
 }
 
 /// Calls the platform's public video-knowledge routes with Motus's sealed application key.
 /// The route is constrained to the documented API surface; the key is never returned to callers.
+/// Knowledge calls go to the platform with the key, which a machine behind the model relay does not
+/// hold (only chat completions cross the relay, contract version 1): refused there.
+fn no_relay() -> Result<(), String> {
+    if crate::relay::active() {
+        return Err("knowledge calls are not available over the model relay".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn knowledge_request(
     base: &str,
     key: &Key,
@@ -526,6 +544,7 @@ pub(crate) fn knowledge_request(
     content_type: Option<&str>,
     body: Option<Vec<u8>>,
 ) -> Result<Reply, String> {
+    no_relay()?;
     if !base.starts_with("https://")
         || !route.starts_with("/v1/")
         || route.contains("..")
@@ -610,6 +629,7 @@ pub(crate) fn knowledge_upload_part(
     length: u64,
     content_type: &str,
 ) -> Result<Reply, String> {
+    no_relay()?;
     use std::io::{Read as _, Seek as _, SeekFrom};
     if upload_id.is_empty()
         || !upload_id
@@ -674,6 +694,7 @@ pub(crate) fn knowledge_download(
     job_id: &str,
     destination: &std::path::Path,
 ) -> Result<(u16, u64), String> {
+    no_relay()?;
     use std::io::Read as _;
     const MAX_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
     if job_id.is_empty()

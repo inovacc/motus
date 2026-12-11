@@ -17,6 +17,11 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus mcp stdio --relay COMn`: Motus's model calls go over a serial port to a relay on the host, which adds the key
+  and makes the HTTPS call (contract version 1: one JSON line per request and per reply, matched by id). No key is
+  stored in the machine; the mode defaults to `agent`, and the process serves with its own engine.
+- On a serial port, the line `{"jsonrpc":"2.0","method":"notifications/motus/exit"}` ends the session, since a serial
+  line has no end of input.
 - `server.mode` not set in `config.toml` is `agent` when the Platform key is stored and `hybrid` without it; a mode
   set there is kept. `motus status` shows the mode in force.
 ## 0.3.3 - 2026-12-11

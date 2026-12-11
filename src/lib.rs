@@ -98,6 +98,8 @@ mod presence;
 #[cfg(all(windows, feature = "server"))]
 mod prompts;
 #[cfg(all(windows, feature = "server"))]
+mod relay;
+#[cfg(all(windows, feature = "server"))]
 mod server;
 #[cfg(all(windows, feature = "server"))]
 mod skills;
@@ -236,6 +238,23 @@ pub fn run_with(
 /// `stop`. No port, no token. stdout carries the protocol: `lines` must write elsewhere.
 pub fn mcp_stdio(lines: Lines, stop: Stop) -> Outcome {
     mcp_stdio_on(lines, stop, None)
+}
+
+#[cfg(feature = "server")]
+/// Sends Motus's model calls over the serial port `port` (`COM3`) to a relay on the host, which
+/// adds the key and makes the call (contract version 1, `relay.rs`): for a machine with no network.
+/// No key is needed here. Call it before serving; once per process.
+pub fn use_model_relay(port: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let line = win32::serial::open(port).map_err(|e| e.to_string())?;
+        relay::use_relay(Box::new(line))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = port;
+        Err(not_windows().to_string())
+    }
 }
 
 #[cfg(feature = "server")]
