@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.2.5 - 2026-12-11
+
 - In agent mode, `screen_ask` asked the same question about a window whose picture has not changed (same hash) is
   answered again without the model (M-50): the answer carries `unchanged: true`, `model_call_skipped: true` and the
   `hash`, the step records `model_call_skipped`, and the objective's `usage` counts `model_calls_skipped`.
@@ -28,6 +30,7 @@ uploaded. `motus --version` prints the number.
   unchanged, and the answer carries `changed_per_thousand`. The agent's `screen_ask` uses 3 per thousand, so a
   blinking caret no longer costs a model call; the step records `changed_per_thousand`, and `screen_ask` with
   `fresh: true` always reads again.
+
 ## 0.2.4 - 2026-12-11
 
 - `windows_list` leaves out windows smaller than 32 pixels on a side unless minimized (BUG-050): a 16x16 helper
