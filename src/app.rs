@@ -66,6 +66,10 @@ pub(crate) fn run(
             })
             .with_mode(config.server.mode),
         );
+        desktop.set_act_notice(act_notice(
+            tray_notifier(tray.as_ref()),
+            config.indicator.announce_acts,
+        ));
         let server = tokio::spawn(crate::server::serve(
             listener,
             Arc::clone(&tools),
@@ -208,6 +212,14 @@ fn announcer(notifier: Option<Notifier>, enabled: bool) -> Option<crate::tools::
         let (title, text) = announcement(sentence);
         notifier(title, &text);
     }))
+}
+
+/// What the desktop calls when an act starts with the glow down: shows "Motus" and the act's
+/// sentence through `notifier` (BACKLOG M-44). None without an icon or with
+/// `indicator.announce_acts` off.
+fn act_notice(notifier: Option<Notifier>, enabled: bool) -> Option<crate::desktop::ActNotice> {
+    let notifier = notifier.filter(|_| enabled)?;
+    Some(Arc::new(move |sentence: &str| notifier("Motus", sentence)))
 }
 
 /// What the icon shows for a state: red while an action runs, green when one may start, grey
@@ -381,6 +393,12 @@ fn banner(
         "  caller notice  a tray notification when another application starts using Motus".into()
     } else {
         "  caller notice  off (set indicator.announce_callers = true to enable)".into()
+    });
+    out.push(if config.indicator.announce_acts {
+        "  act notice     a tray notification naming the act and its mode when the glow comes up"
+            .into()
+    } else {
+        "  act notice     off (set indicator.announce_acts = true to enable)".into()
     });
     if config.recording.enabled {
         out.push(format!(
@@ -830,6 +848,27 @@ mod tests {
                 "Motus",
                 "El equipo Claude Code está usando Motus".to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn the_act_notice_shows_motus_and_the_sentence_only_with_an_icon_and_the_setting_on() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let notifier: Notifier = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |title: &str, text: &str| {
+                seen.lock()
+                    .unwrap()
+                    .push((title.to_owned(), text.to_owned()));
+            })
+        };
+        assert!(act_notice(None, true).is_none());
+        assert!(act_notice(Some(Arc::clone(&notifier)), false).is_none());
+        let notice = act_notice(Some(notifier), true).expect("icon and setting on");
+        notice("Clic · modo herramientas");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [("Motus".to_owned(), "Clic · modo herramientas".to_owned())]
         );
     }
 

@@ -473,6 +473,9 @@ pub struct Desktop {
     border: Option<win32::border::Border>,
     /// The glow's colour for each mode (BACKLOG M-43).
     glow: crate::origin::Glow,
+    /// Tells the person which act starts and in which mode, when it starts with the glow down
+    /// (BACKLOG M-44); `None` without a tray icon or with `indicator.announce_acts` off.
+    act_notice: Mutex<Option<ActNotice>>,
     /// The operations running now that keep the border up between their acts ([`Desktop::hold_border`]).
     border_holds: AtomicUsize,
     /// Who holds the turn of the desktop and who waits for it.
@@ -544,6 +547,7 @@ impl Desktop {
             evidence,
             border,
             glow,
+            act_notice: Mutex::new(None),
             border_holds: AtomicUsize::new(0),
             // A `motus mcp stdio` process that ended loses its turn and its place at once (BUG-047).
             turns: crate::coordination::Turns::watching(
@@ -904,11 +908,16 @@ impl Desktop {
                 // The border marks the monitor where the action lands, for as long as it runs.
                 if let Some(border) = &self.border
                     && let Some(area) = monitor
-                    && border.show(area, self.glow.of_mode(crate::origin::now()))
-                    && !border.lead.is_zero()
                 {
-                    // The border is seen before the act, not at the same instant.
-                    tokio::time::sleep(border.lead).await;
+                    let mode = crate::origin::now();
+                    if border.show(area, self.glow.of_mode(mode)) {
+                        // A run of acts keeps one glow and one notice: only the first is told.
+                        self.tell_act(kind, mode);
+                        if !border.lead.is_zero() {
+                            // The border is seen before the act, not at the same instant.
+                            tokio::time::sleep(border.lead).await;
+                        }
+                    }
                 }
                 let mut recorder = if self.recording_enabled {
                     match monitor {
@@ -1794,6 +1803,32 @@ struct Running<'a> {
 )]
 pub struct BorderHold {
     desktop: Arc<Desktop>,
+}
+
+/// What shows the notice of an act: given the sentence (BACKLOG M-44).
+pub type ActNotice = Arc<dyn Fn(&str) + Send + Sync>;
+
+impl Desktop {
+    /// Sets what tells the person which act starts (see [`ActNotice`]).
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "the tray icon is the MCP server's")
+    )]
+    pub fn set_act_notice(&self, notice: Option<ActNotice>) {
+        if let Ok(mut slot) = self.act_notice.lock() {
+            *slot = notice;
+        }
+    }
+
+    /// Tells the person which act starts and in which mode. Nothing here can fail or hold up the
+    /// act: a poisoned lock is no notice, and a panic in the notice is caught.
+    fn tell_act(&self, kind: &str, mode: crate::origin::Mode) {
+        let notice = self.act_notice.lock().ok().and_then(|slot| slot.clone());
+        if let Some(notice) = notice {
+            let sentence = crate::origin::act_sentence(kind, mode);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notice(&sentence)));
+        }
+    }
 }
 
 impl Desktop {
