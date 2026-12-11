@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `keyboard_type_text` and `keyboard_type_file` stop when another window takes the front while they type (BUG-045):
+  the answer is `partial` (or `interrupted` with nothing typed), code `focus_moved`, with how many characters
+  landed and which window took the front. Before, the rest of the text went to whichever window was in front.
 - `motus clipboard copy|read|paste`: the running Motus's clipboard from the command line, as `Get-Clipboard` and
   `Set-Clipboard`. `copy` takes standard input or `--file`; `paste` copies and presses Ctrl+V in the window in front,
   or in `--window <id>` / `--name <app>` brought to the front first, inside one desktop turn released at the end. The
