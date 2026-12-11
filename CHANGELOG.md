@@ -15,6 +15,8 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-11
+
 - `motus autostart on|off|status`: Motus starts when you sign in (the user's Run key, no administrator rights).
 - `motus restart`: the running Motus quits over its control pipe and this program starts in its place; the control
   pipe answers a new operation, `quit`.
