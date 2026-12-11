@@ -34,7 +34,7 @@ fn environment() -> Vec<(String, String)> {
 /// the settings (read twice, see [`Context::load`]), the real Cargo when it was found, and the
 /// project around the current folder.
 pub(crate) struct Context {
-    /// Motus's data folder (`MOTUS_HOME`, else `%APPDATA%\motus`).
+    /// Motus's data folder (`MOTUS_HOME`, else `%LOCALAPPDATA%\Motus`).
     pub dir: PathBuf,
     pub cwd: PathBuf,
     pub settings: Settings,

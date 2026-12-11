@@ -1,5 +1,5 @@
 //! Configuration (`config.toml`) and the MCP bearer token, both under the user's
-//! `%APPDATA%\motus` (or `MOTUS_HOME` when set, which tests use).
+//! `%LOCALAPPDATA%\Motus` (or `MOTUS_HOME` when set, which tests use).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -433,12 +433,110 @@ pub struct Paths {
     pub prompts: PathBuf,
 }
 
+/// The file the carry-over leaves in the data folder; once it is there the carry-over is not done
+/// again (BACKLOG M-40).
+pub const CARRIED: &str = "carried-over.txt";
+
+/// The data folder: `MOTUS_HOME` when set, else `%LOCALAPPDATA%\Motus`. `None` when neither
+/// variable is set.
+fn home(motus_home: Option<PathBuf>, local: Option<PathBuf>) -> Option<PathBuf> {
+    motus_home.or_else(|| local.map(|local| local.join("Motus")))
+}
+
+/// The data folder of Motus 0.2 and earlier, `%APPDATA%\motus`, when it is still there. Motus
+/// no longer reads it, except to copy into the new folder what that one lacks ([`carry_over`]).
+pub fn old_home() -> Option<PathBuf> {
+    if std::env::var_os("MOTUS_HOME").is_some() {
+        return None;
+    }
+    std::env::var_os("APPDATA")
+        .map(|roaming| PathBuf::from(roaming).join("motus"))
+        .filter(|old| old.is_dir())
+}
+
+/// What the carry-over did: how many files it copied, and which were already in the new folder
+/// and so were left as they are there.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Carried {
+    pub copied: usize,
+    pub kept: Vec<String>,
+}
+
+/// Copies into `new` every file of `old` that `new` lacks, folders included, and then leaves
+/// [`CARRIED`] in `new` (BACKLOG M-40). It never overwrites a file of `new`, never deletes or
+/// changes anything in `old`, and never follows a link. A file is written beside its place and
+/// then takes its name, so an interrupted copy leaves no half file to be mistaken for a whole
+/// one. Without the marker (a failure part way) it runs again next time and copies what is still
+/// missing. `None` when there is nothing to do: the marker is there, or `old` is not a folder.
+/// The sealed files (`token.dpapi`, `ai_key.dpapi`) open in the new folder: same Windows user,
+/// same machine.
+pub fn carry_over(old: &Path, new: &Path) -> std::io::Result<Option<Carried>> {
+    let marker = new.join(CARRIED);
+    if marker.exists() || !old.is_dir() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(new)?;
+    let mut carried = Carried::default();
+    copy_missing(old, new, Path::new(""), &mut carried)?;
+    let mut text = format!(
+        "Copied from {} by Motus {}: {} files; {} were already here and were kept as they are here.\n",
+        old.display(),
+        env!("CARGO_PKG_VERSION"),
+        carried.copied,
+        carried.kept.len()
+    );
+    for kept in &carried.kept {
+        text.push_str(&format!("kept {kept}\n"));
+    }
+    std::fs::write(&marker, text)?;
+    Ok(Some(carried))
+}
+
+fn copy_missing(
+    from: &Path,
+    to: &Path,
+    relative: &Path,
+    carried: &mut Carried,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let name = relative.join(entry.file_name());
+        let target = to.join(entry.file_name());
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            copy_missing(&entry.path(), &target, &name, carried)?;
+        } else if target.exists() {
+            carried.kept.push(name.display().to_string());
+        } else {
+            let mut beside = target.clone().into_os_string();
+            beside.push(".carrying");
+            let beside = PathBuf::from(beside);
+            std::fs::copy(entry.path(), &beside)?;
+            std::fs::rename(&beside, &target)?;
+            carried.copied += 1;
+        }
+    }
+    Ok(())
+}
+
 impl Paths {
+    /// The data folder (`MOTUS_HOME`, else `%LOCALAPPDATA%\Motus`) and its files. Without
+    /// `MOTUS_HOME`, what the folder of Motus 0.2 and earlier (`%APPDATA%\motus`) holds and this one
+    /// lacks is copied here first, once ([`carry_over`]); a copy that fails is tried again on the
+    /// next start and never stops Motus.
     pub fn locate() -> Result<Self, ConfigError> {
-        let dir = std::env::var_os("MOTUS_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("motus")))
-            .ok_or(ConfigError::NoHome)?;
+        let dir = home(
+            std::env::var_os("MOTUS_HOME").map(PathBuf::from),
+            std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        )
+        .ok_or(ConfigError::NoHome)?;
+        if let Some(old) = old_home() {
+            let _ = carry_over(&old, &dir);
+        }
         Ok(Self::under(&dir))
     }
 
@@ -1255,5 +1353,74 @@ mod colour_tests {
             .expect("a colour that is not text never stops Motus either");
         assert_eq!(number.indicator.colour_hybrid, "#E69F00");
         assert_eq!(number.warnings.len(), 1, "{:?}", number.warnings);
+    }
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_is_motus_home_else_local_app_data_and_nothing_without_either() {
+        let local = PathBuf::from(r"C:\Users\x\AppData\Local");
+        assert_eq!(
+            home(Some(PathBuf::from(r"D:\m")), Some(local.clone())),
+            Some(PathBuf::from(r"D:\m"))
+        );
+        assert_eq!(home(None, Some(local.clone())), Some(local.join("Motus")));
+        assert_eq!(home(None, None), None);
+    }
+
+    #[test]
+    fn the_carry_over_copies_what_is_missing_keeps_what_is_there_and_runs_once() {
+        let root = std::env::temp_dir().join(format!("motus-carry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        std::fs::create_dir_all(old.join("recordings")).expect("old");
+        std::fs::create_dir_all(&new).expect("new");
+        std::fs::write(old.join("token.dpapi"), b"sealed").expect("write");
+        std::fs::write(old.join("config.toml"), "[server]\nport = 1\n").expect("write");
+        std::fs::write(old.join("recordings").join("a.mp4"), b"video").expect("write");
+        std::fs::write(new.join("config.toml"), "[server]\nport = 2\n").expect("write");
+
+        let carried = carry_over(&old, &new).expect("carry").expect("done");
+        assert_eq!(carried.copied, 2);
+        assert_eq!(carried.kept, ["config.toml"]);
+        assert_eq!(
+            std::fs::read(new.join("token.dpapi")).expect("read"),
+            b"sealed"
+        );
+        assert_eq!(
+            std::fs::read(new.join("recordings").join("a.mp4")).expect("read"),
+            b"video"
+        );
+        // The new folder's own file is not overwritten, and the old folder is left as it was.
+        assert_eq!(
+            std::fs::read_to_string(new.join("config.toml")).expect("read"),
+            "[server]\nport = 2\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old.join("config.toml")).expect("read"),
+            "[server]\nport = 1\n"
+        );
+        assert!(old.join("token.dpapi").exists());
+        let marker = std::fs::read_to_string(new.join(CARRIED)).expect("marker");
+        assert!(marker.contains("2 files; 1 were already here"), "{marker}");
+        assert!(marker.contains("kept config.toml"), "{marker}");
+        assert!(!new.join("token.dpapi.carrying").exists());
+
+        // Once the marker is there nothing is copied again, even what appears later.
+        std::fs::write(old.join("late.txt"), b"late").expect("write");
+        assert_eq!(carry_over(&old, &new).expect("carry"), None);
+        assert!(!new.join("late.txt").exists());
+
+        // No old folder: nothing to do, and no marker is made.
+        let fresh = root.join("fresh");
+        assert_eq!(
+            carry_over(&root.join("absent"), &fresh).expect("carry"),
+            None
+        );
+        assert!(!fresh.join(CARRIED).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

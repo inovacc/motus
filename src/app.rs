@@ -759,7 +759,7 @@ fn machine_name() -> String {
 }
 
 pub(crate) fn status(lines: &Lines) -> Outcome {
-    let (_, config) = load()?;
+    let (paths, config) = load()?;
     let up = std::net::TcpStream::connect_timeout(
         &([127, 0, 0, 1], config.server.port).into(),
         Duration::from_millis(500),
@@ -768,6 +768,15 @@ pub(crate) fn status(lines: &Lines) -> Outcome {
     lines(&format!("endpoint  {}", config.endpoint()));
     lines(&format!("listening {}", if up { "yes" } else { "no" }));
     lines(&format!("mode      {}", config.server.mode.name()));
+    lines(&format!("folder    {}", paths.dir.display()));
+    // The folder of Motus 0.2 and earlier, still on disk: no longer read (BACKLOG M-40).
+    if let Some(old) = crate::config::old_home() {
+        lines(&format!(
+            "old data  {} is no longer read; what this folder lacked was copied from it ({})",
+            old.display(),
+            paths.dir.join(crate::config::CARRIED).display()
+        ));
+    }
     for warning in &config.warnings {
         lines(&format!("warning   {warning}"));
     }

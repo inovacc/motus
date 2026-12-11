@@ -1,5 +1,5 @@
 //! The operation journal: the last reports, in memory and as JSON lines in
-//! `%APPDATA%\motus\operations.jsonl`, so `actions_status` and idempotency keys survive a
+//! `%LOCALAPPDATA%\Motus\operations.jsonl`, so `actions_status` and idempotency keys survive a
 //! restart.
 //!
 //! A report holds no typed text and no screen content — counts, positions, statuses, field

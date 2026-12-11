@@ -193,7 +193,7 @@ impl Stop {
 }
 
 /// The folder where Motus keeps its files (`config.toml` and the rest): `MOTUS_HOME` when set,
-/// else `%APPDATA%\motus`. A program that keeps files of its own beside Motus's (the build
+/// else `%LOCALAPPDATA%\Motus`. A program that keeps files of its own beside Motus's (the build
 /// governor's `build.toml`) asks here instead of repeating the rule.
 pub fn data_dir() -> Result<std::path::PathBuf, Error> {
     Ok(config::Paths::locate()?.dir)

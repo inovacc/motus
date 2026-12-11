@@ -467,11 +467,13 @@ fn a_query_command_makes_no_directory_and_records_nothing() {
 
 #[test]
 fn the_name_of_the_data_folder_override_is_the_librarys() {
-    // No MOTUS_HOME and no APPDATA: the program says why instead of writing somewhere.
+    // No MOTUS_HOME and no LOCALAPPDATA: the program says why instead of writing somewhere. APPDATA
+    // is removed too, so no carry-over from the folder of Motus 0.2 reaches the real one.
     let sb = sandbox();
     let out = sb
         .motus()
         .env_remove("MOTUS_HOME")
+        .env_remove("LOCALAPPDATA")
         .env_remove("APPDATA")
         .output()
         .unwrap();

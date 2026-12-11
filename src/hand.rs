@@ -52,7 +52,7 @@ pub struct Hand {
 }
 
 impl Hand {
-    /// Starts the engine with the person's Motus settings (`%APPDATA%\motus\config.toml`,
+    /// Starts the engine with the person's Motus settings (`%LOCALAPPDATA%\Motus\config.toml`,
     /// created with the defaults if missing). Fails when the input hooks cannot be installed,
     /// for example because another `Hand` or a Motus server already runs in this process.
     pub fn start() -> Result<Self, Error> {

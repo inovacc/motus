@@ -1,5 +1,5 @@
 # The platform credential
-<!-- rev:004 (RFC 3339) 2026-12-04T00:52:02Z -->
+<!-- rev:005 (RFC 3339) 2026-12-11T11:33:45Z -->
 
 **The credential is optional.** Without it Motus is a complete MCP server: every desktop tool works, and the agent
 you already use decides each step. The credential turns on one more thing, Motus's **own agent**: `motus do`, and the tools `motus_execute` and
@@ -50,7 +50,7 @@ and `motus_submit` answer `ai_key_missing` and change nothing on the desktop.
 
 ## Where the key is kept
 
-In `%APPDATA%\motus\ai_key.dpapi`, encrypted with Windows DPAPI for your Windows user on this machine.
+In `%LOCALAPPDATA%\Motus\ai_key.dpapi`, encrypted with Windows DPAPI for your Windows user on this machine.
 
 - Another user, or the same file copied to another machine, cannot decrypt it. Each machine is given the key once.
 - Motus does not write the key in clear to disk or to its reports.

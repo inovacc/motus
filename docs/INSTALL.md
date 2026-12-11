@@ -1,5 +1,5 @@
 # Installing Motus
-<!-- rev:008 (RFC 3339) 2026-12-11T10:02:51Z -->
+<!-- rev:009 (RFC 3339) 2026-12-11T11:33:45Z -->
 
 Motus is one program, `motus.exe`, for 64-bit Windows 10 and 11. It needs no administrator rights and no
 installer. Pick one of the three ways below.
@@ -107,11 +107,16 @@ Optional: `ffmpeg` on `PATH` lets Motus keep an MP4 of each action.
 
 | What | Where |
 |---|---|
-| Configuration, the sealed credential, the local database | `%APPDATA%\motus` |
-| The AutoItX library a lone `motus.exe` unpacks | `%LOCALAPPDATA%\motus\autoitx` |
+| Configuration, the sealed credential, the local database | `%LOCALAPPDATA%\Motus` |
+| The AutoItX library a lone `motus.exe` unpacks | `%LOCALAPPDATA%\Motus\autoitx` |
 | The program, when installed by the script | `%LOCALAPPDATA%\Programs\Motus` |
 
 `motus config` prints the exact paths on your machine.
+
+Motus 0.2 and earlier kept their data in `%APPDATA%\motus`. The first time a newer Motus starts, it copies from there
+what `%LOCALAPPDATA%\Motus` lacks (a file already there is kept as it is), notes what it did in
+`%LOCALAPPDATA%\Motus\carried-over.txt`, and no longer reads the old folder; `motus status` names it while it
+exists. Delete it once you no longer need it.
 
 ## Updating
 
@@ -121,4 +126,4 @@ Stop Motus first (tray menu, *Salir de Motus*): Windows does not replace a runni
 ## Removing
 
 Quit Motus (*Salir de Motus*), delete `motus.exe` (or `cargo uninstall cli`), remove its folder from your user `PATH`, and delete
-`%APPDATA%\motus` and `%LOCALAPPDATA%\motus` if you also want its data and the stored credential gone.
+`%LOCALAPPDATA%\Motus` (and `%APPDATA%\motus`, left by Motus 0.2 and earlier) if you also want its data and the stored credential gone.
