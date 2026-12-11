@@ -1790,12 +1790,39 @@ pub async fn run_as<M: Model, W: World>(
             }
             // The same act that changed nothing a moment ago, with nothing changed since: it is not
             // run again; the agent is told to reach the element another way (BUG-070).
+            // The request without its idempotency key: the same act asked again carries a new one.
+            let mut asked = call.arguments.clone();
+            if let Some(fields) = asked.as_object_mut() {
+                fields.remove("idempotency_key");
+            }
             let unchanged_key = (
                 call.name.clone(),
-                call.arguments.to_string(),
+                asked.to_string(),
                 "screen_unchanged".to_owned(),
             );
-            let repeats_unchanged = acted_on.is_some() && unchanged_acts.contains(&unchanged_key);
+            let mut repeats_unchanged = false;
+            if let Some(window) = acted_on
+                && unchanged_acts.contains(&unchanged_key)
+            {
+                // The window may have changed since without an act of the agent: it is looked at
+                // again before the repeat is refused.
+                let last = state.before_acts.get(&window).cloned().unwrap_or_default();
+                let now = world
+                    .call(
+                        "screen_capture",
+                        json!({ "window": window, "unless_same_as": last,
+                        "unchanged_up_to_per_thousand": SAME_SCREEN_PER_THOUSAND }),
+                    )
+                    .await;
+                if now["unchanged"] == true {
+                    repeats_unchanged = true;
+                } else {
+                    if let Some(hash) = now["hash"].as_str() {
+                        state.before_acts.insert(window, hash.to_owned());
+                    }
+                    unchanged_acts.clear();
+                }
+            }
             // A tool this agent is not offered is one that is not there.
             let report = if repeats_unchanged {
                 refused("repeats_unchanged", REPEATS_UNCHANGED)
@@ -3827,7 +3854,11 @@ mod tests {
         };
         let script = Script::of(vec![
             Ok(vec![click("A")]),
-            Ok(vec![click("A")]),
+            // The same request with an idempotency key is the same act.
+            Ok(vec![(
+                "control_click",
+                json!({ "window_id": 7, "selector": "A", "idempotency_key": "k2" }),
+            )]),
             Ok(vec![click("B")]),
             Ok(vec![click("A")]),
             Ok(vec![click("A")]),
@@ -3860,8 +3891,8 @@ mod tests {
             .collect();
         let step = |code: &str, unchanged: bool| (code.to_owned(), unchanged);
         // A changed nothing, so A again is refused and not run; B changed the window, so A runs
-        // again and changes nothing; A again is refused a second time, and the run ends (a request
-        // refused twice ends it).
+        // again and changes nothing; A again is refused, and refused once more the run ends (the
+        // same request refused twice; the first refusal carried an idempotency key).
         assert_eq!(
             clicks,
             [
@@ -3870,6 +3901,7 @@ mod tests {
                 step("ok", false),
                 step("ok", true),
                 step("repeats_unchanged", false),
+                step("repeats_unchanged", false),
             ],
             "{report}"
         );
@@ -3877,10 +3909,77 @@ mod tests {
         let seen = screen.0.lock().unwrap();
         // Three clicks ran: a refused repeat is never run.
         assert_eq!(seen.0, 3);
-        // One picture before the first act, then one after each act that ran.
+        // One picture before the first act, one after each act that ran, and one before each
+        // refusal, to see that the window has not changed since.
         assert!(seen.1[0]["unless_same_as"].is_null());
-        assert_eq!(seen.1.len(), 4, "{:?}", seen.1);
-        assert_eq!(seen.1[3]["unless_same_as"], "h2");
+        assert_eq!(seen.1.len(), 7, "{:?}", seen.1);
+        assert_eq!(seen.1[4]["unless_same_as"], "h2");
+    }
+
+    /// BUG-070: an act that changed nothing is asked again after the window changed on its own
+    /// (a page finished loading): the window is looked at first, and the act runs.
+    #[tokio::test]
+    async fn a_repeat_runs_when_the_window_changed_on_its_own() {
+        // The window shows "h1" for its first two pictures, then "h2" without any click.
+        struct Screen(Mutex<(u32, u32)>);
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                let mut seen = self.0.lock().unwrap();
+                match tool {
+                    "mouse_click" => {
+                        seen.0 += 1;
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                    "screen_capture" => {
+                        seen.1 += 1;
+                        let now = if seen.1 >= 3 { "h2" } else { "h1" };
+                        if arguments["unless_same_as"] == now {
+                            return json!({ "status": "completed", "code": "ok", "hash": now, "unchanged": true });
+                        }
+                        json!({ "status": "completed", "code": "ok", "hash": now })
+                    }
+                    _ => {
+                        json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 0, "y": 0 } },
+                        "controls": [
+                            { "selector": "A", "position": { "left": 0, "top": 0, "right": 10, "bottom": 10 } },
+                        ] })
+                    }
+                }
+            }
+        }
+        let click = || ("control_click", json!({ "window_id": 7, "selector": "A" }));
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["control_click".into()]),
+            allow_clarification: false,
+        };
+        let script = Script::of(vec![
+            Ok(vec![click()]),
+            Ok(vec![click()]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let screen = Screen(Mutex::new((0, 0)));
+        let report = run_as(
+            &brief,
+            "click once the page is ready",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["tool"] == "control_click")
+            .map(|s| s["code"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(codes, ["ok", "ok"], "{report}");
+        assert_eq!(screen.0.lock().unwrap().0, 2);
     }
 
     #[tokio::test]
