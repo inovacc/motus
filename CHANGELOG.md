@@ -17,6 +17,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Motus keeps its data in `%LOCALAPPDATA%\Motus` (was `%APPDATA%\motus`). The first start copies from the old folder
+  what the new one lacks, never overwriting a file already there and never changing the old folder, and notes it in
+  `carried-over.txt`; the sealed credential and token still open (same user, same machine). `motus status` shows the
+  folder and names the old one while it exists. `MOTUS_HOME` is unchanged.
 - The tray icon has a "Borde de Motus" submenu: the glow's width (off, 20, 40, 60 or 80 px) and the colour of each
   mode (blue, orange, purple, sky blue or yellow). A choice applies at once, with no restart, and is written to
   `config.toml` (`indicator.border_pixels`, `colour_tools`, `colour_hybrid`, `colour_agent`), keeping the file's

@@ -1,7 +1,7 @@
 //! Minimal console host for running the Motus engine from this repository.
 //!
 //! Run with `cargo run --example host`. The server uses the `MOTUS_HOME` setting or the user's
-//! `%APPDATA%\motus` directory, and stops when Ctrl+C is pressed.
+//! `%LOCALAPPDATA%\Motus` directory, and stops when Ctrl+C is pressed.
 
 use std::sync::Arc;
 

@@ -11,7 +11,7 @@ software below, which Motus carries and which stays under its own terms.
 - **Whose:** Jonathan Bennett and the AutoIt Team, <https://www.autoitscript.com/site/autoit/>. AutoIt and AutoItX
   are their work and their names.
 - **Where it is in Motus:** the file `vendor/autoitx/AutoItX3_x64.dll` of this repository, and inside every
-  64-bit `motus.exe`, which unpacks it under `%LOCALAPPDATA%\motusutoitx` when it runs alone.
+  64-bit `motus.exe`, which unpacks it under `%LOCALAPPDATA%\Motus\autoitx` when it runs alone.
 - **Licence:** the AutoIt end-user licence agreement, a proprietary licence, not an open-source one. Its full text
   is [vendor/autoitx/LICENSE-AutoIt.txt](vendor/autoitx/LICENSE-AutoIt.txt) and is attached to every release of
   Motus beside the program. It allows copies to be "included with your own product" when each copy carries the
