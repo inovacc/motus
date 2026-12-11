@@ -38,6 +38,26 @@ pub fn arguments(text: Option<&str>) -> Result<Value, String> {
 
 /// One line of `--batch`: `{"tool": "...", "arguments": {...}}`, the arguments optional. A blank
 /// line is `None`.
+/// The refusal for calls that take the turn of the desktop and do not give it back: this process
+/// ends after them, and a turn its caller cannot release would hold the desktop until it is
+/// idle (BUG-052). `None` when every `desktop_acquire` has a `desktop_release` after it.
+pub fn lone_turn(calls: &[Call]) -> Option<String> {
+    let mut held = false;
+    for call in calls {
+        match call.tool.as_str() {
+            "desktop_acquire" => held = true,
+            "desktop_release" => held = false,
+            _ => {}
+        }
+    }
+    held.then(|| {
+        "desktop_acquire would take a turn of the desktop that ends with this process and that no other \
+         process can release; give the acquire, the acts and desktop_release in one call: \
+         motus tool --batch, one call per line"
+            .to_owned()
+    })
+}
+
 pub fn batch_line(line: &str) -> Result<Option<Call>, String> {
     if line.trim().is_empty() {
         return Ok(None);
@@ -90,6 +110,29 @@ fn line_of(call: &Call, outcome: &ToolOutcome, image: Option<&Path>) -> Value {
 /// Runs `calls` in order through `forward`, one after the other; the image of a call goes to
 /// `images` when given. A call that cannot reach Motus stops the rest: what follows may need the
 /// turn the failed call was to take. Returns one line per call made and whether any failed.
+/// When a run stops early holding the turn, sends the `desktop_release` it was to send later, so the
+/// turn does not outlive the process (BUG-052). Its answer is one more line.
+async fn give_back(forward: &dyn Forward, rest: &[Call], held: bool, lines: &mut Vec<Value>) {
+    let Some(release) = rest
+        .iter()
+        .find(|c| c.tool == "desktop_release")
+        .filter(|_| held)
+    else {
+        return;
+    };
+    match forward
+        .call(
+            &release.tool,
+            release.arguments.clone(),
+            Some(CLIENT.to_owned()),
+        )
+        .await
+    {
+        Ok(outcome) => lines.push(line_of(release, &outcome, None)),
+        Err(why) => lines.push(json!({ "tool": release.tool, "is_error": true, "error": why })),
+    }
+}
+
 pub async fn call_each(
     forward: &dyn Forward,
     calls: &[Call],
@@ -97,6 +140,8 @@ pub async fn call_each(
 ) -> (Vec<Value>, bool) {
     let mut lines = Vec::new();
     let mut failed = false;
+    // Whether this run holds the turn of the desktop: a run that stops early gives it back (BUG-052).
+    let mut held = false;
     for (index, call) in calls.iter().enumerate() {
         let outcome = forward
             .call(&call.tool, call.arguments.clone(), Some(CLIENT.to_owned()))
@@ -105,9 +150,15 @@ pub async fn call_each(
             Ok(outcome) => outcome,
             Err(why) => {
                 lines.push(json!({ "tool": call.tool, "is_error": true, "error": why }));
+                give_back(forward, &calls[index + 1..], held, &mut lines).await;
                 return (lines, true);
             }
         };
+        match call.tool.as_str() {
+            "desktop_acquire" if !outcome.is_error => held = true,
+            "desktop_release" if !outcome.is_error => held = false,
+            _ => {}
+        }
         let image = match (images, &outcome.png) {
             (Some(dir), Some(png)) => {
                 let path = image_path(dir, index + 1, &call.tool);
@@ -119,6 +170,7 @@ pub async fn call_each(
                             "is_error": true,
                             "error": format!("the image could not be written to {}: {e}", path.display()),
                         }));
+                        give_back(forward, &calls[index + 1..], held, &mut lines).await;
                         return (lines, true);
                     }
                 }
@@ -197,6 +249,10 @@ pub fn run(
             None => None,
         }
     };
+    if let Some(why) = calls.as_deref().and_then(lone_turn) {
+        err(&why);
+        return Ok(2);
+    }
     let forward = Arc::new(reach()?);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -227,6 +283,37 @@ mod tests {
     use motus::{BoxFuture, ToolInfo};
 
     use super::*;
+
+    /// BUG-052: a turn this process takes must be given back in the same call.
+    #[test]
+    fn a_desktop_acquire_without_a_release_after_it_is_refused() {
+        let call = |tool: &str| Call {
+            tool: tool.into(),
+            arguments: json!({}),
+        };
+        let calls = |tools: &[&str]| tools.iter().map(|t| call(t)).collect::<Vec<_>>();
+        assert!(lone_turn(&calls(&["desktop_acquire"])).is_some());
+        assert!(lone_turn(&calls(&["desktop_acquire", "screen_capture"])).is_some());
+        assert!(
+            lone_turn(&calls(&[
+                "desktop_acquire",
+                "desktop_release",
+                "desktop_acquire"
+            ]))
+            .is_some()
+        );
+        assert!(
+            lone_turn(&calls(&[
+                "desktop_acquire",
+                "screen_capture",
+                "desktop_release"
+            ]))
+            .is_none()
+        );
+        assert!(lone_turn(&calls(&["desktop_release"])).is_none());
+        assert!(lone_turn(&calls(&["status"])).is_none());
+        assert!(lone_turn(&[]).is_none());
+    }
 
     #[test]
     fn the_arguments_are_a_json_object_and_none_is_empty() {
@@ -361,6 +448,50 @@ mod tests {
         assert!(lines[0].get("image").is_none());
         assert_eq!(lines[2]["is_error"], true);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BUG-052 and its Codex review: a run that stops early while it holds the turn still sends its
+    /// release; one that does not hold it sends nothing more.
+    #[tokio::test]
+    async fn a_run_that_stops_early_holding_the_turn_gives_it_back() {
+        let fake = Fake {
+            asked: Mutex::new(Vec::new()),
+            answers: Mutex::new(vec![
+                Ok(outcome(json!({"status": "granted"}), None, false)),
+                Err("the running Motus closed the connection".into()),
+                Ok(outcome(json!({"status": "released"}), None, false)),
+            ]),
+        };
+        let run = calls(&[
+            "desktop_acquire",
+            "mouse_click",
+            "screen_capture",
+            "desktop_release",
+        ]);
+        let (lines, failed) = call_each(&fake, &run, None).await;
+        assert!(failed);
+        let asked: Vec<String> = fake
+            .asked
+            .lock()
+            .expect("asked")
+            .iter()
+            .map(|(t, ..)| t.clone())
+            .collect();
+        assert_eq!(asked, ["desktop_acquire", "mouse_click", "desktop_release"]);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[2]["tool"], "desktop_release");
+
+        // An acquire that was refused holds nothing: nothing more is sent.
+        let fake = Fake {
+            asked: Mutex::new(Vec::new()),
+            answers: Mutex::new(vec![
+                Ok(outcome(json!({"status": "refused"}), None, true)),
+                Err("the running Motus closed the connection".into()),
+            ]),
+        };
+        let (lines, _) = call_each(&fake, &run, None).await;
+        assert_eq!(fake.asked.lock().expect("asked").len(), 2);
+        assert_eq!(lines.len(), 2);
     }
 
     #[tokio::test]
