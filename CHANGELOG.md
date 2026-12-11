@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.2.4 - 2026-12-11
+
 - `windows_list` leaves out windows smaller than 32 pixels on a side unless minimized (BUG-050): a 16x16 helper
   window was answered to the person as an open window.
 - `motus update` returns to a caller that reads its output through a pipe (BUG-048): the update no longer passes its
@@ -24,6 +26,7 @@ uploaded. `motus --version` prints the number.
   `motus restart` out of the caller's job when the job allows it, so `Start-Process -Wait` on `motus update` can return.
 - An objective ends with `needs_operator` after three steps answer `elevated_window` (BUG-037), instead of
   running to the step limit: only the person, or a Motus started elevated, can act on an elevated window.
+
 ## 0.2.3 - 2026-12-11
 
 - `keyboard_type_text` and `keyboard_type_file` stop when another window takes the front while they type (BUG-045):
