@@ -108,6 +108,11 @@ pub struct Limits {
 /// The refusals an acquisition's loop meets before it ends.
 const ACQUISITION_REFUSALS_MOST: usize = 10;
 
+/// The `elevated_window` answers an objective meets before it ends with `needs_operator` (BUG-037):
+/// Windows drops input to an elevated window, so only the person, or an elevated Motus, can act there;
+/// the model is not left to spend steps until the step limit.
+const ELEVATED_MOST: usize = 3;
+
 const SYSTEM: &str = "You operate a Windows desktop through Motus's tools to reach the objective \
 the user gives. Work only through the tools. Read a window with windows_inspect before acting on \
 it. Break the objective into subtasks and choose your next action from current observations. \
@@ -1490,6 +1495,13 @@ pub async fn run_as<M: Model, W: World>(
     let mut model_ms = 0u128;
     // (tool, arguments, code) of every step that was not ok: the same one twice ends the run.
     let mut refusals: Vec<(String, String, String)> = Vec::new();
+    // The elevated_window answers per window, and the last window that gave one: a step that names
+    // no window (a key press) went to the window in front, counted as that one, or together with the
+    // other such steps when none is known (no key can be sent while an elevated window stays in
+    // front); a successful windows_activate starts those again.
+    let mut elevated: std::collections::HashMap<Option<i64>, usize> =
+        std::collections::HashMap::new();
+    let mut last_elevated: Option<i64> = None;
     // Where the readings of windows are in `messages`: (tool, window, index).
     let mut readings: Vec<(String, String, usize)> = Vec::new();
     // What old readings took out of the history so far, and over the model calls: the characters
@@ -1916,6 +1928,27 @@ pub async fn run_as<M: Model, W: World>(
                     );
                 }
             } else if code != "ok" {
+                if code == "elevated_window" {
+                    let window = call.arguments["window_id"]
+                        .as_i64()
+                        .or_else(|| call.arguments["window"].as_i64())
+                        .or(last_elevated);
+                    last_elevated = window;
+                    let count = elevated.entry(window).or_insert(0);
+                    *count += 1;
+                    let count = *count;
+                    if count >= ELEVATED_MOST {
+                        break 'run (
+                            "failed",
+                            "needs_operator".into(),
+                            format!(
+                                "{count} steps answered elevated_window for the same window: Windows drops input \
+                                 to an elevated window, so the person, or a Motus started elevated, has to act there"
+                            ),
+                            Vec::new(),
+                        );
+                    }
+                }
                 let seen = (call.name.clone(), call.arguments.to_string(), code.clone());
                 if refusals.contains(&seen) {
                     break 'run (
@@ -1930,6 +1963,12 @@ pub async fn run_as<M: Model, W: World>(
                     );
                 }
                 refusals.push(seen);
+            }
+            // A window brought to the front on purpose: answers that named no window start again, and
+            // they no longer count against the window that answered last.
+            if code == "ok" && call.name == "windows_activate" {
+                elevated.remove(&None);
+                last_elevated = None;
             }
             if code == "ok" {
                 dropped += drop_older_readings(
@@ -2230,6 +2269,9 @@ mod tests {
                     { "selector": "[CLASS:Edit; INSTANCE:2]", "kind": "password",
                       "text_withheld": true, "actions": ["set_text"] },
                 ] }),
+                "keyboard_press_keys" if self.act_code != "ok" => {
+                    json!({ "status": "refused", "code": self.act_code })
+                }
                 "windows_control_act" if self.act_code != "ok" => {
                     json!({ "status": "refused", "code": self.act_code })
                 }
@@ -3802,6 +3844,125 @@ a" })]
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["code"], "stopped_by_person", "{report}");
         assert_eq!(report["usage"]["model_calls"], 2);
+    }
+
+    #[tokio::test]
+    async fn three_elevated_window_answers_end_the_objective_for_the_person() {
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![write("a")]),
+            Ok(vec![write("b")]),
+            Ok(vec![write("c")]),
+            Ok(vec![write("d")]),
+        ]);
+        let mut desk = Desk::new();
+        desk.act_code = "elevated_window";
+        let report = go(&script, &desk, limits()).await;
+        assert_eq!(report["code"], "needs_operator", "{report}");
+        assert!(
+            report["summary"]
+                .as_str()
+                .expect("text")
+                .contains("3 steps answered elevated_window for the same window"),
+            "{report}"
+        );
+        assert_eq!(
+            report["usage"]["model_calls"], 4,
+            "the fourth request is not asked"
+        );
+    }
+
+    #[tokio::test]
+    async fn bringing_a_window_forward_starts_the_windowless_count_again() {
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(
+                ["keyboard_press_keys", "windows_activate"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            allow_clarification: false,
+        };
+        let run = |script| {
+            let brief = &brief;
+            async move {
+                let desk = {
+                    let mut desk = Desk::new();
+                    desk.act_code = "elevated_window";
+                    desk
+                };
+                run_as(
+                    brief,
+                    "keys",
+                    limits(),
+                    "motus-exec-test",
+                    &script,
+                    &desk,
+                    &|_, _| {},
+                    &AtomicBool::new(false),
+                )
+                .await
+            }
+        };
+        let script = Script::of(vec![
+            Ok(vec![key("tab")]),
+            Ok(vec![key("enter")]),
+            Ok(vec![("windows_activate", json!({ "window_id": 7 }))]),
+            Ok(vec![key("esc")]),
+            Ok(vec![("give_up", json!({ "reason": "moved on" }))]),
+        ]);
+        let report = run(script).await;
+        assert_eq!(report["summary"], "moved on", "{report}");
+        // Without bringing a window forward, the third windowless answer ends the objective.
+        let stuck = Script::of(vec![
+            Ok(vec![key("tab")]),
+            Ok(vec![key("enter")]),
+            Ok(vec![key("esc")]),
+            Ok(vec![("give_up", json!({ "reason": "never asked" }))]),
+        ]);
+        let report = run(stuck).await;
+        assert_eq!(report["code"], "needs_operator", "{report}");
+        assert_eq!(report["usage"]["model_calls"], 3);
+    }
+
+    #[tokio::test]
+    async fn elevated_answers_on_different_windows_do_not_add_up() {
+        let on = |window: i64, value: &str| {
+            (
+                "windows_control_act",
+                json!({ "window_id": window, "selector": EDIT, "action": "set_text", "value": value }),
+            )
+        };
+        let script = Script::of(vec![
+            Ok(vec![
+                inspect(),
+                ("windows_inspect", json!({ "window": 8 })),
+                ("windows_inspect", json!({ "window": 9 })),
+            ]),
+            Ok(vec![on(7, "a")]),
+            Ok(vec![on(8, "b")]),
+            Ok(vec![on(9, "c")]),
+            Ok(vec![("give_up", json!({ "reason": "elsewhere" }))]),
+        ]);
+        let mut desk = Desk::new();
+        desk.act_code = "elevated_window";
+        let report = go(&script, &desk, limits()).await;
+        assert_eq!(report["summary"], "elsewhere", "{report}");
+        assert_eq!(report["usage"]["model_calls"], 5);
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .filter_map(|s| s["code"].as_str())
+            .filter(|c| *c == "elevated_window")
+            .collect();
+        assert_eq!(
+            codes.len(),
+            3,
+            "each window answered elevated once: {report}"
+        );
     }
 
     #[tokio::test]

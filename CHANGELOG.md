@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- An objective ends with `needs_operator` after three steps answer `elevated_window` (BUG-037), instead of
+  running to the step limit: only the person, or a Motus started elevated, can act on an elevated window.
 ## 0.2.3 - 2026-12-11
 
 - `keyboard_type_text` and `keyboard_type_file` stop when another window takes the front while they type (BUG-045):
