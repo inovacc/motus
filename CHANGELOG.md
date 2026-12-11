@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.2.2 - 2026-12-11
+
 - Every notification is off by default (operator, 2026-12-11): `indicator.announce_callers` (which application is
   using Motus), `announce_acts` and the new `announce_notices` (what needs you) each turn one on. The tray menu
   still counts what waits for you.
