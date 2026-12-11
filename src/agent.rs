@@ -128,6 +128,11 @@ const ACTS_ON_A_WINDOW: [&str; 5] = [
 ];
 /// How long the window is given to repaint before it is compared after an act.
 const AFTER_ACT_MS: u64 = 250;
+
+/// Why a repeat of an act that changed nothing is not run (BUG-070).
+const REPEATS_UNCHANGED: &str = "this same request changed nothing on the screen a moment ago and the \
+     window has not changed since: it is not run again. Reach the element another way: \
+     screen_click_label on its visible text, or another control";
 /// The longest address `browser_go` types.
 const BROWSER_ADDRESS_CHARS: usize = 2048;
 /// The programs `browser_go` drives: the file name `windows_list` gives as `process`.
@@ -1783,312 +1788,328 @@ pub async fn run_as<M: Model, W: World>(
                     state.before_acts.insert(window, hash.to_owned());
                 }
             }
+            // The same act that changed nothing a moment ago, with nothing changed since: it is not
+            // run again; the agent is told to reach the element another way (BUG-070).
+            let unchanged_key = (
+                call.name.clone(),
+                call.arguments.to_string(),
+                "screen_unchanged".to_owned(),
+            );
+            let repeats_unchanged = acted_on.is_some() && unchanged_acts.contains(&unchanged_key);
             // A tool this agent is not offered is one that is not there.
-            let report = match if brief.offers(&call.name) {
-                call.name.as_str()
+            let report = if repeats_unchanged {
+                refused("repeats_unchanged", REPEATS_UNCHANGED)
             } else {
-                ""
-            } {
-                "windows_list" => world.call("windows_list", json!({})).await,
-                "windows_activate" => match call.arguments["window_id"].as_i64() {
-                    // Browsing may bring a window to the front (BUG-060): a covered window cannot be read.
-                    Some(window)
-                        if (limits.allow_mutations || limits.browse) && !limits.acquisition =>
-                    {
-                        world
-                            .call(
-                                "windows_activate",
-                                json!({"window_id": window, "idempotency_key": state.key()}),
-                            )
-                            .await
-                    }
-                    Some(_) => refused(
-                        "mutation_not_allowed",
-                        "this objective may not activate a window",
-                    ),
-                    None => refused("invalid", "window_id is required"),
-                },
-                // The frame of a window, without the pointer (BACKLOG M-45): as windows_activate, only
-                // an objective that may change things, and never an acquisition.
-                "windows_set_state" | "windows_close" => {
-                    let tool = if call.name == "windows_close" {
-                        "windows_close"
-                    } else {
-                        "windows_set_state"
-                    };
-                    match call.arguments["window_id"].as_i64() {
-                        Some(window) if limits.allow_mutations && !limits.acquisition => {
-                            let mut arguments =
-                                json!({"window_id": window, "idempotency_key": state.key()});
-                            if tool == "windows_set_state" {
-                                arguments["state"] = call.arguments["state"].clone();
-                            }
-                            world.call(tool, arguments).await
+                match if brief.offers(&call.name) {
+                    call.name.as_str()
+                } else {
+                    ""
+                } {
+                    "windows_list" => world.call("windows_list", json!({})).await,
+                    "windows_activate" => match call.arguments["window_id"].as_i64() {
+                        // Browsing may bring a window to the front (BUG-060): a covered window cannot be read.
+                        Some(window)
+                            if (limits.allow_mutations || limits.browse) && !limits.acquisition =>
+                        {
+                            world
+                                .call(
+                                    "windows_activate",
+                                    json!({"window_id": window, "idempotency_key": state.key()}),
+                                )
+                                .await
                         }
                         Some(_) => refused(
                             "mutation_not_allowed",
-                            "this objective may not change a window",
+                            "this objective may not activate a window",
                         ),
                         None => refused("invalid", "window_id is required"),
-                    }
-                }
-                "windows_inspect" => match call.arguments["window"].as_i64() {
-                    Some(window) => state.inspect(window).await,
-                    None => refused("invalid", "window is required"),
-                },
-                "windows_control_act" => state.act(&call.arguments).await,
-                "screen_click_label" => state.click_label(&call.arguments).await,
-                "control_click" => state.click(&call.arguments).await,
-                "control_scroll" => state.wheel_or_drag("control_scroll", &call.arguments).await,
-                "control_drag" => state.wheel_or_drag("control_drag", &call.arguments).await,
-                "screen_ask" => match (
-                    call.arguments["window"].as_i64(),
-                    call.arguments["question"].as_str(),
-                ) {
-                    (Some(window), Some(question)) if !question.trim().is_empty() => {
-                        // The same question about a picture that has not changed is answered again
-                        // without the model (M-50): Motus compares the hash before it asks.
-                        let key = (window, question.trim().to_owned());
-                        let mut look = json!({ "window": window, "ask": question });
-                        let fresh = call.arguments["fresh"] == true;
-                        if let Some((hash, _)) = state.asked.get(&key).filter(|_| !fresh) {
-                            look["unless_same_as"] = json!(hash);
-                            look["unchanged_up_to_per_thousand"] = json!(SAME_SCREEN_PER_THOUSAND);
+                    },
+                    // The frame of a window, without the pointer (BACKLOG M-45): as windows_activate, only
+                    // an objective that may change things, and never an acquisition.
+                    "windows_set_state" | "windows_close" => {
+                        let tool = if call.name == "windows_close" {
+                            "windows_close"
+                        } else {
+                            "windows_set_state"
+                        };
+                        match call.arguments["window_id"].as_i64() {
+                            Some(window) if limits.allow_mutations && !limits.acquisition => {
+                                let mut arguments =
+                                    json!({"window_id": window, "idempotency_key": state.key()});
+                                if tool == "windows_set_state" {
+                                    arguments["state"] = call.arguments["state"].clone();
+                                }
+                                world.call(tool, arguments).await
+                            }
+                            Some(_) => refused(
+                                "mutation_not_allowed",
+                                "this objective may not change a window",
+                            ),
+                            None => refused("invalid", "window_id is required"),
                         }
-                        let report = world.call("screen_capture", look).await;
-                        match (report["unchanged"] == true && !fresh, state.asked.get(&key)) {
-                            (true, Some((hash, answer))) => {
-                                state.skipped += 1;
-                                json!({ "status": "completed", "code": "ok", "unchanged": true,
+                    }
+                    "windows_inspect" => match call.arguments["window"].as_i64() {
+                        Some(window) => state.inspect(window).await,
+                        None => refused("invalid", "window is required"),
+                    },
+                    "windows_control_act" => state.act(&call.arguments).await,
+                    "screen_click_label" => state.click_label(&call.arguments).await,
+                    "control_click" => state.click(&call.arguments).await,
+                    "control_scroll" => {
+                        state.wheel_or_drag("control_scroll", &call.arguments).await
+                    }
+                    "control_drag" => state.wheel_or_drag("control_drag", &call.arguments).await,
+                    "screen_ask" => match (
+                        call.arguments["window"].as_i64(),
+                        call.arguments["question"].as_str(),
+                    ) {
+                        (Some(window), Some(question)) if !question.trim().is_empty() => {
+                            // The same question about a picture that has not changed is answered again
+                            // without the model (M-50): Motus compares the hash before it asks.
+                            let key = (window, question.trim().to_owned());
+                            let mut look = json!({ "window": window, "ask": question });
+                            let fresh = call.arguments["fresh"] == true;
+                            if let Some((hash, _)) = state.asked.get(&key).filter(|_| !fresh) {
+                                look["unless_same_as"] = json!(hash);
+                                look["unchanged_up_to_per_thousand"] =
+                                    json!(SAME_SCREEN_PER_THOUSAND);
+                            }
+                            let report = world.call("screen_capture", look).await;
+                            match (report["unchanged"] == true && !fresh, state.asked.get(&key)) {
+                                (true, Some((hash, answer))) => {
+                                    state.skipped += 1;
+                                    json!({ "status": "completed", "code": "ok", "unchanged": true,
                                     "model_call_skipped": true, "hash": hash, "answer": answer,
                                     "changed_per_thousand": report["changed_per_thousand"].as_u64().unwrap_or(0),
                                     "detail": "the window looks as when this question was last answered; ask with fresh true if a small change matters" })
-                            }
-                            _ => {
-                                // The reading is a model call of this objective: its tokens are the objective's.
-                                input_tokens +=
-                                    report["usage"]["input_tokens"].as_u64().unwrap_or(0);
-                                output_tokens +=
-                                    report["usage"]["output_tokens"].as_u64().unwrap_or(0);
-                                if let (Some(hash), Some(answer)) =
-                                    (report["hash"].as_str(), report["answer"].as_str())
-                                {
-                                    state
-                                        .asked
-                                        .insert(key, (hash.to_owned(), answer.to_owned()));
                                 }
+                                _ => {
+                                    // The reading is a model call of this objective: its tokens are the objective's.
+                                    input_tokens +=
+                                        report["usage"]["input_tokens"].as_u64().unwrap_or(0);
+                                    output_tokens +=
+                                        report["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                                    if let (Some(hash), Some(answer)) =
+                                        (report["hash"].as_str(), report["answer"].as_str())
+                                    {
+                                        state
+                                            .asked
+                                            .insert(key, (hash.to_owned(), answer.to_owned()));
+                                    }
+                                    report
+                                }
+                            }
+                        }
+                        _ => refused("invalid", "window and question are required"),
+                    },
+                    "message_caller" => match call.arguments["text"].as_str() {
+                        Some(text) => match world.tell_caller(text) {
+                            Ok(()) => {
+                                json!({ "action": "message_caller", "status": "completed", "code": "ok" })
+                            }
+                            Err(why) => refused("not_available", why),
+                        },
+                        None => refused("invalid", "text is required"),
+                    },
+                    "browser_go" => state.browser_go(&call.arguments).await,
+                    "keyboard_press_keys" => {
+                        state
+                            .keyboard("keyboard_press_keys", "keys", &call.arguments)
+                            .await
+                    }
+                    "keyboard_type_text" => {
+                        state
+                            .keyboard("keyboard_type_text", "text", &call.arguments)
+                            .await
+                    }
+                    "files_inventory" => {
+                        world
+                            .call(
+                                "files_inventory",
+                                json!({ "folder": call.arguments["folder"] }),
+                            )
+                            .await
+                    }
+                    "files_plan" => {
+                        world
+                            .call("files_plan", json!({ "folder": call.arguments["folder"] }))
+                            .await
+                    }
+                    "agent_run" if state.started >= AGENT_RUNS_MOST => refused(
+                        "agent_runs_limit",
+                        "this objective has started the runs it may start",
+                    ),
+                    "agent_run" => match (
+                        call.arguments["agent"].as_str().map(str::trim),
+                        call.arguments["objective"].as_str().map(str::trim),
+                    ) {
+                        (Some(agent), Some(objective))
+                            if !agent.is_empty() && !objective.is_empty() =>
+                        {
+                            state.started += 1;
+                            // The run it starts changes the desktop only if this objective may.
+                            world.call("agent_run", json!({ "agent": agent, "objective": objective, "allow_mutations": limits.allow_mutations, "browse": limits.browse })).await
+                        }
+                        _ => refused("invalid", "agent and objective are required"),
+                    },
+                    "screen_text" => match call.arguments["window"].as_i64() {
+                        Some(window) => text_seen(
+                            window,
+                            &world
+                                .call(
+                                    "screen_capture",
+                                    json!({ "window": window, "read_text": true }),
+                                )
+                                .await,
+                        ),
+                        None => refused("invalid", "window is required"),
+                    },
+                    "screen_changed" => match call.arguments["window"].as_i64() {
+                        Some(window) => {
+                            let mut look = json!({ "window": window });
+                            if let Some(last) = state.looks.get(&window) {
+                                look["unless_same_as"] = json!(last);
+                            }
+                            let report = world.call("screen_capture", look).await;
+                            if report["status"] == "completed" {
+                                let first = !state.looks.contains_key(&window);
+                                if let Some(hash) = report["hash"].as_str() {
+                                    state.looks.insert(window, hash.to_owned());
+                                }
+                                // The picture stays in Motus: the loop gets the answer only.
+                                json!({ "status": "completed", "code": "ok", "window": window, "first_look": first,
+                                "changed": !first && report["unchanged"] != true })
+                            } else {
                                 report
                             }
                         }
-                    }
-                    _ => refused("invalid", "window and question are required"),
-                },
-                "message_caller" => match call.arguments["text"].as_str() {
-                    Some(text) => match world.tell_caller(text) {
-                        Ok(()) => {
-                            json!({ "action": "message_caller", "status": "completed", "code": "ok" })
-                        }
-                        Err(why) => refused("not_available", why),
+                        None => refused("invalid", "window is required"),
                     },
-                    None => refused("invalid", "text is required"),
-                },
-                "browser_go" => state.browser_go(&call.arguments).await,
-                "keyboard_press_keys" => {
-                    state
-                        .keyboard("keyboard_press_keys", "keys", &call.arguments)
-                        .await
-                }
-                "keyboard_type_text" => {
-                    state
-                        .keyboard("keyboard_type_text", "text", &call.arguments)
-                        .await
-                }
-                "files_inventory" => {
-                    world
-                        .call(
-                            "files_inventory",
-                            json!({ "folder": call.arguments["folder"] }),
-                        )
-                        .await
-                }
-                "files_plan" => {
-                    world
-                        .call("files_plan", json!({ "folder": call.arguments["folder"] }))
-                        .await
-                }
-                "agent_run" if state.started >= AGENT_RUNS_MOST => refused(
-                    "agent_runs_limit",
-                    "this objective has started the runs it may start",
-                ),
-                "agent_run" => match (
-                    call.arguments["agent"].as_str().map(str::trim),
-                    call.arguments["objective"].as_str().map(str::trim),
-                ) {
-                    (Some(agent), Some(objective))
-                        if !agent.is_empty() && !objective.is_empty() =>
-                    {
-                        state.started += 1;
-                        // The run it starts changes the desktop only if this objective may.
-                        world.call("agent_run", json!({ "agent": agent, "objective": objective, "allow_mutations": limits.allow_mutations, "browse": limits.browse })).await
-                    }
-                    _ => refused("invalid", "agent and objective are required"),
-                },
-                "screen_text" => match call.arguments["window"].as_i64() {
-                    Some(window) => text_seen(
-                        window,
-                        &world
-                            .call(
-                                "screen_capture",
-                                json!({ "window": window, "read_text": true }),
-                            )
-                            .await,
+                    // A program may change anything: only where the caller allowed changes.
+                    "command_run" if !limits.allow_mutations => refused(
+                        "mutation_not_allowed",
+                        "this objective may not change anything",
                     ),
-                    None => refused("invalid", "window is required"),
-                },
-                "screen_changed" => match call.arguments["window"].as_i64() {
-                    Some(window) => {
-                        let mut look = json!({ "window": window });
-                        if let Some(last) = state.looks.get(&window) {
-                            look["unless_same_as"] = json!(last);
-                        }
-                        let report = world.call("screen_capture", look).await;
-                        if report["status"] == "completed" {
-                            let first = !state.looks.contains_key(&window);
-                            if let Some(hash) = report["hash"].as_str() {
-                                state.looks.insert(window, hash.to_owned());
+                    "command_run" => match call.arguments["program"]
+                        .as_str()
+                        .filter(|p| !p.trim().is_empty())
+                    {
+                        Some(program) => {
+                            // Only what the loop may choose: no folder, no environment, no longer time.
+                            let mut run = json!({ "program": program });
+                            for field in ["args", "stdin"] {
+                                if !call.arguments[field].is_null() {
+                                    run[field] = call.arguments[field].clone();
+                                }
                             }
-                            // The picture stays in Motus: the loop gets the answer only.
-                            json!({ "status": "completed", "code": "ok", "window": window, "first_look": first,
-                                "changed": !first && report["unchanged"] != true })
-                        } else {
+                            let report = world.call("command_run", run).await;
+                            files_moved |= report["status"] == "completed";
                             report
                         }
-                    }
-                    None => refused("invalid", "window is required"),
-                },
-                // A program may change anything: only where the caller allowed changes.
-                "command_run" if !limits.allow_mutations => refused(
-                    "mutation_not_allowed",
-                    "this objective may not change anything",
-                ),
-                "command_run" => match call.arguments["program"]
-                    .as_str()
-                    .filter(|p| !p.trim().is_empty())
-                {
-                    Some(program) => {
-                        // Only what the loop may choose: no folder, no environment, no longer time.
-                        let mut run = json!({ "program": program });
-                        for field in ["args", "stdin"] {
-                            if !call.arguments[field].is_null() {
-                                run[field] = call.arguments[field].clone();
-                            }
-                        }
-                        let report = world.call("command_run", run).await;
+                        None => refused("invalid", "program is required"),
+                    },
+                    // Moving files is a change: only where the caller allowed changes.
+                    "files_apply" if !limits.allow_mutations => refused(
+                        "mutation_not_allowed",
+                        "this objective may not change anything",
+                    ),
+                    "files_apply" => {
+                        let report = world
+                            .call(
+                                "files_apply",
+                                json!({ "plan_id": call.arguments["plan_id"] }),
+                            )
+                            .await;
                         files_moved |= report["status"] == "completed";
                         report
                     }
-                    None => refused("invalid", "program is required"),
-                },
-                // Moving files is a change: only where the caller allowed changes.
-                "files_apply" if !limits.allow_mutations => refused(
-                    "mutation_not_allowed",
-                    "this objective may not change anything",
-                ),
-                "files_apply" => {
-                    let report = world
-                        .call(
-                            "files_apply",
-                            json!({ "plan_id": call.arguments["plan_id"] }),
+                    "evidence_add" => world.call("evidence_add", call.arguments.clone()).await,
+                    "evidence_limit" => world.call("evidence_limit", call.arguments.clone()).await,
+                    "ask_clarification" if brief.allow_clarification => {
+                        let questions = call.arguments["questions"]
+                            .as_array()
+                            .filter(|items| (1..=5).contains(&items.len()))
+                            .and_then(|items| {
+                                let mut questions = Vec::with_capacity(items.len());
+                                let mut total = 0usize;
+                                for item in items {
+                                    let question = item.as_str()?.trim();
+                                    let chars = question.chars().count();
+                                    if chars == 0 || chars > 500 {
+                                        return None;
+                                    }
+                                    total += chars;
+                                    if total > 1500 {
+                                        return None;
+                                    }
+                                    questions.push(question.to_owned());
+                                }
+                                Some(questions)
+                            });
+                        if let Some(questions) = questions {
+                            let summary = questions
+                                .iter()
+                                .enumerate()
+                                .map(|(index, question)| format!("{}. {question}", index + 1))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            state.clarification_questions = Some(questions.clone());
+                            state.note(json!({
+                                "tool": "ask_clarification",
+                                "status": "completed",
+                                "code": "needs_clarification",
+                                "question_count": questions.len()
+                            }));
+                            break 'run (
+                                "interrupted",
+                                "needs_clarification".into(),
+                                summary,
+                                Vec::new(),
+                            );
+                        }
+                        refused(
+                            "invalid_clarification",
+                            "questions must contain 1 to 5 non-empty questions, at most 500 characters each and 1500 characters total",
                         )
-                        .await;
-                    files_moved |= report["status"] == "completed";
-                    report
-                }
-                "evidence_add" => world.call("evidence_add", call.arguments.clone()).await,
-                "evidence_limit" => world.call("evidence_limit", call.arguments.clone()).await,
-                "ask_clarification" if brief.allow_clarification => {
-                    let questions = call.arguments["questions"]
-                        .as_array()
-                        .filter(|items| (1..=5).contains(&items.len()))
-                        .and_then(|items| {
-                            let mut questions = Vec::with_capacity(items.len());
-                            let mut total = 0usize;
-                            for item in items {
-                                let question = item.as_str()?.trim();
-                                let chars = question.chars().count();
-                                if chars == 0 || chars > 500 {
-                                    return None;
-                                }
-                                total += chars;
-                                if total > 1500 {
-                                    return None;
-                                }
-                                questions.push(question.to_owned());
-                            }
-                            Some(questions)
-                        });
-                    if let Some(questions) = questions {
-                        let summary = questions
-                            .iter()
-                            .enumerate()
-                            .map(|(index, question)| format!("{}. {question}", index + 1))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        state.clarification_questions = Some(questions.clone());
-                        state.note(json!({
-                            "tool": "ask_clarification",
-                            "status": "completed",
-                            "code": "needs_clarification",
-                            "question_count": questions.len()
-                        }));
-                        break 'run (
-                            "interrupted",
-                            "needs_clarification".into(),
-                            summary,
-                            Vec::new(),
-                        );
                     }
-                    refused(
-                        "invalid_clarification",
-                        "questions must contain 1 to 5 non-empty questions, at most 500 characters each and 1500 characters total",
-                    )
-                }
-                // An acquisition changes nothing: its end is the evidence it kept, not a check.
-                "finish" if limits.acquisition => {
-                    let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
-                    state.note(
-                        json!({ "tool": "finish", "status": "completed", "code": "answered" }),
-                    );
-                    break 'run ("completed", "answered".into(), summary, Vec::new());
-                }
-                "finish" => match state.verify(&call.arguments).await {
-                    Ok(held) => {
+                    // An acquisition changes nothing: its end is the evidence it kept, not a check.
+                    "finish" if limits.acquisition => {
                         let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
-                        match brief.output_broken(&summary) {
-                            // The agent's contract for its answer: it goes on until the answer has that shape.
-                            Some(why) => refused("output_contract", why),
-                            None => {
-                                // Nothing was changed and nothing was asked to be checked: an answer.
-                                let code = if held.is_empty() && !files_moved {
-                                    "answered"
-                                } else {
-                                    "done"
-                                };
-                                state.note(json!({ "tool": "finish", "status": "completed",
+                        state.note(
+                            json!({ "tool": "finish", "status": "completed", "code": "answered" }),
+                        );
+                        break 'run ("completed", "answered".into(), summary, Vec::new());
+                    }
+                    "finish" => match state.verify(&call.arguments).await {
+                        Ok(held) => {
+                            let summary =
+                                call.arguments["summary"].as_str().unwrap_or("").to_owned();
+                            match brief.output_broken(&summary) {
+                                // The agent's contract for its answer: it goes on until the answer has that shape.
+                                Some(why) => refused("output_contract", why),
+                                None => {
+                                    // Nothing was changed and nothing was asked to be checked: an answer.
+                                    let code = if held.is_empty() && !files_moved {
+                                        "answered"
+                                    } else {
+                                        "done"
+                                    };
+                                    state.note(json!({ "tool": "finish", "status": "completed",
                                     "code": code }));
-                                break 'run ("completed", code.into(), summary, held);
+                                    break 'run ("completed", code.into(), summary, held);
+                                }
                             }
                         }
-                    }
-                    Err(why) => why,
-                },
-                "give_up" => {
-                    let reason = call.arguments["reason"].as_str().unwrap_or("").to_owned();
-                    state.note(json!({ "tool": "give_up", "status": "completed",
+                        Err(why) => why,
+                    },
+                    "give_up" => {
+                        let reason = call.arguments["reason"].as_str().unwrap_or("").to_owned();
+                        state.note(json!({ "tool": "give_up", "status": "completed",
                         "code": "needs_operator" }));
-                    break 'run ("failed", "needs_operator".into(), reason, Vec::new());
+                        break 'run ("failed", "needs_operator".into(), reason, Vec::new());
+                    }
+                    _ => refused("unknown_tool", "that tool is not offered"),
                 }
-                _ => refused("unknown_tool", "that tool is not offered"),
             };
             let mut report = report;
             if let (Some(window), true) = (acted_on, report["code"] == "ok")
@@ -2104,8 +2125,11 @@ pub async fn run_as<M: Model, W: World>(
                     .await;
                 if after["unchanged"] == true {
                     report["screen_unchanged"] = json!(true);
-                    report["screen_note"] =
-                        json!("the window looks as before this act: it changed nothing visible");
+                    report["screen_note"] = json!(
+                        "the window looks as before this act: it changed nothing visible. The same \
+                         request will not be run again until the window changes: reach the element \
+                         another way (screen_click_label on its visible text, or another control)"
+                    );
                 } else if let Some(hash) = after["hash"].as_str() {
                     state.before_acts.insert(window, hash.to_owned());
                     // The window changed: an act that changed nothing before may change it now.
@@ -2140,25 +2164,9 @@ pub async fn run_as<M: Model, W: World>(
                 step["evidence"] = report["evidence"].clone();
             }
             state.note(step);
-            // The same act that changed nothing, twice: asking a third time will not change it (M-50).
-            if report["screen_unchanged"] == true {
-                let seen = (
-                    call.name.clone(),
-                    call.arguments.to_string(),
-                    "screen_unchanged".to_owned(),
-                );
-                if unchanged_acts.contains(&seen) {
-                    break 'run (
-                        "failed",
-                        "needs_operator".into(),
-                        format!(
-                            "{} changed nothing on the screen twice for the same request",
-                            call.name
-                        ),
-                        Vec::new(),
-                    );
-                }
-                unchanged_acts.push(seen);
+            // An act that changed nothing is remembered until the window changes (M-50).
+            if report["screen_unchanged"] == true && !unchanged_acts.contains(&unchanged_key) {
+                unchanged_acts.push(unchanged_key.clone());
             }
             // An acquisition pauses with the cause, to be resumed by the person (design 4.4).
             if limits.acquisition
@@ -3776,8 +3784,8 @@ mod tests {
     /// M-50: an act is compared with the window before it; the same act that changed nothing twice
     /// ends the run, and an act that changed the window does not count.
     #[tokio::test]
-    async fn an_act_that_changed_nothing_says_so_and_twice_ends_the_run() {
-        // Window 7 shows "h1" until the third click, then "h2".
+    async fn an_act_that_changed_nothing_is_not_repeated_and_insisting_ends_the_run() {
+        // Window 7 shows "h1" until the second click, then "h2".
         struct Screen(Mutex<(u32, Vec<Value>)>);
         impl World for Screen {
             async fn call(&self, tool: &'static str, arguments: Value) -> Value {
@@ -3789,7 +3797,7 @@ mod tests {
                     }
                     "screen_capture" => {
                         seen.1.push(arguments.clone());
-                        let now = if seen.0 >= 3 { "h2" } else { "h1" };
+                        let now = if seen.0 >= 2 { "h2" } else { "h1" };
                         if arguments["unless_same_as"] == now {
                             return json!({ "status": "completed", "code": "ok", "hash": now, "unchanged": true });
                         }
@@ -3819,6 +3827,7 @@ mod tests {
         };
         let script = Script::of(vec![
             Ok(vec![click("A")]),
+            Ok(vec![click("A")]),
             Ok(vec![click("B")]),
             Ok(vec![click("A")]),
             Ok(vec![click("A")]),
@@ -3837,22 +3846,41 @@ mod tests {
             &AtomicBool::new(false),
         )
         .await;
-        let unchanged: Vec<bool> = report["steps"]
+        let clicks: Vec<(String, bool)> = report["steps"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|s| s["tool"] == "control_click")
-            .map(|s| s["screen_unchanged"] == true)
+            .map(|s| {
+                (
+                    s["code"].as_str().unwrap_or("").to_owned(),
+                    s["screen_unchanged"] == true,
+                )
+            })
             .collect();
-        // A and B changed nothing; the third click changed the window; the fourth and fifth did not,
-        // and the fifth is the same request a second time: the run ends there.
-        assert_eq!(unchanged, [true, true, false, true, true], "{report}");
+        let step = |code: &str, unchanged: bool| (code.to_owned(), unchanged);
+        // A changed nothing, so A again is refused and not run; B changed the window, so A runs
+        // again and changes nothing; A again is refused a second time, and the run ends (a request
+        // refused twice ends it).
+        assert_eq!(
+            clicks,
+            [
+                step("ok", true),
+                step("repeats_unchanged", false),
+                step("ok", false),
+                step("ok", true),
+                step("repeats_unchanged", false),
+            ],
+            "{report}"
+        );
         assert_eq!(report["code"], "needs_operator", "{report}");
         let seen = screen.0.lock().unwrap();
-        // One picture before the first act, then one after each act, measured against the last.
+        // Three clicks ran: a refused repeat is never run.
+        assert_eq!(seen.0, 3);
+        // One picture before the first act, then one after each act that ran.
         assert!(seen.1[0]["unless_same_as"].is_null());
-        assert_eq!(seen.1.len(), 6, "{:?}", seen.1);
-        assert_eq!(seen.1[4]["unless_same_as"], "h2");
+        assert_eq!(seen.1.len(), 4, "{:?}", seen.1);
+        assert_eq!(seen.1[3]["unless_same_as"], "h2");
     }
 
     #[tokio::test]
