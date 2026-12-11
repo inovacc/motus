@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Test only: the stdio start-up test picks a port nothing answers on instead of failing when another process
+  took the free port it was given (BUG-051).
 - `status` marks each recent operation `yours: true` or `false`: every local session shares one scope, and another
   session's acts were shown as the caller's (BUG-058). Each operation now records the local session that ran it.
 ## 0.3.0 - 2026-12-11

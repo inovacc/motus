@@ -383,10 +383,22 @@ fn listening(home: &Path) -> bool {
         .success()
 }
 
+/// A data folder whose port nothing answers on right now. `free_port` gives the port back before
+/// Motus binds it, and `motus status` counts any listener on it, so another process can take it in
+/// between (BUG-051, seen once while another build ran); a taken port is skipped, not failed on.
+fn quiet_home() -> tempfile::TempDir {
+    for _ in 0..10 {
+        let data = home(free_port());
+        if !listening(data.path()) {
+            return data;
+        }
+    }
+    panic!("ten free ports in a row were answered on by another process");
+}
+
 #[test]
 fn a_stdio_server_with_no_motus_up_starts_one_that_serves_it_and_outlives_it() {
-    let data = home(free_port());
-    assert!(!listening(data.path()), "nothing listens before");
+    let data = quiet_home();
     let mut stdio = motus(data.path(), &["mcp", "stdio"])
         .spawn()
         .expect("motus mcp stdio starts");
