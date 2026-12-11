@@ -763,7 +763,8 @@ impl Desktop {
     ) -> Value {
         let kind = action.kind();
         let me = Arc::clone(self);
-        match crate::code::to_end(async move { me.run_owned(action, key, caller).await }).await {
+        // The act runs on a task of its own and keeps the mark of who decided it (BACKLOG M-43).
+        match crate::origin::to_end(async move { me.run_owned(action, key, caller).await }).await {
             Some(report) => report,
             None => serde_json::to_value(blank(
                 &new_id(),

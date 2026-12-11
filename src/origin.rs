@@ -36,6 +36,19 @@ pub async fn run_as_agent<F: Future>(work: F) -> F::Output {
     AGENT.scope(AgentRun::default(), work).await
 }
 
+/// Runs `work` on a task of its own, as [`crate::code::to_end`] does, carrying this task's mark: an
+/// act the agent awaits stays the agent's on the task that carries it out.
+pub async fn to_end<F>(work: F) -> Option<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    match AGENT.try_with(Clone::clone) {
+        Ok(run) => crate::code::to_end(AGENT.scope(run, work)).await,
+        Err(_) => crate::code::to_end(work).await,
+    }
+}
+
 /// Inside a run of the agent, notes that the caller's message reached it.
 #[cfg_attr(
     not(feature = "server"),
@@ -113,6 +126,15 @@ mod tests {
         .await;
         assert_eq!(inside, (Mode::Agent, Mode::Agent, Mode::Hybrid));
         assert_eq!(now(), Mode::Tools, "the mark ends with the run");
+        // An act carried out on a task of its own keeps the mark, and the caller's message as well.
+        let spawned = run_as_agent(async {
+            let agent = to_end(async { now() }).await;
+            heard();
+            (agent, to_end(async { now() }).await)
+        })
+        .await;
+        assert_eq!(spawned, (Some(Mode::Agent), Some(Mode::Hybrid)));
+        assert_eq!(to_end(async { now() }).await, Some(Mode::Tools));
         // A second run starts alone again.
         assert_eq!(run_as_agent(async { now() }).await, Mode::Agent);
     }
