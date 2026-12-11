@@ -108,6 +108,11 @@ pub struct Limits {
 /// The refusals an acquisition's loop meets before it ends.
 const ACQUISITION_REFUSALS_MOST: usize = 10;
 
+/// The `elevated_window` answers an objective meets before it ends with `needs_operator` (BUG-037):
+/// Windows drops input to an elevated window, so only the person, or an elevated Motus, can act there;
+/// the model is not left to spend steps until the step limit.
+const ELEVATED_MOST: usize = 3;
+
 const SYSTEM: &str = "You operate a Windows desktop through Motus's tools to reach the objective \
 the user gives. Work only through the tools. Read a window with windows_inspect before acting on \
 it. Break the objective into subtasks and choose your next action from current observations. \
@@ -1490,6 +1495,7 @@ pub async fn run_as<M: Model, W: World>(
     let mut model_ms = 0u128;
     // (tool, arguments, code) of every step that was not ok: the same one twice ends the run.
     let mut refusals: Vec<(String, String, String)> = Vec::new();
+    let mut elevated = 0usize;
     // Where the readings of windows are in `messages`: (tool, window, index).
     let mut readings: Vec<(String, String, usize)> = Vec::new();
     // What old readings took out of the history so far, and over the model calls: the characters
@@ -1916,6 +1922,20 @@ pub async fn run_as<M: Model, W: World>(
                     );
                 }
             } else if code != "ok" {
+                if code == "elevated_window" {
+                    elevated += 1;
+                    if elevated >= ELEVATED_MOST {
+                        break 'run (
+                            "failed",
+                            "needs_operator".into(),
+                            format!(
+                                "{elevated} steps answered elevated_window: Windows drops input to an elevated \
+                                 window, so the person, or a Motus started elevated, has to act there"
+                            ),
+                            Vec::new(),
+                        );
+                    }
+                }
                 let seen = (call.name.clone(), call.arguments.to_string(), code.clone());
                 if refusals.contains(&seen) {
                     break 'run (
@@ -3802,6 +3822,32 @@ a" })]
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["code"], "stopped_by_person", "{report}");
         assert_eq!(report["usage"]["model_calls"], 2);
+    }
+
+    #[tokio::test]
+    async fn three_elevated_window_answers_end_the_objective_for_the_person() {
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![write("a")]),
+            Ok(vec![write("b")]),
+            Ok(vec![write("c")]),
+            Ok(vec![write("d")]),
+        ]);
+        let mut desk = Desk::new();
+        desk.act_code = "elevated_window";
+        let report = go(&script, &desk, limits()).await;
+        assert_eq!(report["code"], "needs_operator", "{report}");
+        assert!(
+            report["summary"]
+                .as_str()
+                .expect("text")
+                .contains("3 steps answered elevated_window"),
+            "{report}"
+        );
+        assert_eq!(
+            report["usage"]["model_calls"], 4,
+            "the fourth request is not asked"
+        );
     }
 
     #[tokio::test]
