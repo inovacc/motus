@@ -469,13 +469,21 @@ pub struct Carried {
 /// one. Without the marker (a failure part way) it runs again next time and copies what is still
 /// missing. `None` when there is nothing to do: the marker is there, or `old` is not a folder.
 /// The sealed files (`token.dpapi`, `ai_key.dpapi`) open in the new folder: same Windows user,
-/// same machine.
+/// same machine. One process at a time does it ([`CARRYING`]); another that starts meanwhile
+/// goes on without it and finds the copy done or does it on a later start.
 pub fn carry_over(old: &Path, new: &Path) -> std::io::Result<Option<Carried>> {
-    let marker = new.join(CARRIED);
-    if marker.exists() || !old.is_dir() {
+    if new.join(CARRIED).exists() || !old.is_dir() {
         return Ok(None);
     }
     std::fs::create_dir_all(new)?;
+    let Some(_lock) = CarryLock::take(&new.join(CARRYING))? else {
+        return Ok(None);
+    };
+    // Looked at again under the lock: the process that held it may have finished.
+    let marker = new.join(CARRIED);
+    if marker.exists() {
+        return Ok(None);
+    }
     let mut carried = Carried::default();
     copy_missing(old, new, Path::new(""), &mut carried)?;
     let mut text = format!(
@@ -492,35 +500,129 @@ pub fn carry_over(old: &Path, new: &Path) -> std::io::Result<Option<Carried>> {
     Ok(Some(carried))
 }
 
+/// The lock file of the carry-over in the new folder: made with `create_new`, so one process
+/// holds it; taken over when it is older than [`CARRY_LOCK_STALE`] (a process that died with it).
+const CARRYING: &str = "carrying-over.lock";
+const CARRY_LOCK_STALE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The carry-over's lock, removed when dropped.
+struct CarryLock(PathBuf);
+
+impl CarryLock {
+    /// The lock, or `None` while another process holds it.
+    fn take(path: &Path) -> std::io::Result<Option<Self>> {
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(_) => return Ok(Some(Self(path.to_path_buf()))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = std::fs::metadata(path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|at| at.elapsed().ok())
+                        .is_some_and(|age| age > CARRY_LOCK_STALE);
+                    if !stale {
+                        return Ok(None);
+                    }
+                    let _ = std::fs::remove_file(path);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl Drop for CarryLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Whether `path` is a link (or a junction), which the carry-over never follows or writes through.
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// A SQLite database's journal files: copied as part of the database's snapshot, never on their own.
+fn is_sqlite_journal(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.ends_with(".sqlite-wal")
+        || name.ends_with(".sqlite-shm")
+        || name.ends_with(".sqlite-journal")
+}
+
 fn copy_missing(
     from: &Path,
     to: &Path,
     relative: &Path,
     carried: &mut Carried,
 ) -> std::io::Result<()> {
+    if is_link(to) {
+        carried.kept.push(format!(
+            "{} (a link here, not followed)",
+            relative.display()
+        ));
+        return Ok(());
+    }
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let kind = entry.file_type()?;
         let name = relative.join(entry.file_name());
         let target = to.join(entry.file_name());
-        if kind.is_symlink() {
+        if kind.is_symlink() || is_sqlite_journal(&entry.file_name()) {
             continue;
         }
         if kind.is_dir() {
             copy_missing(&entry.path(), &target, &name, carried)?;
-        } else if target.exists() {
+        } else if target.exists() || is_link(&target) {
             carried.kept.push(name.display().to_string());
         } else {
+            // Beside its place first, named for this process, then renamed into place.
             let mut beside = target.clone().into_os_string();
-            beside.push(".carrying");
+            beside.push(format!(".carrying-{}", std::process::id()));
             let beside = PathBuf::from(beside);
-            std::fs::copy(entry.path(), &beside)?;
-            std::fs::rename(&beside, &target)?;
+            let _ = std::fs::remove_file(&beside);
+            let copied = if entry.file_name().to_string_lossy().ends_with(".sqlite") {
+                snapshot_sqlite(&entry.path(), &beside)
+            } else {
+                std::fs::copy(entry.path(), &beside).map(|_| ())
+            };
+            if let Err(e) = copied.and_then(|()| std::fs::rename(&beside, &target)) {
+                let _ = std::fs::remove_file(&beside);
+                return Err(e);
+            }
             carried.copied += 1;
         }
     }
     Ok(())
+}
+
+/// A consistent copy of a SQLite database, through SQLite itself (`VACUUM INTO`): what an older
+/// Motus has committed counts even while it still holds the database open with its journal.
+#[cfg(feature = "server")]
+fn snapshot_sqlite(from: &Path, to: &Path) -> std::io::Result<()> {
+    let failed = |e: rusqlite::Error| std::io::Error::other(e.to_string());
+    let db = rusqlite::Connection::open_with_flags(
+        from,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(failed)?;
+    db.execute("VACUUM INTO ?1", [to.to_string_lossy()])
+        .map_err(failed)?;
+    Ok(())
+}
+
+/// Without the server there is no SQLite here: the database is left for a full Motus to carry.
+#[cfg(not(feature = "server"))]
+fn snapshot_sqlite(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "a database is carried over by a Motus built with the server",
+    ))
 }
 
 impl Paths {
@@ -1421,6 +1523,61 @@ mod home_tests {
             None
         );
         assert!(!fresh.join(CARRIED).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod carry_sqlite_tests {
+    use super::*;
+
+    #[test]
+    fn a_database_still_open_with_its_journal_is_carried_whole_and_its_journal_is_not_copied() {
+        let root = std::env::temp_dir().join(format!("motus-carry-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        std::fs::create_dir_all(&old).expect("old");
+        // An older Motus holds the database open in WAL mode with a row not yet checkpointed.
+        let open = rusqlite::Connection::open(old.join("operations.sqlite")).expect("open");
+        open.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('committed');",
+        )
+        .expect("write");
+        assert!(old.join("operations.sqlite-wal").exists());
+
+        let carried = carry_over(&old, &new).expect("carry").expect("done");
+        assert_eq!(carried.copied, 1, "{carried:?}");
+        assert!(!new.join("operations.sqlite-wal").exists());
+        assert!(!new.join("operations.sqlite-shm").exists());
+        let copy = rusqlite::Connection::open(new.join("operations.sqlite")).expect("copy");
+        let v: String = copy
+            .query_row("SELECT v FROM t", [], |row| row.get(0))
+            .expect("the committed row is in the copy");
+        assert_eq!(v, "committed");
+        drop((open, copy));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_second_process_goes_on_without_the_carry_over_while_the_first_holds_its_lock() {
+        let root = std::env::temp_dir().join(format!("motus-carry-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        std::fs::create_dir_all(&old).expect("old");
+        std::fs::create_dir_all(&new).expect("new");
+        std::fs::write(old.join("a.txt"), b"a").expect("write");
+        let held = CarryLock::take(&new.join(CARRYING))
+            .expect("take")
+            .expect("held");
+        assert_eq!(carry_over(&old, &new).expect("carry"), None);
+        assert!(!new.join("a.txt").exists() && !new.join(CARRIED).exists());
+        drop(held);
+        assert_eq!(
+            carry_over(&old, &new).expect("carry").expect("done").copied,
+            1
+        );
+        assert!(!new.join(CARRYING).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
