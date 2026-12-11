@@ -64,7 +64,7 @@ pub(crate) fn run(
                 trail: Some(paths.audit.clone()),
                 approvals: Some(paths.operations.clone()),
             })
-            .with_mode(config.server.mode),
+            .with_mode(config.server.mode_with(paths.ai_key.is_file())),
         );
         desktop.set_act_notice(act_notice(
             tray_notifier(tray.as_ref()),
@@ -361,7 +361,7 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop, port: Option<&str>) -> Outcom
                     trail: Some(paths.audit.clone()),
                     approvals: Some(paths.operations.clone()),
                 })
-                .with_mode(config.server.mode),
+                .with_mode(config.server.mode_with(paths.ai_key.is_file())),
         );
         let served = serve_stdio(
             crate::mcp::MotusMcp::new(tools, "stdio".into()),
@@ -873,7 +873,10 @@ pub(crate) fn status(lines: &Lines) -> Outcome {
     .is_ok();
     lines(&format!("endpoint  {}", config.endpoint()));
     lines(&format!("listening {}", if up { "yes" } else { "no" }));
-    lines(&format!("mode      {}", config.server.mode.name()));
+    lines(&format!(
+        "mode      {}",
+        config.server.mode_with(paths.ai_key.is_file()).name()
+    ));
     lines(&format!("folder    {}", paths.dir.display()));
     // The folder of Motus 0.2 and earlier, still on disk: no longer read (BACKLOG M-40).
     if let Some(old) = crate::config::old_home() {

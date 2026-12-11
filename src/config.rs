@@ -185,8 +185,22 @@ pub struct Server {
     pub port: u16,
     /// Who drives the desktop through MCP (operator, 2026-12-10): `tools`, the harness alone
     /// (no objective tools); `agent`, Motus's own agent (objective tools and the tools that
-    /// only look); `hybrid`, both, the harness and Motus's agent together. Default `hybrid`.
-    pub mode: Mode,
+    /// only look); `hybrid`, both, the harness and Motus's agent together. Not set: `agent` when the
+    /// Platform key is stored, `hybrid` without it (operator, 2026-12-11: Motus is agentic; the
+    /// subsidised Platform budget is spent through it). Read it with [`Server::mode_with`].
+    pub mode: Option<Mode>,
+}
+
+impl Server {
+    /// The mode Motus serves: the one set in `config.toml`, else `agent` when a Platform key is
+    /// stored (`key_stored`), else `hybrid`, since an agent with no key cannot run.
+    pub fn mode_with(&self, key_stored: bool) -> Mode {
+        self.mode.unwrap_or(if key_stored {
+            Mode::Agent
+        } else {
+            Mode::Hybrid
+        })
+    }
 }
 
 /// Who drives the desktop through MCP ([`Server::mode`]).
@@ -333,7 +347,7 @@ impl Default for Server {
     fn default() -> Self {
         Self {
             port: DEFAULT_PORT,
-            mode: Mode::default(),
+            mode: None,
         }
     }
 }
@@ -986,7 +1000,10 @@ mod tests {
         assert_eq!(c.server.port, 5000);
         assert_eq!(c.activity.resume_after_seconds, 60);
         assert_eq!(c.endpoint(), "http://127.0.0.1:5000/mcp");
-        assert_eq!(c.server.mode, Mode::Hybrid);
+        // Not set: agent with a stored key, hybrid without one.
+        assert_eq!(c.server.mode, None);
+        assert_eq!(c.server.mode_with(true), Mode::Agent);
+        assert_eq!(c.server.mode_with(false), Mode::Hybrid);
     }
 
     #[test]
@@ -997,8 +1014,13 @@ mod tests {
             ("hybrid", Mode::Hybrid),
         ] {
             let c = Config::parse(&format!("[server]\nmode = \"{text}\"\n")).expect("parses");
-            assert_eq!(c.server.mode, mode);
-            assert_eq!(c.server.mode.name(), text);
+            assert_eq!(c.server.mode, Some(mode));
+            assert_eq!(c.server.mode_with(true).name(), text);
+            assert_eq!(
+                c.server.mode_with(false),
+                mode,
+                "a mode set is kept with or without a key"
+            );
         }
         assert!(Config::parse("[server]\nmode = \"\"\n").is_err());
         assert!(Config::parse("[server]\nmode = \"Tools\"\n").is_err());
