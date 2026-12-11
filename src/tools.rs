@@ -1670,6 +1670,15 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => windows_control_act(&self.desktop, &self.caller, a).await,
                 Err(refused) => refused,
             },
+            // The frame of a window, without the pointer (BACKLOG M-45).
+            "windows_set_state" => match parse::<SetStateArgs>(tool, arguments) {
+                Ok(a) => windows_set_state(&self.desktop, &self.caller, a).await,
+                Err(refused) => refused,
+            },
+            "windows_close" => match parse::<CloseWindowArgs>(tool, arguments) {
+                Ok(a) => windows_close(&self.desktop, &self.caller, a).await,
+                Err(refused) => refused,
+            },
             "files_inventory" | "files_plan" => {
                 match parse::<crate::mcp::FilesFolderArgs>(tool, arguments) {
                     Ok(a) if tool == "files_plan" => files_plan(a).await,
