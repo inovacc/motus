@@ -71,6 +71,36 @@ pub fn now() -> Mode {
         .unwrap_or(Mode::Tools)
 }
 
+/// What the person reads when an act starts with the glow down (BACKLOG M-44): the act and its
+/// mode, in the language of the tray. Never typed text, a window title or screen content.
+pub fn act_sentence(kind: &str, mode: Mode) -> String {
+    let act = match kind {
+        "mouse_move" => "Mover el puntero",
+        "mouse_click" => "Clic",
+        "mouse_double_click" => "Doble clic",
+        "mouse_scroll" => "Desplazar",
+        "mouse_drag" => "Arrastrar",
+        "keyboard_type_text" => "Escribir texto",
+        "keyboard_press_keys" => "Pulsar teclas",
+        "keyboard_hold_keys" => "Mantener teclas pulsadas",
+        "windows_activate" => "Traer una ventana al frente",
+        "windows_minimize" => "Minimizar una ventana",
+        "windows_set_state" => "Cambiar el tamaño de una ventana",
+        "windows_move" => "Mover una ventana",
+        "windows_close" => "Cerrar una ventana",
+        "windows_control_act" => "Actuar sobre un control",
+        "windows_set_topmost" => "Fijar una ventana encima",
+        "clipboard_paste" => "Pegar",
+        _ => "Actuar en el escritorio",
+    };
+    let mode = match mode {
+        Mode::Tools => "modo herramientas",
+        Mode::Hybrid => "modo híbrido",
+        Mode::Agent => "modo agente",
+    };
+    format!("{act} · {mode}")
+}
+
 /// The glow's colour for each mode, as `config.toml` gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Glow {
@@ -137,6 +167,26 @@ mod tests {
         assert_eq!(to_end(async { now() }).await, Some(Mode::Tools));
         // A second run starts alone again.
         assert_eq!(run_as_agent(async { now() }).await, Mode::Agent);
+    }
+
+    #[test]
+    fn the_notice_names_the_act_and_its_mode_and_nothing_else() {
+        assert_eq!(
+            act_sentence("mouse_click", Mode::Tools),
+            "Clic · modo herramientas"
+        );
+        assert_eq!(
+            act_sentence("windows_set_state", Mode::Hybrid),
+            "Cambiar el tamaño de una ventana · modo híbrido"
+        );
+        assert_eq!(
+            act_sentence("keyboard_type_text", Mode::Agent),
+            "Escribir texto · modo agente"
+        );
+        assert_eq!(
+            act_sentence("", Mode::Agent),
+            "Actuar en el escritorio · modo agente"
+        );
     }
 
     #[test]
