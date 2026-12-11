@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.2.3 - 2026-12-11
+
 - `keyboard_type_text` and `keyboard_type_file` stop when another window takes the front while they type (BUG-045):
   the answer is `partial` (or `interrupted` with nothing typed), code `focus_moved`, with how many characters
   landed and which window took the front. Before, the rest of the text went to whichever window was in front.
