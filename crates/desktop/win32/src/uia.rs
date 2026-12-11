@@ -200,6 +200,12 @@ pub fn kind_name(control_type: i32) -> &'static str {
     }
 }
 
+/// Whether an element's children are read after the window's own controls: a document (a web page,
+/// an editor's text) can hold more elements than the list keeps (BUG-062).
+fn deferred(kind: &str) -> bool {
+    kind == "document"
+}
+
 /// Whether an element is left out of the list with everything under it: the title bar (the
 /// window's frame actions cover it) and scroll bars.
 fn skipped_with_its_children(kind: &str) -> bool {
@@ -333,18 +339,29 @@ pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, 
             ..Elements::default()
         };
         let until = std::time::Instant::now() + WALK_BUDGET;
-        walk(&walker, &root, 1, until, &mut out);
+        // The window's own controls first, then what its documents hold: a page of hundreds of
+        // elements used up the 200 before a browser's address bar was reached (BUG-062).
+        let mut documents = Vec::new();
+        walk(&walker, &root, 1, until, &mut out, Some(&mut documents));
+        for (document, depth) in documents {
+            if out.truncated {
+                break;
+            }
+            walk(&walker, &document, depth + 1, until, &mut out, None);
+        }
         Ok(out)
     }
 }
 
-/// Lists the children of `parent`, each before its own children.
+/// Lists the children of `parent`, each before its own children. With `documents`, a document's
+/// children are not walked now: the document is listed and kept there, with its depth, for later.
 unsafe fn walk(
     walker: &windows::Win32::UI::Accessibility::IUIAutomationTreeWalker,
     parent: &IUIAutomationElement,
     depth: u32,
     until: std::time::Instant,
     out: &mut Elements,
+    mut documents: Option<&mut Vec<(IUIAutomationElement, u32)>>,
 ) {
     // SAFETY: property reads and tree steps on live elements; an error ends that branch.
     unsafe {
@@ -390,8 +407,20 @@ unsafe fn walk(
                         value,
                     });
                 }
-                if depth < MAX_DEPTH {
-                    walk(walker, &element, depth + 1, until, out);
+                // A document at the deepest level is not deferred: its children would pass MAX_DEPTH.
+                if let (true, true, Some(later)) =
+                    (deferred(kind), depth < MAX_DEPTH, documents.as_deref_mut())
+                {
+                    later.push((element.clone(), depth));
+                } else if depth < MAX_DEPTH {
+                    walk(
+                        walker,
+                        &element,
+                        depth + 1,
+                        until,
+                        out,
+                        documents.as_deref_mut(),
+                    );
                     if out.truncated {
                         return;
                     }
@@ -419,6 +448,16 @@ fn read_value(element: &IUIAutomationElement) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// BUG-062: only a document waits; the controls around it are listed first.
+    #[test]
+    fn only_a_document_is_read_after_the_window_controls() {
+        assert_eq!(super::kind_name(50030), "document");
+        assert!(super::deferred(super::kind_name(50030)));
+        for kind in [50000, 50004, 50033, 50026] {
+            assert!(!super::deferred(super::kind_name(kind)), "{kind}");
+        }
+    }
+
     use super::*;
 
     #[test]
