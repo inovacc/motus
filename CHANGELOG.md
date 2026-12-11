@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.3.2 - 2026-12-11
+
 - `motus run` (the autostart Run key, a shortcut, the installer) lets go of a console opened only for it, as a
   double click does: no terminal window stays over the desktop, and closing one no longer ends Motus. Typed at a
   prompt it still prints there; `--no-tray` keeps its console.

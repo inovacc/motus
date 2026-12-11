@@ -1,5 +1,5 @@
 # Installing Motus
-<!-- rev:015 (RFC 3339) 2026-12-11T18:09:24Z -->
+<!-- rev:016 (RFC 3339) 2026-12-11T19:09:53Z -->
 
 Motus is one program, `motus.exe`, for 64-bit Windows 10 and 11. It needs no administrator rights and no
 installer. Pick one of the three ways below.
@@ -27,7 +27,7 @@ version or a folder:
 
 ```powershell
 irm https://raw.githubusercontent.com/inovacc/motus/main/scripts/install.ps1 -OutFile install.ps1
-.\install.ps1 -Version v0.3.1 -InstallDir C:\Tools\Motus
+.\install.ps1 -Version v0.3.2 -InstallDir C:\Tools\Motus
 ```
 
 The program is not code-signed. Windows SmartScreen may warn the first time you open it by double click;
