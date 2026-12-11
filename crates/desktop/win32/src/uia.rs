@@ -407,7 +407,10 @@ unsafe fn walk(
                         value,
                     });
                 }
-                if let (true, Some(later)) = (deferred(kind), documents.as_deref_mut()) {
+                // A document at the deepest level is not deferred: its children would pass MAX_DEPTH.
+                if let (true, true, Some(later)) =
+                    (deferred(kind), depth < MAX_DEPTH, documents.as_deref_mut())
+                {
                     later.push((element.clone(), depth));
                 } else if depth < MAX_DEPTH {
                     walk(
