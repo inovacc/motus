@@ -17,6 +17,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- The tray icon has a "Borde de Motus" submenu: the glow's width (off, 20, 40, 60 or 80 px) and the colour of each
+  mode (blue, orange, purple, sky blue or yellow). A choice applies at once, with no restart, and is written to
+  `config.toml` (`indicator.border_pixels`, `colour_tools`, `colour_hybrid`, `colour_agent`), keeping the file's
+  comments.
 - Motus's own agent minimizes, maximizes, restores and closes a window with `windows_set_state` and
   `windows_close`, as the harness does, instead of moving the pointer to the frame buttons. The built-in `desktop`
   agent has both; an agent a person defines lists them. An objective that may only read, and an acquisition, change

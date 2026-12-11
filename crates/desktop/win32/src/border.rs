@@ -149,6 +149,11 @@ pub struct Border {
     thread: Option<JoinHandle<()>>,
     target: Arc<Mutex<Option<(Rect, Rgb)>>>,
     excluded: bool,
+    /// The glow's width in physical pixels, read by the border's thread at each draw.
+    thickness: Arc<std::sync::atomic::AtomicI32>,
+    /// Set by [`Border::retire`]: a border turned off is never drawn again, even by an act that
+    /// took its handle before.
+    retired: std::sync::atomic::AtomicBool,
     /// Whether the border is drawn now.
     up: Arc<std::sync::atomic::AtomicBool>,
     /// Counts the shows and the hides: a hide that waited acts only if nothing came after it.
@@ -164,10 +169,12 @@ impl Border {
     pub fn start(thickness: i32) -> Result<Self, Error> {
         let target = Arc::new(Mutex::new(None));
         let shared = Arc::clone(&target);
+        let thickness = Arc::new(std::sync::atomic::AtomicI32::new(thickness));
+        let width = Arc::clone(&thickness);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(u32, bool), Error>>(1);
         let thread = std::thread::Builder::new()
             .name("motus-border".into())
-            .spawn(move || border_thread(thickness, &shared, &ready_tx))
+            .spawn(move || border_thread(&width, &shared, &ready_tx))
             .map_err(|e| Error::new("spawn border thread", e.to_string()))?;
         match ready_rx.recv() {
             Ok(Ok((thread_id, excluded))) => Ok(Self {
@@ -175,6 +182,8 @@ impl Border {
                 thread: Some(thread),
                 target,
                 excluded,
+                thickness,
+                retired: std::sync::atomic::AtomicBool::new(false),
                 up: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 turn: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 lead: std::time::Duration::ZERO,
@@ -198,9 +207,20 @@ impl Border {
     /// then waits [`Border::lead`] before it acts, so the border is seen first.
     pub fn show(&self, area: Rect, colour: Rgb) -> bool {
         use std::sync::atomic::Ordering;
+        // Checked and set under the target's lock, which `retire` holds while it marks the
+        // border: a show either lands before the retirement (and is cleared by it) or sees it.
+        let mut target = self
+            .target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.retired.load(Ordering::Acquire) {
+            return false;
+        }
         self.turn.fetch_add(1, Ordering::AcqRel);
         let fresh = !self.up.swap(true, Ordering::AcqRel);
-        self.set(Some((area, colour)));
+        *target = Some((area, colour));
+        drop(target);
+        wake(self.thread_id);
         fresh
     }
 
@@ -245,6 +265,35 @@ impl Border {
         self.set(None);
     }
 
+    /// Changes the glow's width, in physical pixels; the next draw uses it.
+    pub fn set_thickness(&self, thickness: i32) {
+        self.thickness
+            .store(thickness, std::sync::atomic::Ordering::Release);
+        // The thread draws again with the target it holds now, so a new width is seen during a
+        // long act too; the target itself is left as it is, so a hide is never undone.
+        wake(self.thread_id);
+    }
+
+    /// Takes the border away for good: hidden now, and [`Border::show`] draws nothing after it.
+    pub fn retire(&self) {
+        use std::sync::atomic::Ordering;
+        let mut target = self
+            .target
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.retired.store(true, Ordering::Release);
+        self.turn.fetch_add(1, Ordering::AcqRel);
+        self.up.store(false, Ordering::Release);
+        *target = None;
+        drop(target);
+        wake(self.thread_id);
+    }
+
+    /// The glow's width now, in physical pixels.
+    pub fn thickness(&self) -> i32 {
+        self.thickness.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn set(&self, area: Option<(Rect, Rgb)>) {
         post(&self.target, self.thread_id, area);
     }
@@ -255,6 +304,11 @@ fn post(target: &Mutex<Option<(Rect, Rgb)>>, thread_id: u32, area: Option<(Rect,
     if let Ok(mut target) = target.lock() {
         *target = area;
     }
+    wake(thread_id);
+}
+
+/// Tells the border's thread to draw what its target holds now.
+fn wake(thread_id: u32) {
     // SAFETY: posting a thread message without pointers; a failure means the thread is
     // gone, and then there is no border to update.
     let _ = unsafe { PostThreadMessageW(thread_id, WM_BORDER_UPDATE, WPARAM(0), LPARAM(0)) };
@@ -281,7 +335,7 @@ unsafe extern "system" fn border_proc(
 }
 
 fn border_thread(
-    thickness: i32,
+    thickness: &std::sync::atomic::AtomicI32,
     target: &Mutex<Option<(Rect, Rgb)>>,
     ready: &mpsc::SyncSender<Result<(u32, bool), Error>>,
 ) {
@@ -298,8 +352,18 @@ fn border_thread(
     // SAFETY: `msg` is a valid MSG; GetMessageW returns 0 on WM_QUIT and -1 on error.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         if msg.hwnd.is_invalid() && msg.message == WM_BORDER_UPDATE {
-            let area = target.lock().ok().and_then(|t| *t);
-            apply(&windows.hwnds, area, thickness);
+            // The target stays locked while it is drawn: `retire` and `show` wait for the draw, so
+            // a target cleared by `retire` is never painted after it returns. Drawing touches only
+            // this thread's own windows and takes no other lock.
+            let held = target
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            apply(
+                &windows.hwnds,
+                *held,
+                thickness.load(std::sync::atomic::Ordering::Acquire),
+            );
+            drop(held);
             continue;
         }
         // SAFETY: `msg` was filled by GetMessageW.

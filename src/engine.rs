@@ -53,6 +53,10 @@ pub(crate) fn engine(
             config.evidence.debug || crate::evidence::debug_from_env(),
         ),
         border,
+        border_timing: (
+            Duration::from_millis(config.indicator.border_lead_ms),
+            Duration::from_millis(config.indicator.border_linger_ms),
+        ),
         glow: crate::origin::Glow::of(&config.indicator),
         emergency_file: Some(paths.emergency_stop.clone()),
     }));

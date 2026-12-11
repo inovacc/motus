@@ -39,7 +39,7 @@ pub(crate) fn run(
         // The icon first: the tools are told which notification, if any, to show when the
         // application using Motus changes.
         let tray = if options.tray {
-            match start_tray(&desktop, &stop) {
+            match start_tray(&desktop, &stop, &paths.config) {
                 Ok(tray) => Some(tray),
                 Err(e) => {
                     lines(&format!("tray icon unavailable: {e}"));
@@ -163,11 +163,34 @@ fn ai_key_told(stored: &Outcome) -> (String, bool) {
 }
 
 /// The icon and its menu: Pause and Resume drive the emergency stop, Quit stops the server.
-fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tray>, Error> {
+fn start_tray(
+    desktop: &Arc<Desktop>,
+    stop: &Stop,
+    config: &std::path::Path,
+) -> Result<Arc<win32::tray::Tray>, Error> {
     use win32::tray::{Tray, TrayEvent};
     let desktop = Arc::clone(desktop);
     let stop = stop.clone();
+    let config = config.to_path_buf();
+    win32::tray::show_glow(desktop.glow_menu());
     let tray = Tray::start(Box::new(move |event| match event {
+        // The glow's width and colours (BACKLOG M-42): applied at once, kept in config.toml.
+        TrayEvent::GlowWidth(pixels) => {
+            let done = desktop.set_glow_width(pixels).and_then(|()| {
+                crate::config::set_indicator(&config, "border_pixels", i64::from(pixels))
+            });
+            glow_told(&desktop, done);
+        }
+        TrayEvent::GlowColour { mode, colour } => {
+            let (mode, key) = match mode {
+                0 => (crate::origin::Mode::Tools, "colour_tools"),
+                1 => (crate::origin::Mode::Hybrid, "colour_hybrid"),
+                _ => (crate::origin::Mode::Agent, "colour_agent"),
+            };
+            desktop.set_glow_colour(mode, colour);
+            let done = crate::config::set_indicator(&config, key, crate::config::hex(colour));
+            glow_told(&desktop, done);
+        }
         TrayEvent::Pause => desktop.set_emergency(true),
         TrayEvent::Resume => desktop.set_emergency(false),
         TrayEvent::Quit => stop.stop(),
@@ -190,6 +213,22 @@ fn start_tray(desktop: &Arc<Desktop>, stop: &Stop) -> Result<Arc<win32::tray::Tr
         }
     }))?;
     Ok(Arc::new(tray))
+}
+
+/// After a glow choice: the menu marks what holds now, and the person is told when it could not
+/// be applied or kept.
+fn glow_told(desktop: &Desktop, done: Result<(), String>) {
+    win32::tray::show_glow(desktop.glow_menu());
+    // Off the icon's thread: the message waits for the person.
+    if let Err(error) = done {
+        std::thread::spawn(move || {
+            win32::person::tell(
+                "Motus",
+                &format!("El borde no se pudo cambiar o guardar: {error}"),
+                true,
+            );
+        });
+    }
 }
 
 /// What shows a notification: its title and its text.

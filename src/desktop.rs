@@ -469,10 +469,18 @@ pub struct Desktop {
     /// The picture before and after every action; it has no off switch.
     evidence: crate::evidence::Evidence,
     /// The glow on the edge of the monitor being acted on; `None` when turned off or when its
-    /// windows could not be created.
-    border: Option<win32::border::Border>,
-    /// The glow's colour for each mode (BACKLOG M-43).
-    glow: crate::origin::Glow,
+    /// windows could not be created. The tray turns it on, off or to another width while Motus
+    /// runs ([`Desktop::set_glow_width`]).
+    border: Mutex<Option<Arc<win32::border::Border>>>,
+    /// How long a border started later stays up before and after an act: `indicator.border_lead_ms`
+    /// and `border_linger_ms`.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "the tray of the server sets the glow")
+    )]
+    border_timing: (Duration, Duration),
+    /// The glow's colour for each mode (BACKLOG M-43); the tray changes it ([`Desktop::set_glow_colour`]).
+    glow: Mutex<crate::origin::Glow>,
     /// Tells the person which act starts and in which mode, when it starts with the glow down
     /// (BACKLOG M-44); `None` without a tray icon or with `indicator.announce_acts` off.
     act_notice: Mutex<Option<ActNotice>>,
@@ -497,6 +505,8 @@ pub struct EngineParts {
     pub recording_fps: u8,
     pub evidence: crate::evidence::Evidence,
     pub border: Option<win32::border::Border>,
+    /// How long a border started later stays up before and after an act.
+    pub border_timing: (Duration, Duration),
     /// The glow's colour for each mode (BACKLOG M-43).
     pub glow: crate::origin::Glow,
     /// The marker file of the emergency stop; `None` keeps it in memory only. The stop starts
@@ -516,6 +526,7 @@ impl Desktop {
             recording_fps,
             evidence,
             border,
+            border_timing,
             glow,
             emergency_file,
         } = parts;
@@ -547,8 +558,9 @@ impl Desktop {
             recording_enabled,
             recording_fps,
             evidence,
-            border,
-            glow,
+            border: Mutex::new(border.map(Arc::new)),
+            border_timing,
+            glow: Mutex::new(glow),
             act_notice: Mutex::new(None),
             notice_gate: Mutex::new(crate::origin::NoticeGate::default()),
             border_holds: AtomicUsize::new(0),
@@ -579,9 +591,83 @@ impl Desktop {
     )]
     /// Whether the action border is on, and whether Windows keeps it out of captures.
     pub fn border_status(&self) -> Option<bool> {
-        self.border
-            .as_ref()
-            .map(win32::border::Border::excluded_from_capture)
+        self.border().map(|border| border.excluded_from_capture())
+    }
+
+    /// The border now, when it is on. A clone of its handle: an act keeps the border it started
+    /// with even if the tray turns it off meanwhile.
+    fn border(&self) -> Option<Arc<win32::border::Border>> {
+        self.border.lock().ok().and_then(|border| border.clone())
+    }
+
+    /// The glow's colours now.
+    fn glow(&self) -> crate::origin::Glow {
+        self.glow
+            .lock()
+            .map_or_else(|_| crate::origin::Glow::default(), |glow| *glow)
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "the tray of the server sets the glow")
+    )]
+    /// The glow's width now, in physical pixels; 0 when it is off.
+    pub fn glow_width(&self) -> i32 {
+        self.border().map_or(0, |border| border.thickness())
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "the tray of the server sets the glow")
+    )]
+    /// Sets the glow's width (BACKLOG M-42): 0 takes the border away, any other width starts it
+    /// when it was off. Out-of-range widths are the caller's to refuse; the tray offers none.
+    pub fn set_glow_width(&self, pixels: i32) -> Result<(), String> {
+        let Ok(mut border) = self.border.lock() else {
+            return Err("the border's lock is poisoned".to_owned());
+        };
+        if pixels == 0 {
+            if let Some(old) = border.take() {
+                old.retire();
+            }
+            return Ok(());
+        }
+        if let Some(on) = border.as_ref() {
+            on.set_thickness(pixels);
+            return Ok(());
+        }
+        let mut started = win32::border::Border::start(pixels).map_err(|e| e.to_string())?;
+        (started.lead, started.linger) = self.border_timing;
+        *border = Some(Arc::new(started));
+        Ok(())
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "the tray of the server sets the glow")
+    )]
+    /// Sets the glow's colour for one mode (BACKLOG M-42); the next act uses it.
+    pub fn set_glow_colour(&self, mode: crate::origin::Mode, colour: win32::border::Rgb) {
+        if let Ok(mut glow) = self.glow.lock() {
+            match mode {
+                crate::origin::Mode::Tools => glow.tools = colour,
+                crate::origin::Mode::Hybrid => glow.hybrid = colour,
+                crate::origin::Mode::Agent => glow.agent = colour,
+            }
+        }
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "the tray of the server sets the glow")
+    )]
+    /// What the tray's menu marks: the width and the colour of each mode.
+    pub fn glow_menu(&self) -> win32::tray::GlowMenu {
+        let glow = self.glow();
+        win32::tray::GlowMenu {
+            width: self.glow_width(),
+            colours: [glow.tools, glow.hybrid, glow.agent],
+        }
     }
 
     fn last_physical_ms(&self) -> u64 {
@@ -647,7 +733,7 @@ impl Desktop {
             self.clear_clipboard_history();
             // No operation keeps the border up past the stop; an act in progress hides it as it ends.
             if !self.executing.load(Ordering::Acquire)
-                && let Some(border) = &self.border
+                && let Some(border) = self.border()
             {
                 border.hide();
             }
@@ -909,11 +995,11 @@ impl Desktop {
                 let running = Running { desktop: self };
                 let monitor = action.monitor();
                 // The border marks the monitor where the action lands, for as long as it runs.
-                if let Some(border) = &self.border
+                if let Some(border) = self.border()
                     && let Some(area) = monitor
                 {
                     let mode = crate::origin::now();
-                    let shown = border.show(area, self.glow.of_mode(mode));
+                    let shown = border.show(area, self.glow().of_mode(mode));
                     self.tell_act(kind, mode);
                     if shown && !border.lead.is_zero() {
                         // The border is seen before the act, not at the same instant.
@@ -1868,7 +1954,7 @@ impl Drop for BorderHold {
         let last = desktop.border_holds.fetch_sub(1, Ordering::AcqRel) == 1;
         if last
             && !desktop.executing.load(Ordering::Acquire)
-            && let Some(border) = &desktop.border
+            && let Some(border) = desktop.border()
         {
             border.hide_later();
         }
@@ -1878,7 +1964,7 @@ impl Drop for Running<'_> {
     fn drop(&mut self) {
         // It stays a moment: an act that follows at once finds it up. An operation that holds it
         // keeps it up until its end.
-        if let Some(border) = &self.desktop.border
+        if let Some(border) = self.desktop.border()
             && !self.desktop.border_held()
         {
             border.hide_later();

@@ -338,20 +338,20 @@ impl Desktop {
     /// capture was taken, never during it. Only when nothing holds the scheduler: an action in
     /// progress has its own border up. The capture's answer does not wait for it.
     fn flash(self: &Arc<Self>, area: win32::Rect) {
-        if self.border.is_none() {
+        if self.border().is_none() {
             return;
         }
         let Ok(turn) = Arc::clone(&self.scheduler).try_lock_owned() else {
             return;
         };
         // Read here: the blocking task below runs outside the task that knows who asked.
-        let colour = self.glow.of_mode(crate::origin::now());
+        let colour = self.glow().of_mode(crate::origin::now());
         let me = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
             let _turn = turn;
             let monitor =
                 win32::border::monitor_at(area.x + area.width / 2, area.y + area.height / 2);
-            if let (Some(border), Some(monitor)) = (&me.border, monitor) {
+            if let (Some(border), Some(monitor)) = (me.border(), monitor) {
                 border.show(monitor, colour);
                 std::thread::sleep(FLASH);
                 border.hide();
