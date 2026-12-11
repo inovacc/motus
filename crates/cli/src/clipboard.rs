@@ -51,16 +51,25 @@ pub enum Target {
     Named(String),
 }
 
+/// Whether a tool did not do what it was asked: flagged as an error, or answered with a status that
+/// is not a success (some tools answer `waiting` or `partial` without the error flag).
+fn not_done(outcome: &ToolOutcome) -> bool {
+    outcome.is_error
+        || matches!(
+            outcome.report["status"].as_str(),
+            Some("refused" | "failed" | "partial" | "interrupted" | "waiting" | "cancelled")
+        )
+}
+
 async fn call(forward: &dyn Forward, tool: &str, arguments: Value) -> Result<ToolOutcome, String> {
     let outcome = forward
         .call(tool, arguments, Some(CLIENT.to_owned()))
         .await?;
-    if outcome.is_error {
+    if not_done(&outcome) {
         let report = &outcome.report;
-        let why = report["reason"]
-            .as_str()
-            .or_else(|| report["message"].as_str())
-            .or_else(|| report["code"].as_str())
+        let why = ["detail", "error", "reason", "message", "code", "status"]
+            .iter()
+            .find_map(|field| report[*field].as_str())
             .unwrap_or("refused");
         return Err(format!("{tool}: {why}"));
     }
@@ -92,7 +101,10 @@ pub async fn paste(forward: &dyn Forward, text: String, target: &Target) -> Resu
         json!({ "label": "motus clipboard paste" }),
     )
     .await?;
-    let lease = acquired.report["lease_id"].as_str().map(str::to_owned);
+    // Without a lease the turn is not this process's: nothing is brought forward or pasted.
+    let Some(lease) = acquired.report["lease_id"].as_str().map(str::to_owned) else {
+        return Err("desktop_acquire: no turn was granted".into());
+    };
     let pasted = async {
         match target {
             Target::Front => {}
@@ -108,9 +120,7 @@ pub async fn paste(forward: &dyn Forward, text: String, target: &Target) -> Resu
             .map(|outcome| outcome.report)
     }
     .await;
-    if let Some(lease) = lease {
-        let _ = call(forward, "desktop_release", json!({ "lease_id": lease })).await;
-    }
+    let _ = call(forward, "desktop_release", json!({ "lease_id": lease })).await;
     pasted
 }
 
@@ -294,6 +304,35 @@ mod tests {
     }
 
     #[test]
+    fn an_acquire_that_waited_out_or_a_paste_that_failed_is_reported_and_nothing_follows() {
+        let waited = Fake::new(vec![
+            ok(json!({ "entry": { "id": "e1" } })),
+            ok(
+                json!({ "status": "waiting", "code": "desktop_busy", "detail": "held by someone else" }),
+            ),
+        ]);
+        let why = block_on(paste(&waited, "x".into(), &Target::Window(7))).unwrap_err();
+        assert!(why.contains("held by someone else"), "{why}");
+        assert_eq!(waited.tools(), ["clipboard_copy", "desktop_acquire"]);
+        let failed = Fake::new(vec![
+            ok(json!({ "entry": { "id": "e1" } })),
+            ok(json!({ "lease_id": "L" })),
+            ok(json!({ "status": "failed", "detail": "elevated window in front" })),
+            ok(json!({})),
+        ]);
+        assert!(block_on(paste(&failed, "x".into(), &Target::Front)).is_err());
+        assert_eq!(
+            failed.tools(),
+            [
+                "clipboard_copy",
+                "desktop_acquire",
+                "clipboard_paste",
+                "desktop_release"
+            ]
+        );
+    }
+
+    #[test]
     fn read_gives_the_text_or_nothing_and_copy_gives_the_entry() {
         let fake = Fake::new(vec![
             ok(json!({ "entry": { "text": "hello" } })),
@@ -359,5 +398,37 @@ pub fn run(out: &motus::Lines, err: &motus::Lines, act: Act) -> motus::Outcome {
             err(&why);
             Ok(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    fn answer(report: Value) -> ToolOutcome {
+        ToolOutcome {
+            report,
+            png: None,
+            response_text: None,
+            is_error: false,
+        }
+    }
+
+    #[test]
+    fn a_status_that_is_not_a_success_counts_as_not_done_without_the_error_flag() {
+        for status in [
+            "refused",
+            "failed",
+            "partial",
+            "interrupted",
+            "waiting",
+            "cancelled",
+        ] {
+            assert!(not_done(&answer(json!({ "status": status }))), "{status}");
+        }
+        for status in ["completed", "acquired"] {
+            assert!(!not_done(&answer(json!({ "status": status }))), "{status}");
+        }
+        assert!(!not_done(&answer(json!({ "entry": { "id": "e" } }))));
     }
 }
