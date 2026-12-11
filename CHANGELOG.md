@@ -15,6 +15,29 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-11
+
+- The modes of Motus (`server.mode` in `config.toml`): `tools` offers a harness the desktop tools only, `agent` only
+  Motus's own agent (objectives, missions, operations), `hybrid` (the default) both. `motus status` shows it.
+- The hybrid mode lets the harness and Motus's agent talk while an operation runs: `motus_message` sends words to
+  one of your running operations, its agent reads them before its next model request, and what it answers with
+  `message_caller` is in `messages_to_caller` of `motus_operation` (`messages_unread` counts what it never read).
+- The debugger mode records every request to the model and its answer for fine-tuning, sealed with DPAPI, in
+  `debug\` of the data folder; `motus debug` turns it on and off and exports it.
+- A soft glow on the edge of the screen replaces the red border while Motus acts (`indicator.border_pixels`, 40 by
+  default). Its colour says who decided the act: blue when a harness called a tool, purple when Motus's agent works
+  on an objective, orange once the harness talks with that agent (`indicator.colour_tools`, `colour_agent`,
+  `colour_hybrid`, `#RRGGBB`).
+- When the glow comes up, a notification from "Motus" names the act and its mode, "Clic · modo herramientas"
+  (`indicator.announce_acts`). `motus.exe` carries a version resource, so Windows names it Motus, not motus.exe.
+- `motus tool <name> [json]` calls one MCP tool of the running Motus; `--batch` runs one call per stdin line in one
+  process, `--images <dir>` writes the pictures.
+- A cosmetic setting out of range (the glow's width or times, the recording rate, a colour) takes its default and a
+  warning in `motus status` and `motus doctor` instead of stopping Motus (BUG-046).
+- A `motus mcp stdio` process that ended loses its desktop turn and its place in the queue at once, not after
+  5 minutes (BUG-047).
+- Missions (`motus_mission_submit`, contract `mission/1`) with a budget, checkpoints, approvals and resume.
+- The agent can click an exact label read by OCR (`screen_click_label`) and bring a window to the front.
 - An acquisition that reaches a sign-in (a password field, or the source's sign-in page such as
   `accounts.google.com`) stops with `waiting_for_person`, keeps nothing of that window, and tells the person with
   a notice naming `motus acquisitions resume <id>`. Left 30 minutes without a resume, it ends
