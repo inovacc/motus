@@ -151,6 +151,9 @@ pub struct Border {
     excluded: bool,
     /// The glow's width in physical pixels, read by the border's thread at each draw.
     thickness: Arc<std::sync::atomic::AtomicI32>,
+    /// Set by [`Border::retire`]: a border turned off is never drawn again, even by an act that
+    /// took its handle before.
+    retired: std::sync::atomic::AtomicBool,
     /// Whether the border is drawn now.
     up: Arc<std::sync::atomic::AtomicBool>,
     /// Counts the shows and the hides: a hide that waited acts only if nothing came after it.
@@ -180,6 +183,7 @@ impl Border {
                 target,
                 excluded,
                 thickness,
+                retired: std::sync::atomic::AtomicBool::new(false),
                 up: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 turn: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 lead: std::time::Duration::ZERO,
@@ -203,6 +207,9 @@ impl Border {
     /// then waits [`Border::lead`] before it acts, so the border is seen first.
     pub fn show(&self, area: Rect, colour: Rgb) -> bool {
         use std::sync::atomic::Ordering;
+        if self.retired.load(Ordering::Acquire) {
+            return false;
+        }
         self.turn.fetch_add(1, Ordering::AcqRel);
         let fresh = !self.up.swap(true, Ordering::AcqRel);
         self.set(Some((area, colour)));
@@ -254,6 +261,18 @@ impl Border {
     pub fn set_thickness(&self, thickness: i32) {
         self.thickness
             .store(thickness, std::sync::atomic::Ordering::Release);
+        // Drawn again now when it is up, so the new width is seen during a long act too.
+        let now = self.target.lock().ok().and_then(|target| *target);
+        if now.is_some() {
+            post(&self.target, self.thread_id, now);
+        }
+    }
+
+    /// Takes the border away for good: hidden now, and [`Border::show`] draws nothing after it.
+    pub fn retire(&self) {
+        self.retired
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.hide();
     }
 
     /// The glow's width now, in physical pixels.

@@ -628,7 +628,7 @@ impl Desktop {
         };
         if pixels == 0 {
             if let Some(old) = border.take() {
-                old.hide();
+                old.retire();
             }
             return Ok(());
         }
