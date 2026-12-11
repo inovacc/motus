@@ -17,6 +17,11 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- After an act that changed nothing, the agent is told the state it was for may already be on screen (a field
+  already focused, a suggestion already open) and to read the window and go on, rather than repeat the act (BUG-070,
+  marina's operation 04882af6…). The same line is in its rules.
+- A tag with a suffix (`v0.3.5-rc.1`) is published as a prerelease, for a tester to try before the release; the
+  updater never offers it.
 - `motus do` and the other commands that call the running Motus say when it is older than the program and name
   `motus restart`, instead of passing on the old one's error (BUG-072).
   The control pipe answers a new `version` operation, and `motus mcp stdio` gives the client the running Motus's version
