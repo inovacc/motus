@@ -435,6 +435,7 @@ pub struct Paths {
 
 /// The file the carry-over leaves in the data folder; once it is there the carry-over is not done
 /// again (BACKLOG M-40).
+#[cfg(feature = "server")]
 pub const CARRIED: &str = "carried-over.txt";
 
 /// The data folder: `MOTUS_HOME` when set, else `%LOCALAPPDATA%\Motus`. `None` when neither
@@ -445,6 +446,7 @@ fn home(motus_home: Option<PathBuf>, local: Option<PathBuf>) -> Option<PathBuf> 
 
 /// The data folder of Motus 0.2 and earlier, `%APPDATA%\motus`, when it is still there. Motus
 /// no longer reads it, except to copy into the new folder what that one lacks ([`carry_over`]).
+#[cfg(feature = "server")]
 pub fn old_home() -> Option<PathBuf> {
     if std::env::var_os("MOTUS_HOME").is_some() {
         return None;
@@ -457,6 +459,7 @@ pub fn old_home() -> Option<PathBuf> {
 /// What the carry-over did: how many files it copied, and which were already in the new folder
 /// and so were left as they are there.
 #[derive(Debug, Default, PartialEq, Eq)]
+#[cfg(feature = "server")]
 pub struct Carried {
     pub copied: usize,
     pub kept: Vec<String>,
@@ -471,6 +474,7 @@ pub struct Carried {
 /// The sealed files (`token.dpapi`, `ai_key.dpapi`) open in the new folder: same Windows user,
 /// same machine. One process at a time does it ([`CARRYING`]); another that starts meanwhile
 /// goes on without it and finds the copy done or does it on a later start.
+#[cfg(feature = "server")]
 pub fn carry_over(old: &Path, new: &Path) -> std::io::Result<Option<Carried>> {
     if new.join(CARRIED).exists() || !old.is_dir() {
         return Ok(None);
@@ -500,54 +504,65 @@ pub fn carry_over(old: &Path, new: &Path) -> std::io::Result<Option<Carried>> {
     Ok(Some(carried))
 }
 
-/// The lock file of the carry-over in the new folder: made with `create_new`, so one process
-/// holds it; taken over when it is older than [`CARRY_LOCK_STALE`] (a process that died with it).
+/// The lock file of the carry-over in the new folder. It is held open with no sharing, so while
+/// one process holds it no other can open, rename or delete it; when that process ends, however it
+/// ends, Windows closes the handle and the next process opens the file left behind.
+#[cfg(feature = "server")]
 const CARRYING: &str = "carrying-over.lock";
-const CARRY_LOCK_STALE: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// The carry-over's lock, removed when dropped.
-struct CarryLock(PathBuf);
+/// Windows' answer when another process holds a file open without sharing.
+#[cfg(feature = "server")]
+const ERROR_SHARING_VIOLATION: i32 = 32;
 
+/// The carry-over's lock: the open file, closed and then removed when dropped.
+#[cfg(feature = "server")]
+struct CarryLock {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+}
+
+#[cfg(feature = "server")]
 impl CarryLock {
     /// The lock, or `None` while another process holds it.
     fn take(path: &Path) -> std::io::Result<Option<Self>> {
-        for _ in 0..2 {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        #[cfg(not(windows))]
+        options.create_new(true);
+        match options.open(path) {
+            Ok(file) => Ok(Some(Self {
+                path: path.to_path_buf(),
+                file: Some(file),
+            })),
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+                    || e.kind() == std::io::ErrorKind::AlreadyExists =>
             {
-                Ok(_) => return Ok(Some(Self(path.to_path_buf()))),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = std::fs::metadata(path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|at| at.elapsed().ok())
-                        .is_some_and(|age| age > CARRY_LOCK_STALE);
-                    if !stale {
-                        return Ok(None);
-                    }
-                    let _ = std::fs::remove_file(path);
-                }
-                Err(e) => return Err(e),
+                Ok(None)
             }
+            Err(e) => Err(e),
         }
-        Ok(None)
     }
 }
 
+#[cfg(feature = "server")]
 impl Drop for CarryLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        drop(self.file.take());
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
 /// Whether `path` is a link (or a junction), which the carry-over never follows or writes through.
+#[cfg(feature = "server")]
 fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// A SQLite database's journal files: copied as part of the database's snapshot, never on their own.
+#[cfg(feature = "server")]
 fn is_sqlite_journal(name: &std::ffi::OsStr) -> bool {
     let name = name.to_string_lossy();
     name.ends_with(".sqlite-wal")
@@ -555,6 +570,7 @@ fn is_sqlite_journal(name: &std::ffi::OsStr) -> bool {
         || name.ends_with(".sqlite-journal")
 }
 
+#[cfg(feature = "server")]
 fn copy_missing(
     from: &Path,
     to: &Path,
@@ -587,8 +603,12 @@ fn copy_missing(
             beside.push(format!(".carrying-{}", std::process::id()));
             let beside = PathBuf::from(beside);
             let _ = std::fs::remove_file(&beside);
+            // A file named like a database that SQLite cannot read is copied as it is.
             let copied = if entry.file_name().to_string_lossy().ends_with(".sqlite") {
-                snapshot_sqlite(&entry.path(), &beside)
+                snapshot_sqlite(&entry.path(), &beside).or_else(|_| {
+                    let _ = std::fs::remove_file(&beside);
+                    std::fs::copy(entry.path(), &beside).map(|_| ())
+                })
             } else {
                 std::fs::copy(entry.path(), &beside).map(|_| ())
             };
@@ -617,14 +637,6 @@ fn snapshot_sqlite(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Without the server there is no SQLite here: the database is left for a full Motus to carry.
-#[cfg(not(feature = "server"))]
-fn snapshot_sqlite(_from: &Path, _to: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::other(
-        "a database is carried over by a Motus built with the server",
-    ))
-}
-
 impl Paths {
     /// The data folder (`MOTUS_HOME`, else `%LOCALAPPDATA%\Motus`) and its files. Without
     /// `MOTUS_HOME`, what the folder of Motus 0.2 and earlier (`%APPDATA%\motus`) holds and this one
@@ -636,6 +648,8 @@ impl Paths {
             std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
         )
         .ok_or(ConfigError::NoHome)?;
+        // Only a Motus with the server carries over: it has SQLite to copy the database whole.
+        #[cfg(feature = "server")]
         if let Some(old) = old_home() {
             let _ = carry_over(&old, &dir);
         }
@@ -1458,7 +1472,7 @@ mod colour_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod home_tests {
     use super::*;
 
@@ -1578,6 +1592,28 @@ mod carry_sqlite_tests {
             1
         );
         assert!(!new.join(CARRYING).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod carry_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_named_like_a_database_that_is_not_one_is_copied_as_it_is() {
+        let root = std::env::temp_dir().join(format!("motus-carry-fake-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        std::fs::create_dir_all(&old).expect("old");
+        std::fs::write(old.join("notes.sqlite"), b"not a database").expect("write");
+        let carried = carry_over(&old, &new).expect("carry").expect("done");
+        assert_eq!(carried.copied, 1);
+        assert_eq!(
+            std::fs::read(new.join("notes.sqlite")).expect("read"),
+            b"not a database"
+        );
+        assert!(new.join(CARRIED).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
