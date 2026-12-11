@@ -740,8 +740,24 @@ pub(crate) fn note_ignored(report: &mut serde_json::Map<String, Value>, unknown:
     );
 }
 
-/// As [`note_ignored`], on the last text block that holds a JSON object (the report).
-pub(crate) fn note_ignored_in(content: &mut [rmcp::model::ContentBlock], unknown: &[String]) {
+/// The tools whose text block is the answer read, not the report ([`ToolOutcome::with_response_text`]).
+pub(crate) const DIRECT_ANSWER: [&str; 2] = ["windows_inspect", "windows_control_text"];
+
+/// As [`note_ignored`], on the last text block that holds a JSON object (the report). A direct
+/// answer is left as it was read and the note is one more block (Codex review of BUG-055).
+pub(crate) fn note_ignored_in(
+    tool: &str,
+    content: &mut Vec<rmcp::model::ContentBlock>,
+    unknown: &[String],
+) {
+    if DIRECT_ANSWER.contains(&tool) {
+        let mut note = serde_json::Map::new();
+        note_ignored(&mut note, unknown);
+        content.push(rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&Value::Object(note)).unwrap_or_default(),
+        ));
+        return;
+    }
     for block in content.iter_mut().rev() {
         let Some(text) = block.as_text() else {
             continue;
@@ -7625,7 +7641,7 @@ mod tests {
             ContentBlock::text("not json"),
             ContentBlock::text(r#"{"status":"taken"}"#),
         ];
-        super::note_ignored_in(&mut content, &["save_path".to_owned()]);
+        super::note_ignored_in("screen_capture", &mut content, &["save_path".to_owned()]);
         let report: serde_json::Value =
             serde_json::from_str(&content[1].as_text().expect("text").text).expect("json");
         assert_eq!(report["status"], "taken");
@@ -7640,6 +7656,19 @@ mod tests {
                 .contains(super::UNKNOWN_REFUSED_FROM)
         );
         assert_eq!(content[0].as_text().expect("text").text, "not json");
+        // A direct answer is not changed; the note comes after it.
+        let answer = r#"{"window":{"title_kind":"text"}}"#;
+        let mut content = vec![ContentBlock::text(answer)];
+        super::note_ignored_in("windows_inspect", &mut content, &["zz".to_owned()]);
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0].as_text().expect("text").text, answer);
+        assert!(
+            content[1]
+                .as_text()
+                .expect("text")
+                .text
+                .contains("ignored_arguments")
+        );
     }
 
     /// BUG-058: another local session's operation is shown as not yours; a peer's scope is its own.

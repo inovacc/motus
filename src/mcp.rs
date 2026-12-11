@@ -2110,10 +2110,11 @@ impl ServerHandler for MotusMcp {
             ),
             _ => Vec::new(),
         };
+        let tool = request.name.to_string();
         let call = ToolCallContext::new(&serving, request, context);
         let mut response = self.tool_router.call(call).await?;
         if let (false, CallToolResponse::Complete(result)) = (unknown.is_empty(), &mut response) {
-            crate::tools::note_ignored_in(&mut result.content, &unknown);
+            crate::tools::note_ignored_in(&tool, &mut result.content, &unknown);
         }
         Ok(response)
     }
