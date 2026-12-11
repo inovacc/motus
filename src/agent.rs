@@ -112,6 +112,9 @@ const ACQUISITION_REFUSALS_MOST: usize = 10;
 /// Windows drops input to an elevated window, so only the person, or an elevated Motus, can act there;
 /// the model is not left to spend steps until the step limit.
 const ELEVATED_MOST: usize = 3;
+/// The changed pixels per thousand up to which a window still looks as when a `screen_ask` was last
+/// answered (M-50): a caret or a hover changes a few, a new page or dialog many more.
+const SAME_SCREEN_PER_THOUSAND: u32 = 3;
 
 const SYSTEM: &str = "You operate a Windows desktop through Motus's tools to reach the objective \
 the user gives. Work only through the tools. Read a window with windows_inspect before acting on \
@@ -1664,6 +1667,7 @@ pub async fn run_as<M: Model, W: World>(
                         let mut look = json!({ "window": window, "ask": question });
                         if let Some((hash, _)) = state.asked.get(&key) {
                             look["unless_same_as"] = json!(hash);
+                            look["unchanged_up_to_per_thousand"] = json!(SAME_SCREEN_PER_THOUSAND);
                         }
                         let report = world.call("screen_capture", look).await;
                         match (report["unchanged"] == true, state.asked.get(&key)) {
@@ -1671,6 +1675,7 @@ pub async fn run_as<M: Model, W: World>(
                                 state.skipped += 1;
                                 json!({ "status": "completed", "code": "ok", "unchanged": true,
                                     "model_call_skipped": true, "hash": hash, "answer": answer,
+                                    "changed_per_thousand": report["changed_per_thousand"].as_u64().unwrap_or(0),
                                     "detail": "the window looks exactly as when this question was last answered" })
                             }
                             _ => {
@@ -1915,6 +1920,7 @@ pub async fn run_as<M: Model, W: World>(
             // A reading answered again without the model: kept so the saving is counted (M-50).
             if report["model_call_skipped"] == true {
                 step["model_call_skipped"] = json!(true);
+                step["changed_per_thousand"] = report["changed_per_thousand"].clone();
             }
             // The pictures and the record the action left: kept with the step, given by reference.
             if !report["evidence"].is_null() {

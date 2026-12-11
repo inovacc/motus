@@ -5987,6 +5987,52 @@ async fn look(
     Ok(answer)
 }
 
+/// The most changed pixels per thousand a caller may still call unchanged.
+const MOST_UNCHANGED_PER_THOUSAND: u32 = 50;
+/// How many of the last pictures Motus holds to measure a later one against.
+const RECENT_PICTURES: usize = 8;
+
+/// The last pictures, oldest first, each with its hash.
+type Recent = std::collections::VecDeque<(String, Arc<Vec<u8>>)>;
+
+fn recent_pictures() -> &'static Mutex<Recent> {
+    static RECENT: std::sync::OnceLock<Mutex<Recent>> = std::sync::OnceLock::new();
+    RECENT.get_or_init(Mutex::default)
+}
+
+fn remember_picture(hash: &str, png: &[u8]) {
+    let mut recent = recent_pictures()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    recent.retain(|(kept, _)| kept != hash);
+    recent.push_back((hash.to_owned(), Arc::new(png.to_vec())));
+    while recent.len() > RECENT_PICTURES {
+        recent.pop_front();
+    }
+}
+
+fn recent_picture(hash: &str) -> Option<Arc<Vec<u8>>> {
+    recent_pictures()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(kept, _)| kept == hash)
+        .map(|(_, png)| Arc::clone(png))
+}
+
+/// The pixels of `after` that differ from `before`, per thousand, rounded up; `None` when either
+/// cannot be read or their sizes differ.
+fn changed_per_thousand(before: &[u8], after: &[u8]) -> Option<u64> {
+    let before = crate::image::decode(before).ok()?;
+    let after = crate::image::decode(after).ok()?;
+    let change = crate::image::compare(&before, &after)?;
+    let total = u64::from(before.width).checked_mul(u64::from(before.height))?;
+    if total == 0 {
+        return Some(0);
+    }
+    Some(change.pixels.checked_mul(1000)?.div_ceil(total))
+}
+
 /// A name for the bytes of a picture: their SHA-256, 64 hex digits. An agent answers a reading again
 /// without the model when two pictures have the same name (M-50), so two different pictures must
 /// not share one: a 64-bit hash left that to chance (Codex on #116).
@@ -6016,6 +6062,14 @@ async fn screen_capture_for_operation(
         Some(Ok(path)) => Some(path),
         Some(Err(why)) => return invalid(why),
     };
+    if args
+        .unchanged_up_to_per_thousand
+        .is_some_and(|most| !(1..=MOST_UNCHANGED_PER_THOUSAND).contains(&most))
+    {
+        return invalid(format!(
+            "unchanged_up_to_per_thousand is 1 to {MOST_UNCHANGED_PER_THOUSAND}"
+        ));
+    }
     let ask = match args.ask.as_deref().map(str::trim) {
         None => None,
         Some(question) if question.is_empty() || question.chars().count() > 2000 => {
@@ -6057,7 +6111,27 @@ async fn screen_capture_for_operation(
     };
     let hash = picture_hash(&png);
     meta["hash"] = json!(hash);
-    if args.unless_same_as.as_deref() == Some(hash.as_str()) {
+    let unchanged = match args.unless_same_as.as_deref() {
+        None => false,
+        Some(earlier) if earlier == hash => true,
+        // Measured against the picture the earlier hash names, when Motus still holds it (M-50).
+        Some(earlier) => match (args.unchanged_up_to_per_thousand, recent_picture(earlier)) {
+            (Some(most), Some(before)) => {
+                let after = png.clone();
+                let measured =
+                    tokio::task::spawn_blocking(move || changed_per_thousand(&before, &after))
+                        .await
+                        .ok()
+                        .flatten();
+                if let Some(measured) = measured {
+                    meta["changed_per_thousand"] = json!(measured);
+                }
+                measured.is_some_and(|measured| measured <= u64::from(most))
+            }
+            _ => false,
+        },
+    };
+    if unchanged {
         meta["unchanged"] = json!(true);
         return ToolOutcome {
             report: meta,
@@ -6066,6 +6140,7 @@ async fn screen_capture_for_operation(
             is_error: false,
         };
     }
+    remember_picture(&hash, &png);
     if let Some(path) = save_to {
         let written = tokio::task::spawn_blocking({
             let (path, bytes) = (path.clone(), png.clone());
@@ -8528,6 +8603,43 @@ mod tests {
         // The two words this tool shares with the rest of Motus are the same words.
         assert_eq!(E::SelectorInvalid.code(), code::INVALID);
         assert_eq!(E::ElevatedWindow.code(), code::ELEVATED_WINDOW);
+    }
+
+    #[test]
+    fn a_picture_is_measured_against_the_one_an_earlier_hash_names_while_motus_holds_it() {
+        let picture = |changed: u32| {
+            // 100 x 10 pixels, black; `changed` of them white.
+            let mut pixels = vec![0u8; 100 * 10 * 3];
+            for at in 0..usize::try_from(changed).expect("small") {
+                pixels[at * 3..at * 3 + 3].copy_from_slice(&[255, 255, 255]);
+            }
+            crate::image::png(&crate::image::Rgb {
+                width: 100,
+                height: 10,
+                pixels,
+            })
+            .expect("png")
+        };
+        let (before, caret, page) = (picture(0), picture(3), picture(200));
+        assert_eq!(changed_per_thousand(&before, &before), Some(0));
+        assert_eq!(changed_per_thousand(&before, &caret), Some(3));
+        assert_eq!(changed_per_thousand(&before, &page), Some(200));
+        let small = crate::image::png(&crate::image::Rgb {
+            width: 10,
+            height: 10,
+            pixels: vec![0; 300],
+        })
+        .expect("png");
+        assert_eq!(changed_per_thousand(&before, &small), None, "sizes differ");
+        assert_eq!(changed_per_thousand(b"not a picture", &before), None);
+        // Motus holds its last RECENT_PICTURES pictures by hash.
+        let first = format!("test-first-{}", std::process::id());
+        remember_picture(&first, &before);
+        assert!(recent_picture(&first).is_some());
+        for n in 0..RECENT_PICTURES {
+            remember_picture(&format!("test-other-{n}-{}", std::process::id()), &caret);
+        }
+        assert!(recent_picture(&first).is_none(), "the oldest is let go");
     }
 
     #[test]
