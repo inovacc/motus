@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Motus's agent is told in its key tool that the Windows key is refused except win+tab, and to open Start with
+  ctrl+esc, before it spends a step on win+r (BUG-039).
 ## 0.3.1 - 2026-12-11
 
 - `motus do --browse`, and `browse` on `motus_execute` and `motus_submit`: with changes off, the agent may still open an

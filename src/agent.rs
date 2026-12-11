@@ -371,7 +371,8 @@ fn offered_by_definition() -> Vec<Value> {
         tool(
             "keyboard_press_keys",
             "Press one key or combination in the window that has the focus: enter, tab, esc, ctrl+s, \
-             alt+f4. Use it when the map offers no action for what is needed. After the keyboard, \
+             alt+f4. Use it when the map offers no action for what is needed. The Windows key is \
+             refused except win+tab: to open Start press ctrl+esc and type. After the keyboard, \
              finish needs a check that shows its effect.",
             json!({ "keys": { "type": "string" } }),
             &["keys"],
@@ -2234,6 +2235,23 @@ fn numbers(steps: &[Value], model_ms: u64, elapsed_ms: u64) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// BUG-039: the model is told the Windows-key rule before it spends a step on win+r.
+    #[test]
+    fn the_key_tool_tells_the_model_the_windows_key_is_refused_but_win_tab() {
+        let keys = super::offered()
+            .into_iter()
+            .chain(super::offered_by_definition())
+            .find(|t| t["function"]["name"] == "keyboard_press_keys")
+            .expect("offered");
+        let said = keys["function"]["description"].as_str().unwrap();
+        assert!(
+            said.contains("Windows key is") && said.contains("win+tab"),
+            "{said}"
+        );
+        assert!(crate::keys::parse("win+r").is_err());
+        assert!(crate::keys::parse("ctrl+esc").is_ok());
+    }
+
     use std::sync::Mutex;
 
     use super::*;
