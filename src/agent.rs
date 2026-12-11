@@ -949,7 +949,17 @@ impl<W: World> Run<'_, W> {
                 if right <= left || bottom <= top {
                     return refused("position_unknown", "the map gives this control no area");
                 }
-                (x + (left + right) / 2, y + (top + bottom) / 2)
+                // Positions come from the map of a window: checked, never wrapped.
+                let middle = |origin: i64, a: i64, b: i64| -> Option<i64> {
+                    origin.checked_add(a.checked_add(b)?.checked_div(2)?)
+                };
+                let (Some(x), Some(y)) = (middle(x, left, right), middle(y, top, bottom)) else {
+                    return refused(
+                        "position_unknown",
+                        "the map gives this control no usable place",
+                    );
+                };
+                (x, y)
             }
             ((None, None), (Some(px), Some(py))) => {
                 if !(0..=1000).contains(&px) || !(0..=1000).contains(&py) {
@@ -987,6 +997,10 @@ impl<W: World> Run<'_, W> {
                 );
             }
         };
+        // The engine takes screen coordinates as 32-bit numbers.
+        if i32::try_from(x).is_err() || i32::try_from(y).is_err() {
+            return refused("position_unknown", "that place is outside the desktop");
+        }
         let report = self
             .world
             .call(
@@ -4113,6 +4127,7 @@ mod tests {
                     "windows_inspect" => json!({ "status": "completed", "code": "ok",
                         "window": { "client_origin": { "x": 100, "y": 200 } }, "controls": [
                         { "selector": "A", "position": { "left": 10, "top": 20, "right": 110, "bottom": 60 } },
+                        { "selector": "FAR", "position": { "left": 9_000_000_000_000_000_000i64, "top": 0, "right": 9_000_000_000_000_000_001i64, "bottom": 10 } },
                     ] }),
                     _ => {
                         self.0.lock().unwrap().push((tool, arguments));
@@ -4142,6 +4157,11 @@ mod tests {
             Ok(vec![(
                 "pointer_move",
                 json!({ "window_id": 7, "selector": "A" }),
+            )]),
+            // A control whose place does not fit the engine's coordinates is refused, not wrapped.
+            Ok(vec![(
+                "pointer_move",
+                json!({ "window_id": 7, "selector": "FAR" }),
             )]),
             Ok(vec![finish(json!([]))]),
         ];
