@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- The agent has a `pointer_move` tool: the pointer goes to the middle of a control of the map (a menu or a tooltip
+  that opens under it) or to a place of the desktop in thousandths, and nothing is pressed (BUG-073).
 - A candidate version (`0.3.5-rc.1`) counts as the version it is a candidate of: the updater does not offer it an
   older release, and it is not called older than a running Motus of the same version.
 - After an act that changed nothing, the agent is told the state it was for may already be on screen (a field
