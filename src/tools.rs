@@ -703,22 +703,56 @@ impl Tools {
         } else {
             arguments
         };
-        if !caller.is_local() {
-            let unknown = self
-                .infos
-                .iter()
-                .find(|info| info.name == name)
-                .map(|info| unknown_keys(&info.schema, &arguments))
-                .unwrap_or_default();
-            if !unknown.is_empty() {
-                return ToolOutcome::refused(
-                    name,
-                    code::INVALID,
-                    format!("unknown argument: {}", unknown.join(", ")),
-                );
-            }
+        let unknown = self
+            .infos
+            .iter()
+            .find(|info| info.name == name)
+            .map(|info| unknown_keys(&info.schema, &arguments))
+            .unwrap_or_default();
+        if !caller.is_local() && !unknown.is_empty() {
+            return ToolOutcome::refused(
+                name,
+                code::INVALID,
+                format!("unknown argument: {}", unknown.join(", ")),
+            );
         }
-        (entry.body)(Arc::clone(&self.desktop), caller, arguments).await
+        let mut outcome = (entry.body)(Arc::clone(&self.desktop), caller, arguments).await;
+        if let (false, Value::Object(report)) = (unknown.is_empty(), &mut outcome.report) {
+            note_ignored(report, &unknown);
+        }
+        outcome
+    }
+}
+
+/// The date from which an unknown argument of a local caller is refused instead of ignored
+/// (BUG-055; the deprecation policy's 30 days and more). A peer's is refused already.
+pub(crate) const UNKNOWN_REFUSED_FROM: &str = "2027-01-15";
+
+/// Names in `report` the arguments that were ignored, and from when they will be refused. Names
+/// only, never a value: an argument may be typed text.
+pub(crate) fn note_ignored(report: &mut serde_json::Map<String, Value>, unknown: &[String]) {
+    report.insert("ignored_arguments".into(), json!(unknown));
+    report.insert(
+        "ignored_arguments_note".into(),
+        json!(format!(
+            "not arguments of this tool: ignored now, refused from {UNKNOWN_REFUSED_FROM}"
+        )),
+    );
+}
+
+/// As [`note_ignored`], on the last text block that holds a JSON object (the report).
+pub(crate) fn note_ignored_in(content: &mut [rmcp::model::ContentBlock], unknown: &[String]) {
+    for block in content.iter_mut().rev() {
+        let Some(text) = block.as_text() else {
+            continue;
+        };
+        let Ok(Value::Object(mut report)) = serde_json::from_str::<Value>(&text.text) else {
+            continue;
+        };
+        note_ignored(&mut report, unknown);
+        let pretty = serde_json::to_string_pretty(&Value::Object(report)).unwrap_or_default();
+        *block = rmcp::model::ContentBlock::text(pretty);
+        return;
     }
 }
 
@@ -7582,6 +7616,32 @@ mod secret_tests {
 
 #[cfg(test)]
 mod tests {
+    /// BUG-055: an ignored argument is named, with the date it will be refused from; the report
+    /// text block is the one changed, and a block that is not a JSON object is left alone.
+    #[test]
+    fn ignored_arguments_are_named_in_the_report_by_name_only() {
+        use rmcp::model::ContentBlock;
+        let mut content = vec![
+            ContentBlock::text("not json"),
+            ContentBlock::text(r#"{"status":"taken"}"#),
+        ];
+        super::note_ignored_in(&mut content, &["save_path".to_owned()]);
+        let report: serde_json::Value =
+            serde_json::from_str(&content[1].as_text().expect("text").text).expect("json");
+        assert_eq!(report["status"], "taken");
+        assert_eq!(
+            report["ignored_arguments"],
+            serde_json::json!(["save_path"])
+        );
+        assert!(
+            report["ignored_arguments_note"]
+                .as_str()
+                .unwrap()
+                .contains(super::UNKNOWN_REFUSED_FROM)
+        );
+        assert_eq!(content[0].as_text().expect("text").text, "not json");
+    }
+
     /// BUG-058: another local session's operation is shown as not yours; a peer's scope is its own.
     #[test]
     fn status_marks_only_this_sessions_local_operations_as_yours() {

@@ -2102,8 +2102,20 @@ impl ServerHandler for MotusMcp {
             client: declared_client(&context),
             ..self.clone()
         };
+        // BUG-055: an argument the tool does not take is named in the report, not passed over.
+        let unknown = match (&request.arguments, self.tool_router.get(&request.name)) {
+            (Some(arguments), Some(tool)) => crate::tools::unknown_keys(
+                &serde_json::Value::Object((*tool.input_schema).clone()),
+                &serde_json::Value::Object(arguments.clone()),
+            ),
+            _ => Vec::new(),
+        };
         let call = ToolCallContext::new(&serving, request, context);
-        self.tool_router.call(call).await
+        let mut response = self.tool_router.call(call).await?;
+        if let (false, CallToolResponse::Complete(result)) = (unknown.is_empty(), &mut response) {
+            crate::tools::note_ignored_in(&mut result.content, &unknown);
+        }
+        Ok(response)
     }
 }
 
