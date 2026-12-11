@@ -64,7 +64,11 @@ pub(crate) fn run(
                 trail: Some(paths.audit.clone()),
                 approvals: Some(paths.operations.clone()),
             })
-            .with_mode(config.server.mode_with(paths.ai_key.is_file())),
+            .with_mode(
+                config
+                    .server
+                    .mode_with(paths.ai_key.is_file() || crate::relay::active()),
+            ),
         );
         desktop.set_act_notice(act_notice(
             tray_notifier(tray.as_ref()),
@@ -361,7 +365,11 @@ pub(crate) fn mcp_stdio(lines: &Lines, stop: Stop, port: Option<&str>) -> Outcom
                     trail: Some(paths.audit.clone()),
                     approvals: Some(paths.operations.clone()),
                 })
-                .with_mode(config.server.mode_with(paths.ai_key.is_file())),
+                .with_mode(
+                    config
+                        .server
+                        .mode_with(paths.ai_key.is_file() || crate::relay::active()),
+                ),
         );
         let served = serve_stdio(
             crate::mcp::MotusMcp::new(tools, "stdio".into()),
@@ -418,6 +426,16 @@ async fn serve_stdio<H: rmcp::ServerHandler>(
 pub(crate) const SERIAL_READY: &str =
     "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/motus/ready\"}";
 
+/// The notification a client sends on a serial port to end the session: a serial line has no end of
+/// input, so this line stands for it (planchet). Motus answers nothing and the process ends.
+pub(crate) const SERIAL_EXIT_METHOD: &str = "notifications/motus/exit";
+
+/// Whether `line` is the exit notification.
+fn is_serial_exit(line: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(line)
+        .is_ok_and(|v| v["method"] == SERIAL_EXIT_METHOD && v.get("id").is_none())
+}
+
 /// Opens the serial port named, if any, and writes [`SERIAL_READY`] on it.
 fn open_port(name: Option<&str>) -> Result<Option<std::fs::File>, Error> {
     use std::io::Write;
@@ -456,15 +474,23 @@ fn serial_streams(
     let inbound = runtime.clone();
     std::thread::spawn(move || {
         let mut buffer = vec![0u8; 4096];
+        let mut pending: Vec<u8> = Vec::new();
         loop {
             match from_port.read(&mut buffer) {
                 Ok(0) => {}
                 Ok(n) => {
-                    if inbound
-                        .block_on(their_write.write_all(&buffer[..n]))
-                        .is_err()
-                    {
-                        return;
+                    pending.extend_from_slice(&buffer[..n]);
+                    // Whole lines only: the exit line ends the session here, as the end of
+                    // stdin would: the writer is shut down, which the server reads as the end.
+                    while let Some(end) = pending.iter().position(|&b| b == b'\n') {
+                        let line: Vec<u8> = pending.drain(..=end).collect();
+                        if is_serial_exit(&line) {
+                            let _ = inbound.block_on(their_write.shutdown());
+                            return;
+                        }
+                        if inbound.block_on(their_write.write_all(&line)).is_err() {
+                            return;
+                        }
                     }
                 }
                 Err(_) => return,
@@ -875,7 +901,10 @@ pub(crate) fn status(lines: &Lines) -> Outcome {
     lines(&format!("listening {}", if up { "yes" } else { "no" }));
     lines(&format!(
         "mode      {}",
-        config.server.mode_with(paths.ai_key.is_file()).name()
+        config
+            .server
+            .mode_with(paths.ai_key.is_file() || crate::relay::active())
+            .name()
     ));
     lines(&format!("folder    {}", paths.dir.display()));
     // The folder of Motus 0.2 and earlier, still on disk: no longer read (BACKLOG M-40).
@@ -1028,6 +1057,21 @@ pub(crate) fn setup(lines: &Lines) -> Outcome {
 #[cfg(test)]
 mod tests {
     /// The line written on a serial port before anything else is one JSON-RPC notification.
+    #[test]
+    fn only_the_exit_notification_ends_a_serial_session() {
+        assert!(super::is_serial_exit(
+            b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/motus/exit\"}\n"
+        ));
+        for other in [
+            &b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"notifications/motus/exit\"}\n"[..],
+            b"{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"id\":2}\n",
+            b"notifications/motus/exit\n",
+            b"\n",
+        ] {
+            assert!(!super::is_serial_exit(other));
+        }
+    }
+
     #[test]
     fn the_serial_ready_line_is_a_json_rpc_notification() {
         let line: serde_json::Value = serde_json::from_str(super::SERIAL_READY).expect("json");

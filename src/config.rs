@@ -194,6 +194,10 @@ pub struct Server {
 impl Server {
     /// The mode Motus serves: the one set in `config.toml`, else `agent` when a Platform key is
     /// stored (`key_stored`), else `hybrid`, since an agent with no key cannot run.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn mode_with(&self, key_stored: bool) -> Mode {
         self.mode.unwrap_or(if key_stored {
             Mode::Agent

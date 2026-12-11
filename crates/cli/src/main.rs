@@ -139,9 +139,22 @@ fn main() -> ExitCode {
                 Some(commands::MemoryAction::Delete { id }) => motus::MemoryAction::Delete(id),
             },
         ),
-        Command::Mcp(Mcp::Stdio { own_engine, port }) => {
-            mcp_stdio(err, own_engine, port.as_deref())
-        }
+        Command::Mcp(Mcp::Stdio {
+            own_engine,
+            port,
+            relay,
+        }) => match relay.as_deref() {
+            // The relay is this process's: its model calls must run here, so it serves with its
+            // own engine and never forwards to a Motus in the notification area.
+            Some(relay) => match motus::use_model_relay(relay) {
+                Ok(()) => {
+                    err(&format!("model calls go over the relay on {relay}"));
+                    motus::mcp_stdio_on(err, motus::Stop::new(), port.as_deref())
+                }
+                Err(why) => Err(format!("the model relay could not start: {why}").into()),
+            },
+            None => mcp_stdio(err, own_engine, port.as_deref()),
+        },
         Command::Mcp(Mcp::Setup) => motus::mcp_setup(out),
         // Cargo's exit code goes out as the system gave it (a crash code is wider than a u8),
         // and the lines of `motus build` are Cargo's own plus a few on stderr.
