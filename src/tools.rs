@@ -6001,7 +6001,13 @@ type Recent = std::collections::VecDeque<(String, String, Arc<Vec<u8>>)>;
 /// caller of the same window or region (Codex on #117).
 fn picture_subject(caller: &Caller, args: &CaptureArgs) -> String {
     let region = args.region.as_ref().map(|r| (r.x, r.y, r.width, r.height));
-    format!("{}|{:?}|{:?}", caller.presence_key(), args.window, region)
+    // One session, peer or task: a name a client declares is shared, so it is not used (Codex on #117).
+    let who = match caller {
+        Caller::Local { session, .. } => format!("local:{session}"),
+        Caller::Peer { name } => format!("peer:{name}"),
+        Caller::Task { peer, task_id } => format!("task:{peer}:{task_id}"),
+    };
+    format!("{who}|{:?}|{:?}", args.window, region)
 }
 
 fn recent_pictures() -> &'static Mutex<Recent> {
