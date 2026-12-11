@@ -1719,6 +1719,10 @@ impl Desktop {
         let plan = typing::plan(text, &layout, Profile::Multi, typos_allowed, &mut rng);
         let mut done = 0usize;
         let mut outcome: Result<(), Stop> = Ok(());
+        // The window the text is for: the one in front at the first key. Each key goes only
+        // while it is still in front (BUG-045).
+        let target = win32::window::foreground().map(|f| f.id.0);
+        let mut moved_to: Option<Option<win32::window::Foreground>> = None;
         for (i, op) in plan.ops.iter().enumerate() {
             if i > 0
                 && let Err(stop) = guard.wait(op.wait_ms, None, true)
@@ -1728,6 +1732,11 @@ impl Desktop {
             }
             if let Err(stop) = guard.check(None, i > 0) {
                 outcome = Err(stop);
+                break;
+            }
+            let now = win32::window::foreground();
+            if front_moved(target, now.as_ref().map(|f| f.id.0)) {
+                moved_to = Some(now);
                 break;
             }
             let sent = match op.press {
@@ -1752,6 +1761,17 @@ impl Desktop {
         let stopped_by_guard = matches!(outcome, Err(Stop::Human { .. }));
         let os_failed = matches!(outcome, Err(Stop::Os(_)));
         let (status, interrupted, detail) = match outcome {
+            Ok(()) if moved_to.is_some() => (
+                if typed == 0 {
+                    Status::Interrupted
+                } else {
+                    Status::Partial
+                },
+                true,
+                moved_to
+                    .as_ref()
+                    .map(|to| focus_moved_detail(target, to.as_ref(), typed, total)),
+            ),
             Ok(()) => (Status::Completed, false, None),
             Err(Stop::Human { .. }) if typed == 0 => {
                 (Status::Interrupted, true, Some(guard.why().to_owned()))
@@ -1784,6 +1804,8 @@ impl Desktop {
             typing_seed: typos_allowed.then_some(seed),
             code: if stopped_by_guard {
                 guard.code()
+            } else if moved_to.is_some() {
+                crate::code::FOCUS_MOVED
             } else if os_failed {
                 // Windows refused a key part way: `partial`, but not the person's doing.
                 crate::code::FAILED
@@ -1793,6 +1815,38 @@ impl Desktop {
             ..blank(operation_id, "keyboard_type_text", status, detail)
         }
     }
+}
+
+/// Whether the window in front is no longer the one the text is for. Nothing is known when
+/// there was no window in front at the start; a moment with none in front counts as moved: a key
+/// sent then goes to no known window.
+fn front_moved(target: Option<i64>, now: Option<i64>) -> bool {
+    target.is_some() && now != target
+}
+
+/// What the report says when typing stopped because another window took the front: counts and
+/// window ids, and the process name of the window that took it; never the text.
+fn focus_moved_detail(
+    target: Option<i64>,
+    to: Option<&win32::window::Foreground>,
+    typed: usize,
+    total: usize,
+) -> String {
+    let from = target.map_or_else(|| "none".to_owned(), |id| id.to_string());
+    let to = to.map_or_else(
+        || "no window".to_owned(),
+        |f| {
+            format!(
+                "window {} ({})",
+                f.id.0,
+                f.process.as_deref().unwrap_or("process unknown")
+            )
+        },
+    );
+    format!(
+        "the window in front changed from window {from} to {to} after {typed} of {total} characters; \
+         typing stopped there and the rest was not sent"
+    )
 }
 
 /// Reads the focused field back and compares it with what it held plus what was typed. A
@@ -2133,6 +2187,31 @@ mod tests {
     use super::*;
 
     const RESUME: u64 = 60_000;
+
+    #[test]
+    fn typing_goes_on_only_while_the_window_it_began_in_is_in_front() {
+        assert!(!front_moved(Some(7), Some(7)));
+        assert!(front_moved(Some(7), Some(8)));
+        assert!(front_moved(Some(7), None));
+        // No window in front at the first key: nothing to compare with.
+        assert!(!front_moved(None, None));
+        assert!(!front_moved(None, Some(8)));
+    }
+
+    #[test]
+    fn the_focus_moved_detail_names_both_windows_and_the_counts_and_no_text() {
+        let to = win32::window::Foreground {
+            id: win32::window::WindowId(8),
+            pid: 1,
+            process: Some("casement.exe".into()),
+        };
+        let detail = focus_moved_detail(Some(7), Some(&to), 120, 1295);
+        assert!(detail.contains("window 7"), "{detail}");
+        assert!(detail.contains("window 8 (casement.exe)"), "{detail}");
+        assert!(detail.contains("after 120 of 1295 characters"), "{detail}");
+        let none = focus_moved_detail(Some(7), None, 0, 5);
+        assert!(none.contains("to no window"), "{none}");
+    }
 
     #[test]
     fn human_input_pauses_until_the_quiet_period_ends() {

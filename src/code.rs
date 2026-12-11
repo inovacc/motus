@@ -34,6 +34,8 @@ pub const FAILED: &str = "failed";
 pub const ELEVATED_WINDOW: &str = "elevated_window";
 /// Windows would not put the window in front: another one is still there after the attempt.
 pub const FOREGROUND_REFUSED: &str = "foreground_refused";
+/// Another window took the front while text was being typed: typing stopped there (BUG-045).
+pub const FOCUS_MOVED: &str = "focus_moved";
 /// The window did not end in the state that was asked, read back after the attempt.
 pub const STATE_NOT_REACHED: &str = "state_not_reached";
 /// A window move was asked with no value to change.
