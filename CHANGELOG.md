@@ -22,6 +22,12 @@ uploaded. `motus --version` prints the number.
   `hash`, the step records `model_call_skipped`, and the objective's `usage` counts `model_calls_skipped`.
 - The `hash` of `screen_capture` is the picture's SHA-256 (64 hex digits; it was a 16-digit FNV-1a), so two different
   pictures cannot share it. A hash kept from an earlier version no longer matches: the next capture is taken whole.
+- `screen_capture` takes `unchanged_up_to_per_thousand` (1 to 50) with `unless_same_as`: a picture whose changed pixels
+  per thousand, measured against the one the earlier hash names for the same caller and window or region (Motus holds
+  its last 8, at most 32 MiB), are at most that counts as
+  unchanged, and the answer carries `changed_per_thousand`. The agent's `screen_ask` uses 3 per thousand, so a
+  blinking caret no longer costs a model call; the step records `changed_per_thousand`, and `screen_ask` with
+  `fresh: true` always reads again.
 ## 0.2.4 - 2026-12-11
 
 - `windows_list` leaves out windows smaller than 32 pixels on a side unless minimized (BUG-050): a 16x16 helper
