@@ -571,6 +571,15 @@ fn is_sqlite_journal(name: &std::ffi::OsStr) -> bool {
 }
 
 #[cfg(feature = "server")]
+/// Whether the file starts with SQLite's header (`SQLite format 3` and a zero byte).
+fn is_sqlite_database(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    std::fs::File::open(path).is_ok_and(|mut f| f.read_exact(&mut head).is_ok())
+        && &head == b"SQLite format 3\0"
+}
+
+#[cfg(feature = "server")]
 fn copy_missing(
     from: &Path,
     to: &Path,
@@ -593,7 +602,10 @@ fn copy_missing(
         if kind.is_symlink() || is_sqlite_journal(&entry.file_name()) {
             continue;
         }
-        if kind.is_dir() {
+        if kind.is_dir() && target.exists() && !target.is_dir() {
+            // A file here where the old folder has a folder: kept, and the rest goes on.
+            carried.kept.push(name.display().to_string());
+        } else if kind.is_dir() {
             copy_missing(&entry.path(), &target, &name, carried)?;
         } else if target.exists() || is_link(&target) {
             carried.kept.push(name.display().to_string());
@@ -603,12 +615,11 @@ fn copy_missing(
             beside.push(format!(".carrying-{}", std::process::id()));
             let beside = PathBuf::from(beside);
             let _ = std::fs::remove_file(&beside);
-            // A file named like a database that SQLite cannot read is copied as it is.
-            let copied = if entry.file_name().to_string_lossy().ends_with(".sqlite") {
-                snapshot_sqlite(&entry.path(), &beside).or_else(|_| {
-                    let _ = std::fs::remove_file(&beside);
-                    std::fs::copy(entry.path(), &beside).map(|_| ())
-                })
+            // A SQLite database goes through SQLite, so rows still in its journal come along; a
+            // database it cannot snapshot stops the carry-over, which runs again next start. A file
+            // only named like one is copied as it is.
+            let copied = if is_sqlite_database(&entry.path()) {
+                snapshot_sqlite(&entry.path(), &beside)
             } else {
                 std::fs::copy(entry.path(), &beside).map(|_| ())
             };
@@ -1614,6 +1625,28 @@ mod carry_name_tests {
             b"not a database"
         );
         assert!(new.join(CARRIED).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod carry_conflict_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_where_the_old_folder_has_a_folder_is_kept_and_the_rest_is_copied() {
+        let root = std::env::temp_dir().join(format!("motus-carry-clash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("old"), root.join("new"));
+        std::fs::create_dir_all(old.join("recordings")).expect("old");
+        std::fs::write(old.join("recordings").join("a.mp4"), b"v").expect("write");
+        std::fs::write(old.join("audit.jsonl"), b"{}").expect("write");
+        std::fs::create_dir_all(&new).expect("new");
+        std::fs::write(new.join("recordings"), b"a file").expect("write");
+        let carried = carry_over(&old, &new).expect("carry").expect("done");
+        assert_eq!(carried.copied, 1);
+        assert_eq!(carried.kept, ["recordings"]);
+        assert!(new.join("audit.jsonl").exists() && new.join(CARRIED).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
