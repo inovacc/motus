@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus run` (the autostart Run key, a shortcut, the installer) lets go of a console opened only for it, as a
+  double click does: no terminal window stays over the desktop, and closing one no longer ends Motus. Typed at a
+  prompt it still prints there; `--no-tray` keeps its console.
 - `windows_inspect` lists a window's own controls (a browser's address bar, its tabs) before the content of its
   documents, so a long page no longer uses up the 200 elements first (BUG-062).
 - Under `--browse` the agent may bring a window to the front, so a covered window can be read (BUG-060), and a
