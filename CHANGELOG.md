@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `server.mode` not set in `config.toml` is `agent` when the Platform key is stored and `hybrid` without it; a mode
+  set there is kept. `motus status` shows the mode in force.
 ## 0.3.3 - 2026-12-11
 
 - `motus mcp stdio --port COMn` serves MCP on a serial port instead of stdin and stdout, for a machine with no network
