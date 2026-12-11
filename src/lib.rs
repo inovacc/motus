@@ -1042,6 +1042,18 @@ pub fn acquisition_resume(lines: Lines, id: String) -> Outcome {
     Ok(u8::from(status.is_none()))
 }
 
+/// Whether the version `running` (`a.b.c`) is older than `ours`. A version that does not read as
+/// three numbers is not called older.
+#[cfg(feature = "server")]
+fn older_than(running: &str, ours: &str) -> bool {
+    let parts = |v: &str| -> Option<(u64, u64, u64)> {
+        let mut it = v.trim().split('.').map(|p| p.parse::<u64>().ok());
+        let triple = (it.next()??, it.next()??, it.next()??);
+        it.next().is_none().then_some(triple)
+    };
+    matches!((parts(running), parts(ours)), (Some(a), Some(b)) if a < b)
+}
+
 #[cfg(feature = "server")]
 /// One call to Motus as the client `client`: starts `motus mcp stdio` (which joins the Motus that
 /// is running, or is its own engine), calls `tool` with `arguments`, and returns its report.
@@ -1087,11 +1099,22 @@ fn engine_call(
                 }
             }
         };
-        ask(
+        let hello = ask(
             Some(1),
             "initialize",
             serde_json::json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": client, "version": env!("CARGO_PKG_VERSION") } }),
         )?;
+        // A Motus started from an older file still runs after an update: it reads today's
+        // configuration with yesterday's rules (BUG-072). Said plainly, with the way out.
+        if let Some(running) = hello["result"]["serverInfo"]["version"].as_str()
+            && older_than(running, env!("CARGO_PKG_VERSION"))
+        {
+            return Err(format!(
+                "the Motus that is running is {running}, older than this program ({}): run `motus restart`",
+                env!("CARGO_PKG_VERSION")
+            )
+            .into());
+        }
         ask(None, "notifications/initialized", serde_json::json!({}))?;
         let answer = ask(
             Some(2),
@@ -1501,6 +1524,20 @@ mod operation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn only_a_lower_version_is_older() {
+        assert!(older_than("0.1.1", "0.3.4"));
+        assert!(older_than("0.3.3", "0.3.4"));
+        assert!(older_than("0.9.9", "1.0.0"));
+        assert!(!older_than("0.3.4", "0.3.4"));
+        assert!(!older_than("0.3.5", "0.3.4"));
+        assert!(!older_than("0.10.0", "0.9.9"));
+        for unreadable in ["", "0.3", "0.3.4.1", "0.3.x", "v0.3.3", "-1.0.0"] {
+            assert!(!older_than(unreadable, "0.3.4"), "{unreadable}");
+        }
+    }
 
     #[tokio::test]
     async fn a_stop_requested_before_waiting_is_not_missed() {
