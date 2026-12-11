@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-11
+
 - `motus do --browse`, and `browse` on `motus_execute` and `motus_submit`: with changes off, the agent may still open an
   http(s) address, go back and go forward in a browser window (`browser_go`); every other change stays refused, a click
   on a page link included (BACKLOG M-51).
