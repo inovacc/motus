@@ -137,9 +137,56 @@ impl Glow {
     }
 }
 
+/// How long without an act before the next one is announced again.
+pub const NOTICE_QUIET: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Which acts are announced: the first of a run of acts, and the first after the mode changes.
+/// A run lasts while acts follow each other within [`NOTICE_QUIET`]. A notice per act covered
+/// the screen in the captures taken right after each act (Planchet, 2026-12-11, 0.2.0).
+#[derive(Debug, Default)]
+pub struct NoticeGate {
+    last: Option<(Mode, std::time::Instant)>,
+}
+
+impl NoticeGate {
+    /// Records an act in `mode` at `at`; true when it is to be announced.
+    pub fn act(&mut self, mode: Mode, at: std::time::Instant) -> bool {
+        let due = match self.last {
+            None => true,
+            Some((before, then)) => {
+                before != mode || at.saturating_duration_since(then) >= NOTICE_QUIET
+            }
+        };
+        self.last = Some((mode, at));
+        due
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_of_acts_is_announced_once_and_again_on_a_new_mode_or_after_the_quiet() {
+        let start = std::time::Instant::now();
+        let second = std::time::Duration::from_secs(1);
+        let mut gate = NoticeGate::default();
+        assert!(gate.act(Mode::Tools, start), "the first act");
+        assert!(!gate.act(Mode::Tools, start + second), "the same run");
+        // Each act keeps the run going: one just under the quiet after the last act is still in it.
+        let last = start + second;
+        assert!(!gate.act(Mode::Tools, last + NOTICE_QUIET - second));
+        let last = last + NOTICE_QUIET - second;
+        assert!(gate.act(Mode::Agent, last + second), "the mode changed");
+        assert!(gate.act(Mode::Tools, last + second * 2), "and back");
+        let last = last + second * 2;
+        assert!(
+            gate.act(Mode::Tools, last + NOTICE_QUIET),
+            "the quiet, exactly"
+        );
+        // A clock reading earlier than the last act is no quiet.
+        assert!(!gate.act(Mode::Tools, start));
+    }
 
     #[tokio::test]
     async fn an_act_is_tools_outside_a_run_agent_inside_and_hybrid_once_the_caller_spoke() {

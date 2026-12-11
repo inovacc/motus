@@ -1,5 +1,5 @@
 # Installing Motus
-<!-- rev:004 (RFC 3339) 2026-12-11T01:12:18Z -->
+<!-- rev:005 (RFC 3339) 2026-12-11T08:47:01Z -->
 
 Motus is one program, `motus.exe`, for 64-bit Windows 10 and 11. It needs no administrator rights and no
 installer. Pick one of the three ways below.
@@ -15,7 +15,12 @@ The script:
 1. asks GitHub for the latest release of `inovacc/motus`;
 2. downloads `motus.exe` and `motus.exe.sha256` from it;
 3. compares the SHA-256 of what it downloaded with the published one, and stops if they differ;
-4. puts `motus.exe` in `%LOCALAPPDATA%\Programs\Motus` and adds that folder to your user `PATH`.
+4. puts `motus.exe` in `%LOCALAPPDATA%\Programs\Motus` and that folder first on your user `PATH`, and warns when
+   `motus` in a terminal still answers from another copy;
+5. when a Motus is running from that folder, moves the running file aside (`motus.exe.<date>.bak`), puts the new one
+   in its place and runs `motus restart`: the running Motus quits as *Salir de Motus* does and the new one starts.
+   A Motus running from another folder is named; with `-UpdateRunning` it is replaced and restarted the same way.
+   With `-Autostart`, Motus starts when you sign in.
 
 Open a new terminal afterwards so `PATH` is read again. To read the script before running it, or to choose a
 version or a folder:
@@ -72,6 +77,23 @@ is running; with `--own-engine` it starts none and, with no Motus up, works on i
 
 Motus's own agent (`motus do`, and the `motus_execute` tool) needs a credential:
 [CREDENTIAL.md](CREDENTIAL.md). The desktop tools work without one.
+
+## Starting with Windows
+
+```powershell
+motus autostart on      # starts this motus.exe (motus run) when you sign in; no administrator rights
+motus autostart         # says whether it does, and which program
+motus autostart off
+```
+
+It is one value, `Motus`, under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+
+## Updating a running Motus
+
+`motus restart`, run from the new program, asks the Motus that is running to quit (over its control pipe, as
+*Salir de Motus* does) and starts the new one in its place. A Motus older than 0.2.1 does not quit on request:
+quit it from its tray icon once. `motus serve`, the command's name before 0.1.0, still starts the server with a
+notice until 2027-01-31.
 
 Optional: `ffmpeg` on `PATH` lets Motus keep an MP4 of each action.
 

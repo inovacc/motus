@@ -14,6 +14,7 @@
 pub mod activity;
 pub mod application;
 pub mod autoitx;
+pub mod autostart;
 pub mod border;
 pub mod capture;
 pub mod clipboard;

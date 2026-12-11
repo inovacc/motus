@@ -9,7 +9,8 @@
 //! none, and the call is the same without it). Replies: `{"id": n, "ok": ...}` or
 //! `{"id": n, "error": "..."}`; a call's `ok` is `{"report": {...}, "is_error": bool,
 //! "png_base64": "..."?}`. An unknown operation is an error reply, not a dropped connection:
-//! later deliverables add operations. Requests on one connection may overlap: each call runs as
+//! later deliverables add operations. `{"id": n, "op": "quit"}` is answered `{"quitting": true}` and then
+//! stops this Motus as Quit in its tray menu does (motus restart); an older Motus refuses it. Requests on one connection may overlap: each call runs as
 //! its own task and its reply carries the id.
 //!
 //! Only the same Windows user is served, and only the same user is served *by*: each end checks
@@ -305,6 +306,13 @@ pub async fn serve_connection<S>(
                     drop(permit);
                 });
             }
+            Some("quit") => {
+                // As Quit in the tray menu: the same stop, once the answer is written. A newer
+                // program asks it to make room for itself (motus restart).
+                let _ = send(&out, json!({ "id": id, "ok": { "quitting": true } }), max).await;
+                stop.stop();
+                break;
+            }
             _ => {
                 let reply = json!({ "id": id, "error": "unknown operation" });
                 let _ = send(&out, reply, max).await;
@@ -531,6 +539,21 @@ impl motus::Forward for PipeForward {
                 .map_err(|e| format!("call {tool}: {e}"))?;
             parse_call(&ok).map_err(|e| format!("call {tool}: {e}"))
         })
+    }
+}
+
+/// How long `motus restart` waits for the running Motus to let go of the pipe.
+pub const QUIT_WAIT: Duration = Duration::from_secs(20);
+
+/// Asks the Motus serving `name` to quit, as Quit in its tray menu does. `Ok(false)`: it is older
+/// than the operation and does not quit on request.
+pub async fn ask_quit(name: &str) -> Result<bool, String> {
+    let client = connect(name).await?;
+    match exchange(client, json!({ "id": 1, "op": "quit" }), MAX_LINE).await {
+        Ok(_) => Ok(true),
+        // A Motus older than the operation answers that it refuses it.
+        Err(e) if e.contains("refused the request") => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -1086,6 +1109,40 @@ mod tests {
             .expect("the server ended")
             .expect("task");
         assert!(ended.is_ok());
+    }
+
+    /// `quit` over the real pipe: the answer comes back, the server stops as Quit in the tray
+    /// does, and the pipe is gone, so a newer program can take the name (motus restart).
+    #[tokio::test]
+    async fn quit_stops_the_server_and_lets_go_of_the_pipe() {
+        let name = pipe_name("quit");
+        let stop = Stop::new();
+        let server = tokio::spawn({
+            let (name, stop) = (name.clone(), stop.clone());
+            async move { serve(&name, Fake::new(), stop).await }
+        });
+        for _ in 0..100 {
+            if probe(&name) != Probe::Absent {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(ask_quit(&name).await, Ok(true));
+        let ended = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the server ended")
+            .expect("task");
+        assert!(ended.is_ok());
+        assert!(stop.is_stopped(), "the same stop the tray's Quit uses");
+        let mut gone = false;
+        for _ in 0..100 {
+            if probe(&name) == Probe::Absent {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(gone, "the pipe is let go of");
     }
 
     #[tokio::test]

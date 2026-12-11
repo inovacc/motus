@@ -15,6 +15,18 @@ program attached to the release is built from that tag. `motus --version` prints
 
 ## Unreleased
 
+- `motus autostart on|off|status`: Motus starts when you sign in (the user's Run key, no administrator rights).
+- `motus restart`: the running Motus quits over its control pipe and this program starts in its place; the control
+  pipe answers a new operation, `quit`.
+- The act notice of 0.2.0 is off by default: the notice that names the application using Motus, once and again only
+  after 5 minutes without it, is the one left. Turned on (`indicator.announce_acts = true`) it comes once for a run
+  of acts and when the mode changes, not each time the glow comes back up: one per act covered the screen in
+  captures.
+- `motus serve` starts the server again, as `run` does, with a notice; it is removed after 2027-01-31.
+- `install.ps1` puts its folder first on the user PATH and warns when another `motus.exe` still answers; it moves a
+  running file aside instead of failing, restarts the running Motus, and takes `-UpdateRunning` (replace a Motus
+  running from another folder) and `-Autostart`.
+
 ## 0.2.0 - 2026-12-11
 
 - The modes of Motus (`server.mode` in `config.toml`): `tools` offers a harness the desktop tools only, `agent` only
