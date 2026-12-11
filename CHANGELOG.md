@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.3.4 (2026-12-11)
+
 - `motus mcp stdio --relay COMn`: Motus's model calls go over a serial port to a relay on the host, which adds the key
   and makes the HTTPS call (contract version 1: one JSON line per request and per reply, matched by id). No key is
   stored in the machine; the mode defaults to `agent`, and the process serves with its own engine.
