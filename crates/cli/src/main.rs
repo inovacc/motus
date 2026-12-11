@@ -27,8 +27,13 @@ fn main() -> ExitCode {
     let out: motus::Lines = Arc::new(|line| println!("{line}"));
     let err: motus::Lines = Arc::new(|line| eprintln!("{line}"));
     // No command is a double click (or `motus` alone): the icon in the notification area and
-    // nothing else. A console opened only for this process is let go of.
-    let alone = cli.command.is_none() && motus::leave_own_console();
+    // nothing else. `motus run` with its icon is the same start from the autostart Run key, a
+    // shortcut or the installer (marina, 2026-12-11: a Windows Terminal window stayed open over
+    // the application under test, and closing it ended Motus). A console opened only for this
+    // process is let go of; one shared with a shell is kept, so `motus run` typed at a prompt
+    // still prints there. `--no-tray` keeps it: the console is then the only way to stop Motus.
+    let tray_start = matches!(cli.command, None | Some(Command::Run { no_tray: false }));
+    let alone = tray_start && motus::leave_own_console();
     let outcome = match cli.command.unwrap_or(Command::Run { no_tray: false }) {
         Command::Run { no_tray } => run(out, no_tray),
         Command::Status => motus::status(out),
