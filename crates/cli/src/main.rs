@@ -4,6 +4,7 @@
 
 mod autostart;
 mod build;
+mod clipboard;
 mod commands;
 mod control;
 mod doctor;
@@ -68,6 +69,22 @@ fn main() -> ExitCode {
             batch,
             images,
         } => tool::run(&out, &err, name, arguments, batch, images),
+        Command::Clipboard { action } => clipboard::run(
+            &out,
+            &err,
+            match action {
+                commands::ClipboardAction::Copy { file } => clipboard::Act::Copy { file },
+                commands::ClipboardAction::Read => clipboard::Act::Read,
+                commands::ClipboardAction::Paste { file, window, name } => clipboard::Act::Paste {
+                    file,
+                    target: match (window, name) {
+                        (Some(id), _) => clipboard::Target::Window(id),
+                        (None, Some(name)) => clipboard::Target::Named(name),
+                        (None, None) => clipboard::Target::Front,
+                    },
+                },
+            },
+        ),
         Command::Panel { open } => motus::panel(out, open),
         Command::Trail { tool, denied, most } => motus::trail(out, tool, denied, most),
         Command::Acquisitions {

@@ -151,6 +151,28 @@ Call one MCP tool of the running Motus, with the same gate and desktop turn as a
 | `--batch` | Read the calls from standard input, one JSON object per line ({"tool": "...", "arguments": {...}}), and run them in this one process: a desktop turn taken by one call holds for the next ones and ends with the process. One JSON line per call |
 | `--images` | Write each image a call returns to this folder, as NNN-<tool>.png, and give its path in the report line |
 
+## `motus clipboard copy`
+
+Put text on the clipboard: standard input, or the file given. At most 1 MiB of UTF-8
+
+| Option | What it does |
+|---|---|
+| `--file` | Read the text from this file instead of standard input |
+
+## `motus clipboard read`
+
+Print the text on the clipboard (nothing when it is empty or not text)
+
+## `motus clipboard paste`
+
+Put text on the clipboard and paste it with Ctrl+V, in the window in front or the one given, inside one desktop turn
+
+| Option | What it does |
+|---|---|
+| `--file` | Read the text from this file instead of standard input |
+| `--window` | Bring this window to the front first: an id from windows_list |
+| `--name` | Bring this application or window title to the front first ("notepad") |
+
 ## `motus operations`
 
 Your operations: the last 20. With show: one of them, step by step

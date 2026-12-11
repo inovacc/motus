@@ -96,6 +96,11 @@ pub enum Command {
         #[arg(long)]
         images: Option<std::path::PathBuf>,
     },
+    /// The clipboard of the running Motus, as Get-Clipboard and Set-Clipboard: copy text from standard input or a file, read it, or paste it into a window with Ctrl+V. The text goes through no agent; copy and paste print counts, never the text. Exit code 0 done, 1 refused or failed, 2 input that cannot be read.
+    Clipboard {
+        #[command(subcommand)]
+        action: ClipboardAction,
+    },
     /// Your operations: the last 20. With show: one of them, step by step.
     Operations {
         #[command(subcommand)]
@@ -333,6 +338,30 @@ pub enum AcquisitionsAction {
     Resume {
         /// The acquisition's execution id
         id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ClipboardAction {
+    /// Put text on the clipboard: standard input, or the file given. At most 1 MiB of UTF-8.
+    Copy {
+        /// Read the text from this file instead of standard input.
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+    },
+    /// Print the text on the clipboard (nothing when it is empty or not text).
+    Read,
+    /// Put text on the clipboard and paste it with Ctrl+V, in the window in front or the one given, inside one desktop turn.
+    Paste {
+        /// Read the text from this file instead of standard input.
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+        /// Bring this window to the front first: an id from windows_list.
+        #[arg(long, conflicts_with = "name")]
+        window: Option<i64>,
+        /// Bring this application or window title to the front first ("notepad").
+        #[arg(long)]
+        name: Option<String>,
     },
 }
 
