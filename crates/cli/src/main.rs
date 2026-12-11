@@ -61,8 +61,9 @@ fn main() -> ExitCode {
         Command::Do {
             objective,
             read_only,
+            browse,
             agent,
-        } => motus::objective(out, objective, read_only, agent),
+        } => motus::objective(out, objective, read_only, browse, agent),
         Command::Tool {
             name,
             arguments,

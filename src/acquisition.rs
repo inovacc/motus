@@ -2086,6 +2086,7 @@ mod tests {
             pause: &|| None,
         };
         let limits = crate::agent::Limits {
+            browse: false,
             allow_mutations: false,
             max_model_calls: 12,
             max_time: std::time::Duration::from_secs(30),
@@ -2172,6 +2173,7 @@ mod tests {
                 pause: &|| None,
             };
             let limits = crate::agent::Limits {
+                browse: false,
                 allow_mutations: false,
                 max_model_calls: 4,
                 max_time: std::time::Duration::from_secs(30),
@@ -2740,6 +2742,7 @@ mod tests {
         ];
         let script = Script(std::sync::Mutex::new(turns.into_iter().rev().collect()));
         let limits = crate::agent::Limits {
+            browse: false,
             allow_mutations: false,
             max_model_calls: 20,
             max_time: std::time::Duration::from_secs(60),
@@ -2876,6 +2879,7 @@ mod tests {
             ];
             let script = Script(std::sync::Mutex::new(turns.into_iter().rev().collect()));
             let limits = crate::agent::Limits {
+                browse: false,
                 allow_mutations: false,
                 max_model_calls: 10,
                 max_time: std::time::Duration::from_secs(60),
@@ -3080,6 +3084,7 @@ mod tests {
         ];
         let script = Script(std::sync::Mutex::new(turns.into_iter().rev().collect()));
         let limits = crate::agent::Limits {
+            browse: false,
             allow_mutations: false,
             max_model_calls: 10,
             max_time: std::time::Duration::from_secs(60),

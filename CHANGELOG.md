@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus do --browse`, and `browse` on `motus_execute` and `motus_submit`: with changes off, the agent may still open an
+  http(s) address, go back and go forward in a browser window (`browser_go`); every other change stays refused, a click
+  on a page link included (BACKLOG M-51).
 - A tool call with an argument the tool does not take names it in the report (`ignored_arguments`) instead of
   passing over it; from 2027-01-15 a local caller's unknown argument will be refused, as a peer's already is
   (BUG-055, deprecation).

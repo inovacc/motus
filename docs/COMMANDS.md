@@ -138,6 +138,7 @@ Give Motus an objective, here, without any other program. It answers when the ob
 |---|---|
 | `<objective>` | What you want done, in your words |
 | `--read-only` | Motus may look and answer but changes nothing |
+| `--browse` | Only read, but may open web addresses and go back and forward in a browser window |
 | `--agent` | The agent to carry it out, by name. Not given: Motus picks one |
 
 ## `motus tool`

@@ -520,6 +520,7 @@ mod tests {
                 form.window_id()
             ),
             allow_mutations: Some(true),
+            browse: None,
             max_steps: Some(10),
             timeout_ms: Some(180_000),
             max_tokens: Some(60_000),
@@ -1331,6 +1332,7 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
                 "Notepad is open and empty. Click in its text area with the pointer and type exactly this line with the keyboard: {LINE}"
             ),
             allow_mutations: Some(true),
+            browse: None,
             max_steps: Some(10),
             timeout_ms: Some(180_000),
             max_tokens: Some(60_000),
@@ -1486,6 +1488,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             acquisition: None,
             objective: "Microsoft Edge shows a page with a small form. Type Ana in the field named Nombre and Lisboa in the field named Ciudad, then press the button Guardar. Use the pointer and the keyboard.".to_owned(),
             allow_mutations: Some(true),
+            browse: None,
             max_steps: Some(16),
             timeout_ms: Some(200_000),
             max_tokens: Some(200_000),
@@ -1704,6 +1707,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
                 "PIECE-ONE: write the first piece in Notepad and hand the second to another agent."
                     .to_owned(),
             allow_mutations: Some(true),
+            browse: None,
             max_steps: Some(12),
             timeout_ms: Some(200_000),
             max_tokens: Some(50_000),
@@ -2063,6 +2067,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             window: std::sync::Mutex::new(0),
         };
         let limits = crate::agent::Limits {
+            browse: false,
             allow_mutations: true,
             max_model_calls: 14,
             max_time: std::time::Duration::from_secs(150),
@@ -2613,6 +2618,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             found: std::sync::Mutex::new((0, String::new())),
         };
         let limits = crate::agent::Limits {
+            browse: false,
             allow_mutations: true,
             max_model_calls: 8,
             max_time: std::time::Duration::from_secs(120),

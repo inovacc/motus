@@ -79,6 +79,9 @@ pub enum Command {
         /// Motus may look and answer but changes nothing.
         #[arg(long)]
         read_only: bool,
+        /// Only read, but may open web addresses and go back and forward in a browser window.
+        #[arg(long)]
+        browse: bool,
         /// The agent to carry it out, by name. Not given: Motus picks one.
         #[arg(long)]
         agent: Option<String>,
