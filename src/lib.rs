@@ -235,13 +235,20 @@ pub fn run_with(
 /// example a Claude Code subagent's inline MCP server), until the client closes the pipe or
 /// `stop`. No port, no token. stdout carries the protocol: `lines` must write elsewhere.
 pub fn mcp_stdio(lines: Lines, stop: Stop) -> Outcome {
+    mcp_stdio_on(lines, stop, None)
+}
+
+#[cfg(feature = "server")]
+/// [`mcp_stdio`] on the serial port `port` (`COM2`) instead of stdin/stdout when it is given: a
+/// machine with no network reaches Motus through a serial line. The port is opened at 115200 8N1.
+pub fn mcp_stdio_on(lines: Lines, stop: Stop, port: Option<&str>) -> Outcome {
     #[cfg(windows)]
     {
-        app::mcp_stdio(&lines, stop)
+        app::mcp_stdio(&lines, stop, port)
     }
     #[cfg(not(windows))]
     {
-        let _ = (lines, stop);
+        let _ = (lines, stop, port);
         Err(not_windows())
     }
 }
@@ -253,13 +260,24 @@ pub fn mcp_stdio(lines: Lines, stop: Stop) -> Outcome {
 /// error result saying the running Motus went away; this server never starts an engine of its
 /// own in the middle of a session. stdout carries the protocol: `lines` must write elsewhere.
 pub fn mcp_stdio_forward(lines: Lines, stop: Stop, forward: Arc<dyn Forward>) -> Outcome {
+    mcp_stdio_forward_on(lines, stop, forward, None)
+}
+
+#[cfg(feature = "server")]
+/// [`mcp_stdio_forward`] on the serial port `port` when it is given.
+pub fn mcp_stdio_forward_on(
+    lines: Lines,
+    stop: Stop,
+    forward: Arc<dyn Forward>,
+    port: Option<&str>,
+) -> Outcome {
     #[cfg(windows)]
     {
-        app::mcp_stdio_forward(&lines, stop, forward)
+        app::mcp_stdio_forward(&lines, stop, forward, port)
     }
     #[cfg(not(windows))]
     {
-        let _ = (lines, stop, forward);
+        let _ = (lines, stop, forward, port);
         Err(not_windows())
     }
 }

@@ -469,3 +469,22 @@ fn a_stdio_server_with_no_motus_up_starts_one_that_serves_it_and_outlives_it() {
     let said = wait_for(&again_err, "forwarding");
     assert!(said.contains("running Motus"), "{said}");
 }
+
+/// `--port`: a name that is not a serial port, or a port that is not there, ends at once with the
+/// reason on stderr, before any engine is built.
+#[test]
+fn a_stdio_server_on_a_wrong_or_missing_serial_port_says_why_and_ends() {
+    let data = quiet_home();
+    for (port, why) in [("LPT1", "is not COM1 to COM256"), ("COM255", "COM255")] {
+        let out = motus(
+            data.path(),
+            &["mcp", "stdio", "--own-engine", "--port", port],
+        )
+        .output()
+        .expect("motus mcp stdio");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{port}: {said}");
+        assert!(said.contains(why), "{port}: {said}");
+        assert!(out.stdout.is_empty(), "{port}: nothing goes to stdout");
+    }
+}

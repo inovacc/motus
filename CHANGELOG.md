@@ -17,6 +17,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus mcp stdio --port COMn` serves MCP on a serial port instead of stdin and stdout, for a machine with no network
+  (a virtual machine whose port is a named pipe on its host). The port is opened at 115200 8N1 before anything else,
+  and Motus writes `{"jsonrpc":"2.0","method":"notifications/motus/ready"}` on it first, since bytes sent before it
+  was open are lost.
 - Motus's agent compares a window before and after each act on it (`control_click`, `windows_control_act`,
   `screen_click_label`, `control_scroll`, `control_drag`): a step that changed nothing visible says
   `screen_unchanged`, and the same act changing nothing twice ends the run as `needs_operator` (M-50). The pictures

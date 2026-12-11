@@ -27,6 +27,7 @@ pub mod input;
 pub mod ocr;
 pub mod person;
 pub mod pipe;
+pub mod serial;
 pub mod session;
 pub mod system;
 pub mod tray;
