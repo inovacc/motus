@@ -352,12 +352,18 @@ fn border_thread(
     // SAFETY: `msg` is a valid MSG; GetMessageW returns 0 on WM_QUIT and -1 on error.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         if msg.hwnd.is_invalid() && msg.message == WM_BORDER_UPDATE {
-            let area = target.lock().ok().and_then(|t| *t);
+            // The target stays locked while it is drawn: `retire` and `show` wait for the draw, so
+            // a target cleared by `retire` is never painted after it returns. Drawing touches only
+            // this thread's own windows and takes no other lock.
+            let held = target
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             apply(
                 &windows.hwnds,
-                area,
+                *held,
                 thickness.load(std::sync::atomic::Ordering::Acquire),
             );
+            drop(held);
             continue;
         }
         // SAFETY: `msg` was filled by GetMessageW.
