@@ -6294,17 +6294,21 @@ pub(crate) async fn mouse_click(
     ToolOutcome::of(d.run(action, p.idempotency_key, caller.clone()).await)
 }
 
+/// The action that puts `text` in the focused control: typed key by key, or pasted with one Ctrl+V.
+fn typing(by: Option<crate::mcp::TypeBy>, text: String) -> Action {
+    match by {
+        Some(crate::mcp::TypeBy::Paste) => Action::Paste { text },
+        Some(crate::mcp::TypeBy::Type) | None => Action::Type { text },
+    }
+}
+
 pub(crate) async fn keyboard_type_text(
     d: &Arc<Desktop>,
     caller: &Caller,
     t: TypeArgs,
 ) -> ToolOutcome {
     let report = d
-        .run(
-            Action::Type { text: t.text },
-            t.idempotency_key,
-            caller.clone(),
-        )
+        .run(typing(t.by, t.text), t.idempotency_key, caller.clone())
         .await;
     ToolOutcome::of(report)
 }
@@ -6318,11 +6322,7 @@ pub(crate) async fn keyboard_type_file(
     let report = match crate::text_file::read_async(path.clone()).await {
         Ok(file) => {
             let report = d
-                .run(
-                    Action::Type { text: file.text },
-                    f.idempotency_key,
-                    caller.clone(),
-                )
+                .run(typing(f.by, file.text), f.idempotency_key, caller.clone())
                 .await;
             crate::text_file::annotate(report, &path, file.bytes)
         }
@@ -7560,6 +7560,29 @@ mod secret_tests {
 
 #[cfg(test)]
 mod tests {
+    /// `by: paste` sends the text through the clipboard with one Ctrl+V; nothing, or `type`, types it.
+    #[test]
+    fn by_paste_is_the_paste_action_and_the_default_types() {
+        use crate::mcp::TypeBy;
+        let paste = super::typing(Some(TypeBy::Paste), "a\nb".into());
+        assert!(matches!(paste, super::Action::Paste { ref text } if text == "a\nb"));
+        for by in [None, Some(TypeBy::Type)] {
+            assert!(matches!(
+                super::typing(by, "a".into()),
+                super::Action::Type { .. }
+            ));
+        }
+        let args: crate::mcp::TypeArgs =
+            serde_json::from_value(serde_json::json!({ "text": "x", "by": "paste" })).unwrap();
+        assert_eq!(args.by, Some(TypeBy::Paste));
+        assert!(
+            serde_json::from_value::<crate::mcp::TypeArgs>(
+                serde_json::json!({ "text": "x", "by": "fast" })
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn mission_approval_digest_binds_mission_tool_and_arguments() {
         let arguments = serde_json::json!({ "text": "reviewed text" });

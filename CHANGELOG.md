@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `keyboard_type_text` and `keyboard_type_file` take `by: "paste"`: the text or the file is put on the clipboard and
+  pasted with one Ctrl+V instead of typed key by key. Motus's agent pastes by itself a text of several lines or over
+  80 characters, such as a script for a developer console (operator, 2026-12-11). The default still types.
 - `motus do` without `--agent`, on an objective that may act, no longer picks by keywords an agent that can only read
   (`allow_mutations = false`, or no tool that changes anything); it takes the built-in agent instead (BUG-053). A
   read-only objective, or an agent asked for by name, is picked as before.
