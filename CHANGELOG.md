@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.2.6 - 2026-12-11
+
 - `motus do` without `--agent`, on an objective that may act, no longer picks by keywords an agent that can only read
   (`allow_mutations = false`, or no tool that changes anything); it takes the built-in agent instead (BUG-053). A
   read-only objective, or an agent asked for by name, is picked as before.
