@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `windows_list` leaves out windows smaller than 32 pixels on a side unless minimized (BUG-050): a 16x16 helper
+  window was answered to the person as an open window.
 - `motus update` returns to a caller that reads its output through a pipe (BUG-048): the update no longer passes its
   standard handles to `motus restart`, so the new `motus run` does not hold the caller's pipe open. It also starts
   `motus restart` out of the caller's job when the job allows it, so `Start-Process -Wait` on `motus update` can return.

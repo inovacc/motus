@@ -105,7 +105,8 @@ pub fn is_shown(window: WindowId) -> bool {
     .as_bool()
 }
 
-/// Every visible, uncloaked top-level window with a title, in Z order (topmost first).
+/// Every visible, uncloaked top-level window with a title and at least 32 pixels on a side (or
+/// minimized), in Z order (topmost first).
 pub fn list_windows() -> Result<Vec<WindowInfo>, Error> {
     let mut handles: Vec<HWND> = Vec::new();
     // SAFETY: `collect` only pushes into the Vec passed through lparam, which outlives the call.
@@ -121,6 +122,8 @@ pub fn list_windows() -> Result<Vec<WindowInfo>, Error> {
     Ok(handles
         .into_iter()
         .filter_map(|hwnd| describe(hwnd, foreground))
+        // The list is what a person would call open windows; window_info still answers for any window.
+        .filter(|w| !too_small(w.bounds, w.minimized))
         .collect())
 }
 
@@ -464,6 +467,8 @@ fn describe(hwnd: HWND, foreground: HWND) -> Option<WindowInfo> {
         if title.is_empty() {
             return None;
         }
+        let bounds = frame_bounds(hwnd)?;
+        let minimized = IsIconic(hwnd).as_bool();
         let class = read_text(|b| GetClassNameW(hwnd, b));
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -473,14 +478,23 @@ fn describe(hwnd: HWND, foreground: HWND) -> Option<WindowInfo> {
             class,
             pid,
             process: process_name(pid),
-            bounds: frame_bounds(hwnd)?,
-            minimized: IsIconic(hwnd).as_bool(),
+            bounds,
+            minimized,
             // A window minimized from the maximized state still answers IsZoomed.
-            maximized: IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool(),
+            maximized: IsZoomed(hwnd).as_bool() && !minimized,
             topmost: has_topmost_style(hwnd),
             foreground: hwnd == foreground,
         })
     }
+}
+
+/// The side, in physical pixels, below which a window that is not minimized is a helper no person
+/// works in (BUG-050: a 16x16 tool window was listed as an open window). A minimized window keeps
+/// its listing whatever its frame reads.
+const SMALLEST_SIDE: i32 = 32;
+
+fn too_small(bounds: Rect, minimized: bool) -> bool {
+    !minimized && (bounds.width < SMALLEST_SIDE || bounds.height < SMALLEST_SIDE)
 }
 
 fn read_text(read: impl FnOnce(&mut [u16]) -> i32) -> String {
@@ -540,5 +554,30 @@ fn process_name(pid: u32) -> Option<String> {
         ok.ok()?;
         let path = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
         path.rsplit(['\\', '/']).next().map(str::to_owned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(width: i32, height: i32) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_window_smaller_than_32_pixels_on_a_side_is_not_listed_unless_minimized() {
+        assert!(too_small(rect(16, 16), false));
+        assert!(too_small(rect(31, 600), false));
+        assert!(too_small(rect(800, 31), false));
+        assert!(!too_small(rect(32, 32), false));
+        assert!(!too_small(rect(800, 600), false));
+        assert!(!too_small(rect(0, 0), true));
+        assert!(!too_small(rect(16, 16), true));
     }
 }
