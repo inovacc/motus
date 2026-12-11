@@ -1888,7 +1888,7 @@ pub async fn run_as<M: Model, W: World>(
                     {
                         state.started += 1;
                         // The run it starts changes the desktop only if this objective may.
-                        world.call("agent_run", json!({ "agent": agent, "objective": objective, "allow_mutations": limits.allow_mutations })).await
+                        world.call("agent_run", json!({ "agent": agent, "objective": objective, "allow_mutations": limits.allow_mutations, "browse": limits.browse })).await
                     }
                     _ => refused("invalid", "agent and objective are required"),
                 },
@@ -3266,8 +3266,8 @@ mod tests {
         assert_eq!(
             *world.0.lock().unwrap(),
             [
-                json!({ "agent": "filler", "objective": "fill the form", "allow_mutations": false }),
-                json!({ "agent": "filler", "objective": "check the form", "allow_mutations": false }),
+                json!({ "agent": "filler", "objective": "fill the form", "allow_mutations": false, "browse": false }),
+                json!({ "agent": "filler", "objective": "check the form", "allow_mutations": false, "browse": false }),
             ]
         );
         // What the started run answered reached the model.

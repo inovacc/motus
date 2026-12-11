@@ -1609,7 +1609,8 @@ impl LiveTools {
                 objective: objective.to_owned(),
                 agent: Some(agent.to_owned()),
                 allow_mutations: Some(arguments["allow_mutations"].as_bool().unwrap_or(false)),
-                browse: None,
+                // The run it starts browses only if the one that started it may (Codex review of M-51).
+                browse: Some(arguments["browse"].as_bool().unwrap_or(false)),
                 max_steps: None,
                 timeout_ms: None,
                 max_tokens: None,
