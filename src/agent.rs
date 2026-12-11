@@ -358,6 +358,21 @@ fn offered_by_definition() -> Vec<Value> {
             &["window_id", "selector", "to_selector"],
         ),
         tool(
+            "pointer_move",
+            "Move the pointer without pressing anything: to the middle of one control of the map \
+             (window_id and selector), for a menu or a tooltip that opens when the pointer is over \
+             it, or to a place of the whole desktop given in thousandths from its left and its top \
+             (x_per_thousand and y_per_thousand, 0 to 1000; 500 and 500 is the centre). Give one \
+             form or the other.",
+            json!({
+                "window_id": { "type": "integer", "description": "A window id." },
+                "selector": { "type": "string" },
+                "x_per_thousand": { "type": "integer", "minimum": 0, "maximum": 1000 },
+                "y_per_thousand": { "type": "integer", "minimum": 0, "maximum": 1000 },
+            }),
+            &[],
+        ),
+        tool(
             "control_click",
             "Click the middle of one control of the map with the pointer. Use it only when the map \
              offers no action for the control. The window must be in front. After a click, finish \
@@ -887,6 +902,116 @@ impl<W: World> Run<'_, W> {
                 "the map does not say where this control is on the screen",
             )),
         }
+    }
+
+    /// `pointer_move`: the pointer goes to the middle of a control of the map, or to a place of the
+    /// desktop given in thousandths; nothing is pressed (BUG-073).
+    async fn move_pointer(&mut self, arguments: &Value) -> Value {
+        if !self.limits.allow_mutations || self.limits.acquisition || self.limits.browse {
+            return refused(
+                "mutation_not_allowed",
+                "this objective may not move the pointer",
+            );
+        }
+        let place = (
+            arguments["x_per_thousand"].as_i64(),
+            arguments["y_per_thousand"].as_i64(),
+        );
+        let control = (
+            arguments["window_id"].as_i64(),
+            arguments["selector"].as_str(),
+        );
+        let (x, y) = match (control, place) {
+            ((Some(window), Some(selector)), (None, None)) => {
+                self.ensure_map(window).await;
+                let Some(map) = self.maps.get(&window) else {
+                    return self.no_map(window);
+                };
+                let Some(row) = map.get(selector) else {
+                    return refused(
+                        "control_not_in_map",
+                        "the map of this window has no control with that selector",
+                    );
+                };
+                let side = |name: &str| row["position"][name].as_i64();
+                let (Some((x, y)), Some(left), Some(top), Some(right), Some(bottom)) = (
+                    origin_of(row, self.origins.get(&window).copied()),
+                    side("left"),
+                    side("top"),
+                    side("right"),
+                    side("bottom"),
+                ) else {
+                    return refused(
+                        "position_unknown",
+                        "the map does not say where this control is on the screen",
+                    );
+                };
+                if right <= left || bottom <= top {
+                    return refused("position_unknown", "the map gives this control no area");
+                }
+                // Positions come from the map of a window: checked, never wrapped.
+                let middle = |origin: i64, a: i64, b: i64| -> Option<i64> {
+                    origin.checked_add(a.checked_add(b)?.checked_div(2)?)
+                };
+                let (Some(x), Some(y)) = (middle(x, left, right), middle(y, top, bottom)) else {
+                    return refused(
+                        "position_unknown",
+                        "the map gives this control no usable place",
+                    );
+                };
+                (x, y)
+            }
+            ((None, None), (Some(px), Some(py))) => {
+                if !(0..=1000).contains(&px) || !(0..=1000).contains(&py) {
+                    return refused("invalid", "x_per_thousand and y_per_thousand are 0 to 1000");
+                }
+                let status = self.world.call("status", json!({})).await;
+                let screen = &status["virtual_screen"];
+                let part = |name: &str| screen[name].as_i64();
+                let (Some(left), Some(top), Some(width), Some(height)) =
+                    (part("x"), part("y"), part("width"), part("height"))
+                else {
+                    return refused(
+                        "position_unknown",
+                        "Motus could not read the size of the desktop",
+                    );
+                };
+                // The last pixel is width - 1: 1000 thousandths is the far edge, still on the desktop.
+                let along = |from: i64, size: i64, thousandths: i64| -> Option<i64> {
+                    let step = size.checked_mul(thousandths)?.checked_div(1000)?;
+                    from.checked_add(step.min(size.checked_sub(1)?))
+                };
+                let (true, Some(x), Some(y)) = (
+                    width > 0 && height > 0,
+                    along(left, width, px),
+                    along(top, height, py),
+                ) else {
+                    return refused("position_unknown", "the desktop has no area");
+                };
+                (x, y)
+            }
+            _ => {
+                return refused(
+                    "invalid",
+                    "give window_id and selector, or x_per_thousand and y_per_thousand",
+                );
+            }
+        };
+        // The engine takes screen coordinates as 32-bit numbers.
+        if i32::try_from(x).is_err() || i32::try_from(y).is_err() {
+            return refused("position_unknown", "that place is outside the desktop");
+        }
+        let report = self
+            .world
+            .call(
+                "mouse_move",
+                json!({ "x": x, "y": y, "idempotency_key": self.key() }),
+            )
+            .await;
+        if report["status"] == "completed" {
+            self.acted += 1;
+        }
+        report
     }
 
     /// `control_scroll` and `control_drag`, behind the gate: from and to controls of maps Motus read.
@@ -1885,6 +2010,7 @@ pub async fn run_as<M: Model, W: World>(
                     "windows_control_act" => state.act(&call.arguments).await,
                     "screen_click_label" => state.click_label(&call.arguments).await,
                     "control_click" => state.click(&call.arguments).await,
+                    "pointer_move" => state.move_pointer(&call.arguments).await,
                     "control_scroll" => {
                         state.wheel_or_drag("control_scroll", &call.arguments).await
                     }
@@ -3986,6 +4112,118 @@ mod tests {
             .collect();
         assert_eq!(codes, ["ok", "ok"], "{report}");
         assert_eq!(screen.0.lock().unwrap().0, 2);
+    }
+
+    /// BUG-073: the pointer is moved without a press, to a place of the desktop in thousandths
+    /// (edges included) or to the middle of a control of the map; a read-only run may not.
+    #[tokio::test]
+    async fn pointer_move_goes_to_a_place_of_the_desktop_or_a_control_and_presses_nothing() {
+        struct Screen(Mutex<Vec<(&'static str, Value)>>);
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "status" => json!({ "status": "completed", "code": "ok",
+                        "virtual_screen": { "x": -100, "y": 0, "width": 2000, "height": 1000 } }),
+                    "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                        "window": { "client_origin": { "x": 100, "y": 200 } }, "controls": [
+                        { "selector": "A", "position": { "left": 10, "top": 20, "right": 110, "bottom": 60 } },
+                        { "selector": "FAR", "position": { "left": 9_000_000_000_000_000_000i64, "top": 0, "right": 9_000_000_000_000_000_001i64, "bottom": 10 } },
+                    ] }),
+                    _ => {
+                        self.0.lock().unwrap().push((tool, arguments));
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                }
+            }
+        }
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["pointer_move".into()]),
+            allow_clarification: false,
+        };
+        let to = |x: i64, y: i64| {
+            (
+                "pointer_move",
+                json!({ "x_per_thousand": x, "y_per_thousand": y }),
+            )
+        };
+        let moves = vec![
+            Ok(vec![to(500, 500)]),
+            Ok(vec![to(0, 0)]),
+            Ok(vec![to(1000, 1000)]),
+            Ok(vec![to(1001, 0)]),
+            Ok(vec![("pointer_move", json!({ "x_per_thousand": 500 }))]),
+            Ok(vec![(
+                "pointer_move",
+                json!({ "window_id": 7, "selector": "A" }),
+            )]),
+            // A control whose place does not fit the engine's coordinates is refused, not wrapped.
+            Ok(vec![(
+                "pointer_move",
+                json!({ "window_id": 7, "selector": "FAR" }),
+            )]),
+            Ok(vec![finish(json!([]))]),
+        ];
+        let screen = Screen(Mutex::new(Vec::new()));
+        let report = run_as(
+            &brief,
+            "move the pointer",
+            limits(),
+            "motus-exec-test",
+            &Script::of(moves),
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["tool"] == "pointer_move")
+            .map(|s| s["code"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            codes,
+            ["ok", "ok", "ok", "invalid", "invalid", "ok"],
+            "{report}"
+        );
+        {
+            let seen = screen.0.lock().unwrap();
+            // Only moves reached the desktop: nothing was pressed.
+            assert!(
+                seen.iter().all(|(tool, _)| *tool == "mouse_move"),
+                "{seen:?}"
+            );
+            let points: Vec<(i64, i64)> = seen
+                .iter()
+                .map(|(_, a)| (a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap()))
+                .collect();
+            // The centre, the first pixel, the last pixel (width - 1, height - 1), the control's middle.
+            assert_eq!(points, [(900, 500), (-100, 0), (1899, 999), (160, 240)]);
+        }
+
+        // Reading only: the pointer is not moved.
+        let screen = Screen(Mutex::new(Vec::new()));
+        let mut reading = limits();
+        reading.allow_mutations = false;
+        let report = run_as(
+            &brief,
+            "move the pointer",
+            reading,
+            "motus-exec-test",
+            &Script::of(vec![Ok(vec![to(500, 500)]), Ok(vec![finish(json!([]))])]),
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            report["steps"][0]["code"], "mutation_not_allowed",
+            "{report}"
+        );
+        assert!(screen.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
