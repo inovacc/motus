@@ -126,7 +126,7 @@ macro_rules! tool {
 
 /// The tools, in the order the router lists them is not required; the names must be the
 /// router's exactly (a test holds that).
-static TABLE: [Entry; 57] = [
+static TABLE: [Entry; 58] = [
     tool!(
         "app_identify",
         false,
@@ -227,6 +227,11 @@ static TABLE: [Entry; 57] = [
     tool!("motus_cancel", false, |d, c, a: crate::mcp::CancelArgs| {
         motus_cancel(&d, &c, a)
     }),
+    tool!(
+        "motus_message",
+        false,
+        |d, c, a: crate::mcp::MessageArgs| { motus_message(&d, &c, a) }
+    ),
     tool!(
         "motus_operation",
         false,
@@ -1577,6 +1582,26 @@ fn started_run_report(id: &str, report: &Value) -> Value {
 }
 
 impl crate::agent::World for LiveTools {
+    fn messages(&self) -> Vec<String> {
+        if self.operation_id.is_empty() {
+            return Vec::new();
+        }
+        crate::conversation::global().take(&self.operation_id)
+    }
+
+    fn tell_caller(&self, text: &str) -> Result<(), String> {
+        if self.operation_id.is_empty() {
+            return Err("this run has no operation a caller can read".into());
+        }
+        crate::conversation::global()
+            .tell(
+                &self.operation_id,
+                text,
+                crate::coordination::Now::real().unix_ms,
+            )
+            .map_err(crate::conversation::Refused::detail)
+    }
+
     async fn call(&self, tool: &'static str, arguments: Value) -> Value {
         if tool == "agent_run" {
             return self.start_agent(arguments).await;
@@ -4326,6 +4351,55 @@ fn acquisition_reader(
     }
 }
 
+/// Sends a message to one of the caller's running operations (the hybrid mode): its agent is
+/// given it before its next model request, and may answer with `message_caller`.
+pub(crate) async fn motus_message(
+    _d: &Arc<Desktop>,
+    caller: &Caller,
+    a: crate::mcp::MessageArgs,
+) -> ToolOutcome {
+    let refuse = |code: &'static str, detail: String| {
+        ToolOutcome::of(code::refusal("motus_message", code, detail))
+    };
+    if let Err(refused) = crate::conversation::text(&a.text) {
+        return refuse(refused.code(), refused.detail());
+    }
+    let loaded = crate::engine::load().map_err(|e| e.to_string());
+    let paths = match loaded {
+        Ok((paths, _)) => paths,
+        Err(why) => return refuse(code::FAILED, why),
+    };
+    let store = match operations(&paths.operations) {
+        Ok(store) => store,
+        Err(why) => return refuse("operations_store_failed", why),
+    };
+    // Its owner only: another caller's operation is unknown.
+    let stored = match store.get(&caller.scope().to_string(), &a.operation_id) {
+        Ok(stored) => stored,
+        Err(error) => return refuse(error.code(), error.to_string()),
+    };
+    let running_here = running().contains_key(&a.operation_id);
+    if stored["state"] != crate::operations::RUNNING || !running_here {
+        return refuse(
+            "operation_state",
+            format!(
+                "the operation is {}; only a running one reads messages",
+                stored["state"].as_str().unwrap_or("not running")
+            ),
+        );
+    }
+    match crate::conversation::global().send(&a.operation_id, &a.text) {
+        Ok(waiting) => ToolOutcome::of(json!({
+            "action": "motus_message",
+            "status": "completed",
+            "code": code::OK,
+            "operation_id": a.operation_id,
+            "waiting": waiting,
+        })),
+        Err(refused) => refuse(refused.code(), refused.detail()),
+    }
+}
+
 /// Asks one of the caller's running operations to stop.
 pub(crate) async fn motus_cancel(
     d: &Arc<Desktop>,
@@ -5559,6 +5633,14 @@ pub(crate) async fn motus_operation(
     let read = match &a.operation_id {
         Some(id) => store.get(&owner, id).and_then(|operation| {
             let mut answer = json!({ "operation": at_level(&operation, level), "detail": level });
+            let told = crate::conversation::global().told(id);
+            if !told.is_empty() {
+                answer["messages_to_caller"] = json!(told);
+            }
+            let unread = crate::conversation::global().waiting(id);
+            if unread > 0 {
+                answer["messages_unread"] = json!(unread);
+            }
             if let Some(mut response) = acquisition_response(store, &paths.dir, &owner, id)? {
                 if let Some(limit) = a.records_limit {
                     let from = a.records_from.unwrap_or(0);

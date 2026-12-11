@@ -125,6 +125,7 @@ pub(crate) const TABLE: [Capability; 14] = [
             "motus_submit",
             "motus_mission_submit",
             "motus_cancel",
+            "motus_message",
             "motus_operation",
             "motus_schedule",
             "motus_jobs",
