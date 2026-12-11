@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `status` marks each recent operation `yours: true` or `false`: every local session shares one scope, and another
+  session's acts were shown as the caller's (BUG-058). Each operation now records the local session that ran it.
 ## 0.3.0 - 2026-12-11
 
 - `motus tool` refuses a `desktop_acquire` with no `desktop_release` after it in the same call (exit 2): the turn would

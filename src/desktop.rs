@@ -803,10 +803,15 @@ impl Desktop {
             .unwrap_or_default()
     }
 
-    fn remember(&self, scope: &str, report: &Report) -> Value {
-        let value = serde_json::to_value(report).unwrap_or_else(
+    /// Keeps `report` in the journal under `scope`; a local caller's `session` goes with it, so
+    /// `status` can tell one local session's operations from another's (BUG-058).
+    fn remember(&self, scope: &str, session: Option<&str>, report: &Report) -> Value {
+        let mut value = serde_json::to_value(report).unwrap_or_else(
             |e| serde_json::json!({ "operation_id": report.operation_id, "error": e.to_string() }),
         );
+        if let Some(session) = session {
+            value["session"] = serde_json::json!(session);
+        }
         if let Ok(mut journal) = self.journal.lock() {
             journal.push(Entry {
                 scope: scope.to_owned(),
@@ -1137,7 +1142,11 @@ impl Desktop {
             "recording_error": recording_error,
             "evidence": report.evidence
         }));
-        self.remember(&scope, &report)
+        let session = match &caller {
+            Caller::Local { session, .. } => Some(session.as_str()),
+            _ => None,
+        };
+        self.remember(&scope, session, &report)
     }
 
     /// Whether `action` sends input and an elevated window holds the foreground. Reads the

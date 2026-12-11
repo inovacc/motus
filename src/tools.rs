@@ -841,8 +841,28 @@ pub(crate) async fn status(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
             "excluded_from_capture": excluded,
         })),
         "coordinate_space": "physical pixels of the virtual desktop",
-        "recent_operations": d.recent_reports(&caller.scope(), 5),
+        "recent_operations": mark_yours(d.recent_reports(&caller.scope(), 5), caller),
     }))
+}
+
+/// Marks each of `reports` `yours`: run by this caller. Every local session shares one scope (its
+/// idempotency keys are the person's), so a local report is this caller's only when it carries this
+/// session; a report from before sessions were kept is not claimed (BUG-058: `status` showed another
+/// local session's acts as the caller's). A peer's or a task's scope is its own already.
+fn mark_yours(reports: Vec<Value>, caller: &Caller) -> Vec<Value> {
+    reports
+        .into_iter()
+        .map(|mut report| {
+            let yours = match caller {
+                Caller::Local { session, .. } => {
+                    report["session"].as_str() == Some(session.as_str())
+                }
+                _ => true,
+            };
+            report["yours"] = json!(yours);
+            report
+        })
+        .collect()
 }
 
 pub(crate) async fn windows_list(args: WindowsListArgs) -> ToolOutcome {
@@ -7560,6 +7580,33 @@ mod secret_tests {
 
 #[cfg(test)]
 mod tests {
+    /// BUG-058: another local session's operation is shown as not yours; a peer's scope is its own.
+    #[test]
+    fn status_marks_only_this_sessions_local_operations_as_yours() {
+        use serde_json::json;
+        let me = crate::Caller::Local {
+            session: "stdio:10".into(),
+            client: None,
+        };
+        let reports = vec![
+            json!({ "operation_id": "a", "session": "stdio:10" }),
+            json!({ "operation_id": "b", "session": "stdio:11" }),
+            json!({ "operation_id": "c" }),
+        ];
+        let marked = super::mark_yours(reports.clone(), &me);
+        let yours: Vec<bool> = marked
+            .iter()
+            .map(|r| r["yours"].as_bool().unwrap())
+            .collect();
+        assert_eq!(yours, [true, false, false]);
+        let peer = crate::Caller::Peer { name: "lab".into() };
+        assert!(
+            super::mark_yours(reports, &peer)
+                .iter()
+                .all(|r| r["yours"] == true)
+        );
+    }
+
     /// `by: paste` sends the text through the clipboard with one Ctrl+V; nothing, or `type`, types it.
     #[test]
     fn by_paste_is_the_paste_action_and_the_default_types() {
