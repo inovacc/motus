@@ -115,6 +115,15 @@ const ELEVATED_MOST: usize = 3;
 /// The changed pixels per thousand up to which a window still looks as when a `screen_ask` was last
 /// answered (M-50): a caret or a hover changes a few, a new page or dialog many more.
 const SAME_SCREEN_PER_THOUSAND: u32 = 3;
+/// The characters above which the agent pastes a text instead of typing it key by key (operator,
+/// 2026-12-11: a script for a developer console is pasted with one Ctrl+V, not typed).
+const PASTE_ABOVE_CHARS: usize = 80;
+
+/// Whether the agent pastes `text` (one Ctrl+V) rather than typing it: a text of several lines, or
+/// one longer than [`PASTE_ABOVE_CHARS`].
+fn pasted(text: &str) -> bool {
+    text.contains('\n') || text.chars().count() > PASTE_ABOVE_CHARS
+}
 
 const SYSTEM: &str = "You operate a Windows desktop through Motus's tools to reach the objective \
 the user gives. Work only through the tools. Read a window with windows_inspect before acting on \
@@ -769,7 +778,11 @@ impl<W: World> Run<'_, W> {
             steps.push(match value.filter(|value| !value.is_empty()) {
                 Some(value) => (
                     "keyboard_type_text",
-                    json!({ "text": value, "idempotency_key": part(3) }),
+                    if pasted(value) {
+                        json!({ "text": value, "by": "paste", "idempotency_key": part(3) })
+                    } else {
+                        json!({ "text": value, "idempotency_key": part(3) })
+                    },
                 ),
                 None => (
                     "keyboard_press_keys",
@@ -1083,10 +1096,11 @@ impl<W: World> Run<'_, W> {
                 return refusal;
             }
         }
-        let report = self
-            .world
-            .call(tool, json!({ field: value, "idempotency_key": self.key() }))
-            .await;
+        let mut arguments = json!({ field: value, "idempotency_key": self.key() });
+        if tool == "keyboard_type_text" && pasted(value) {
+            arguments["by"] = json!("paste");
+        }
+        let report = self.world.call(tool, arguments).await;
         if report["status"] == "completed" {
             self.acted += 1;
             self.keyed = true;
@@ -2554,6 +2568,72 @@ mod tests {
         assert_eq!(step["arguments"]["value_chars"], 5);
         assert!(step["arguments"].get("value").is_none(), "{step}");
         assert!(CODES.contains(&report["code"].as_str().expect("a code")));
+    }
+
+    /// Operator, 2026-12-11: a script or a long text is pasted with one Ctrl+V, not typed key by key.
+    #[test]
+    fn a_text_of_several_lines_or_over_80_characters_is_pasted() {
+        assert!(!pasted("a"));
+        assert!(
+            !pasted(&"x".repeat(PASTE_ABOVE_CHARS)),
+            "at the edge: typed"
+        );
+        assert!(
+            pasted(&"x".repeat(PASTE_ABOVE_CHARS + 1)),
+            "one past: pasted"
+        );
+        // Characters, not bytes: 80 accented letters are 160 bytes and still typed.
+        assert!(!pasted(&"é".repeat(PASTE_ABOVE_CHARS)));
+        assert!(pasted("a\nb"));
+        assert!(pasted("\n"));
+    }
+
+    #[tokio::test]
+    async fn the_agent_pastes_a_script_and_types_a_short_text() {
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(
+                ["windows_inspect", "keyboard_type_text"]
+                    .map(String::from)
+                    .to_vec(),
+            ),
+            allow_clarification: false,
+        };
+        let script_text = "const n = document.querySelectorAll('a').length;\nconsole.log(n);";
+        let script = Script::of(vec![
+            Ok(vec![
+                ("keyboard_type_text", json!({ "text": script_text })),
+                ("keyboard_type_text", json!({ "text": "short" })),
+            ]),
+            Ok(vec![("give_up", json!({ "reason": "typed" }))]),
+        ]);
+        let desk = Desk::new();
+        let report = run_as(
+            &brief,
+            "type",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let sent: Vec<Value> = desk
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(t, _)| *t == "keyboard_type_text")
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert_eq!(sent.len(), 2, "{report}");
+        assert_eq!(sent[0]["by"], "paste", "{report}");
+        assert_eq!(sent[0]["text"], script_text);
+        assert!(sent[1].get("by").is_none(), "{report}");
+        // The step still carries counts only, never the text.
+        assert!(!report.to_string().contains("querySelectorAll"), "{report}");
     }
 
     #[tokio::test]

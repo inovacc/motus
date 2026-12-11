@@ -216,9 +216,24 @@ pub struct ClickArgs {
 pub struct TypeArgs {
     /// The exact text to type into the focused control. `\n` presses Enter.
     pub text: String,
+    /// `type` (the default): key by key at a human rhythm. `paste`: the text is put on the clipboard and
+    /// pasted with one Ctrl+V, for a script or a long text (the clipboard then holds it).
+    pub by: Option<TypeBy>,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+}
+
+/// How text reaches the focused control.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum TypeBy {
+    /// Key by key, at a human rhythm.
+    Type,
+    /// Put on the clipboard and pasted with one Ctrl+V.
+    Paste,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -226,6 +241,8 @@ pub struct TypeFileArgs {
     /// Absolute path of a UTF-8 text file of at most 64 KiB on this computer. Line breaks press
     /// Enter, tabs press Tab.
     pub path: String,
+    /// `type` (the default) or `paste`: the file's text put on the clipboard and pasted with one Ctrl+V.
+    pub by: Option<TypeBy>,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
@@ -1264,7 +1281,8 @@ impl MotusMcp {
         description = "Type text into the focused control, exactly as given, at a human \
         rhythm. Stops at once if the person touches the keyboard or mouse; a partial result \
         reports how many characters were typed. When the focused control exposes its text, \
-        verification says whether it now holds exactly what was typed."
+        verification says whether it now holds exactly what was typed. With by: paste the text is put on \
+        the clipboard and pasted with one Ctrl+V (a script, a long text); the clipboard then holds it."
     )]
     async fn keyboard_type_text(&self, Parameters(t): Parameters<TypeArgs>) -> String {
         let policy_args = serde_json::to_value(&t).expect("tool arguments are JSON values");
