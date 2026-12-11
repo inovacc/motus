@@ -1495,7 +1495,11 @@ pub async fn run_as<M: Model, W: World>(
     let mut model_ms = 0u128;
     // (tool, arguments, code) of every step that was not ok: the same one twice ends the run.
     let mut refusals: Vec<(String, String, String)> = Vec::new();
-    let mut elevated = 0usize;
+    // The elevated_window answers per window, and the last window that gave one: a step that names
+    // no window (a key press) went to the window in front, counted as that one.
+    let mut elevated: std::collections::HashMap<Option<i64>, usize> =
+        std::collections::HashMap::new();
+    let mut last_elevated: Option<i64> = None;
     // Where the readings of windows are in `messages`: (tool, window, index).
     let mut readings: Vec<(String, String, usize)> = Vec::new();
     // What old readings took out of the history so far, and over the model calls: the characters
@@ -1923,14 +1927,21 @@ pub async fn run_as<M: Model, W: World>(
                 }
             } else if code != "ok" {
                 if code == "elevated_window" {
-                    elevated += 1;
-                    if elevated >= ELEVATED_MOST {
+                    let window = call.arguments["window_id"]
+                        .as_i64()
+                        .or_else(|| call.arguments["window"].as_i64())
+                        .or(last_elevated);
+                    last_elevated = window;
+                    let count = elevated.entry(window).or_insert(0);
+                    *count += 1;
+                    let count = *count;
+                    if count >= ELEVATED_MOST {
                         break 'run (
                             "failed",
                             "needs_operator".into(),
                             format!(
-                                "{elevated} steps answered elevated_window: Windows drops input to an elevated \
-                                 window, so the person, or a Motus started elevated, has to act there"
+                                "{count} steps answered elevated_window for the same window: Windows drops input \
+                                 to an elevated window, so the person, or a Motus started elevated, has to act there"
                             ),
                             Vec::new(),
                         );
@@ -3841,12 +3852,50 @@ a" })]
             report["summary"]
                 .as_str()
                 .expect("text")
-                .contains("3 steps answered elevated_window"),
+                .contains("3 steps answered elevated_window for the same window"),
             "{report}"
         );
         assert_eq!(
             report["usage"]["model_calls"], 4,
             "the fourth request is not asked"
+        );
+    }
+
+    #[tokio::test]
+    async fn elevated_answers_on_different_windows_do_not_add_up() {
+        let on = |window: i64, value: &str| {
+            (
+                "windows_control_act",
+                json!({ "window_id": window, "selector": EDIT, "action": "set_text", "value": value }),
+            )
+        };
+        let script = Script::of(vec![
+            Ok(vec![
+                inspect(),
+                ("windows_inspect", json!({ "window": 8 })),
+                ("windows_inspect", json!({ "window": 9 })),
+            ]),
+            Ok(vec![on(7, "a")]),
+            Ok(vec![on(8, "b")]),
+            Ok(vec![on(9, "c")]),
+            Ok(vec![("give_up", json!({ "reason": "elsewhere" }))]),
+        ]);
+        let mut desk = Desk::new();
+        desk.act_code = "elevated_window";
+        let report = go(&script, &desk, limits()).await;
+        assert_eq!(report["summary"], "elsewhere", "{report}");
+        assert_eq!(report["usage"]["model_calls"], 5);
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .filter_map(|s| s["code"].as_str())
+            .filter(|c| *c == "elevated_window")
+            .collect();
+        assert_eq!(
+            codes.len(),
+            3,
+            "each window answered elevated once: {report}"
         );
     }
 
