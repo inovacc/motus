@@ -1047,7 +1047,9 @@ pub fn acquisition_resume(lines: Lines, id: String) -> Outcome {
 #[cfg(feature = "server")]
 fn older_than(running: &str, ours: &str) -> bool {
     let parts = |v: &str| -> Option<(u64, u64, u64)> {
-        let mut it = v.trim().split('.').map(|p| p.parse::<u64>().ok());
+        // A candidate (`0.3.5-rc.1`) counts as the version it is a candidate of.
+        let core = v.trim().split('-').next().unwrap_or_default();
+        let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
         let triple = (it.next()??, it.next()??, it.next()??);
         it.next().is_none().then_some(triple)
     };
@@ -1540,6 +1542,8 @@ mod tests {
         assert!(!older_than("0.3.4", "0.3.4"));
         assert!(!older_than("0.3.5", "0.3.4"));
         assert!(!older_than("0.10.0", "0.9.9"));
+        assert!(older_than("0.3.4", "0.3.5-rc.1"));
+        assert!(!older_than("0.3.5-rc.1", "0.3.5"));
         for unreadable in ["", "0.3", "0.3.4.1", "0.3.x", "v0.3.3", "-1.0.0"] {
             assert!(!older_than(unreadable, "0.3.4"), "{unreadable}");
         }

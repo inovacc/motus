@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A candidate version (`0.3.5-rc.1`) counts as the version it is a candidate of: the updater does not offer it an
+  older release, and it is not called older than a running Motus of the same version.
 - After an act that changed nothing, the agent is told the state it was for may already be on screen (a field
   already focused, a suggestion already open) and to read the window and go on, rather than repeat the act (BUG-070,
   marina's operation 04882af6…). The same line is in its rules.
