@@ -17,6 +17,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Motus's agent compares a window before and after each act on it (`control_click`, `windows_control_act`,
+  `screen_click_label`, `control_scroll`, `control_drag`): a step that changed nothing visible says
+  `screen_unchanged`, and the same act changing nothing twice ends the run as `needs_operator` (M-50). The pictures
+  stay in Motus; no model is asked.
 - `motus doctor` names another `motus.exe` that comes before this one on PATH, so `motus` typed at a prompt does
   not silently run an old build (BUG-049).
 ## 0.3.2 - 2026-12-11

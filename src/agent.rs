@@ -118,6 +118,16 @@ const ELEVATED_MOST: usize = 3;
 /// The changed pixels per thousand up to which a window still looks as when a `screen_ask` was last
 /// answered (M-50): a caret or a hover changes a few, a new page or dialog many more.
 const SAME_SCREEN_PER_THOUSAND: u32 = 3;
+/// The tools that act on the window their arguments name, compared before and after (M-50).
+const ACTS_ON_A_WINDOW: [&str; 5] = [
+    "windows_control_act",
+    "screen_click_label",
+    "control_click",
+    "control_scroll",
+    "control_drag",
+];
+/// How long the window is given to repaint before it is compared after an act.
+const AFTER_ACT_MS: u64 = 250;
 /// The longest address `browser_go` types.
 const BROWSER_ADDRESS_CHARS: usize = 2048;
 /// The programs `browser_go` drives: the file name `windows_list` gives as `process`.
@@ -1649,6 +1659,8 @@ pub async fn run_as<M: Model, W: World>(
     let mut model_ms = 0u128;
     // (tool, arguments, code) of every step that was not ok: the same one twice ends the run.
     let mut refusals: Vec<(String, String, String)> = Vec::new();
+    // Acts after which the window looked the same: the same one twice ends the run (M-50).
+    let mut unchanged_acts: Vec<(String, String, String)> = Vec::new();
     // The elevated_window answers per window, and the last window that gave one: a step that names
     // no window (a key press) went to the window in front, counted as that one, or together with the
     // other such steps when none is known (no key can be sent while an elevated window stays in
@@ -1745,6 +1757,28 @@ pub async fn run_as<M: Model, W: World>(
             // Between two tools too: what was asked for and not started is not run.
             if cancel.load(Ordering::Relaxed) {
                 break 'run cancelled();
+            }
+            // An act on a named window: its picture is taken before (unless Motus holds one) and
+            // compared after, so an act that changed nothing says so (M-50). The pictures stay in Motus.
+            // Only where the act may run: never reading only, browsing or acquiring.
+            let acted_on = (brief.offers(&call.name)
+                && limits.allow_mutations
+                && !limits.browse
+                && !limits.acquisition
+                && ACTS_ON_A_WINDOW.contains(&call.name.as_str()))
+            .then(|| {
+                call.arguments["window_id"]
+                    .as_i64()
+                    .or_else(|| call.arguments["window"].as_i64())
+            })
+            .flatten();
+            if let Some(window) = acted_on.filter(|w| !state.looks.contains_key(w)) {
+                let before = world
+                    .call("screen_capture", json!({ "window": window }))
+                    .await;
+                if let Some(hash) = before["hash"].as_str() {
+                    state.looks.insert(window, hash.to_owned());
+                }
             }
             // A tool this agent is not offered is one that is not there.
             let report = match if brief.offers(&call.name) {
@@ -2053,6 +2087,28 @@ pub async fn run_as<M: Model, W: World>(
                 }
                 _ => refused("unknown_tool", "that tool is not offered"),
             };
+            let mut report = report;
+            if let (Some(window), true) = (acted_on, report["code"] == "ok")
+                && let Some(last) = state.looks.get(&window).cloned()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(AFTER_ACT_MS)).await;
+                let after = world
+                    .call(
+                        "screen_capture",
+                        json!({ "window": window, "unless_same_as": last,
+                        "unchanged_up_to_per_thousand": SAME_SCREEN_PER_THOUSAND }),
+                    )
+                    .await;
+                if after["unchanged"] == true {
+                    report["screen_unchanged"] = json!(true);
+                    report["screen_note"] =
+                        json!("the window looks as before this act: it changed nothing visible");
+                } else if let Some(hash) = after["hash"].as_str() {
+                    state.looks.insert(window, hash.to_owned());
+                    // The window changed: an act that changed nothing before may change it now.
+                    unchanged_acts.clear();
+                }
+            }
             let code = report["code"].as_str().unwrap_or("ok").to_owned();
             let mut step = json!({
                 "tool": call.name,
@@ -2067,6 +2123,10 @@ pub async fn run_as<M: Model, W: World>(
             {
                 step["detail"] = json!(why);
             }
+            // An act after which the window looked the same (M-50).
+            if report["screen_unchanged"] == true {
+                step["screen_unchanged"] = json!(true);
+            }
             // A reading answered again without the model: kept so the saving is counted (M-50).
             if report["model_call_skipped"] == true {
                 step["model_call_skipped"] = json!(true);
@@ -2077,6 +2137,26 @@ pub async fn run_as<M: Model, W: World>(
                 step["evidence"] = report["evidence"].clone();
             }
             state.note(step);
+            // The same act that changed nothing, twice: asking a third time will not change it (M-50).
+            if report["screen_unchanged"] == true {
+                let seen = (
+                    call.name.clone(),
+                    call.arguments.to_string(),
+                    "screen_unchanged".to_owned(),
+                );
+                if unchanged_acts.contains(&seen) {
+                    break 'run (
+                        "failed",
+                        "needs_operator".into(),
+                        format!(
+                            "{} changed nothing on the screen twice for the same request",
+                            call.name
+                        ),
+                        Vec::new(),
+                    );
+                }
+                unchanged_acts.push(seen);
+            }
             // An acquisition pauses with the cause, to be resumed by the person (design 4.4).
             if limits.acquisition
                 && (PERSON_CODES.contains(&code.as_str()) || code == "needs_person")
@@ -3627,6 +3707,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
+            .filter(|(tool, _)| *tool != "screen_capture")
             .skip(2)
             .map(|(tool, a)| {
                 (
@@ -3653,6 +3734,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
+            .filter(|(tool, _)| *tool != "screen_capture")
             .skip(2)
             .map(|(_, a)| a["idempotency_key"].as_str().unwrap_or("").to_owned())
             .collect();
@@ -3686,6 +3768,88 @@ mod tests {
                 && !told.contains("NAME:Guardar"),
             "{told}"
         );
+    }
+
+    /// M-50: an act is compared with the window before it; the same act that changed nothing twice
+    /// ends the run, and an act that changed the window does not count.
+    #[tokio::test]
+    async fn an_act_that_changed_nothing_says_so_and_twice_ends_the_run() {
+        // Window 7 shows "h1" until the third click, then "h2".
+        struct Screen(Mutex<(u32, Vec<Value>)>);
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                let mut seen = self.0.lock().unwrap();
+                match tool {
+                    "mouse_click" => {
+                        seen.0 += 1;
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                    "screen_capture" => {
+                        seen.1.push(arguments.clone());
+                        let now = if seen.0 >= 3 { "h2" } else { "h1" };
+                        if arguments["unless_same_as"] == now {
+                            return json!({ "status": "completed", "code": "ok", "hash": now, "unchanged": true });
+                        }
+                        json!({ "status": "completed", "code": "ok", "hash": now })
+                    }
+                    _ => {
+                        json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 0, "y": 0 } },
+                        "controls": [
+                            { "selector": "A", "position": { "left": 0, "top": 0, "right": 10, "bottom": 10 } },
+                            { "selector": "B", "position": { "left": 20, "top": 0, "right": 30, "bottom": 10 } },
+                        ] })
+                    }
+                }
+            }
+        }
+        let click = |selector: &str| {
+            (
+                "control_click",
+                json!({ "window_id": 7, "selector": selector }),
+            )
+        };
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["control_click".into()]),
+            allow_clarification: false,
+        };
+        let script = Script::of(vec![
+            Ok(vec![click("A")]),
+            Ok(vec![click("B")]),
+            Ok(vec![click("A")]),
+            Ok(vec![click("A")]),
+            Ok(vec![click("A")]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let screen = Screen(Mutex::new((0, Vec::new())));
+        let report = run_as(
+            &brief,
+            "click until it changes",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let unchanged: Vec<bool> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["tool"] == "control_click")
+            .map(|s| s["screen_unchanged"] == true)
+            .collect();
+        // A and B changed nothing; the third click changed the window; the fourth and fifth did not,
+        // and the fifth is the same request a second time: the run ends there.
+        assert_eq!(unchanged, [true, true, false, true, true], "{report}");
+        assert_eq!(report["code"], "needs_operator", "{report}");
+        let seen = screen.0.lock().unwrap();
+        // One picture before the first act, then one after each act, measured against the last.
+        assert!(seen.1[0]["unless_same_as"].is_null());
+        assert_eq!(seen.1.len(), 6, "{:?}", seen.1);
+        assert_eq!(seen.1[4]["unless_same_as"], "h2");
     }
 
     #[tokio::test]
@@ -3772,7 +3936,14 @@ mod tests {
         );
         // The origin of the client area plus the middle of the control: 100 + 60, 200 + 40.
         assert_eq!(
-            *screen.0.lock().unwrap(),
+            screen
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(tool, _)| *tool != "screen_capture")
+                .cloned()
+                .collect::<Vec<_>>(),
             [
                 // Each act carries the key of the step it is.
                 // Step 0 found no map: Motus read the window itself and clicked (BUG-054).
@@ -3955,7 +4126,14 @@ mod tests {
         );
         // The middle of the list (100 + 50, 200 + 50) and of the bin (100 + 250, 200 + 50), each act with its step's key.
         assert_eq!(
-            *screen.0.lock().unwrap(),
+            screen
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(tool, _)| *tool != "screen_capture")
+                .cloned()
+                .collect::<Vec<_>>(),
             [
                 // Step 0 found no map: Motus read the window itself and scrolled (BUG-054).
                 (
@@ -4443,7 +4621,14 @@ a" })]
         ]);
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
-        let tools: Vec<&str> = desk.calls.lock().unwrap().iter().map(|(t, _)| *t).collect();
+        let tools: Vec<&str> = desk
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(t, _)| *t)
+            .filter(|t| *t != "screen_capture")
+            .collect();
         // Read first (no map), the act, then the reading after it that every act already makes.
         assert_eq!(
             tools,
