@@ -825,7 +825,39 @@ pub(crate) fn doctor(lines: &Lines) -> Outcome {
         Ok((x, y)) => format!("pointer                    ({x}, {y})"),
         Err(e) => format!("pointer                    {e}"),
     });
+    let this = std::env::current_exe().ok();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found: Vec<std::path::PathBuf> = std::env::split_paths(&path)
+        .map(|dir| dir.join("motus.exe"))
+        .filter(|candidate| candidate.is_file())
+        .collect();
+    lines(&path_report(this.as_deref(), &found));
     Ok(0)
+}
+
+/// What `motus` typed at a prompt runs, from the `motus.exe` files in PATH order (`found`) and
+/// this program's own path (BUG-049: an old `~\.cargo\bin\motus.exe` came first and answered
+/// instead of the installed one). Names the other file; Motus never deletes it.
+fn path_report(this: Option<&std::path::Path>, found: &[std::path::PathBuf]) -> String {
+    let same = |a: &std::path::Path, b: &std::path::Path| {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    };
+    match (found.first(), this) {
+        (None, _) => {
+            "motus on PATH              none: `motus` typed at a prompt is not found".into()
+        }
+        (Some(first), Some(this)) if same(first, this) => {
+            format!("motus on PATH              ok ({})", first.display())
+        }
+        (Some(first), Some(this)) => format!(
+            "motus on PATH              {} comes first, not this program ({}): remove it or put \
+             this folder before it in PATH",
+            first.display(),
+            this.display()
+        ),
+        (Some(first), None) => format!("motus on PATH              {}", first.display()),
+    }
 }
 
 pub(crate) fn show_config(lines: &Lines) -> Outcome {
@@ -879,6 +911,25 @@ pub(crate) fn setup(lines: &Lines) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    /// BUG-049: doctor names an older motus.exe that comes first on PATH.
+    #[test]
+    fn doctor_names_another_motus_first_on_path() {
+        use std::path::PathBuf;
+        let installed = PathBuf::from(r"C:\Users\a\AppData\Local\Programs\Motus\motus.exe");
+        let cargo = PathBuf::from(r"C:\Users\a\.cargo\bin\motus.exe");
+        let first = super::path_report(Some(&installed), &[cargo.clone(), installed.clone()]);
+        assert!(
+            first.contains(".cargo") && first.contains("comes first"),
+            "{first}"
+        );
+        let ok = super::path_report(Some(&installed), &[installed.clone(), cargo]);
+        assert!(ok.contains(" ok "), "{ok}");
+        // Windows paths compare without case.
+        let upper = PathBuf::from(installed.to_string_lossy().to_uppercase());
+        assert!(super::path_report(Some(&installed), &[upper]).contains(" ok "));
+        assert!(super::path_report(Some(&installed), &[]).contains("none"));
+    }
+
     use std::sync::Mutex;
 
     use serde_json::json;
