@@ -1,0 +1,385 @@
+//! `motus tool`: the MCP tools of the running Motus from the command line (BACKLOG M-41), for a
+//! session that has no MCP tools of its own. Every call goes over the control pipe like a call of
+//! `motus mcp stdio`: the same gate, the same caller name (`stdio:<pid>` of this process) and the
+//! same desktop turn. Each process is one caller, and its turn ends when it ends (BUG-047), so a
+//! sequence that needs the turn (`desktop_acquire`, an act, `desktop_release`) is given with
+//! `--batch`, one call per line, in one process.
+
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use motus::{Forward, ToolOutcome};
+use serde_json::{Value, json};
+
+use crate::control;
+
+/// The name the running Motus shows the person for these calls.
+const CLIENT: &str = "motus-cli";
+
+/// One call: a tool and its arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub tool: String,
+    pub arguments: Value,
+}
+
+/// The arguments given on the command line: a JSON object; none is `{}`.
+pub fn arguments(text: Option<&str>) -> Result<Value, String> {
+    let Some(text) = text else {
+        return Ok(json!({}));
+    };
+    match serde_json::from_str::<Value>(text) {
+        Ok(value @ Value::Object(_)) => Ok(value),
+        Ok(_) => Err("the arguments must be a JSON object, as {\"x\": 10}".into()),
+        Err(e) => Err(format!("the arguments are not JSON: {e}")),
+    }
+}
+
+/// One line of `--batch`: `{"tool": "...", "arguments": {...}}`, the arguments optional. A blank
+/// line is `None`.
+pub fn batch_line(line: &str) -> Result<Option<Call>, String> {
+    if line.trim().is_empty() {
+        return Ok(None);
+    }
+    let value: Value =
+        serde_json::from_str(line).map_err(|e| format!("the line is not JSON: {e}"))?;
+    let tool = value
+        .get("tool")
+        .and_then(Value::as_str)
+        .filter(|tool| !tool.is_empty())
+        .ok_or("the line has no \"tool\"")?
+        .to_owned();
+    let arguments = match value.get("arguments") {
+        None | Some(Value::Null) => json!({}),
+        Some(object @ Value::Object(_)) => object.clone(),
+        Some(_) => return Err("\"arguments\" must be a JSON object".into()),
+    };
+    Ok(Some(Call { tool, arguments }))
+}
+
+/// Where the image of the `n`th call (from 1) is written in `dir`.
+pub fn image_path(dir: &Path, n: usize, tool: &str) -> PathBuf {
+    let tool: String = tool
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    dir.join(format!("{n:03}-{tool}.png"))
+}
+
+/// What one call printed: the tool, whether it failed, its report, and the file its image was
+/// written to.
+fn line_of(call: &Call, outcome: &ToolOutcome, image: Option<&Path>) -> Value {
+    let mut line = json!({
+        "tool": call.tool,
+        "is_error": outcome.is_error,
+        "report": outcome.report,
+    });
+    if let Some(image) = image {
+        line["image"] = json!(image.display().to_string());
+    }
+    line
+}
+
+/// Runs `calls` in order through `forward`, one after the other; the image of a call goes to
+/// `images` when given. A call that cannot reach Motus stops the rest: what follows may need the
+/// turn the failed call was to take. Returns one line per call made and whether any failed.
+pub async fn call_each(
+    forward: &dyn Forward,
+    calls: &[Call],
+    images: Option<&Path>,
+) -> (Vec<Value>, bool) {
+    let mut lines = Vec::new();
+    let mut failed = false;
+    for (index, call) in calls.iter().enumerate() {
+        let outcome = forward
+            .call(&call.tool, call.arguments.clone(), Some(CLIENT.to_owned()))
+            .await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(why) => {
+                lines.push(json!({ "tool": call.tool, "is_error": true, "error": why }));
+                return (lines, true);
+            }
+        };
+        let image = match (images, &outcome.png) {
+            (Some(dir), Some(png)) => {
+                let path = image_path(dir, index + 1, &call.tool);
+                match std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, png)) {
+                    Ok(()) => Some(path),
+                    Err(e) => {
+                        lines.push(json!({
+                            "tool": call.tool,
+                            "is_error": true,
+                            "error": format!("the image could not be written to {}: {e}", path.display()),
+                        }));
+                        return (lines, true);
+                    }
+                }
+            }
+            _ => None,
+        };
+        failed |= outcome.is_error;
+        lines.push(line_of(call, &outcome, image.as_deref()));
+    }
+    (lines, failed)
+}
+
+/// The running Motus, started in the notification area when none is up, as `motus mcp stdio`
+/// does. A pipe that is not this user's is refused.
+fn reach() -> Result<control::PipeForward, String> {
+    let name = motus::control_pipe_name().map_err(|e| e.to_string())?;
+    match control::probe(&name) {
+        control::Probe::Ours => {}
+        control::Probe::Absent => {
+            control::start_host_and_wait(&name)
+                .map_err(|why| format!("no Motus is running and none could be started: {why}"))?;
+        }
+        control::Probe::Foreign(why) => {
+            return Err(format!(
+                "the control pipe {name} exists but is not this user's ({why})"
+            ));
+        }
+    }
+    Ok(control::PipeForward::new(name))
+}
+
+/// `motus tool`: without a name, the tools and the first sentence of each; with a name, that
+/// tool; with `--batch`, the calls read from standard input. Exit code 0 when every call
+/// answered without error, 1 otherwise, 2 for arguments that cannot be read.
+pub fn run(
+    out: &motus::Lines,
+    err: &motus::Lines,
+    name: Option<String>,
+    text: Option<String>,
+    batch: bool,
+    images: Option<PathBuf>,
+) -> motus::Outcome {
+    let calls = if batch {
+        if name.is_some() || text.is_some() {
+            err("--batch reads the calls from standard input; give no tool name");
+            return Ok(2);
+        }
+        let mut calls = Vec::new();
+        for (n, line) in std::io::stdin().lock().lines().enumerate() {
+            let line = match line {
+                Ok(line) => line,
+                Err(e) => {
+                    err(&format!("standard input could not be read: {e}"));
+                    return Ok(2);
+                }
+            };
+            match batch_line(&line) {
+                Ok(Some(call)) => calls.push(call),
+                Ok(None) => {}
+                Err(why) => {
+                    err(&format!("line {}: {why}", n + 1));
+                    return Ok(2);
+                }
+            }
+        }
+        Some(calls)
+    } else {
+        match name {
+            Some(tool) => match arguments(text.as_deref()) {
+                Ok(arguments) => Some(vec![Call { tool, arguments }]),
+                Err(why) => {
+                    err(&why);
+                    return Ok(2);
+                }
+            },
+            None => None,
+        }
+    };
+    let forward = Arc::new(reach()?);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let Some(calls) = calls else {
+        let tools = runtime.block_on(forward.tools())?;
+        for tool in tools {
+            let first = tool.description.split(". ").next().unwrap_or_default();
+            out(&format!("{:<28} {first}", tool.name));
+        }
+        return Ok(0);
+    };
+    let (lines, failed) = runtime.block_on(call_each(&*forward, &calls, images.as_deref()));
+    for line in &lines {
+        if batch {
+            out(&line.to_string());
+        } else {
+            out(&serde_json::to_string_pretty(line).map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(u8::from(failed))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use motus::{BoxFuture, ToolInfo};
+
+    use super::*;
+
+    #[test]
+    fn the_arguments_are_a_json_object_and_none_is_empty() {
+        assert_eq!(arguments(None), Ok(json!({})));
+        assert_eq!(arguments(Some(r#"{"x": 10}"#)), Ok(json!({"x": 10})));
+        assert_eq!(arguments(Some("{}")), Ok(json!({})));
+        for bad in ["", "[]", "10", "\"x\"", "{", "-", "null"] {
+            assert!(arguments(Some(bad)).is_err(), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn a_batch_line_names_a_tool_and_may_leave_out_its_arguments() {
+        assert_eq!(batch_line(""), Ok(None));
+        assert_eq!(batch_line("   "), Ok(None));
+        assert_eq!(
+            batch_line(r#"{"tool": "status"}"#),
+            Ok(Some(Call {
+                tool: "status".into(),
+                arguments: json!({})
+            }))
+        );
+        assert_eq!(
+            batch_line(r#"{"tool": "mouse_click", "arguments": {"x": 1, "y": 2}}"#),
+            Ok(Some(Call {
+                tool: "mouse_click".into(),
+                arguments: json!({"x": 1, "y": 2})
+            }))
+        );
+        for bad in [
+            "status",
+            "{}",
+            r#"{"tool": ""}"#,
+            r#"{"tool": 5}"#,
+            r#"{"tool": "status", "arguments": [1]}"#,
+            r#"{"tool": "status", "arguments": "x"}"#,
+        ] {
+            assert!(batch_line(bad).is_err(), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn an_image_file_is_numbered_and_named_after_its_tool() {
+        let dir = Path::new("shots");
+        assert_eq!(
+            image_path(dir, 1, "screen_capture"),
+            dir.join("001-screen_capture.png")
+        );
+        assert_eq!(image_path(dir, 12, "../x y"), dir.join("012----x-y.png"));
+    }
+
+    /// Answers each call from a list and keeps what it was asked.
+    struct Fake {
+        asked: Mutex<Vec<(String, Value, Option<String>)>>,
+        answers: Mutex<Vec<Result<ToolOutcome, String>>>,
+    }
+
+    impl Forward for Fake {
+        fn tools(&self) -> BoxFuture<'_, Result<Vec<ToolInfo>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn call(
+            &self,
+            tool: &str,
+            arguments: Value,
+            client: Option<String>,
+        ) -> BoxFuture<'_, Result<ToolOutcome, String>> {
+            self.asked
+                .lock()
+                .expect("asked")
+                .push((tool.to_owned(), arguments, client));
+            let answer = self.answers.lock().expect("answers").remove(0);
+            Box::pin(async move { answer })
+        }
+    }
+
+    fn outcome(report: Value, png: Option<Vec<u8>>, is_error: bool) -> ToolOutcome {
+        ToolOutcome {
+            report,
+            png,
+            response_text: None,
+            is_error,
+        }
+    }
+
+    fn calls(tools: &[&str]) -> Vec<Call> {
+        tools
+            .iter()
+            .map(|tool| Call {
+                tool: (*tool).to_owned(),
+                arguments: json!({}),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_calls_run_in_order_under_one_client_name_and_images_are_written() {
+        let dir = std::env::temp_dir().join(format!("motus-tool-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fake = Fake {
+            asked: Mutex::new(Vec::new()),
+            answers: Mutex::new(vec![
+                Ok(outcome(json!({"status": "granted"}), None, false)),
+                Ok(outcome(
+                    json!({"status": "taken"}),
+                    Some(vec![137, 80]),
+                    false,
+                )),
+                Ok(outcome(json!({"status": "refused"}), None, true)),
+            ]),
+        };
+        let (lines, failed) = call_each(
+            &fake,
+            &calls(&["desktop_acquire", "screen_capture", "mouse_click"]),
+            Some(&dir),
+        )
+        .await;
+        assert!(failed, "a refused call makes the run fail");
+        assert_eq!(lines.len(), 3, "a refused call does not stop the rest");
+        let asked = fake.asked.lock().expect("asked");
+        let tools: Vec<&str> = asked.iter().map(|(tool, ..)| tool.as_str()).collect();
+        assert_eq!(tools, ["desktop_acquire", "screen_capture", "mouse_click"]);
+        assert!(
+            asked
+                .iter()
+                .all(|(.., client)| client.as_deref() == Some(CLIENT))
+        );
+        let image = dir.join("002-screen_capture.png");
+        assert_eq!(lines[1]["image"], json!(image.display().to_string()));
+        assert_eq!(std::fs::read(&image).expect("written"), [137, 80]);
+        assert!(lines[0].get("image").is_none());
+        assert_eq!(lines[2]["is_error"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_call_that_cannot_reach_motus_stops_the_rest() {
+        let fake = Fake {
+            asked: Mutex::new(Vec::new()),
+            answers: Mutex::new(vec![
+                Ok(outcome(json!({}), None, false)),
+                Err("the running Motus closed the connection".into()),
+            ]),
+        };
+        let (lines, failed) = call_each(&fake, &calls(&["a", "b", "c"]), None).await;
+        assert!(failed);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1]["error"], "the running Motus closed the connection");
+        assert_eq!(
+            fake.asked.lock().expect("asked").len(),
+            2,
+            "c was not called"
+        );
+    }
+}
