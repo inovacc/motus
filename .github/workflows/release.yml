@@ -6,6 +6,8 @@ name: release
 on:
   push:
     tags: ['v*.*.*']
+  # A run by hand builds and checks the program and publishes nothing: the rehearsal before a tag.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -46,6 +48,7 @@ jobs:
         run: task package JOBS=4
 
       - name: The program says the tag's version
+        if: github.ref_type == 'tag'
         shell: bash
         run: |
           said="$(target/release/motus.exe --version)"
@@ -63,6 +66,7 @@ jobs:
           Write-Host "motus.exe SHA-256 $hash"
 
       - name: Publish the release
+        if: github.ref_type == 'tag'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
