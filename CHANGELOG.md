@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus do` without `--agent`, on an objective that may act, no longer picks by keywords an agent that can only read
+  (`allow_mutations = false`, or no tool that changes anything); it takes the built-in agent instead (BUG-053). A
+  read-only objective, or an agent asked for by name, is picked as before.
 - An act on a window the agent holds no current map of (after a page changed, or before any reading) reads the window
   itself and goes on, instead of answering `inspect_first` (BUG-054: after navigating, the model met it again and
   again and the objective ended `needs_operator`). An elevated window answers `elevated_window` at once.

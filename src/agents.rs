@@ -39,6 +39,23 @@ pub(crate) const TOOLS: [&str; 20] = [
     "keyboard_press_keys",
     "keyboard_type_text",
 ];
+/// The tools that change the desktop, the files or another agent's run: an agent offered none of them
+/// only reads (BUG-053).
+pub(crate) const ACTING_TOOLS: [&str; 13] = [
+    "windows_set_state",
+    "windows_close",
+    "windows_activate",
+    "windows_control_act",
+    "control_click",
+    "control_scroll",
+    "control_drag",
+    "screen_click_label",
+    "keyboard_press_keys",
+    "keyboard_type_text",
+    "command_run",
+    "files_apply",
+    "agent_run",
+];
 /// The tools of an agent whose definition lists none.
 pub(crate) const DEFAULT_TOOLS: [&str; 3] =
     ["windows_list", "windows_inspect", "windows_control_act"];
@@ -94,6 +111,16 @@ pub(crate) struct Definition {
 }
 
 impl Definition {
+    /// Whether this agent can change anything: it is not `allow_mutations = false` and it is offered
+    /// at least one of [`ACTING_TOOLS`] (with no list, [`DEFAULT_TOOLS`], which act).
+    pub(crate) fn can_act(&self) -> bool {
+        self.allow_mutations != Some(false)
+            && self
+                .tools
+                .as_ref()
+                .is_none_or(|tools| tools.iter().any(|t| ACTING_TOOLS.contains(&t.as_str())))
+    }
+
     fn built_in() -> Self {
         Self {
             name: BUILT_IN.into(),
@@ -291,11 +318,14 @@ pub(crate) fn load(folder: &Path) -> (Vec<Definition>, Vec<(String, String)>) {
 }
 
 /// The agent for an objective: the one asked for by name, else the one with the most keywords in
-/// the objective (the first by name when two have as many), else the built-in one.
+/// the objective (the first by name when two have as many), else the built-in one. When the objective
+/// `may_act`, only an agent that [`Definition::can_act`] is picked by keywords: a reader given a
+/// navigation objective could only fail (BUG-053). A name always decides.
 pub(crate) fn pick<'a>(
     agents: &'a [Definition],
     asked: Option<&str>,
     objective: &str,
+    may_act: bool,
 ) -> Result<&'a Definition, String> {
     if let Some(name) = asked {
         return agents
@@ -322,6 +352,7 @@ pub(crate) fn pick<'a>(
     };
     let best = agents
         .iter()
+        .filter(|agent| !may_act || agent.can_act())
         .map(|agent| (score(agent), agent))
         .filter(|(score, _)| *score > 0)
         .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.name.cmp(&a.1.name)));
@@ -527,7 +558,7 @@ mod tests {
             agent("reader", &["read", "which", "field"]),
         ];
         let name = |asked: Option<&str>, objective: &str| {
-            pick(&agents, asked, objective).map(|a| a.name.clone())
+            pick(&agents, asked, objective, false).map(|a| a.name.clone())
         };
         assert_eq!(name(None, "Close the window").unwrap(), "desktop");
         assert_eq!(name(None, "Fill the FORM with my name").unwrap(), "forms");
@@ -549,6 +580,52 @@ mod tests {
         );
     }
 
+    /// BUG-053: an objective that may act is not given, by keywords, an agent that can only read.
+    #[test]
+    fn an_objective_that_may_act_is_not_given_a_reader_by_keywords() {
+        let reader = |tools: Option<Vec<String>>, allow: Option<bool>| Definition {
+            tools,
+            allow_mutations: allow,
+            ..agent("reader", &["site", "settings"])
+        };
+        let looks = Some(vec![
+            "windows_list".into(),
+            "windows_inspect".into(),
+            "screen_ask".into(),
+        ]);
+        let objective = "Open the site settings and change the language";
+        for one in [
+            reader(looks.clone(), None),
+            reader(None, Some(false)),
+            reader(Some(vec!["windows_activate".into()]), Some(false)),
+        ] {
+            assert!(!one.can_act());
+            let agents = [Definition::built_in(), one];
+            assert_eq!(pick(&agents, None, objective, true).unwrap().name, BUILT_IN);
+            // A read-only objective, or the agent asked for by name, still gets it.
+            assert_eq!(
+                pick(&agents, None, objective, false).unwrap().name,
+                "reader"
+            );
+            assert_eq!(
+                pick(&agents, Some("reader"), objective, true).unwrap().name,
+                "reader"
+            );
+        }
+        // One acting tool is enough, and no list means the default tools, which act.
+        for one in [
+            reader(
+                Some(vec!["windows_list".into(), "windows_activate".into()]),
+                None,
+            ),
+            reader(None, None),
+        ] {
+            assert!(one.can_act());
+            let agents = [Definition::built_in(), one];
+            assert_eq!(pick(&agents, None, objective, true).unwrap().name, "reader");
+        }
+    }
+
     #[test]
     fn definitions_are_read_from_files_and_a_bad_file_is_named_with_why() {
         let dir = std::env::temp_dir().join(format!("motus-agents-{}", std::process::id()));
@@ -559,14 +636,17 @@ mod tests {
             pick(
                 &load(&dir).0,
                 None,
-                "Organise the folder C:\\Users\\me\\Downloads"
+                "Organise the folder C:\\Users\\me\\Downloads",
+                true,
             )
             .unwrap()
             .name,
             FILES
         );
         assert_eq!(
-            pick(&load(&dir).0, None, "Close the window").unwrap().name,
+            pick(&load(&dir).0, None, "Close the window", true)
+                .unwrap()
+                .name,
             BUILT_IN
         );
         // BUG-026: applying a plan is the file agent's work too.
@@ -574,14 +654,15 @@ mod tests {
             pick(
                 &load(&dir).0,
                 None,
-                "The person approved the plan a990941c17. Apply it."
+                "The person approved the plan a990941c17. Apply it.",
+                true,
             )
             .unwrap()
             .name,
             FILES
         );
         assert_eq!(
-            pick(&load(&dir).0, None, "Aplica el plan a990941c17")
+            pick(&load(&dir).0, None, "Aplica el plan a990941c17", true)
                 .unwrap()
                 .name,
             FILES

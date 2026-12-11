@@ -2014,9 +2014,14 @@ fn prepare_with_budget(
         }
     }
     let (agents, _) = crate::agents::load(&paths.dir.join("agents"));
-    let mut agent = crate::agents::pick(&agents, a.agent.as_deref(), &objective)
-        .map_err(|why| refuse("agent_unknown", why))?
-        .clone();
+    let mut agent = crate::agents::pick(
+        &agents,
+        a.agent.as_deref(),
+        &objective,
+        a.allow_mutations.unwrap_or(true),
+    )
+    .map_err(|why| refuse("agent_unknown", why))?
+    .clone();
     // The agent's contract for what it is given: checked before anything is spent. The input
     // follows the mission of this run's copy of the agent.
     let given = agent
