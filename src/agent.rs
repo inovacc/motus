@@ -609,6 +609,20 @@ impl<W: World> Run<'_, W> {
         report
     }
 
+    /// Reads `window` when this run holds no current map of it, so an act after the page changed
+    /// goes on instead of answering `inspect_first` (BUG-054: the model met it again and again after
+    /// navigating, and the objective ended `needs_operator`). An elevated window is not read again.
+    /// An acquisition reads nothing on its own: its acts are checked against the source first, and
+    /// a window the model names is read only when it asks (Codex review of BUG-054).
+    async fn ensure_map(&mut self, window: i64) {
+        if !self.limits.acquisition
+            && !self.maps.contains_key(&window)
+            && !self.elevated.contains(&window)
+        {
+            self.inspect(window).await;
+        }
+    }
+
     /// The refusal for a window with no map: `elevated_window` when its reading was refused for that reason (asking
     /// for a reading again cannot help), otherwise `inspect_first`.
     fn no_map(&self, window: i64) -> Value {
@@ -655,6 +669,7 @@ impl<W: World> Run<'_, W> {
         ) else {
             return refused("invalid", "window_id, selector and action are required");
         };
+        self.ensure_map(window).await;
         let Some(map) = self.maps.get(&window) else {
             return self.no_map(window);
         };
@@ -731,6 +746,7 @@ impl<W: World> Run<'_, W> {
         action: &str,
         value: Option<&str>,
     ) -> Value {
+        self.ensure_map(window).await;
         let (x, y) = match self.middle(window, selector) {
             Ok(point) => point,
             Err(why) => return why,
@@ -828,6 +844,7 @@ impl<W: World> Run<'_, W> {
         ) else {
             return refused("invalid", "window_id and selector are required");
         };
+        self.ensure_map(window).await;
         let (x, y) = match self.middle(window, selector) {
             Ok(point) => point,
             Err(why) => return why,
@@ -867,6 +884,7 @@ impl<W: World> Run<'_, W> {
             let Some(to_selector) = arguments["to_selector"].as_str() else {
                 return refused("invalid", "to_selector is required");
             };
+            self.ensure_map(to_window).await;
             let (to_x, to_y) = match self.middle(to_window, to_selector) {
                 Ok(point) => point,
                 Err(why) => return why,
@@ -908,6 +926,7 @@ impl<W: World> Run<'_, W> {
         if !["left", "right", "middle"].contains(&button) {
             return refused("invalid", "button is left, right or middle");
         }
+        self.ensure_map(window).await;
         let Some(map) = self.maps.get(&window) else {
             return self.no_map(window);
         };
@@ -989,6 +1008,7 @@ impl<W: World> Run<'_, W> {
         else {
             return refused("invalid", "window and label are required");
         };
+        self.ensure_map(window).await;
         if !self.maps.contains_key(&window) {
             return self.no_map(window);
         }
@@ -3229,7 +3249,7 @@ mod tests {
         assert_eq!(
             codes,
             [
-                "inspect_first",
+                "ok", // no map yet: Motus reads the window itself (BUG-054)
                 "ok",
                 "ok",
                 "ok",
@@ -3246,6 +3266,11 @@ mod tests {
             *screen.0.lock().unwrap(),
             [
                 // Each act carries the key of the step it is.
+                // Step 0 found no map: Motus read the window itself and clicked (BUG-054).
+                (
+                    "mouse_click",
+                    json!({ "x": 160, "y": 240, "button": "left", "idempotency_key": "motus-exec-test-s0" })
+                ),
                 (
                     "mouse_click",
                     json!({ "x": 160, "y": 240, "button": "left", "idempotency_key": "motus-exec-test-s2" })
@@ -3405,7 +3430,7 @@ mod tests {
         assert_eq!(
             codes,
             [
-                "inspect_first",
+                "ok", // no map yet: Motus reads the window itself (BUG-054)
                 "ok",
                 "ok",
                 "ok",
@@ -3422,6 +3447,11 @@ mod tests {
         assert_eq!(
             *screen.0.lock().unwrap(),
             [
+                // Step 0 found no map: Motus read the window itself and scrolled (BUG-054).
+                (
+                    "mouse_scroll",
+                    json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "idempotency_key": "motus-exec-test-s0" })
+                ),
                 (
                     "mouse_scroll",
                     json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "idempotency_key": "motus-exec-test-s2" })
@@ -3886,6 +3916,43 @@ a" })]
         assert_eq!(report["steps"][3]["code"], "checks_missing");
     }
 
+    /// BUG-054 and its Codex review: an act on a window with no map reads it first, except in an
+    /// acquisition, which reads nothing the model did not ask for and still answers inspect_first.
+    #[tokio::test]
+    async fn an_act_without_a_map_reads_the_window_itself_except_in_an_acquisition() {
+        let press = (
+            "windows_control_act",
+            json!({ "window_id": 7, "selector": BOX, "action": "check" }),
+        );
+        let script = Script::of(vec![
+            Ok(vec![press.clone()]),
+            Ok(vec![("give_up", json!({ "reason": "stop" }))]),
+        ]);
+        let desk = Desk::new();
+        let report = go(&script, &desk, limits()).await;
+        let tools: Vec<&str> = desk.calls.lock().unwrap().iter().map(|(t, _)| *t).collect();
+        // Read first (no map), the act, then the reading after it that every act already makes.
+        assert_eq!(
+            tools,
+            ["windows_inspect", "windows_control_act", "windows_inspect"],
+            "{report}"
+        );
+        assert_eq!(report["steps"][0]["code"], "ok", "{report}");
+
+        let script = Script::of(vec![
+            Ok(vec![press]),
+            Ok(vec![("give_up", json!({ "reason": "stop" }))]),
+        ]);
+        let desk = Desk::new();
+        let acquiring = Limits {
+            acquisition: true,
+            ..limits()
+        };
+        let report = go(&script, &desk, acquiring).await;
+        assert!(desk.calls.lock().unwrap().is_empty(), "{report}");
+        assert_eq!(report["steps"][0]["code"], "inspect_first", "{report}");
+    }
+
     /// BUG-036: Device Manager runs elevated; after its reading is refused, an act on it says so, never
     /// "inspect first", which cannot succeed.
     #[tokio::test]
@@ -3902,7 +3969,7 @@ a" })]
         let mut desk = Desk::new();
         desk.inspect_code = "elevated_window";
         let report = go(&script, &desk, limits()).await;
-        assert_eq!(report["steps"][0]["code"], "inspect_first", "{report}");
+        assert_eq!(report["steps"][0]["code"], "elevated_window", "{report}");
         assert_eq!(report["steps"][1]["code"], "elevated_window", "{report}");
         assert_eq!(report["steps"][2]["code"], "elevated_window", "{report}");
         assert_eq!(report["code"], "needs_operator");
@@ -3928,12 +3995,17 @@ a" })]
         ]);
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
-        assert_eq!(report["steps"][0]["code"], "inspect_first", "{report}");
+        // No map yet: Motus read the window itself and set the text (BUG-054).
+        assert_eq!(report["steps"][0]["code"], "ok", "{report}");
         assert_eq!(report["steps"][2]["code"], "control_not_in_map");
         assert_eq!(report["steps"][3]["code"], "action_not_offered");
         assert_eq!(report["code"], "needs_operator");
         assert_eq!(report["summary"], "no such button");
-        assert_eq!(desk.acts(), 0, "nothing reached the desktop");
+        assert_eq!(
+            desk.acts(),
+            1,
+            "only the first write, after Motus read the window itself"
+        );
     }
 
     #[tokio::test]
