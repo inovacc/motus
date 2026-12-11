@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- The agent does not run again an act that changed nothing on the screen while the window has not changed: it is
+  refused with `repeats_unchanged` and told to reach the element another way (screen_click_label, another control).
+  Refused twice for the same request, the run ends `needs_operator` (BUG-070).
 ## 0.3.4 (2026-12-11)
 
 - `motus mcp stdio --relay COMn`: Motus's model calls go over a serial port to a relay on the host, which adds the key
