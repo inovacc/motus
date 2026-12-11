@@ -463,6 +463,10 @@ struct Run<'a, W> {
     acted: u32,
     /// The hash of the last picture `screen_changed` took of each window in this run.
     looks: BTreeMap<i64, String>,
+    /// The hash of the picture and the answer of each `screen_ask` (window, question) in this run.
+    asked: BTreeMap<(i64, String), (String, String)>,
+    /// The `screen_ask` readings answered again without the model (M-50).
+    skipped: u32,
     /// The runs of other agents this objective started.
     started: u32,
     steps: Vec<Value>,
@@ -1480,6 +1484,8 @@ pub async fn run_as<M: Model, W: World>(
         last_window: None,
         acted: 0,
         looks: BTreeMap::new(),
+        asked: BTreeMap::new(),
+        skipped: 0,
         started: 0,
         steps: Vec::new(),
         clarification_questions: None,
@@ -1652,16 +1658,37 @@ pub async fn run_as<M: Model, W: World>(
                     call.arguments["question"].as_str(),
                 ) {
                     (Some(window), Some(question)) if !question.trim().is_empty() => {
-                        let report = world
-                            .call(
-                                "screen_capture",
-                                json!({ "window": window, "ask": question }),
-                            )
-                            .await;
-                        // The reading is a model call of this objective: its tokens are the objective's.
-                        input_tokens += report["usage"]["input_tokens"].as_u64().unwrap_or(0);
-                        output_tokens += report["usage"]["output_tokens"].as_u64().unwrap_or(0);
-                        report
+                        // The same question about a picture that has not changed is answered again
+                        // without the model (M-50): Motus compares the hash before it asks.
+                        let key = (window, question.trim().to_owned());
+                        let mut look = json!({ "window": window, "ask": question });
+                        if let Some((hash, _)) = state.asked.get(&key) {
+                            look["unless_same_as"] = json!(hash);
+                        }
+                        let report = world.call("screen_capture", look).await;
+                        match (report["unchanged"] == true, state.asked.get(&key)) {
+                            (true, Some((hash, answer))) => {
+                                state.skipped += 1;
+                                json!({ "status": "completed", "code": "ok", "unchanged": true,
+                                    "model_call_skipped": true, "hash": hash, "answer": answer,
+                                    "detail": "the window looks exactly as when this question was last answered" })
+                            }
+                            _ => {
+                                // The reading is a model call of this objective: its tokens are the objective's.
+                                input_tokens +=
+                                    report["usage"]["input_tokens"].as_u64().unwrap_or(0);
+                                output_tokens +=
+                                    report["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                                if let (Some(hash), Some(answer)) =
+                                    (report["hash"].as_str(), report["answer"].as_str())
+                                {
+                                    state
+                                        .asked
+                                        .insert(key, (hash.to_owned(), answer.to_owned()));
+                                }
+                                report
+                            }
+                        }
                     }
                     _ => refused("invalid", "window and question are required"),
                 },
@@ -1885,6 +1912,10 @@ pub async fn run_as<M: Model, W: World>(
             {
                 step["detail"] = json!(why);
             }
+            // A reading answered again without the model: kept so the saving is counted (M-50).
+            if report["model_call_skipped"] == true {
+                step["model_call_skipped"] = json!(true);
+            }
             // The pictures and the record the action left: kept with the step, given by reference.
             if !report["evidence"].is_null() {
                 step["evidence"] = report["evidence"].clone();
@@ -1995,6 +2026,7 @@ pub async fn run_as<M: Model, W: World>(
         "steps": state.steps,
         "usage": {
             "model_calls": calls,
+            "model_calls_skipped": state.skipped,
             "history_chars_sent": history_sent,
             "history_chars_not_sent": history_not_sent,
             "input_tokens": input_tokens,
@@ -2762,6 +2794,74 @@ mod tests {
             !crate::agents::DESKTOP_TOOLS.contains(&"agent_run")
                 && !crate::agents::DEFAULT_TOOLS.contains(&"agent_run")
         );
+    }
+
+    #[tokio::test]
+    async fn the_same_question_about_an_unchanged_window_is_answered_without_the_model() {
+        // Window 7 shows picture "h1" twice, then "h2"; Motus answers `unchanged` when asked
+        // unless_same_as the hash it now shows, as screen_capture does.
+        struct Eyes(Mutex<Vec<Value>>);
+        impl World for Eyes {
+            async fn call(&self, _tool: &'static str, arguments: Value) -> Value {
+                let mut seen = self.0.lock().unwrap();
+                seen.push(arguments.clone());
+                let now = if seen.len() <= 2 { "h1" } else { "h2" };
+                if arguments["unless_same_as"] == now {
+                    return json!({ "status": "completed", "code": "ok", "hash": now, "unchanged": true });
+                }
+                json!({ "status": "completed", "code": "ok", "hash": now, "answer": format!("reading of {now}"),
+                    "usage": { "input_tokens": 900, "output_tokens": 30 } })
+            }
+        }
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["screen_ask".into()]),
+            allow_clarification: false,
+        };
+        let ask = |question: &str| ("screen_ask", json!({ "window": 7, "question": question }));
+        let script = Script::of(vec![
+            Ok(vec![ask("what does it say?")]),
+            Ok(vec![ask("what does it say?")]),
+            Ok(vec![ask("what does it say?")]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let eyes = Eyes(Mutex::new(Vec::new()));
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "read it",
+            reading,
+            "motus-exec-test",
+            &script,
+            &eyes,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["usage"]["model_calls_skipped"], 1, "{report}");
+        // Two readings (2 x 900) and the loop's own four calls (4 x 100): the third reading cost nothing.
+        assert_eq!(
+            report["usage"]["input_tokens"].as_u64(),
+            Some(2200),
+            "{report}"
+        );
+        let seen = eyes.0.lock().unwrap();
+        assert!(seen[0]["unless_same_as"].is_null());
+        assert_eq!(seen[1]["unless_same_as"], "h1");
+        assert_eq!(seen[2]["unless_same_as"], "h1");
+        let answers: Vec<&Value> = report["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .filter(|s| s["model_call_skipped"] == true)
+            .collect();
+        assert_eq!(answers.len(), 1, "{report}");
+        // The step keeps the fact, never the answer (screen content stays out of the record).
+        assert!(answers[0]["answer"].is_null());
     }
 
     #[tokio::test]
