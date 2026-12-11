@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `windows_inspect` lists a window's own controls (a browser's address bar, its tabs) before the content of its
+  documents, so a long page no longer uses up the 200 elements first (BUG-062).
 - Under `--browse` the agent may bring a window to the front, so a covered window can be read (BUG-060), and a
   browsing objective is given an agent that offers `browser_go`, never the reader (BUG-061).
 - Motus's agent is told in its key tool that the Windows key is refused except win+tab, and to open Start with
