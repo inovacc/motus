@@ -1,0 +1,74 @@
+# The only way a release of Motus is made (operator, 2026-12-11): a tag v<major>.<minor>.<patch> pushed to the
+# repository builds motus.exe here, on GitHub's Windows runner, checks it, and publishes the release with it.
+# Nothing built on a person's machine is uploaded. The release notes are the tag's message.
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tag's message is the release notes: the annotated tag itself, not a lightweight copy.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: 3.54.0
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: task check
+        run: task check JOBS=4
+
+      - name: task package
+        run: task package JOBS=4
+
+      - name: The program says the tag's version
+        shell: bash
+        run: |
+          said="$(target/release/motus.exe --version)"
+          echo "$said"
+          test "$said" = "motus ${GITHUB_REF_NAME#v}"
+
+      - name: The release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item target/release/motus.exe dist/
+          $hash = (Get-FileHash dist/motus.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path dist/motus.exe.sha256 -Value "$hash  motus.exe" -NoNewline
+          Copy-Item vendor/autoitx/LICENSE-AutoIt.txt, THIRD-PARTY-NOTICES.md dist/
+          Write-Host "motus.exe SHA-256 $hash"
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME"
+          --title "Motus $GITHUB_REF_NAME"
+          --notes-from-tag
+          --verify-tag
+          dist/motus.exe dist/motus.exe.sha256 dist/LICENSE-AutoIt.txt dist/THIRD-PARTY-NOTICES.md
