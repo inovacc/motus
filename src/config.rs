@@ -1110,6 +1110,121 @@ pub fn rgb(text: &str) -> Option<[u8; 3]> {
     Some([part(0)?, part(2)?, part(4)?])
 }
 
+/// `colour` written as `config.toml` holds it: `#RRGGBB`, upper case.
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "the tray of the server sets the glow")
+)]
+pub fn hex(colour: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", colour[0], colour[1], colour[2])
+}
+
+/// Writes `indicator.<key> = value` into the configuration file at `path` and keeps every other
+/// line, comment and order the person wrote (BACKLOG M-42). The file and its `[indicator]` table
+/// are made when missing. The new text goes to a file beside it first and then takes its name,
+/// so a failure never leaves half a file.
+#[cfg(feature = "server")]
+pub fn set_indicator(
+    path: &Path,
+    key: &str,
+    value: impl Into<toml_edit::Value>,
+) -> Result<(), String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut document: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some(indicator) = document
+        .entry("indicator")
+        .or_insert(toml_edit::table())
+        .as_table_like_mut()
+    else {
+        return Err(format!("{}: indicator is not a table", path.display()));
+    };
+    // A key already there keeps its place and the comment above it: only its value changes.
+    let mut value: toml_edit::Value = value.into();
+    match indicator
+        .get_mut(key)
+        .and_then(toml_edit::Item::as_value_mut)
+    {
+        Some(old) => {
+            *value.decor_mut() = old.decor().clone();
+            *old = value;
+        }
+        None => {
+            indicator.insert(key, toml_edit::value(value));
+        }
+    }
+    let beside = path.with_extension("toml.new");
+    std::fs::write(&beside, document.to_string())
+        .map_err(|e| format!("{}: {e}", beside.display()))?;
+    std::fs::rename(&beside, path).map_err(|e| {
+        let _ = std::fs::remove_file(&beside);
+        format!("{}: {e}", path.display())
+    })
+}
+
+#[cfg(all(test, feature = "server"))]
+mod write_tests {
+    use super::*;
+
+    #[test]
+    fn one_setting_is_written_and_the_rest_of_the_file_is_kept() {
+        let folder =
+            std::env::temp_dir().join(format!("motus-set-indicator-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join("config.toml");
+        std::fs::write(
+            &path,
+            "# mine\n[server]\nport = 47321\n\n[indicator]\n# the glow\nborder_pixels = 3\n",
+        )
+        .expect("write");
+        set_indicator(&path, "border_pixels", 40_i64).expect("set");
+        set_indicator(&path, "colour_agent", hex([0xCC, 0x79, 0xA7])).expect("set");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.starts_with("# mine\n[server]\nport = 47321\n"),
+            "{text}"
+        );
+        assert!(text.contains("# the glow\nborder_pixels = 40\n"), "{text}");
+        assert!(text.contains("colour_agent = \"#CC79A7\""), "{text}");
+        let read = Config::parse(&text).expect("parses");
+        assert_eq!(read.indicator.border_pixels, 40);
+        assert_eq!(read.indicator.colour_agent, "#CC79A7");
+        assert!(!folder.join("config.toml.new").exists());
+
+        // No file yet: it is made with its table.
+        let fresh = folder.join("fresh.toml");
+        let _ = std::fs::remove_file(&fresh);
+        set_indicator(&fresh, "border_pixels", 0_i64).expect("set");
+        assert_eq!(
+            Config::parse(&std::fs::read_to_string(&fresh).expect("read"))
+                .expect("parses")
+                .indicator
+                .border_pixels,
+            0
+        );
+
+        // A file that is not TOML is left as it is.
+        std::fs::write(&path, "[indicator\n").expect("write");
+        assert!(set_indicator(&path, "border_pixels", 40_i64).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "[indicator\n"
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_colour_is_written_as_six_upper_case_digits() {
+        assert_eq!(hex([0x00, 0x72, 0xB2]), "#0072B2");
+        assert_eq!(rgb(&hex([0xF0, 0xE4, 0x42])), Some([0xF0, 0xE4, 0x42]));
+    }
+}
+
 #[cfg(test)]
 mod colour_tests {
     use super::*;

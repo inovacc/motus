@@ -37,6 +37,7 @@ fn fixture() -> &'static Fixture {
             recording_fps: 10,
             evidence: crate::evidence::Evidence::new(dir.join("evidence"), false),
             border: None,
+            border_timing: (std::time::Duration::ZERO, std::time::Duration::ZERO),
             glow: crate::origin::Glow::default(),
             emergency_file: None,
         }));

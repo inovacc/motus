@@ -149,6 +149,8 @@ pub struct Border {
     thread: Option<JoinHandle<()>>,
     target: Arc<Mutex<Option<(Rect, Rgb)>>>,
     excluded: bool,
+    /// The glow's width in physical pixels, read by the border's thread at each draw.
+    thickness: Arc<std::sync::atomic::AtomicI32>,
     /// Whether the border is drawn now.
     up: Arc<std::sync::atomic::AtomicBool>,
     /// Counts the shows and the hides: a hide that waited acts only if nothing came after it.
@@ -164,10 +166,12 @@ impl Border {
     pub fn start(thickness: i32) -> Result<Self, Error> {
         let target = Arc::new(Mutex::new(None));
         let shared = Arc::clone(&target);
+        let thickness = Arc::new(std::sync::atomic::AtomicI32::new(thickness));
+        let width = Arc::clone(&thickness);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(u32, bool), Error>>(1);
         let thread = std::thread::Builder::new()
             .name("motus-border".into())
-            .spawn(move || border_thread(thickness, &shared, &ready_tx))
+            .spawn(move || border_thread(&width, &shared, &ready_tx))
             .map_err(|e| Error::new("spawn border thread", e.to_string()))?;
         match ready_rx.recv() {
             Ok(Ok((thread_id, excluded))) => Ok(Self {
@@ -175,6 +179,7 @@ impl Border {
                 thread: Some(thread),
                 target,
                 excluded,
+                thickness,
                 up: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 turn: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 lead: std::time::Duration::ZERO,
@@ -245,6 +250,17 @@ impl Border {
         self.set(None);
     }
 
+    /// Changes the glow's width, in physical pixels; the next draw uses it.
+    pub fn set_thickness(&self, thickness: i32) {
+        self.thickness
+            .store(thickness, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The glow's width now, in physical pixels.
+    pub fn thickness(&self) -> i32 {
+        self.thickness.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn set(&self, area: Option<(Rect, Rgb)>) {
         post(&self.target, self.thread_id, area);
     }
@@ -281,7 +297,7 @@ unsafe extern "system" fn border_proc(
 }
 
 fn border_thread(
-    thickness: i32,
+    thickness: &std::sync::atomic::AtomicI32,
     target: &Mutex<Option<(Rect, Rgb)>>,
     ready: &mpsc::SyncSender<Result<(u32, bool), Error>>,
 ) {
@@ -299,7 +315,11 @@ fn border_thread(
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         if msg.hwnd.is_invalid() && msg.message == WM_BORDER_UPDATE {
             let area = target.lock().ok().and_then(|t| *t);
-            apply(&windows.hwnds, area, thickness);
+            apply(
+                &windows.hwnds,
+                area,
+                thickness.load(std::sync::atomic::Ordering::Acquire),
+            );
             continue;
         }
         // SAFETY: `msg` was filled by GetMessageW.

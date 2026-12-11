@@ -29,7 +29,7 @@ workspace = true
 # `motus` CLI is unchanged; a program that only embeds the engine through `motus::Hand` takes
 # `default-features = false` and pulls none of the server's dependencies.
 default = ["server"]
-server = ["dep:rmcp", "dep:hyper", "dep:hyper-util", "dep:http", "dep:http-body-util", "dep:bytes", "dep:base64", "dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:webpki-root-certs", "dep:rusqlite", "dep:sha2", "capture"]
+server = ["dep:rmcp", "dep:hyper", "dep:hyper-util", "dep:http", "dep:http-body-util", "dep:bytes", "dep:base64", "dep:reqwest", "dep:rustls", "dep:rustls-platform-verifier", "dep:webpki-root-certs", "dep:rusqlite", "dep:sha2", "dep:toml_edit", "capture"]
 # Screen capture as an engine operation (`Desktop::capture`, `Hand::capture`): the PNG encoder and
 # nothing of the server, so a program that embeds only the engine can capture too.
 capture = []
@@ -68,6 +68,8 @@ webpki-root-certs = { version = "1", optional = true }
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 # The SHA-256 of a downloaded release (src/update.rs), checked against the one the release publishes.
 sha2 = { version = "0.10", optional = true }
+# Writes one setting into config.toml keeping the person's comments and order (the tray, BACKLOG M-42).
+toml_edit = { version = "0.25", optional = true }
 
 [dev-dependencies]
 # A paused clock, so the `wait` tests measure exact times and depend on no machine speed.

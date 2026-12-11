@@ -30,14 +30,16 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
-    HICON, ICONINFO, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostThreadMessageW,
-    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP,
-    WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
+    PostMessageW, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON,
+    SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
+    WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::Error;
+use crate::border::Rgb;
 
 /// What the icon shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,11 @@ pub enum TrayEvent {
     Credential,
     /// Look for a newer Motus and, when there is one, put it in place and restart.
     Update,
+    /// The glow's width chosen in the menu, in physical pixels; 0 turns the glow off.
+    GlowWidth(i32),
+    /// The colour chosen for one mode's glow: 0 the harness's own acts (tools), 1 Motus's agent
+    /// with the harness (hybrid), 2 Motus's agent alone (agent).
+    GlowColour { mode: usize, colour: Rgb },
 }
 
 /// Thread message: apply the state in wparam (0, 1, 2) with the paused flag in lparam.
@@ -93,6 +100,64 @@ const CMD_QUIT: usize = 3;
 const CMD_PANEL: usize = 4;
 const CMD_CREDENTIAL: usize = 5;
 const CMD_UPDATE: usize = 6;
+/// The first command of the glow's widths; one per entry of [`GLOW_WIDTHS`].
+const CMD_WIDTH: usize = 100;
+/// The first command of the glow's colours: `CMD_COLOUR + 10 * mode + colour`.
+const CMD_COLOUR: usize = 200;
+
+/// The widths the menu offers, in physical pixels; 0 is off. Each is 0 or inside the range
+/// `config.toml` accepts (2 to 120).
+pub const GLOW_WIDTHS: [i32; 5] = [0, 20, 40, 60, 80];
+/// The colours the menu offers (Okabe-Ito, told apart with colour blindness). No red, which
+/// marks the emergency stop, and no green.
+pub const GLOW_COLOURS: [(&str, Rgb); 5] = [
+    ("Azul", [0x00, 0x72, 0xB2]),
+    ("Naranja", [0xE6, 0x9F, 0x00]),
+    ("Púrpura", [0xCC, 0x79, 0xA7]),
+    ("Celeste", [0x56, 0xB4, 0xE9]),
+    ("Amarillo", [0xF0, 0xE4, 0x42]),
+];
+/// The three modes whose colour the menu sets, in the order of [`TrayEvent::GlowColour`].
+const GLOW_MODES: [&str; 3] = [
+    "Color: el harness actúa (MCP)",
+    "Color: agente de Motus con el harness",
+    "Color: agente de Motus solo",
+];
+
+/// What the glow is now, as the menu marks it: its width and the colour of each mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlowMenu {
+    pub width: i32,
+    pub colours: [Rgb; 3],
+}
+
+/// The glow the menu shows; `None` until [`show_glow`] is called, and until then the menu has
+/// no glow section.
+static GLOW: Mutex<Option<GlowMenu>> = Mutex::new(None);
+
+/// Tells the menu what the glow is now, so it marks the current width and colours. Until it is
+/// called the menu has no glow section.
+pub fn show_glow(glow: GlowMenu) {
+    if let Ok(mut shown) = GLOW.lock() {
+        *shown = Some(glow);
+    }
+}
+
+/// The event of a glow command of the menu; `None` for any other command.
+pub fn glow_event(cmd: usize) -> Option<TrayEvent> {
+    if let Some(at) = cmd
+        .checked_sub(CMD_WIDTH)
+        .filter(|at| *at < GLOW_WIDTHS.len())
+    {
+        return Some(TrayEvent::GlowWidth(GLOW_WIDTHS[at]));
+    }
+    let at = cmd.checked_sub(CMD_COLOUR)?;
+    let (mode, colour) = (at / 10, at % 10);
+    (mode < GLOW_MODES.len() && colour < GLOW_COLOURS.len()).then(|| TrayEvent::GlowColour {
+        mode,
+        colour: GLOW_COLOURS[colour].1,
+    })
+}
 /// Posted to the icon's thread: how many approval requests (wParam) and notices (lParam) wait.
 const WM_TRAY_WAITING: u32 = WM_APP + 13;
 
@@ -351,6 +416,56 @@ fn menu(hwnd: HWND) {
             w!("Credencial de la plataforma…"),
         );
         let _ = AppendMenuW(menu, MF_STRING, CMD_UPDATE, w!("Buscar actualizaciones"));
+        // The glow's submenu: its width (or off) and the colour of each mode, the current ones
+        // checked. Each label is its own heap buffer, kept until the menu is destroyed below.
+        let glow = GLOW.lock().ok().and_then(|g| *g);
+        let mut labels: Vec<Vec<u16>> = Vec::new();
+        let mut label = |text: &str| -> PCWSTR {
+            let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+            let at = units.as_ptr();
+            labels.push(units);
+            PCWSTR(at)
+        };
+        if let Some(glow) = glow
+            && let Ok(section) = CreatePopupMenu()
+        {
+            if let Ok(widths) = CreatePopupMenu() {
+                for (at, width) in GLOW_WIDTHS.iter().enumerate() {
+                    let text = if *width == 0 {
+                        "Apagado".to_owned()
+                    } else {
+                        format!("{width} px")
+                    };
+                    let checked = if *width == glow.width {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    };
+                    let _ = AppendMenuW(widths, MF_STRING | checked, CMD_WIDTH + at, label(&text));
+                }
+                let _ = AppendMenuW(section, MF_POPUP, widths.0 as usize, label("Ancho"));
+            }
+            for (mode, title) in GLOW_MODES.iter().enumerate() {
+                let Ok(colours) = CreatePopupMenu() else {
+                    continue;
+                };
+                for (at, (name, rgb)) in GLOW_COLOURS.iter().enumerate() {
+                    let checked = if *rgb == glow.colours[mode] {
+                        MF_CHECKED
+                    } else {
+                        MF_UNCHECKED
+                    };
+                    let _ = AppendMenuW(
+                        colours,
+                        MF_STRING | checked,
+                        CMD_COLOUR + 10 * mode + at,
+                        label(name),
+                    );
+                }
+                let _ = AppendMenuW(section, MF_POPUP, colours.0 as usize, label(title));
+            }
+            let _ = AppendMenuW(menu, MF_POPUP, section.0 as usize, label("Borde de Motus"));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if paused {
             let _ = AppendMenuW(menu, MF_STRING, CMD_RESUME, w!("Reanudar agentes"));
@@ -383,7 +498,10 @@ fn menu(hwnd: HWND) {
         CMD_PANEL => TrayEvent::Panel,
         CMD_CREDENTIAL => TrayEvent::Credential,
         CMD_UPDATE => TrayEvent::Update,
-        _ => return,
+        other => match glow_event(other) {
+            Some(event) => event,
+            None => return,
+        },
     };
     CTX.with(|c| {
         if let Some(ctx) = c.borrow().as_ref() {
@@ -648,6 +766,32 @@ mod tests {
 
     fn text_of(units: &[u16]) -> String {
         String::from_utf16(units).expect("valid UTF-16")
+    }
+
+    #[test]
+    fn each_glow_command_is_one_width_or_one_colour_of_one_mode_and_nothing_else() {
+        assert_eq!(glow_event(CMD_WIDTH), Some(TrayEvent::GlowWidth(0)));
+        assert_eq!(glow_event(CMD_WIDTH + 2), Some(TrayEvent::GlowWidth(40)));
+        assert_eq!(
+            glow_event(CMD_WIDTH + GLOW_WIDTHS.len() - 1),
+            Some(TrayEvent::GlowWidth(80))
+        );
+        assert_eq!(glow_event(CMD_WIDTH + GLOW_WIDTHS.len()), None);
+        assert_eq!(glow_event(CMD_WIDTH - 1), None);
+        assert_eq!(
+            glow_event(CMD_COLOUR + 10 * 2 + 1),
+            Some(TrayEvent::GlowColour {
+                mode: 2,
+                colour: [0xE6, 0x9F, 0x00]
+            })
+        );
+        assert_eq!(glow_event(CMD_COLOUR + GLOW_COLOURS.len()), None);
+        assert_eq!(glow_event(CMD_COLOUR + 10 * GLOW_MODES.len()), None);
+        for command in [0, CMD_PAUSE, CMD_QUIT, CMD_UPDATE] {
+            assert_eq!(glow_event(command), None);
+        }
+        // Every width offered is one `config.toml` keeps: 0, or 2 to 120.
+        assert!(GLOW_WIDTHS.iter().all(|w| *w == 0 || (2..=120).contains(w)));
     }
 
     #[test]
