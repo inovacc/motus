@@ -1,6 +1,6 @@
 [package]
 name = "build"
-version = "0.3.5-rc.4"
+version = "0.3.5"
 edition = "2024"
 publish = false
 license = "BSD-3-Clause"

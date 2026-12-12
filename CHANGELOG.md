@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.3.5 (2026-12-12)
+
 - `motus debug --sizes`: what each recorded model call sent, in characters by part (rules, tool definitions, the
   model's own words, the tools' answers by tool) and the tokens it cost, then the totals. Counts only (BUG-077).
 - The agent's rules say to give up at once when the objective names something on the screen that the first reading
