@@ -1845,7 +1845,11 @@ pub(crate) fn recorded(arguments: &Value) -> Value {
             continue;
         }
         match value {
-            Value::String(text) if !KEPT_AS_WRITTEN.contains(&key.as_str()) => {
+            // A key combination is kept only when it is one: any other text there is the model's.
+            Value::String(text)
+                if !KEPT_AS_WRITTEN.contains(&key.as_str())
+                    || (key == "keys" && crate::keys::parse(text).is_err()) =>
+            {
                 kept.insert(format!("{key}_chars"), json!(text.chars().count()));
             }
             Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_string) => {
@@ -3371,6 +3375,10 @@ mod tests {
         }
         // What it kept, kept again, is the same: steps stored with counts print unchanged.
         assert_eq!(recorded(&kept), kept);
+        // A text given as keys that is no key combination is the model's words, kept by length.
+        let words = recorded(&json!({ "keys": "a line read off the screen" }));
+        assert_eq!(words["keys_chars"], 26);
+        assert!(words["keys"].is_null());
     }
 
     /// BUG-095: an end that says nothing is refused; the answer has to be in `summary`.
