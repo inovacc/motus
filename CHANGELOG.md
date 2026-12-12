@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus tool --images`: a picture takes the next free number in the folder instead of overwriting the file an
+  earlier call wrote there (BUG-103).
 - The built-in agent `desktop` is offered `screen_ask`: it reads a picture of the window when the text read on this
   machine is doubtful, while `[ai] pictures_to_model` allows it. Before, it had no way to look at a picture and
   answered from misread OCR text (BUG-101).

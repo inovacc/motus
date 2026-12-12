@@ -93,6 +93,49 @@ pub fn image_path(dir: &Path, n: usize, tool: &str) -> PathBuf {
     dir.join(format!("{n:03}-{tool}.png"))
 }
 
+/// How many numbers after its own a picture may take before the write gives up.
+const FREE_NAMES: usize = 1000;
+
+/// Writes the image of the `n`th call into `dir` under the first number from `n` that no file
+/// has: a file of an earlier run in the same folder is never overwritten (BUG-103). The file is
+/// made only if absent, so two processes writing at once take different names.
+fn write_image(dir: &Path, n: usize, tool: &str, png: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    std::fs::create_dir_all(dir)?;
+    for number in n..n.saturating_add(FREE_NAMES) {
+        let path = image_path(dir, number, tool);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                // A picture cut short is not left as if it were one: the file goes, the error names it.
+                if let Err(e) = file.write_all(png) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(std::io::Error::new(
+                        e.kind(),
+                        format!("{}: {e}", path.display()),
+                    ));
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                return Err(std::io::Error::new(
+                    e.kind(),
+                    format!("{}: {e}", path.display()),
+                ));
+            }
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        format!("no free file name in {}", dir.display()),
+    ))
+}
+
 /// What one call printed: the tool, whether it failed, its report, and the file its image was
 /// written to.
 fn line_of(call: &Call, outcome: &ToolOutcome, image: Option<&Path>) -> Value {
@@ -195,28 +238,25 @@ pub async fn call_each(
             _ => {}
         }
         let image = match (images, &outcome.png) {
-            (Some(dir), Some(png)) => {
-                let path = image_path(dir, index + 1, &call.tool);
-                match std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, png)) {
-                    Ok(()) => Some(path),
-                    Err(e) => {
-                        lines.push(json!({
-                            "tool": call.tool,
-                            "is_error": true,
-                            "error": format!("the image could not be written to {}: {e}", path.display()),
-                        }));
-                        give_back(
-                            forward,
-                            &calls[index + 1..],
-                            held,
-                            lease.as_deref(),
-                            &mut lines,
-                        )
-                        .await;
-                        return (lines, true);
-                    }
+            (Some(dir), Some(png)) => match write_image(dir, index + 1, &call.tool, png) {
+                Ok(path) => Some(path),
+                Err(e) => {
+                    lines.push(json!({
+                        "tool": call.tool,
+                        "is_error": true,
+                        "error": format!("the image could not be written: {e}"),
+                    }));
+                    give_back(
+                        forward,
+                        &calls[index + 1..],
+                        held,
+                        lease.as_deref(),
+                        &mut lines,
+                    )
+                    .await;
+                    return (lines, true);
                 }
-            }
+            },
             _ => None,
         };
         failed |= outcome.is_error;
@@ -405,6 +445,25 @@ mod tests {
             dir.join("001-screen_capture.png")
         );
         assert_eq!(image_path(dir, 12, "../x y"), dir.join("012----x-y.png"));
+    }
+
+    /// BUG-103: a second run into the same folder takes the next free number and keeps the first file.
+    #[test]
+    fn an_image_never_overwrites_one_already_in_the_folder() {
+        let dir = std::env::temp_dir().join(format!("motus-free-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = write_image(&dir, 1, "screen_capture", &[1]).expect("first");
+        let second = write_image(&dir, 1, "screen_capture", &[2]).expect("second");
+        assert_eq!(first, dir.join("001-screen_capture.png"));
+        assert_eq!(second, dir.join("002-screen_capture.png"));
+        assert_eq!(std::fs::read(&first).expect("kept"), [1]);
+        assert_eq!(std::fs::read(&second).expect("written"), [2]);
+        // Another tool has its own names.
+        assert_eq!(
+            write_image(&dir, 1, "screen_compare", &[3]).expect("other"),
+            dir.join("001-screen_compare.png")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Answers each call from a list and keeps what it was asked.
