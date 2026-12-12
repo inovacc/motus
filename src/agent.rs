@@ -129,6 +129,15 @@ const ACTS_ON_A_WINDOW: [&str; 5] = [
 /// How long the window is given to repaint before it is compared after an act.
 const AFTER_ACT_MS: u64 = 250;
 
+/// The tools that read a window, and how many times in a row one may answer the same thing with no
+/// act between before asking again is refused.
+const READING_TOOLS: [&str; 2] = ["windows_inspect", "screen_text"];
+const READS_SAME_MOST: usize = 3;
+const READS_REPEAT: &str = "this reading answered the same thing several times in a row with no act \
+     between: the window is not going to show more. If what the objective needs next is not there, \
+     call finish or give_up now and say what was done and what the window shows; if you are waiting \
+     for it to change, use screen_changed";
+
 /// Why a repeat of an act that changed nothing is not run (BUG-070).
 const REPEATS_UNCHANGED: &str = "this same request changed nothing on the screen a moment ago and the \
      window has not changed since: it is not run again. The state it was for may already be on \
@@ -1800,6 +1809,9 @@ pub async fn run_as<M: Model, W: World>(
     let mut refusals: Vec<(String, String, String)> = Vec::new();
     // Acts after which the window looked the same: the same one twice ends the run (M-50).
     let mut unchanged_acts: Vec<(String, String, String)> = Vec::new();
+    // The readings of a window since the last act that changed something: (tool, request) with what
+    // it answered and how many times in a row it answered that (BUG-087).
+    let mut same_reads: BTreeMap<(String, String), (String, usize)> = BTreeMap::new();
     // The elevated_window answers per window, and the last window that gave one: a step that names
     // no window (a key press) went to the window in front, counted as that one, or together with the
     // other such steps when none is known (no key can be sent while an elevated window stays in
@@ -1931,6 +1943,15 @@ pub async fn run_as<M: Model, W: World>(
                 asked.to_string(),
                 "screen_unchanged".to_owned(),
             );
+            // A reading that answered the same thing [`READS_SAME_MOST`] times with no act between: the
+            // window is not going to say more (BUG-087).
+            let read_key = READING_TOOLS
+                .contains(&call.name.as_str())
+                .then(|| (call.name.clone(), asked.to_string()));
+            let reads_repeat = read_key
+                .as_ref()
+                .and_then(|key| same_reads.get(key))
+                .is_some_and(|(_, times)| *times >= READS_SAME_MOST);
             let mut repeats_unchanged = false;
             if let Some(window) = acted_on
                 && unchanged_acts.contains(&unchanged_key)
@@ -1957,6 +1978,8 @@ pub async fn run_as<M: Model, W: World>(
             // A tool this agent is not offered is one that is not there.
             let report = if repeats_unchanged {
                 refused("repeats_unchanged", REPEATS_UNCHANGED)
+            } else if reads_repeat {
+                refused("reads_repeat", READS_REPEAT)
             } else {
                 match if brief.offers(&call.name) {
                     call.name.as_str()
@@ -2297,6 +2320,29 @@ pub async fn run_as<M: Model, W: World>(
                     // The window changed: an act that changed nothing before may change it now.
                     unchanged_acts.clear();
                 }
+            }
+            if let (Some(key), true) = (&read_key, reads_repeat) {
+                // Refused once: the next asking reaches the window again, so a page that changed
+                // without an act of the agent is never out of reach (one more same answer refuses again).
+                if let Some(slot) = same_reads.get_mut(key) {
+                    slot.1 = READS_SAME_MOST.saturating_sub(1);
+                }
+            } else if let (Some(key), true) = (read_key, report["code"] == "ok") {
+                let answer = report.to_string();
+                let slot = same_reads.entry(key).or_default();
+                if slot.0 == answer {
+                    slot.1 = slot.1.saturating_add(1);
+                } else {
+                    *slot = (answer, 1);
+                }
+            } else if (call.name == "screen_changed" && report["changed"] == true)
+                || (crate::agents::ACTING_TOOLS.contains(&call.name.as_str())
+                    && report["code"] == "ok"
+                    && report["screen_unchanged"] != true)
+            {
+                // Something was done and the window answered, or the window was seen to change: a
+                // reading after it is a new one.
+                same_reads.clear();
             }
             let code = report["code"].as_str().unwrap_or("ok").to_owned();
             let mut step = json!({
@@ -3940,6 +3986,138 @@ mod tests {
                 && told.contains("NAME:Nombre; N:2")
                 && !told.contains("NAME:Guardar"),
             "{told}"
+        );
+    }
+
+    /// BUG-087: a window read three times with the same answer and no act between is not read a
+    /// fourth time; a different answer, or an act that changed the window, starts the count again.
+    #[tokio::test]
+    async fn a_reading_that_keeps_answering_the_same_is_refused_until_something_changes() {
+        // What the page says: changed by the test between readings.
+        struct Page(Mutex<(String, usize)>);
+        impl World for Page {
+            async fn call(&self, tool: &'static str, _: Value) -> Value {
+                let mut page = self.0.lock().unwrap();
+                match tool {
+                    "windows_inspect" => {
+                        page.1 += 1;
+                        // The fifth reading finds another page.
+                        if page.1 == 5 {
+                            page.0 = "menu".into();
+                        }
+                        json!({ "status": "completed", "code": "ok",
+                            "window": { "client_origin": { "x": 0, "y": 0 } }, "controls": [
+                            { "selector": page.0.clone(), "position": { "left": 0, "top": 0, "right": 10, "bottom": 10 } },
+                        ] })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let read = || ("windows_inspect", json!({ "window": 7 }));
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["windows_inspect".into()]),
+            allow_clarification: false,
+        };
+        let script = Script::of(vec![
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            // The fourth: refused, the window is not read.
+            Ok(vec![read()]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let page = Page(Mutex::new(("footer".into(), 0)));
+        let report = run_as(
+            &brief,
+            "read the menu",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &page,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes = |report: &Value| -> Vec<String> {
+            report["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["tool"] == "windows_inspect")
+                .map(|s| s["code"].as_str().unwrap_or("").to_owned())
+                .collect()
+        };
+        assert_eq!(
+            codes(&report),
+            ["ok", "ok", "ok", "reads_repeat"],
+            "{report}"
+        );
+        assert_eq!(
+            page.0.lock().unwrap().1,
+            3,
+            "the fourth reading reached the window"
+        );
+
+        // After a refusal the next asking reaches the window again: here it is the fifth reading
+        // of the page, which shows another page, and the count starts again from it.
+        let script = Script::of(vec![
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let page = Page(Mutex::new(("footer".into(), 1)));
+        let report = run_as(
+            &brief,
+            "read the menu",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &page,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        // footer x3 (readings 2, 3, 4), refused, menu (reading 5), menu.
+        assert_eq!(
+            codes(&report),
+            ["ok", "ok", "ok", "reads_repeat", "ok", "ok"],
+            "{report}"
+        );
+        assert_eq!(page.0.lock().unwrap().1, 6);
+
+        // The same page still there after a refusal: one more reading, then refused again.
+        let script = Script::of(vec![
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![read()]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let page = Page(Mutex::new(("footer".into(), 10)));
+        let report = run_as(
+            &brief,
+            "read the menu",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &page,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            codes(&report),
+            ["ok", "ok", "ok", "reads_repeat", "ok", "reads_repeat"],
+            "{report}"
         );
     }
 
