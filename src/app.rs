@@ -902,6 +902,22 @@ fn machine_name() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".into())
 }
 
+/// The `mode` line of `motus status`: the mode the running Motus loaded, and what the configuration
+/// asks for when that differs (it takes effect at the next start).
+fn mode_line(asked: &str, up: bool, running: Option<&str>) -> String {
+    match running {
+        Some(running) if running != asked => format!(
+            "mode      {running} (the running Motus; the configuration asks for {asked}: run `motus restart` for it to take effect)"
+        ),
+        Some(running) => format!("mode      {running}"),
+        // An older Motus answers without its mode.
+        None if up => format!(
+            "mode      {asked} (from the configuration; the running Motus did not say its mode)"
+        ),
+        None => format!("mode      {asked}"),
+    }
+}
+
 pub(crate) fn status(lines: &Lines) -> Outcome {
     let (paths, config) = load()?;
     let up = std::net::TcpStream::connect_timeout(
@@ -911,13 +927,16 @@ pub(crate) fn status(lines: &Lines) -> Outcome {
     .is_ok();
     lines(&format!("endpoint  {}", config.endpoint()));
     lines(&format!("listening {}", if up { "yes" } else { "no" }));
-    lines(&format!(
-        "mode      {}",
-        config
-            .server
-            .mode_with(paths.ai_key.is_file() || crate::relay::active())
-            .name()
-    ));
+    let asked = config
+        .server
+        .mode_with(paths.ai_key.is_file() || crate::relay::active())
+        .name();
+    // The running Motus is asked which mode it loaded: its gate goes by that, not by the file.
+    let running = up
+        .then(|| crate::engine_call("motus status", "status", &serde_json::json!({})).ok())
+        .flatten()
+        .and_then(|answer| answer["mode"].as_str().map(str::to_owned));
+    lines(&mode_line(asked, up, running.as_deref()));
     lines(&format!("folder    {}", paths.dir.display()));
     // The folder of Motus 0.2 and earlier, still on disk: no longer read (BACKLOG M-40).
     if let Some(old) = crate::config::old_home() {
@@ -1068,6 +1087,23 @@ pub(crate) fn setup(lines: &Lines) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    /// BUG-092: the mode line is the running Motus's; the configuration is named when it differs.
+    #[test]
+    fn the_mode_line_is_the_running_one_and_names_a_differing_configuration() {
+        assert_eq!(
+            super::mode_line("agent", true, Some("agent")),
+            "mode      agent"
+        );
+        let differs = super::mode_line("hybrid", true, Some("agent"));
+        assert!(
+            differs.starts_with("mode      agent (the running Motus"),
+            "{differs}"
+        );
+        assert!(differs.contains("asks for hybrid"), "{differs}");
+        assert_eq!(super::mode_line("tools", false, None), "mode      tools");
+        assert!(super::mode_line("tools", true, None).contains("did not say its mode"));
+    }
+
     /// The line written on a serial port before anything else is one JSON-RPC notification.
     #[test]
     fn only_the_exit_notification_ends_a_serial_session() {

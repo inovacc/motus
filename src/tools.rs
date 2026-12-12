@@ -432,6 +432,12 @@ impl Tools {
         self
     }
 
+    /// The mode this server loaded when it started: what its gate goes by, whatever the
+    /// configuration file says now (BUG-092).
+    pub(crate) fn mode_name(&self) -> &'static str {
+        self.mode.name()
+    }
+
     /// Whether this server offers `tool` to an MCP caller.
     pub(crate) fn offers(&self, tool: &str) -> bool {
         offered_in(self.mode, tool)
@@ -717,6 +723,11 @@ impl Tools {
             );
         }
         let mut outcome = (entry.body)(Arc::clone(&self.desktop), caller, arguments).await;
+        if name == "status"
+            && let Value::Object(report) = &mut outcome.report
+        {
+            report.insert("mode".into(), json!(self.mode_name()));
+        }
         if let (false, Value::Object(report)) = (unknown.is_empty(), &mut outcome.report) {
             note_ignored(report, &unknown);
         }
