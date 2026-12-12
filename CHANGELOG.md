@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Every tool that names a window takes it as `window` and as `window_id` (BUG-098).
 - `motus tool --images`: a picture takes the next free number in the folder instead of overwriting the file an
   earlier call wrote there (BUG-103).
 - The built-in agent `desktop` is offered `screen_ask`: it reads a picture of the window when the text read on this

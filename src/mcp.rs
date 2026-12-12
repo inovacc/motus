@@ -121,6 +121,7 @@ pub struct WindowsListArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ControlTextArgs {
     /// A window id returned by windows_list.
+    #[serde(alias = "window_id")]
     pub window: i64,
     /// AutoItX control selector, such as `Edit1` or `[CLASS:Edit; INSTANCE:1]`.
     pub selector: String,
@@ -129,6 +130,7 @@ pub struct ControlTextArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct InspectArgs {
     /// A window id returned by windows_list.
+    #[serde(alias = "window_id")]
     pub window: i64,
 }
 
@@ -143,6 +145,7 @@ pub struct Region {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CaptureArgs {
     /// Capture this window (an `id` from windows_list). When another window covers part of it the capture is refused with window_covered; bring it in front with windows_activate first.
+    #[serde(alias = "window_id")]
     pub window: Option<i64>,
     /// Capture this rectangle, in screen coordinates. Ignored when `window` is given.
     pub region: Option<Region>,
@@ -324,6 +327,7 @@ pub struct HoldKeysArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ActivateArgs {
     /// The window to bring to the front: an `id` from windows_list. Give this or `name`, not both.
+    #[serde(alias = "window")]
     pub window_id: Option<i64>,
     /// An application or window title to go to ("notepad", "notepad.exe"), matched without
     /// regard to case: first the process name, then the exact title, then a title that contains
@@ -337,6 +341,7 @@ pub struct ActivateArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct MinimizeArgs {
     /// The window to minimize: an `id` from windows_list.
+    #[serde(alias = "window")]
     pub window_id: i64,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
@@ -346,6 +351,7 @@ pub struct MinimizeArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SetStateArgs {
     /// The window to change: an `id` from windows_list.
+    #[serde(alias = "window")]
     pub window_id: i64,
     /// `maximized`, `restored` (neither maximized nor minimized) or `minimized`.
     pub state: String,
@@ -357,6 +363,7 @@ pub struct SetStateArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct MoveWindowArgs {
     /// The window to move: an `id` from windows_list.
+    #[serde(alias = "window")]
     pub window_id: i64,
     /// Left edge in screen coordinates, as `bounds.x` of windows_list. Omit to keep it.
     pub x: Option<i32>,
@@ -374,6 +381,7 @@ pub struct MoveWindowArgs {
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct ControlActArgs {
     /// The window: an `id` from windows_list.
+    #[serde(alias = "window")]
     pub window_id: i64,
     /// The control: a `selector` from the map windows_inspect gives.
     pub selector: String,
@@ -614,12 +622,14 @@ pub struct MemoryArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AppIdentifyArgs {
     /// The window's id (windows_list).
+    #[serde(alias = "window_id")]
     pub window: i64,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AppRememberArgs {
     /// A window of the application (windows_list). Needed to write a note and to confirm one.
+    #[serde(alias = "window_id")]
     pub window: Option<i64>,
     /// What the note is about: window (how to find it), control (how to reach one), success or
     /// error (the signs of each), note.
@@ -785,6 +795,7 @@ pub struct CancelArgs {
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct CloseWindowArgs {
     /// The window to close: an `id` from windows_list.
+    #[serde(alias = "window")]
     pub window_id: i64,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
@@ -794,6 +805,7 @@ pub struct CloseWindowArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TopmostArgs {
     /// The window to change: an `id` from windows_list.
+    #[serde(alias = "window")]
     pub window_id: i64,
     /// `true` keeps it above other windows, `false` returns it to the normal order.
     pub topmost: bool,
@@ -826,6 +838,7 @@ pub struct WaitArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct WaitChangeArgs {
     /// Watch this window (an `id` from windows_list). Wins over `region`.
+    #[serde(alias = "window_id")]
     pub window: Option<i64>,
     /// Watch this rectangle, in screen coordinates. With neither, the whole desktop.
     pub region: Option<Region>,
@@ -2148,6 +2161,23 @@ impl ServerHandler for MotusMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-098: a window is named `window` by some tools and `window_id` by others; each takes both.
+    #[test]
+    fn a_window_is_taken_under_either_name() {
+        let activate: ActivateArgs = serde_json::from_value(json!({ "window": 7 })).unwrap();
+        assert_eq!(activate.window_id, Some(7));
+        let activate: ActivateArgs = serde_json::from_value(json!({ "window_id": 7 })).unwrap();
+        assert_eq!(activate.window_id, Some(7));
+        let capture: CaptureArgs = serde_json::from_value(json!({ "window_id": 7 })).unwrap();
+        assert_eq!(capture.window, Some(7));
+        let inspect: InspectArgs = serde_json::from_value(json!({ "window_id": 7 })).unwrap();
+        assert_eq!(inspect.window, 7);
+        // Both at once is one value given twice: refused, not guessed.
+        assert!(
+            serde_json::from_value::<CaptureArgs>(json!({ "window": 7, "window_id": 8 })).is_err()
+        );
+    }
 
     #[test]
     fn the_resources_listed_are_the_evidence_addresses_motus_operation_gave() {
