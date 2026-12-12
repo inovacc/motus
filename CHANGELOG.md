@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- The answer of `motus_execute` names the tools that were not ok (`not_ok`: tool, code, times; at most five), whatever
+  the summary says (BUG-105).
 - A shown window with no title (the taskbar) can be captured and read, as it can be inspected: `screen_text`,
   `screen_ask` and `screen_capture` refused it as "does not exist" (BUG-105). `windows_list` still lists titled
   windows only.

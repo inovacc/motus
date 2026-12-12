@@ -3073,16 +3073,30 @@ pub(crate) async fn motus_execute_for_mcp(
     )))
 }
 
+/// The most distinct failures the compact answer of an objective names.
+const NOT_OK_NAMED: usize = 5;
+
 fn compact_execute_report(report: &Value) -> Value {
     let steps = report["steps"].as_array().cloned().unwrap_or_default();
-    let steps_not_ok = steps
+    // Which tools were not ok, by tool and code, with how often: the summary is the model's words
+    // and may leave a failed reading out (BUG-105). Names and codes only, a bounded few.
+    let mut failed: std::collections::BTreeMap<(String, String), usize> =
+        std::collections::BTreeMap::new();
+    for step in &steps {
+        if let Some(code) = step["code"]
+            .as_str()
+            .filter(|code| !["ok", "done", "answered"].contains(code))
+        {
+            let tool = step["tool"].as_str().unwrap_or("-").to_owned();
+            *failed.entry((tool, code.to_owned())).or_default() += 1;
+        }
+    }
+    let steps_not_ok: usize = failed.values().sum();
+    let not_ok: Vec<Value> = failed
         .iter()
-        .filter(|step| {
-            step["code"]
-                .as_str()
-                .is_some_and(|code| !["ok", "done", "answered"].contains(&code))
-        })
-        .count();
+        .take(NOT_OK_NAMED)
+        .map(|((tool, code), times)| json!({ "tool": tool, "code": code, "times": times }))
+        .collect();
     let verification = &report["verification"]["checks_held"];
     let mut compact = json!({
         "action": "motus_execute",
@@ -3093,6 +3107,7 @@ fn compact_execute_report(report: &Value) -> Value {
         "summary": compact_operation_summary(report["summary"].as_str().unwrap_or_default()),
         "steps": steps.len(),
         "steps_not_ok": steps_not_ok,
+        "not_ok": not_ok,
         "checks_held": verification.as_array().map_or(0, Vec::len),
         "usage": report["usage"],
         "numbers": report["numbers"],
@@ -7433,6 +7448,42 @@ input_micros_per_million = 7
         assert_eq!(summary["code"], "awaiting_approval");
         assert!(summary.get("sensitive_arguments").is_none());
         assert!(summary.get("report").is_none());
+    }
+
+    /// BUG-105: the answer names what failed, by tool and code with a count, a bounded few.
+    #[test]
+    fn the_compact_answer_of_an_objective_names_the_tools_that_were_not_ok() {
+        let step = |tool: &str, code: &str| json!({ "tool": tool, "code": code });
+        let report = json!({
+            "status": "completed", "code": "answered", "operation_id": "op",
+            "steps": [
+                step("windows_list", "ok"),
+                step("screen_text", "failed"),
+                step("windows_inspect", "ok"),
+                step("screen_ask", "failed"),
+                step("screen_ask", "failed"),
+                step("finish", "answered"),
+            ],
+        });
+        let compact = super::compact_execute_report(&report);
+        assert_eq!(compact["steps"], 6);
+        assert_eq!(compact["steps_not_ok"], 3);
+        assert_eq!(
+            compact["not_ok"],
+            json!([
+                { "tool": "screen_ask", "code": "failed", "times": 2 },
+                { "tool": "screen_text", "code": "failed", "times": 1 },
+            ])
+        );
+        // Nothing failed: an empty list. Many distinct failures: five are named, all are counted.
+        let clean = super::compact_execute_report(&json!({ "steps": [step("finish", "done")] }));
+        assert_eq!(clean["not_ok"], json!([]));
+        let many: Vec<serde_json::Value> = (0..9)
+            .map(|n| step(&format!("tool_{n}"), "failed"))
+            .collect();
+        let compact = super::compact_execute_report(&json!({ "steps": many }));
+        assert_eq!(compact["steps_not_ok"], 9);
+        assert_eq!(compact["not_ok"].as_array().map(Vec::len), Some(5));
     }
 
     #[test]
