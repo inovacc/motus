@@ -201,6 +201,13 @@ where
 fn read_frame(request: CaptureRequest, area: &Mutex<Option<win32::Rect>>) -> Result<Frame, String> {
     let (rect, _title_is_not_kept) = locate(request, win32::virtual_screen())?;
     let shot = win32::capture::capture(rect).map_err(|e| e.to_string())?;
+    // A window that asks a secret is not watched (BUG-106). Not knowing counts as one being there.
+    if win32::window::secret_window_on(rect).unwrap_or(true) {
+        return Err(
+            "a Windows credential, consent or sign-in window is on the area: it is not watched"
+                .to_owned(),
+        );
+    }
     if let Ok(mut seen) = area.lock() {
         *seen = Some(rect);
     }

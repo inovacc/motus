@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- No capture returns pixels while a Windows credential, consent or sign-in window is on its area: it is refused
+  `protected_window`, for a window, a region and the whole desktop alike. The picture kept with an act is not taken,
+  a recording's frames are black and a watch ends while one is there (BUG-106).
 - A long `screen_text` reading of the agent says how many lines there are (`lines_total`) and where to read on
   (`next_from_line`); `from_line` gives the rest. The agent is told not to count from a cut reading (BUG-096).
 - A `windows_list` step of an objective keeps the ids it gave (`window_ids`, numbers only), so a later step that names

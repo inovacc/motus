@@ -207,6 +207,64 @@ fn layer(hwnd: HWND, keep: Option<WindowId>) -> Option<Layer> {
     }
 }
 
+/// The frames of every shown, uncloaked top-level window, titled or not, that is not minimized and
+/// whose program's file name is one of `programs` (compared without case). A window whose program
+/// cannot be opened is not matched.
+pub fn shown_of(programs: &[&str]) -> Result<Vec<Rect>, Error> {
+    let mut handles: Vec<HWND> = Vec::new();
+    // SAFETY: `collect` only pushes into the Vec passed through lparam, which outlives the call.
+    unsafe {
+        EnumWindows(
+            Some(collect),
+            LPARAM(&mut handles as *mut Vec<HWND> as isize),
+        )
+    }
+    .map_err(|e| Error::os("EnumWindows", &e))?;
+    Ok(handles
+        .into_iter()
+        .filter_map(|hwnd| {
+            // SAFETY: the calls below only read properties of a window handle; a stale handle
+            // makes them fail, which is handled.
+            unsafe {
+                if !IsWindowVisible(hwnd).as_bool() || is_cloaked(hwnd) || IsIconic(hwnd).as_bool()
+                {
+                    return None;
+                }
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let program = process_name(pid)?;
+                if !programs.iter().any(|p| p.eq_ignore_ascii_case(&program)) {
+                    return None;
+                }
+                frame_bounds(hwnd)
+            }
+        })
+        .collect())
+}
+
+/// The programs whose windows Windows asks a secret in: the credential dialog, the consent (UAC)
+/// dialog and the sign-in screen. No picture is taken of an area one of them is on (BUG-106).
+pub const SECRET_HOSTS: [&str; 3] = ["CredentialUIBroker.exe", "consent.exe", "LogonUI.exe"];
+
+/// Whether one of `frames` is on part of `area` (edge to edge is beside it, not on it).
+fn touches(frames: &[Rect], area: Rect) -> bool {
+    frames.iter().any(|frame| {
+        let x0 = i64::from(frame.x.max(area.x));
+        let y0 = i64::from(frame.y.max(area.y));
+        let x1 = (i64::from(frame.x) + i64::from(frame.width))
+            .min(i64::from(area.x) + i64::from(area.width));
+        let y1 = (i64::from(frame.y) + i64::from(frame.height))
+            .min(i64::from(area.y) + i64::from(area.height));
+        x1 > x0 && y1 > y0
+    })
+}
+
+/// Whether a shown window of one of [`SECRET_HOSTS`] is on part of `area` now. Asked by everything
+/// that reads pixels of the screen, before and after it reads them.
+pub fn secret_window_on(area: Rect) -> Result<bool, Error> {
+    Ok(touches(&shown_of(&SECRET_HOSTS)?, area))
+}
+
 /// The current state of one window, `None` when it no longer exists or is not shown.
 pub fn window_info(id: WindowId) -> Option<WindowInfo> {
     let hwnd = id.hwnd();
@@ -660,6 +718,63 @@ mod tests {
             width,
             height,
         }
+    }
+
+    /// BUG-106: a secret window anywhere on the area is found; one beside it is not.
+    #[test]
+    fn a_secret_window_on_the_area_is_found_and_one_beside_it_is_not() {
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let area = rect(100, 100, 800, 600);
+        assert!(!touches(&[], area));
+        assert!(
+            touches(&[rect(850, 650, 400, 300)], area),
+            "a corner over it"
+        );
+        assert!(touches(&[rect(0, 0, 3000, 2000)], area), "all over it");
+        assert!(
+            !touches(&[rect(900, 100, 400, 300)], area),
+            "beside it, edge to edge"
+        );
+        assert!(touches(
+            &[rect(2000, 0, 10, 10), rect(300, 300, 50, 50)],
+            area
+        ));
+        // A frame of no size is on nothing; sizes at the edge of i32 do not overflow.
+        assert!(!touches(&[rect(300, 300, 0, 0)], area));
+        assert!(touches(
+            &[rect(i32::MAX - 10, 0, i32::MAX, 10)],
+            rect(i32::MAX - 5, 0, i32::MAX, 5)
+        ));
+    }
+
+    /// BUG-106: windows are found by their program's file name, without case; a name no program
+    /// has finds none. Reads only; with no shown taskbar there is nothing to compare.
+    #[test]
+    fn shown_windows_are_found_by_program_name() {
+        assert_eq!(
+            shown_of(&["no-such-program-of-motus.exe"]).expect("list"),
+            vec![]
+        );
+        assert_eq!(shown_of(&[]).expect("list"), vec![]);
+        let Some(taskbar) = find_by_class("Shell_TrayWnd").filter(|id| is_shown(*id)) else {
+            return;
+        };
+        let Some(info) = window_info_untitled(taskbar) else {
+            return;
+        };
+        let Some(program) = info.process else {
+            return;
+        };
+        let frames = shown_of(&[&program.to_uppercase()]).expect("list");
+        assert!(
+            frames.contains(&info.bounds),
+            "the taskbar's frame is among its program's"
+        );
     }
 
     /// BUG-105: the taskbar is shown and has no title. It is not in the list of open windows, and
