@@ -42,6 +42,13 @@ pub const ELEVATED_WINDOW: &str = "elevated_window";
     allow(dead_code, reason = "used by the screen capture")
 )]
 pub const WINDOW_COVERED: &str = "window_covered";
+/// A capture was refused: a window Windows asks a secret in (a credential or consent dialog, the
+/// sign-in screen) is on the area asked for (BUG-106).
+#[cfg_attr(
+    not(feature = "capture"),
+    allow(dead_code, reason = "used by the screen capture")
+)]
+pub const PROTECTED_WINDOW: &str = "protected_window";
 /// Windows would not put the window in front: another one is still there after the attempt.
 pub const FOREGROUND_REFUSED: &str = "foreground_refused";
 /// Another window took the front while text was being typed: typing stopped there (BUG-045).

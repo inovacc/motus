@@ -167,13 +167,22 @@ fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
     let mut next = Instant::now();
     while !stop.load(Ordering::Acquire) {
         match win32::capture::capture(area) {
-            Ok(frame) => match input.write_all(&frame.pixels) {
-                Ok(()) => frames += 1,
-                Err(e) => {
-                    error = Some(format!("write video frame: {e}"));
-                    break;
+            Ok(mut frame) => {
+                // A window that asks a secret is never in a recording (BUG-106): its frames are
+                // black. Not knowing counts as one being there. Asked after the read only: the
+                // frame is in memory for that moment and is never written; asking twice a frame
+                // would double a cost nobody has measured.
+                if win32::window::secret_window_on(area).unwrap_or(true) {
+                    frame.pixels.fill(0);
                 }
-            },
+                match input.write_all(&frame.pixels) {
+                    Ok(()) => frames += 1,
+                    Err(e) => {
+                        error = Some(format!("write video frame: {e}"));
+                        break;
+                    }
+                }
+            }
             Err(e) => {
                 error = Some(format!("capture video frame: {e}"));
                 break;

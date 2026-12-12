@@ -78,8 +78,21 @@ impl Evidence {
     }
 
     fn shoot(&self, stem: &str, phase: &str, area: Rect) -> Result<PathBuf, String> {
+        // A window that asks a secret is never in a picture (BUG-106): asked before the pixels are
+        // read and again after, for one that came meanwhile. Not knowing counts as one being there.
+        let secret = || win32::window::secret_window_on(area).unwrap_or(true);
+        let refused = || {
+            "a Windows credential, consent or sign-in window is on the area: no picture is kept"
+                .to_owned()
+        };
+        if secret() {
+            return Err(refused());
+        }
         let frame =
             win32::capture::capture(area).map_err(|e| format!("capture the screen: {e}"))?;
+        if secret() {
+            return Err(refused());
+        }
         let (image, _) = crate::image::fit(frame.width, frame.height, &frame.pixels, MAX_SIDE);
         let png = crate::image::png(&image).map_err(|e| format!("encode the picture: {e}"))?;
         self.save(stem, phase, &png)

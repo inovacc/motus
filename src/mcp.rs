@@ -144,7 +144,7 @@ pub struct Region {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CaptureArgs {
-    /// Capture this window (an `id` from windows_list). When another window covers part of it the capture is refused with window_covered; bring it in front with windows_activate first.
+    /// Capture this window (an `id` from windows_list). When another window covers part of it the capture is refused with window_covered; bring it in front with windows_activate first. Any capture is refused with protected_window while a Windows credential, consent or sign-in window is on its area.
     #[serde(alias = "window_id")]
     pub window: Option<i64>,
     /// Capture this rectangle, in screen coordinates. Ignored when `window` is given.

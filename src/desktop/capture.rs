@@ -219,6 +219,20 @@ fn covered(id: i64, area: win32::Rect) -> Result<(), NotTaken> {
     }
 }
 
+/// The refusal when a window that asks a secret is on `area` now (BUG-106): what the person types
+/// there is never in a picture, whoever asks and whatever the capture is of.
+fn secret_over(area: win32::Rect) -> Result<(), NotTaken> {
+    if win32::window::secret_window_on(area).map_err(|e| e.to_string())? {
+        return Err(NotTaken::Refused(
+            code::PROTECTED_WINDOW,
+            "a Windows credential, consent or sign-in window is on the area; no picture is returned \
+             while it is there. The person answers it; do not look at it"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Reads the pixels and encodes them. A peer's image is held to the budget: when the PNG is
 /// larger than the limit it is encoded again at three quarters of the side, down to 256.
 fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTaken> {
@@ -229,11 +243,13 @@ fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTake
     if let Some(id) = request.window {
         covered(id, area)?;
     }
+    secret_over(area)?;
     let shot = win32::capture::capture(area).map_err(|e| e.to_string())?;
     // Again after the pixels: a window that came over it meanwhile would be in them.
     if let Some(id) = request.window {
         covered(id, area)?;
     }
+    secret_over(area)?;
     let mut side = side;
     loop {
         let (img, scale) = image::fit(shot.width, shot.height, &shot.pixels, side);
