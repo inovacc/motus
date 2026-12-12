@@ -1185,6 +1185,18 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
         if let Some(why) = body["detail"].as_str() {
             out.push(format!("      why: {why}"));
         }
+        // What the act left: whether the window looked the same after it, and whether it has
+        // pictures (BUG-077: a report of a run has to say which acts changed nothing).
+        let mut left = Vec::new();
+        if body["screen_unchanged"] == true {
+            left.push("the window looked the same after it");
+        }
+        if !body["evidence"].is_null() {
+            left.push("evidence kept");
+        }
+        if !left.is_empty() {
+            out.push(format!("      {}", left.join("; ")));
+        }
     }
     out
 }
@@ -1499,6 +1511,8 @@ mod operation_tests {
                 { "n": 1, "step": { "tool": "screen_text", "arguments": { "window": 7 }, "status": "failed",
                     "code": "ocr_no_language", "detail": "no OCR language installed" } },
                 { "n": 2, "step": { "tool": "finish", "code": "answered" } },
+                { "n": 3, "step": { "tool": "control_click", "code": "ok", "screen_unchanged": true,
+                    "evidence": { "before": "a.png" } } },
             ],
             "report": { "summary": "Two windows.", "agent": { "name": "reader" }, "elapsed_ms": 900,
                 "usage": { "model_calls": 2, "input_tokens": 10, "output_tokens": 3 },
@@ -1521,6 +1535,11 @@ mod operation_tests {
         );
         assert_eq!(lines[6], "      why: no OCR language installed");
         assert_eq!(lines[7], "   2  finish                 answered");
+        assert_eq!(lines[8], "   3  control_click          ok");
+        assert_eq!(
+            lines[9],
+            "      the window looked the same after it; evidence kept"
+        );
         let unfinished = serde_json::json!({ "operation_id": "op2", "objective": "x", "state": "running", "code": null, "steps": [], "report": null });
         assert_eq!(
             super::operation_lines(&unfinished),
