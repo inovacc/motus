@@ -151,7 +151,7 @@ pub(crate) struct Unread {
     pub large: usize,
     /// Windows would not unseal it: sealed under another Windows account, or damaged.
     pub sealed: usize,
-    /// Unsealed, but not a record.
+    /// Unsealed, but not JSON.
     pub not_record: usize,
 }
 
