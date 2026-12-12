@@ -649,7 +649,7 @@ fn row_told(row: &Value) -> Option<Value> {
         told.remove("actions");
         told.remove("no_action_reason");
     }
-    let says = ["selector", "name", "text", "value", "items"]
+    let says = ["selector", "name", "text", "value", "items", "check"]
         .iter()
         .any(|name| told.contains_key(*name));
     says.then_some(Value::Object(told))
