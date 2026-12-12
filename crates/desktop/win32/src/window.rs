@@ -144,6 +144,16 @@ pub struct Layer {
 /// window with `WS_EX_TRANSPARENT`, such as Motus's border): what a capture of a window's
 /// rectangle may meet over it.
 pub fn z_stack() -> Result<Vec<Layer>, Error> {
+    z_stack_of(None)
+}
+
+/// As [`z_stack`], keeping `target` in it when it is the taskbar: what is over the taskbar is asked
+/// only when the taskbar itself is what a capture is of (BUG-105).
+pub fn z_stack_with(target: WindowId) -> Result<Vec<Layer>, Error> {
+    z_stack_of(Some(target))
+}
+
+fn z_stack_of(keep: Option<WindowId>) -> Result<Vec<Layer>, Error> {
     let mut handles: Vec<HWND> = Vec::new();
     // SAFETY: `collect` only pushes into the Vec passed through lparam, which outlives the call.
     unsafe {
@@ -153,10 +163,13 @@ pub fn z_stack() -> Result<Vec<Layer>, Error> {
         )
     }
     .map_err(|e| Error::os("EnumWindows", &e))?;
-    Ok(handles.into_iter().filter_map(layer).collect())
+    Ok(handles
+        .into_iter()
+        .filter_map(|hwnd| layer(hwnd, keep))
+        .collect())
 }
 
-fn layer(hwnd: HWND) -> Option<Layer> {
+fn layer(hwnd: HWND, keep: Option<WindowId>) -> Option<Layer> {
     // SAFETY: the calls below only read properties of a window handle; a stale handle makes them
     // fail, which is handled.
     unsafe {
@@ -168,7 +181,8 @@ fn layer(hwnd: HWND) -> Option<Layer> {
             return None;
         }
         let class = read_text(|b| GetClassNameW(hwnd, b));
-        if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
+        let kept = keep.is_some_and(|id| id.0 == hwnd.0 as isize as i64);
+        if !kept && (class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd") {
             return None;
         }
         let bounds = frame_bounds(hwnd)?;
@@ -201,8 +215,18 @@ pub fn window_info(id: WindowId) -> Option<WindowInfo> {
         return None;
     }
     // SAFETY: no preconditions.
-    // A shown window with no title (the taskbar) is a window too: what can be inspected can be
-    // captured (BUG-105). Only the list is of titled windows.
+    describe(hwnd, unsafe { GetForegroundWindow() }, true)
+}
+
+/// As [`window_info`], also for a shown window with no title (the taskbar): what can be inspected
+/// can be captured (BUG-105). For looking only: an act on a window goes by [`window_info`].
+pub fn window_info_untitled(id: WindowId) -> Option<WindowInfo> {
+    let hwnd = id.hwnd();
+    // SAFETY: IsWindow accepts any value and only reports validity.
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return None;
+    }
+    // SAFETY: no preconditions.
     describe(hwnd, unsafe { GetForegroundWindow() }, false)
 }
 
@@ -649,7 +673,7 @@ mod tests {
         if !is_shown(taskbar) {
             return;
         }
-        let Some(info) = window_info(taskbar) else {
+        let Some(info) = window_info_untitled(taskbar) else {
             // Cloaked or without a frame: not a window a capture could take either.
             return;
         };
@@ -660,7 +684,17 @@ mod tests {
                 listed.iter().all(|w| w.id != taskbar),
                 "untitled, so not listed"
             );
+            // An act goes by window_info, which still does not answer for it.
+            assert!(window_info(taskbar).is_none());
         }
+        // It is in the stack only when asked for by its own id.
+        assert!(z_stack().expect("stack").iter().all(|l| l.id != taskbar));
+        assert!(
+            z_stack_with(taskbar)
+                .expect("stack")
+                .iter()
+                .any(|l| l.id == taskbar)
+        );
     }
 
     #[test]

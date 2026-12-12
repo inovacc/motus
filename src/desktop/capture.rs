@@ -201,7 +201,8 @@ pub(super) fn covering(
 
 /// The refusal when something other than `id` and its own windows is over `area` now.
 fn covered(id: i64, area: win32::Rect) -> Result<(), NotTaken> {
-    let stack = win32::window::z_stack().map_err(|e| e.to_string())?;
+    let stack =
+        win32::window::z_stack_with(win32::window::WindowId(id)).map_err(|e| e.to_string())?;
     match covering(&stack, id, area) {
         Some(0) => Ok(()),
         Some(over) => Err(NotTaken::Refused(
@@ -263,7 +264,7 @@ pub(super) fn locate(
     let (area, target) = match (request.window, request.region) {
         (Some(id), _) => {
             let info =
-                win32::window::window_info(win32::window::WindowId(id)).ok_or_else(|| {
+                win32::window::window_info_untitled(win32::window::WindowId(id)).ok_or_else(|| {
                     format!("window {id} is not a shown window now (closed, hidden or cloaked); call windows_list again")
                 })?;
             if info.minimized {
