@@ -52,9 +52,12 @@ mod tests {
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .output()
             .expect("tasklist");
+        // The PID is the second field, quoted: `"name","pid",...`. Looked for as `","pid","` so a
+        // comma inside an image name does not move it; the filter already left only this PID.
+        let field = format!("\",\"{pid}\",\"");
         String::from_utf8_lossy(&out.stdout)
             .lines()
-            .find(|line| line.split(',').nth(1) == Some(&format!("\"{pid}\"")))
+            .find(|line| line.contains(&field))
             .map(str::to_owned)
     }
 
