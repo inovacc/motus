@@ -24,7 +24,7 @@ From 0.3.6-rc.3 the built-in agent is offered `screen_ask` (BUG-101), so a readi
 
 | Date | Session | Route | Motus | Operation | What was read | Right or wrong | Note |
 |---|---|---|---|---|---|---|---|
-| 2026-12-12 | planchet | anthropic/fast | 0.3.6-rc.3 | bcf62dc2fce70bc48e2f046d9c04fa3f | tray clock 02:30 and date 12/12/2026 | right | objective as in the rc.1 runs; its summary says screen_text then a confirming screen_ask; 4 calls, 18 252 input tokens |
-| 2026-12-12 | planchet | anthropic/fast | 0.3.6-rc.3 | 8466c5786e1a0afa60637028f355252f | tray clock 02:33 and date | right | objective told to use screen_ask; 3 calls, 13 778 input tokens |
+| 2026-12-12 | planchet | anthropic/fast | 0.3.6-rc.3 | bcf62dc2fce70bc48e2f046d9c04fa3f | tray clock 02:30 and date 12/12/2026 | right | objective as in the rc.1 runs; steps: windows_list, screen_text, screen_ask, finish; 4 calls, 18 252 input tokens |
+| 2026-12-12 | planchet | anthropic/fast | 0.3.6-rc.3 | 8466c5786e1a0afa60637028f355252f | tray clock 02:33 and date | right | objective told to use screen_ask; steps: windows_list, screen_ask, finish; 3 calls, 13 778 input tokens |
 
-One run each. The tool order is from the agent's summary, not from a step list (BUG-104).
+One run each. The tool order is from the `steps` table of operations.sqlite (planchet).
