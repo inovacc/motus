@@ -185,6 +185,33 @@ const INPUT_TOOLS: [&str; 9] = [
     "browser_go",
 ];
 
+/// The acts that leave their window in front (BUG-045): an activation is not an input tool and is
+/// recorded where it answers.
+const FRONTING_TOOLS: [&str; 5] = [
+    "keyboard_type_text",
+    "keyboard_press_keys",
+    "screen_click_label",
+    "control_click",
+    "control_drag",
+];
+
+/// Whether a key combination itself brings another window to the front: after it, the next key
+/// press names no window (BUG-045).
+fn changes_front(keys: &str) -> bool {
+    let keys = keys.to_ascii_lowercase().replace(' ', "");
+    [
+        "alt+tab",
+        "alt+shift+tab",
+        "shift+alt+tab",
+        "win+tab",
+        "ctrl+esc",
+        "ctrl+escape",
+        "alt+esc",
+        "alt+escape",
+    ]
+    .contains(&keys.as_str())
+}
+
 /// The most window ids a `windows_list` step keeps.
 const LISTED_IDS_MOST: usize = 64;
 
@@ -689,6 +716,10 @@ struct Run<'a, W> {
     searched: bool,
     /// In an acquisition: the window of the last reading or act; where a key press lands.
     last_window: Option<i64>,
+    /// The window in front after this objective's own last act that puts one there (an activation,
+    /// a click, a drag, keys): a key press names it, and another program in front refuses the
+    /// press (BUG-045). `None` after a key that itself changes the front, and before any such act.
+    front: Option<i64>,
     acted: u32,
     /// The hash of the last picture `screen_changed` took of each window in this run.
     looks: BTreeMap<i64, String>,
@@ -1490,6 +1521,12 @@ impl<W: World> Run<'_, W> {
             }
         }
         let mut arguments = json!({ field: value, "idempotency_key": self.key() });
+        // The window this objective put in front: another program there refuses the keys (BUG-045).
+        if tool == "keyboard_press_keys"
+            && let Some(window) = self.front
+        {
+            arguments["window"] = json!(window);
+        }
         // The clipboard holds a secret: a paste goes only into a password field (BUG-090).
         if tool == "keyboard_press_keys" && self.limits.clipboard_secret && is_paste(value) {
             arguments["only_into_password"] = json!(true);
@@ -2370,6 +2407,7 @@ pub async fn run_as<M: Model, W: World>(
         origins: BTreeMap::new(),
         keyed: false,
         acted_in: Vec::new(),
+        front: None,
         in_front_at_end: None,
         seen: Seen::default(),
         woken: Vec::new(),
@@ -2598,12 +2636,17 @@ pub async fn run_as<M: Model, W: World>(
                         Some(window)
                             if (limits.allow_mutations || limits.browse) && !limits.acquisition =>
                         {
-                            world
+                            let report = world
                                 .call(
                                     "windows_activate",
                                     json!({"window_id": window, "idempotency_key": state.key()}),
                                 )
-                                .await
+                                .await;
+                            // The window this objective put in front, for its next key press (BUG-045).
+                            if report["status"] == "completed" {
+                                state.front = Some(window);
+                            }
+                            report
                         }
                         Some(_) => refused(
                             "mutation_not_allowed",
@@ -3038,6 +3081,16 @@ pub async fn run_as<M: Model, W: World>(
                     && !state.acted_in.contains(&window)
                 {
                     state.acted_in.push(window);
+                }
+                // The window in front after the act, for the next key press (BUG-045). Acts without
+                // the pointer (a control act, a scroll, a move of the pointer) leave the front as it was.
+                if FRONTING_TOOLS.contains(&call.name.as_str()) {
+                    state.front = went;
+                }
+                if call.name == "keyboard_press_keys"
+                    && call.arguments["keys"].as_str().is_some_and(changes_front)
+                {
+                    state.front = None;
                 }
             }
             let code = report["code"].as_str().unwrap_or("ok").to_owned();
@@ -6631,6 +6684,77 @@ a" })]
             "{report}"
         );
         assert!(world.0.lock().unwrap().is_empty());
+    }
+
+    /// BUG-045: a key press names the window this objective put in front; after a key that itself
+    /// changes the front it names none, and a refusal of the engine reaches the agent as it is.
+    #[tokio::test]
+    async fn a_key_press_names_the_window_the_objective_put_in_front() {
+        struct Keys(Mutex<Vec<Value>>);
+        impl World for Keys {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "windows_activate" => json!({ "status": "completed", "code": "ok" }),
+                    "keyboard_press_keys" => {
+                        let mut sent = self.0.lock().unwrap();
+                        sent.push(arguments.clone());
+                        if sent.len() == 4 {
+                            json!({ "status": "refused", "code": "window_not_foreground",
+                                "detail": "the keys were for window 7" })
+                        } else {
+                            json!({ "status": "completed", "code": "ok",
+                                "window_id": arguments["window"].as_i64().unwrap_or(9) })
+                        }
+                    }
+                    "screen_capture" => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+                    "windows_list" => json!({ "status": "completed", "code": "ok",
+                        "foreground_window_id": 9, "windows": [] }),
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let script = Script::of(vec![
+            Ok(vec![key("ctrl+a")]),
+            Ok(vec![("windows_activate", json!({ "window_id": 7 }))]),
+            Ok(vec![key("ctrl+c")]),
+            Ok(vec![key("alt+tab")]),
+            Ok(vec![key("ctrl+v")]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let world = Keys(Mutex::new(Vec::new()));
+        let mut many = limits();
+        many.max_model_calls = 10;
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "windows_activate".into(),
+                    "keyboard_press_keys".into(),
+                ]),
+                ..Brief::default()
+            },
+            "copy and paste",
+            many,
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let sent = world.0.lock().unwrap().clone();
+        let named: Vec<Option<i64>> = sent.iter().map(|a| a["window"].as_i64()).collect();
+        // Before any act: none. After the activation: 7, and the alt+tab itself still names 7.
+        // After the alt+tab: none, since that key changed the front itself.
+        assert_eq!(named[..3], [None, Some(7), Some(7)], "{report}");
+        assert_eq!(named[3], None, "{report}");
+        let refused = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["code"] == "window_not_foreground")
+            .count();
+        assert_eq!(refused, 1, "{report}");
     }
 
     /// BUG-089: one refusal names every lack, so one more call is enough.
