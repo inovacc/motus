@@ -1916,10 +1916,11 @@ impl Seen {
         }
         let kept = self.lines.entry(window).or_default();
         for line in capture["text"]["lines"].as_array().into_iter().flatten() {
-            if let Some(text) = line["text"].as_str() {
-                if kept.len() < SEEN_MOST && !kept.iter().any(|t| t == text) {
-                    kept.push(text.to_owned());
-                }
+            if let Some(text) = line["text"].as_str()
+                && kept.len() < SEEN_MOST
+                && !kept.iter().any(|t| t == text)
+            {
+                kept.push(text.to_owned());
             }
         }
     }
