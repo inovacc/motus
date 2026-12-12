@@ -969,6 +969,10 @@ impl Desktop {
         let mut pictures: Option<(crate::evidence::Shots, Value, Option<Value>)> = None;
         // Only this task takes numbers, and only while it holds the scheduler turn.
         let next_generation = self.generation.load(Ordering::Acquire) + 1;
+        // The person's input is counted from here, read before the desktop is found free: a key
+        // or a move after this point, during the border's lead or the picture before the act,
+        // stops it (BUG-109). Read after `execute` starts, it let that input through.
+        let epoch = self.activity.epoch();
         let report = match self.state() {
             // An elevated window is in front: Windows would drop the input and report nothing,
             // so nothing is sent and the caller is told why.
@@ -1051,7 +1055,7 @@ impl Desktop {
                         .debug()
                         .then(|| crate::evidence::window_debug(target));
                     let before = me.evidence.before(&stem, area);
-                    let report = me.execute(id, action, generation);
+                    let report = me.execute(id, action, generation, epoch);
                     let after = me.evidence.after(&stem, area);
                     let shots = crate::evidence::Shots {
                         stem,
@@ -1160,8 +1164,9 @@ impl Desktop {
     /// Carries out one action. When the desktop was at rest and the action sends input, the
     /// pointer first makes the opening gesture (`crate::gesture`), under the same guard: input from
     /// the person during the gesture stops the action too.
-    fn execute(&self, operation_id: String, action: Action, generation: u64) -> Report {
-        let epoch = self.activity.epoch();
+    /// `epoch` is the input mark read when the desktop was found free: input since then stops
+    /// the act.
+    fn execute(&self, operation_id: String, action: Action, generation: u64, epoch: u64) -> Report {
         let rested = self.at_rest();
         let gesture = if rested && action.sends_input() {
             self.start_gesture(&Guard {

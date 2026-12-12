@@ -424,9 +424,16 @@ impl Desktop {
 
     /// Shows the border on the monitor of the captured area's centre for 100 ms, after the
     /// capture was taken, never during it. Only when nothing holds the scheduler: an action in
-    /// progress has its own border up. The capture's answer does not wait for it.
+    /// progress has its own border up. Never while the person is using the computer. The capture's answer does not wait for
+    /// it.
     fn flash(self: &Arc<Self>, area: win32::Rect) {
         if self.border().is_none() {
+            return;
+        }
+        // Not over the person's own work: while they use the computer (or it is locked or
+        // stopped) a capture lights nothing (BUG-109).
+        let epoch = self.activity.epoch();
+        if !matches!(self.state(), super::State::Available) {
             return;
         }
         let Ok(turn) = Arc::clone(&self.scheduler).try_lock_owned() else {
@@ -439,7 +446,10 @@ impl Desktop {
             let _turn = turn;
             let monitor =
                 win32::border::monitor_at(area.x + area.width / 2, area.y + area.height / 2);
-            if let (Some(border), Some(monitor)) = (me.border(), monitor) {
+            // Asked again just before it shows: the person may have started meanwhile.
+            let free =
+                me.activity.epoch() == epoch && matches!(me.state(), super::State::Available);
+            if let (true, Some(border), Some(monitor)) = (free, me.border(), monitor) {
                 border.show(monitor, colour);
                 std::thread::sleep(FLASH);
                 border.hide();

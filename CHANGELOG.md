@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- The person's key or move while the border shows before an act now stops that act, and a capture no longer flashes the border while the person is using the computer (BUG-109).
 - A `windows_list` step of an objective really keeps `window_ids` now: 0.3.6-rc.5 never wrote them (BUG-108).
 - No capture returns pixels while a Windows credential, consent or sign-in window is on its area: it is refused
   `protected_window`, for a window, a region and the whole desktop alike. The picture kept with an act is not taken,
