@@ -167,6 +167,19 @@ fn is_paste(keys: &str) -> bool {
         .is_ok_and(|combo| matches!(combo.label.as_str(), "ctrl+v" | "shift+insert"))
 }
 
+/// The tools whose act sends input to a window: keys, the pointer, a control act (BUG-085).
+const INPUT_TOOLS: [&str; 9] = [
+    "keyboard_type_text",
+    "keyboard_press_keys",
+    "windows_control_act",
+    "screen_click_label",
+    "control_click",
+    "control_scroll",
+    "control_drag",
+    "pointer_move",
+    "browser_go",
+];
+
 /// The most window ids a `windows_list` step keeps.
 const LISTED_IDS_MOST: usize = 64;
 
@@ -644,6 +657,10 @@ struct Run<'a, W> {
     origins: BTreeMap<i64, (i64, i64)>,
     /// The keyboard or the pointer was used: what it changed is not known by control, so the end needs a check.
     keyed: bool,
+    /// The windows the input of this objective went to: keys, the pointer, a control act (BUG-085).
+    acted_in: Vec<i64>,
+    /// At a `finish` that passed: the window in front and whether an input act went to it.
+    in_front_at_end: Option<Value>,
     /// What this objective saw present, for a check of absence at the end (BUG-091): the texts each
     /// field held in a map Motus read, the lines read from each window, and the windows listed or
     /// read. Kept in memory for the run only; never in a step.
@@ -2280,6 +2297,8 @@ pub async fn run_as<M: Model, W: World>(
         changed: Vec::new(),
         origins: BTreeMap::new(),
         keyed: false,
+        acted_in: Vec::new(),
+        in_front_at_end: None,
         seen: Seen::default(),
         woken: Vec::new(),
         elevated: Vec::new(),
@@ -2794,6 +2813,22 @@ pub async fn run_as<M: Model, W: World>(
                                 } else {
                                     "done"
                                 };
+                                // Which window is in front as the objective ends, and whether its
+                                // input went there: the caller learns where the person's next keys
+                                // will land (BUG-085). Ids only.
+                                // Read only when its input went somewhere: an objective that only
+                                // read leaves the person's keys where they were.
+                                let list = if state.acted_in.is_empty() && !state.keyed {
+                                    Value::Null
+                                } else {
+                                    world.call("windows_list", json!({})).await
+                                };
+                                if let Some(front) = list["foreground_window_id"].as_i64() {
+                                    state.in_front_at_end = Some(json!({
+                                        "window_id": front,
+                                        "acted_in": state.acted_in.contains(&front),
+                                    }));
+                                }
                                 state.note(json!({ "tool": "finish", "status": "completed",
                                 "code": code }));
                                 break 'run ("completed", code.into(), summary, held);
@@ -2866,6 +2901,19 @@ pub async fn run_as<M: Model, W: World>(
                 // Something was done and the window answered, or the window was seen to change: a
                 // reading after it is a new one.
                 same_reads.clear();
+            }
+            // Which window an input act went to: the one the engine names in its report, or the one
+            // the act named (BUG-085). An id only.
+            if report["status"] == "completed" && INPUT_TOOLS.contains(&call.name.as_str()) {
+                let went = report["window_id"]
+                    .as_i64()
+                    .or_else(|| call.arguments["window_id"].as_i64())
+                    .or_else(|| call.arguments["window"].as_i64());
+                if let Some(window) = went
+                    && !state.acted_in.contains(&window)
+                {
+                    state.acted_in.push(window);
+                }
             }
             let code = report["code"].as_str().unwrap_or("ok").to_owned();
             let mut step = json!({
@@ -3028,6 +3076,9 @@ pub async fn run_as<M: Model, W: World>(
         "numbers": numbers(&state.steps, model_ms, elapsed_ms),
         "elapsed_ms": elapsed_ms,
     });
+    if let Some(front) = state.in_front_at_end {
+        report["in_front_at_end"] = front;
+    }
     if let Some(questions) = state.clarification_questions {
         report["clarification_questions"] = json!(questions);
     }
@@ -4766,7 +4817,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(tool, _)| *tool != "screen_capture")
+            .filter(|(tool, _)| *tool != "screen_capture" && *tool != "windows_list")
             .skip(2)
             .map(|(tool, a)| {
                 (
@@ -4793,7 +4844,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(tool, _)| *tool != "screen_capture")
+            .filter(|(tool, _)| *tool != "screen_capture" && *tool != "windows_list")
             .skip(2)
             .map(|(_, a)| a["idempotency_key"].as_str().unwrap_or("").to_owned())
             .collect();
@@ -5336,7 +5387,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(tool, _)| *tool != "screen_capture")
+                .filter(|(tool, _)| *tool != "screen_capture" && *tool != "windows_list")
                 .cloned()
                 .collect::<Vec<_>>(),
             [
@@ -5527,7 +5578,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(tool, _)| *tool != "screen_capture")
+                .filter(|(tool, _)| *tool != "screen_capture" && *tool != "windows_list")
                 .cloned()
                 .collect::<Vec<_>>(),
             [
@@ -6200,6 +6251,56 @@ a" })]
         )
         .await;
         assert_eq!(finish_codes(&report), ["checks_failed", "done"], "{report}");
+    }
+
+    /// A desk where the keys go to window 7 and `front` is in front.
+    struct Front {
+        front: i64,
+    }
+
+    impl World for Front {
+        async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+            match tool {
+                "keyboard_type_text" => {
+                    json!({ "status": "completed", "code": "ok", "window_id": 7 })
+                }
+                "windows_list" => json!({ "status": "completed", "code": "ok",
+                    "foreground_window_id": self.front, "windows": [{ "id": 7 }, { "id": 9 }] }),
+                _ => json!({ "status": "completed", "code": "ok" }),
+            }
+        }
+    }
+
+    /// BUG-085: the answer names the window in front at the end and whether the objective's input
+    /// went there.
+    #[tokio::test]
+    async fn the_answer_names_the_window_in_front_at_the_end() {
+        for (front, acted_in) in [(9, false), (7, true)] {
+            let script = Script::of(vec![
+                Ok(vec![("keyboard_type_text", json!({ "text": "delta" }))]),
+                Ok(vec![finish(json!([{ "window_id": 7, "field": "window" }]))]),
+            ]);
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["keyboard_type_text".into()]),
+                    ..Brief::default()
+                },
+                "type delta",
+                limits(),
+                "motus-exec-test",
+                &script,
+                &Front { front },
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(report["code"], "done", "{report}");
+            assert_eq!(
+                report["in_front_at_end"],
+                json!({ "window_id": front, "acted_in": acted_in }),
+                "{report}"
+            );
+        }
     }
 
     /// BUG-089: one refusal names every lack, so one more call is enough.

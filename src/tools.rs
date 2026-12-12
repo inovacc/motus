@@ -3125,6 +3125,10 @@ fn compact_execute_report(report: &Value) -> Value {
         "elapsed_ms": report["elapsed_ms"],
         "agent": report["agent"],
     });
+    // Where the person's next keys will land, and whether this objective put input there (BUG-085).
+    if !report["in_front_at_end"].is_null() {
+        compact["in_front_at_end"] = report["in_front_at_end"].clone();
+    }
     if report["record"]["stored"] == false {
         compact["record"] = report["record"].clone();
     }

@@ -408,6 +408,10 @@ pub struct Report {
     /// (`window_id`, and `foreground_window_id` and `foreground_is_target`, or `minimized`).
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowOutcome>,
+    /// For a pointer or keyboard act: the window its input went to, read as the act began (the
+    /// one in front). An id only: a title is screen content (BUG-085).
+    #[serde(rename = "window_id", skip_serializing_if = "Option::is_none")]
+    pub input_window: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     /// The caller's idempotency key, when one was given.
@@ -1046,6 +1050,8 @@ impl Desktop {
                 // whole desktop.
                 let area = monitor.unwrap_or_else(win32::virtual_screen);
                 let target = action.target_window();
+                // Where the input of a pointer or keyboard act went, for its report (BUG-085).
+                let input_window = action.sends_input().then_some(target).flatten();
                 let stem = crate::evidence::Evidence::stem(requested_at_ms, &operation_id);
                 let joined = tokio::task::spawn_blocking(move || {
                     // Read before the act: a window it closes is gone afterwards.
@@ -1073,7 +1079,10 @@ impl Desktop {
                 }
                 drop(running);
                 match joined {
-                    Ok((report, shots, window, debug)) => {
+                    Ok((mut report, shots, window, debug)) => {
+                        if report.window.is_none() {
+                            report.input_window = input_window.map(|w| w.0);
+                        }
                         pictures = Some((shots, window, debug));
                         report
                     }
@@ -2149,6 +2158,7 @@ fn blank(
         taps_sent: None,
         taps_total: None,
         window: None,
+        input_window: None,
         detail,
         idempotency_key: None,
         evidence: None,
