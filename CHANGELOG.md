@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- The map of a window the model is given no longer carries what only Motus uses (who read a row, its class, instance,
+  id, depth and position) nor the fields at their usual value; Motus keeps the whole map to aim. Measured before: one
+  map of a browser window was about 12 800 characters on every model call after it (BUG-077).
 - A reading of a window (`windows_inspect`, `screen_text`) that answered the same thing three times in a row with no
   act between is not made a fourth time: the agent is told to finish or give up with what the window shows (BUG-087:
   five readings of an empty page until the token limit).

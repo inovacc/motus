@@ -604,8 +604,71 @@ fn drop_older_readings(
     gone
 }
 
+/// What a row of a window's map carries only for Motus: who read it, how AutoItX names it and
+/// where it is. The model acts by `selector`; Motus keeps the whole row to aim (BUG-077).
+const ROW_FOR_MOTUS: [&str; 7] = [
+    "reader",
+    "class",
+    "instance",
+    "id",
+    "depth",
+    "automation_id",
+    "position",
+];
+/// The fields of a row that say nothing when they hold their usual value.
+const ROW_USUAL: [(&str, bool); 7] = [
+    ("enabled", true),
+    ("visible", true),
+    ("on_screen", true),
+    ("offscreen", false),
+    ("text_truncated", false),
+    ("text_withheld", false),
+    ("value_withheld", false),
+];
+
+/// One row of the map as the model is told it: without what only Motus uses, without the fields
+/// at their usual value, without empty texts. `None`: a row with nothing to act on or to read.
+fn row_told(row: &Value) -> Option<Value> {
+    let mut told = row.as_object()?.clone();
+    for name in ROW_FOR_MOTUS {
+        told.remove(name);
+    }
+    for (name, usual) in ROW_USUAL {
+        if told.get(name).and_then(Value::as_bool) == Some(usual) {
+            told.remove(name);
+        }
+    }
+    told.retain(|_, value| !value.is_null() && value.as_str() != Some(""));
+    if told
+        .get("actions")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+        && told.get("no_action_reason").and_then(Value::as_str) == Some("pointer_only")
+    {
+        // The usual case of an element with no selector: said once by the absence of `actions`.
+        told.remove("actions");
+        told.remove("no_action_reason");
+    }
+    let says = ["selector", "name", "text", "value", "items", "check"]
+        .iter()
+        .any(|name| told.contains_key(*name));
+    says.then_some(Value::Object(told))
+}
+
+/// The map of a window as the model is told it: every row through [`row_told`]. Any other report
+/// is told whole.
+fn told(report: &Value) -> Value {
+    let mut told = report.clone();
+    for list in ["controls", "elements"] {
+        if let Some(rows) = told.get_mut(list).and_then(Value::as_array_mut) {
+            *rows = rows.iter().filter_map(row_told).collect();
+        }
+    }
+    told
+}
+
 fn for_model(report: &Value) -> String {
-    let text = report.to_string();
+    let text = told(report).to_string();
     if text.chars().count() <= MAX_REPORT_CHARS {
         return text;
     }
@@ -2537,6 +2600,63 @@ fn numbers(steps: &[Value], model_ms: u64, elapsed_ms: u64) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// BUG-077: the model is told a window's map without what only Motus uses, and nothing it
+    /// acts by or reads is lost.
+    #[test]
+    fn the_map_the_model_is_told_keeps_what_it_acts_by_and_drops_what_only_motus_uses() {
+        use serde_json::json;
+        let report = json!({ "status": "completed", "code": "ok",
+            "window": { "id": 7, "title": "Form", "client_origin": { "x": 3, "y": 4 } },
+            "controls": [
+                { "reader": "autoitx", "class": "Edit", "instance": 1, "id": 15,
+                  "selector": "[CLASS:Edit; INSTANCE:1]",
+                  "position": { "left": 1, "top": 2, "right": 3, "bottom": 4 },
+                  "kind": "edit", "visible": true, "enabled": true, "role": "field",
+                  "actions": ["set_text", "focus"], "text": "abc", "text_truncated": false },
+                { "reader": "autoitx", "class": "Button", "instance": 2, "id": 16,
+                  "selector": "[CLASS:Button; INSTANCE:2]",
+                  "position": { "left": 1, "top": 2, "right": 3, "bottom": 4 },
+                  "kind": "button", "visible": false, "enabled": false,
+                  "actions": [], "no_action_reason": "disabled", "text": "", "text_truncated": true },
+            ],
+            "elements": [
+                { "reader": "uia", "depth": 4, "kind": "edit", "name": "User", "automation_id": "u",
+                  "class": "x", "position": { "left": 1, "top": 2, "right": 3, "bottom": 4 },
+                  "enabled": true, "offscreen": false, "actions": ["click", "type"],
+                  "selector": "edit \"User\"", "in_page": true, "value_withheld": true },
+                { "reader": "uia", "depth": 5, "kind": "text", "name": "", "automation_id": "",
+                  "class": "", "position": null, "enabled": true, "offscreen": false,
+                  "actions": [], "no_action_reason": "pointer_only" },
+                { "reader": "uia", "depth": 5, "kind": "text", "name": "Welcome", "automation_id": "",
+                  "class": "", "position": null, "enabled": true, "offscreen": true,
+                  "actions": [], "no_action_reason": "pointer_only" },
+            ] });
+        let told = super::told(&report);
+        assert_eq!(told["window"], report["window"]);
+        assert_eq!(
+            told["controls"],
+            json!([
+                { "selector": "[CLASS:Edit; INSTANCE:1]", "kind": "edit", "role": "field",
+                  "actions": ["set_text", "focus"], "text": "abc" },
+                { "selector": "[CLASS:Button; INSTANCE:2]", "kind": "button", "visible": false,
+                  "enabled": false, "actions": [], "no_action_reason": "disabled",
+                  "text_truncated": true },
+            ])
+        );
+        assert_eq!(
+            told["elements"],
+            json!([
+                { "kind": "edit", "name": "User", "actions": ["click", "type"],
+                  "selector": "edit \"User\"", "in_page": true, "value_withheld": true },
+                { "kind": "text", "name": "Welcome", "offscreen": true },
+            ])
+        );
+        // A report with no map is told whole.
+        let other = json!({ "status": "completed", "code": "ok", "text": "x", "position": 3 });
+        assert_eq!(super::told(&other), other);
+        assert!(super::for_model(&report).len() < report.to_string().len() / 2);
+    }
+
     /// BUG-039: the model is told the Windows-key rule before it spends a step on win+r.
     #[test]
     fn the_key_tool_tells_the_model_the_windows_key_is_refused_but_win_tab() {
