@@ -264,7 +264,7 @@ pub(super) fn locate(
         (Some(id), _) => {
             let info =
                 win32::window::window_info(win32::window::WindowId(id)).ok_or_else(|| {
-                    format!("window {id} does not exist or is not visible; call windows_list again")
+                    format!("window {id} is not a shown window now (closed, hidden or cloaked); call windows_list again")
                 })?;
             if info.minimized {
                 return Err(format!(

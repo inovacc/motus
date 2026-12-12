@@ -121,7 +121,7 @@ pub fn list_windows() -> Result<Vec<WindowInfo>, Error> {
     let foreground = unsafe { GetForegroundWindow() };
     Ok(handles
         .into_iter()
-        .filter_map(|hwnd| describe(hwnd, foreground))
+        .filter_map(|hwnd| describe(hwnd, foreground, true))
         // The list is what a person would call open windows; window_info still answers for any window.
         .filter(|w| !too_small(w.bounds, w.minimized))
         .collect())
@@ -201,7 +201,9 @@ pub fn window_info(id: WindowId) -> Option<WindowInfo> {
         return None;
     }
     // SAFETY: no preconditions.
-    describe(hwnd, unsafe { GetForegroundWindow() })
+    // A shown window with no title (the taskbar) is a window too: what can be inspected can be
+    // captured (BUG-105). Only the list is of titled windows.
+    describe(hwnd, unsafe { GetForegroundWindow() }, false)
 }
 
 /// The window in front and the process that owns it.
@@ -522,7 +524,7 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-fn describe(hwnd: HWND, foreground: HWND) -> Option<WindowInfo> {
+fn describe(hwnd: HWND, foreground: HWND, titled_only: bool) -> Option<WindowInfo> {
     // SAFETY: the calls below only read properties of a window handle; a stale handle makes
     // them fail, which is handled.
     unsafe {
@@ -530,7 +532,7 @@ fn describe(hwnd: HWND, foreground: HWND) -> Option<WindowInfo> {
             return None;
         }
         let title = read_text(|b| GetWindowTextW(hwnd, b));
-        if title.is_empty() {
+        if titled_only && title.is_empty() {
             return None;
         }
         let bounds = frame_bounds(hwnd)?;
@@ -633,6 +635,31 @@ mod tests {
             y: 0,
             width,
             height,
+        }
+    }
+
+    /// BUG-105: the taskbar is shown and has no title. It is not in the list of open windows, and
+    /// `window_info` answers for it, so a capture finds what an inspection finds. Reads only; on a
+    /// machine with no shown taskbar (a session without a shell) there is nothing to compare.
+    #[test]
+    fn a_shown_window_with_no_title_is_described_and_not_listed() {
+        let Some(taskbar) = find_by_class("Shell_TrayWnd") else {
+            return;
+        };
+        if !is_shown(taskbar) {
+            return;
+        }
+        let Some(info) = window_info(taskbar) else {
+            // Cloaked or without a frame: not a window a capture could take either.
+            return;
+        };
+        assert_eq!(info.class, "Shell_TrayWnd");
+        if info.title.is_empty() {
+            let listed = list_windows().expect("the list");
+            assert!(
+                listed.iter().all(|w| w.id != taskbar),
+                "untitled, so not listed"
+            );
         }
     }
 

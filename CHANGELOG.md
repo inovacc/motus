@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A shown window with no title (the taskbar) can be captured and read, as it can be inspected: `screen_text`,
+  `screen_ask` and `screen_capture` refused it as "does not exist" (BUG-105). `windows_list` still lists titled
+  windows only.
 - `motus status` prints the mode the running Motus loaded and names the configuration when it asks for another; the
   `status` tool answers `mode` (BUG-092).
 - The agent's typing answer says in words (`went_to`) which kind of control the keys went to (a password field, a
