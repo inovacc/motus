@@ -136,3 +136,20 @@ and does not know `checks[].equals` or `summary`. It had no row; it is BUG-115 a
   minutes); real data is the data folder, an isolated copy is a folder named in `MOTUS_HOME`; standing go: not
   stated.
 - Six decisions were taken by default and are listed in the waves file for the operator.
+
+## After the stage 5 review
+
+The two readers' findings changed the plan. The waves file holds the result. `goldfish_review_report.md` lists every
+finding with its class and the edit it caused.
+
+- **Size:** 13 items and 16 rows, down from 16 and 20. BUG-056, BUG-057, BUG-100 and BUG-102 left the run, each
+  with its reason under "Not reached". BUG-043 moved from "decision owed" to "not reached".
+- **Each proof's lines:** each proof now names a precondition line (the agent took the asked step) and a mechanism
+  line that the base cannot print. At most three void runs per proof.
+- **Item 1.1:** an allowlist, also applied where stored steps are printed.
+- **Item 1.3:** an absence counts only once the same objective saw the text present.
+- **Items 1.4 and 3.1:** they reuse the window the engine already reads for each act, and keys are compared at the
+  send.
+- **Item 2.5:** clears only refusals that report a window's state, never a loop guard.
+- **Item 4.2:** narrowed to one condition, with the test page as a witness.
+- **The proofs' windows:** one test page committed in wave 1 replaces the two Notepad windows.
