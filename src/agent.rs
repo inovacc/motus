@@ -216,8 +216,9 @@ fn changes_front(keys: &str) -> bool {
     .contains(&keys.as_str())
 }
 
-/// The summary of a `give_up` that gave no reason (BUG-121): that none was given, and the acts
-/// refused on the way by tool and code, with counts; never a text the model wrote.
+/// The summary of a `give_up` that gave no reason (BUG-121): that none was given, and the calls
+/// that answered not ok on the way (refused acts and refused `finish`es alike), by tool and code,
+/// with counts; never a text the model wrote.
 fn gave_up_unsaid(steps: &[Value]) -> String {
     let mut met: Vec<(String, String, usize)> = Vec::new();
     for step in steps {
@@ -233,14 +234,15 @@ fn gave_up_unsaid(steps: &[Value]) -> String {
         }
     }
     if met.is_empty() {
-        return "the agent gave up without saying why; no act of this run was refused".to_owned();
+        return "the agent gave up without saying why; every call of this run answered ok"
+            .to_owned();
     }
     let met: Vec<String> = met
         .iter()
         .map(|(tool, code, n)| format!("{tool} {code} ({n} times)"))
         .collect();
     format!(
-        "the agent gave up without saying why; refused on the way: {}",
+        "the agent gave up without saying why; not ok on the way: {}",
         met.join(", ")
     )
 }
@@ -6812,14 +6814,14 @@ a" })]
         assert_eq!(report["code"], "needs_operator", "{report}");
         assert_eq!(
             report["summary"],
-            "the agent gave up without saying why; refused on the way: windows_inspect invalid (2 times)",
+            "the agent gave up without saying why; not ok on the way: windows_inspect invalid (2 times)",
             "{report}"
         );
         let script = Script::of(vec![Ok(vec![("give_up", json!({}))])]);
         let report = go(&script, &Desk::new(), limits()).await;
         assert_eq!(
             report["summary"],
-            "the agent gave up without saying why; no act of this run was refused",
+            "the agent gave up without saying why; every call of this run answered ok",
             "{report}"
         );
         // A reason given is kept as it is.
