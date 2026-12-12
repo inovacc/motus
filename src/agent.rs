@@ -167,6 +167,24 @@ fn is_paste(keys: &str) -> bool {
         .is_ok_and(|combo| matches!(combo.label.as_str(), "ctrl+v" | "shift+insert"))
 }
 
+/// The most window ids a `windows_list` step keeps.
+const LISTED_IDS_MOST: usize = 64;
+
+/// The ids a completed `windows_list` gave, at most [`LISTED_IDS_MOST`]; none for any other tool.
+fn listed_ids(tool: &str, report: &Value) -> Option<Vec<i64>> {
+    if tool != "windows_list" || report["code"] != "ok" {
+        return None;
+    }
+    Some(
+        report["windows"]
+            .as_array()?
+            .iter()
+            .filter_map(|window| window["id"].as_i64())
+            .take(LISTED_IDS_MOST)
+            .collect(),
+    )
+}
+
 /// In words, which kind of control the typed text went to and whether it holds it now, from what
 /// the typing report already measures (`field`, `verification`); never the field's name or text.
 /// The model judged one field while its keys went to another (BUG-090 c).
@@ -2492,6 +2510,11 @@ pub async fn run_as<M: Model, W: World>(
                 step["model_call_skipped"] = json!(true);
                 step["changed_per_thousand"] = report["changed_per_thousand"].clone();
             }
+            // Which windows the list gave, by id only (a title is screen content): a later step that
+            // names a window can be checked against it (BUG-105).
+            if let Some(ids) = listed_ids(&call.name, &report) {
+                step["window_ids"] = json!(ids);
+            }
             // The pictures and the record the action left: kept with the step, given by reference.
             if !report["evidence"].is_null() {
                 step["evidence"] = report["evidence"].clone();
@@ -3244,6 +3267,31 @@ mod tests {
             "{report}"
         );
         assert_eq!(report["summary"], "the window shows a form");
+    }
+
+    /// BUG-105: the ids a list gave are kept with its step, and nothing else of the list is.
+    #[test]
+    fn a_windows_list_step_keeps_ids_and_no_title() {
+        let report = json!({ "status": "completed", "code": "ok", "windows": [
+            { "id": 65830, "title": "Private title", "process": "app.exe" },
+            { "id": 131_402, "title": "Another" },
+            { "title": "no id" },
+        ] });
+        assert_eq!(
+            listed_ids("windows_list", &report),
+            Some(vec![65830, 131_402])
+        );
+        assert_eq!(listed_ids("screen_text", &report), None);
+        assert_eq!(
+            listed_ids(
+                "windows_list",
+                &json!({ "code": "failed", "windows": [{ "id": 1 }] })
+            ),
+            None
+        );
+        let many: Vec<Value> = (0..200).map(|id| json!({ "id": id })).collect();
+        let kept = listed_ids("windows_list", &json!({ "code": "ok", "windows": many }));
+        assert_eq!(kept.map(|ids| ids.len()), Some(LISTED_IDS_MOST));
     }
 
     /// BUG-090 (c): each kind of place the keys can go to is said in words, from the report alone.
