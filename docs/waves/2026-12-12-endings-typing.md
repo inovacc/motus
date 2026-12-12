@@ -191,7 +191,7 @@ How the proofs below are run and read.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 3.1 | - | - | - | open |
+| 3.1 | not run (needs the platform key in P and the operator's go) | `a_key_press_names_the_window_the_objective_put_in_front` failed with the window not passed, then passed; `a_key_press_refused_for_the_front_names_both_windows_and_no_title` | not run | built |
 | 3.2 | - | - | - | open |
 
 **Amendments to wave 3**
