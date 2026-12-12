@@ -133,7 +133,7 @@ How the proofs below are run and read.
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
 | 1.1 | installed 0.3.5, `operations show 664e400c…`: `finish  checks_failed  {"checks":[{"equals":"<a text of the screen>",` | `a_stored_step_is_printed_without_the_texts_the_model_wrote` failed with the printing change taken out (`src/lib.rs:1632`), then passed | this branch, `task run -- operations show 664e400c9605f7c6b7b0740ed37a7992` on the store of this machine: `finish                 checks_failed  {"checks":[{"equals_chars":9,"field":"screen_text"` and `{"equals_chars":26,"field":"text"`; 0 lines hold `"equals":"`. The read-only objective of the new-step proof was not run (it spends tokens and needs the key in `P`) | proven |
-| 1.2 | - | - | - | open |
+| 1.2 | by the code at b1ba413: a `finish` with no answer text was refused `summary_missing` before its checks were read (`src/agent.rs:2457-2467`), so a second refusal followed | `one_refusal_of_finish_names_everything_the_answer_lacks` failed with the merging of lacks taken out (`src/agent.rs:5888`), then passed; `a_failed_screen_text_check_says_how_it_is_compared` passes | not run: the read-only objective spends model tokens and needs the platform key in `P` | built |
 | 1.3 | - | - | - | open |
 | 1.4 | - | - | - | open |
 

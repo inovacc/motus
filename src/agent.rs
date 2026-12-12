@@ -608,9 +608,9 @@ pub fn offered() -> Vec<Value> {
                 "checks": { "type": "array", "items": { "type": "object", "properties": {
                     "window_id": window,
                     "selector": { "type": "string" },
-                    "field": { "type": "string", "description": "text, check, or screen_text. For screen_text use selector screen and equals the visible text to find." },
+                    "field": { "type": "string", "description": "text, check, or screen_text. For screen_text use selector screen; it holds when one line read from the window contains equals, so give a short piece of one line." },
                     "equals": { "type": "string", "description":
-                        "The exact text, or checked or unchecked." },
+                        "For text and check: the exact text, or checked or unchecked. For screen_text: a piece of one line." },
                 }, "required": ["window_id", "selector", "field", "equals"] } },
             }),
             &["summary"],
@@ -1553,8 +1553,10 @@ impl<W: World> Run<'_, W> {
         report
     }
 
-    /// `finish`: reads the windows again and compares. `Ok` is the list of checks that held.
-    async fn verify(&mut self, arguments: &Value) -> Result<Vec<Value>, Value> {
+    /// Reads the windows the checks name again and compares. `Err` carries every lack at once, a
+    /// malformed check alone excepted (BUG-089): the checks asked for and given, the changed
+    /// controls no check covers, and each check that did not hold.
+    async fn verify(&mut self, arguments: &Value) -> Result<Vec<Value>, Lacks> {
         let empty = Vec::new();
         let checks = arguments["checks"].as_array().unwrap_or(&empty);
         let mut asked: Vec<(i64, String, String, String)> = Vec::new();
@@ -1565,13 +1567,12 @@ impl<W: World> Run<'_, W> {
                 check["field"].as_str(),
                 check["equals"].as_str(),
             ) else {
-                return Err(refused(
-                    "invalid",
+                return Err(Lacks::invalid(
                     "a check needs window_id, selector, field and equals",
                 ));
             };
             if !matches!(field, "text" | "check" | "screen_text") {
-                return Err(refused("invalid", "field is text, check or screen_text"));
+                return Err(Lacks::invalid("field is text, check or screen_text"));
             }
             asked.push((
                 window,
@@ -1580,6 +1581,7 @@ impl<W: World> Run<'_, W> {
                 equals.to_owned(),
             ));
         }
+        let mut lacks = Lacks::default();
         let uncovered: Vec<&str> = self
             .changed
             .iter()
@@ -1591,29 +1593,29 @@ impl<W: World> Run<'_, W> {
             .map(|(_, selector)| selector.as_str())
             .collect();
         if (asked.len() as u64) < u64::from(self.limits.min_checks) {
-            return Err(refused(
+            lacks.add(
                 "checks_missing",
                 format!(
                     "the skill in use asks for at least {} checks at finish; {} given",
                     self.limits.min_checks,
                     asked.len()
                 ),
-            ));
+            );
         }
         if self.keyed && asked.is_empty() {
-            return Err(refused(
+            lacks.add(
                 "checks_missing",
                 "the keyboard or the pointer was used: give at least one check that shows what it changed",
-            ));
+            );
         }
         if !uncovered.is_empty() {
-            return Err(refused(
+            lacks.add(
                 "checks_missing",
                 format!(
                     "no check covers a control you changed: {}",
                     uncovered.join(", ")
                 ),
-            ));
+            );
         }
         let mut windows: Vec<i64> = asked.iter().map(|(w, ..)| *w).collect();
         windows.sort_unstable();
@@ -1622,7 +1624,8 @@ impl<W: World> Run<'_, W> {
             self.inspect(window).await;
         }
         let mut held = Vec::new();
-        let mut failed = Vec::new();
+        let total = asked.len();
+        let mut screen_failed: Vec<usize> = Vec::new();
         for (window, selector, field, equals) in asked {
             if field == "screen_text" {
                 let capture = self
@@ -1632,9 +1635,10 @@ impl<W: World> Run<'_, W> {
                         json!({"window": window, "read_text": true}),
                     )
                     .await;
+                let lines = capture["text"]["lines"].as_array();
                 let visible = capture["status"] == "completed"
                     && !equals.trim().is_empty()
-                    && capture["text"]["lines"].as_array().is_some_and(|lines| {
+                    && lines.is_some_and(|lines| {
                         lines.iter().any(|line| {
                             line["text"]
                                 .as_str()
@@ -1645,7 +1649,8 @@ impl<W: World> Run<'_, W> {
                 if visible {
                     held.push(result);
                 } else {
-                    failed.push(result);
+                    screen_failed.push(lines.map_or(0, Vec::len));
+                    lacks.failed.push(result);
                 }
                 continue;
             }
@@ -1661,14 +1666,92 @@ impl<W: World> Run<'_, W> {
             if found.as_str() == Some(equals.as_str()) {
                 held.push(result);
             } else {
-                failed.push(result);
+                lacks.failed.push(result);
             }
         }
-        if failed.is_empty() {
+        if !lacks.failed.is_empty() {
+            let mut why = format!("{} of {total} checks did not hold", lacks.failed.len());
+            if !screen_failed.is_empty() {
+                // How a screen_text check is compared, so the next one can hold (BUG-110).
+                let read: Vec<String> = screen_failed.iter().map(ToString::to_string).collect();
+                why.push_str(&format!(
+                    " (a screen_text check holds when one line read from the window contains equals, so give a short piece of one line, not the whole screen; lines read: {})",
+                    read.join(", ")
+                ));
+            }
+            lacks.add("checks_failed", why);
+        }
+        if lacks.is_empty() {
             Ok(held)
         } else {
-            Err(json!({ "status": "refused", "code": "checks_failed", "failed": failed }))
+            Err(lacks)
         }
+    }
+}
+
+/// What a `finish` lacks, every part of it, for one refusal (BUG-089). A malformed check is
+/// refused alone (`invalid`): nothing else can be read from it.
+#[derive(Default)]
+struct Lacks {
+    /// Each lack, in the order found: its code and a sentence with counts and selectors only.
+    items: Vec<(&'static str, String)>,
+    /// The checks that did not hold, as the model is told them.
+    failed: Vec<Value>,
+    /// A malformed check: refused as `invalid`, alone.
+    invalid: Option<String>,
+}
+
+impl Lacks {
+    /// The order a refusal's code is chosen in: the first lack present names it.
+    const ORDER: [&'static str; 4] = [
+        "summary_missing",
+        "output_contract",
+        "checks_missing",
+        "checks_failed",
+    ];
+
+    fn invalid(why: &str) -> Self {
+        Self {
+            invalid: Some(why.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    fn add(&mut self, code: &'static str, why: impl Into<String>) {
+        self.items.push((code, why.into()));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.invalid.is_none()
+    }
+
+    /// The one refusal: its code the first lack in [`Self::ORDER`], its detail `lacks: ` and
+    /// every lack's code, then each sentence.
+    fn refusal(&self) -> Value {
+        if let Some(why) = &self.invalid {
+            return refused("invalid", why.clone());
+        }
+        let code = Self::ORDER
+            .iter()
+            .find(|code| self.items.iter().any(|(c, _)| c == *code))
+            .copied()
+            .unwrap_or("checks_failed");
+        let mut codes: Vec<&str> = Vec::new();
+        for (c, _) in &self.items {
+            if !codes.contains(c) {
+                codes.push(c);
+            }
+        }
+        codes.sort_by_key(|c| Self::ORDER.iter().position(|o| o == c));
+        let sentences: Vec<&str> = self.items.iter().map(|(_, why)| why.as_str()).collect();
+        let mut refusal = refused(
+            code,
+            format!("lacks: {}. {}", codes.join(", "), sentences.join("; ")),
+        );
+        if !self.failed.is_empty() {
+            refusal["failed"] = json!(self.failed);
+        }
+        refusal
     }
 }
 
@@ -2496,41 +2579,41 @@ pub async fn run_as<M: Model, W: World>(
                         );
                         break 'run ("completed", "answered".into(), summary, Vec::new());
                     }
-                    // An end with nothing said is no answer: the caller would read an empty line
-                    // (BUG-095).
-                    "finish"
-                        if call.arguments["summary"]
-                            .as_str()
-                            .is_none_or(|said| said.trim().is_empty()) =>
-                    {
-                        refused(
-                            "summary_missing",
-                            "finish needs `summary`: the answer to the objective, or what was done and \
-                             what the screen shows now, in words the caller can read",
-                        )
-                    }
-                    "finish" => match state.verify(&call.arguments).await {
-                        Ok(held) => {
-                            let summary =
-                                call.arguments["summary"].as_str().unwrap_or("").to_owned();
-                            match brief.output_broken(&summary) {
-                                // The agent's contract for its answer: it goes on until the answer has that shape.
-                                Some(why) => refused("output_contract", why),
-                                None => {
-                                    // Nothing was changed and nothing was asked to be checked: an answer.
-                                    let code = if held.is_empty() && !files_moved {
-                                        "answered"
-                                    } else {
-                                        "done"
-                                    };
-                                    state.note(json!({ "tool": "finish", "status": "completed",
-                                    "code": code }));
-                                    break 'run ("completed", code.into(), summary, held);
-                                }
+                    // One refusal names every lack of the answer: its text (BUG-095), its shape
+                    // for the agent's output contract, and what its checks lack (BUG-089).
+                    "finish" => {
+                        let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
+                        let mut lacks = Lacks::default();
+                        if summary.trim().is_empty() {
+                            lacks.add(
+                                "summary_missing",
+                                "finish needs `summary`: the answer to the objective, or what was \
+                                 done and what the screen shows now, in words the caller can read",
+                            );
+                        } else if let Some(why) = brief.output_broken(&summary) {
+                            lacks.add("output_contract", why);
+                        }
+                        match state.verify(&call.arguments).await {
+                            Ok(held) if lacks.is_empty() => {
+                                // Nothing was changed and nothing was asked to be checked: an answer.
+                                let code = if held.is_empty() && !files_moved {
+                                    "answered"
+                                } else {
+                                    "done"
+                                };
+                                state.note(json!({ "tool": "finish", "status": "completed",
+                                "code": code }));
+                                break 'run ("completed", code.into(), summary, held);
+                            }
+                            Ok(_) => lacks.refusal(),
+                            Err(found) if found.invalid.is_some() => found.refusal(),
+                            Err(found) => {
+                                lacks.items.extend(found.items);
+                                lacks.failed = found.failed;
+                                lacks.refusal()
                             }
                         }
-                        Err(why) => why,
-                    },
+                    }
                     "give_up" => {
                         let reason = call.arguments["reason"].as_str().unwrap_or("").to_owned();
                         state.note(json!({ "tool": "give_up", "status": "completed",
@@ -5775,6 +5858,70 @@ a" })]
         let report = run("write", limits(), "t", &script, &desk, &|_, _| {}, &flag).await;
         assert_eq!(report["usage"]["model_calls"], 0);
         assert_eq!(report["code"], "cancelled");
+    }
+
+    /// BUG-089: one refusal names every lack, so one more call is enough.
+    #[tokio::test]
+    async fn one_refusal_of_finish_names_everything_the_answer_lacks() {
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![write("Motus")]),
+            // No answer text, and a check the window does not hold.
+            Ok(vec![(
+                "finish",
+                json!({ "summary": "", "checks": [text_is("Something else")] }),
+            )]),
+            Ok(vec![finish(json!([text_is("Motus")]))]),
+        ]);
+        let desk = Desk::new();
+        let report = go(&script, &desk, limits()).await;
+        assert_eq!(report["code"], "done", "{report}");
+        let refused: Vec<&Value> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["tool"] == "finish" && s["status"] == "refused")
+            .collect();
+        assert_eq!(refused.len(), 1, "{report}");
+        assert_eq!(refused[0]["code"], "summary_missing");
+        let why = refused[0]["detail"].as_str().unwrap_or_default();
+        assert!(
+            why.starts_with("lacks: summary_missing, checks_failed. "),
+            "{why}"
+        );
+        assert!(why.contains("1 of 1 checks did not hold"), "{why}");
+        // The detail is kept in the step: it holds counts, never the texts compared.
+        assert!(!why.contains("Something else"), "{why}");
+    }
+
+    /// BUG-110: a screen_text check that did not hold says how it is compared and how many lines
+    /// were read; a changed control no check covers is named in the same refusal.
+    #[tokio::test]
+    async fn a_failed_screen_text_check_says_how_it_is_compared() {
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![write("Motus")]),
+            Ok(vec![finish(json!([{ "window_id": 7, "selector": "screen",
+                "field": "screen_text", "equals": "the whole screen in one line" }]))]),
+            Ok(vec![finish(json!([text_is("Motus")]))]),
+        ]);
+        let desk = Desk::new();
+        let report = go(&script, &desk, limits()).await;
+        let step = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tool"] == "finish" && s["status"] == "refused")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(step["code"], "checks_missing", "{report}");
+        let why = step["detail"].as_str().unwrap_or_default();
+        assert!(
+            why.starts_with("lacks: checks_missing, checks_failed. "),
+            "{why}"
+        );
+        assert!(why.contains("contains equals"), "{why}");
+        assert!(why.contains("lines read: "), "{why}");
     }
 
     #[tokio::test]
