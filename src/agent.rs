@@ -171,8 +171,9 @@ fn is_paste(keys: &str) -> bool {
 const LISTED_IDS_MOST: usize = 64;
 
 /// The ids a completed `windows_list` gave, at most [`LISTED_IDS_MOST`]; none for any other tool.
-fn listed_ids(tool: &str, report: &Value) -> Option<Vec<i64>> {
-    if tool != "windows_list" || report["code"] != "ok" {
+/// `code` is the step's code: the report of the list itself carries none (BUG-108).
+fn listed_ids(tool: &str, code: &str, report: &Value) -> Option<Vec<i64>> {
+    if tool != "windows_list" || code != "ok" {
         return None;
     }
     Some(
@@ -2564,7 +2565,12 @@ pub async fn run_as<M: Model, W: World>(
             }
             // Which windows the list gave, by id only (a title is screen content): a later step that
             // names a window can be checked against it (BUG-105).
-            if let Some(ids) = listed_ids(&call.name, &report) {
+            let ids = listed_ids(
+                &call.name,
+                step["code"].as_str().unwrap_or_default(),
+                &report,
+            );
+            if let Some(ids) = ids {
                 step["window_ids"] = json!(ids);
             }
             // The pictures and the record the action left: kept with the step, given by reference.
@@ -3321,28 +3327,57 @@ mod tests {
         assert_eq!(report["summary"], "the window shows a form");
     }
 
-    /// BUG-105: the ids a list gave are kept with its step, and nothing else of the list is.
+    /// BUG-105, BUG-108: the ids a list gave are kept with its step, and nothing else of the list
+    /// is. The report is the one the program builds (`list_report`): it carries no `code`, and the
+    /// step's code is "ok" when the report names none, as in the loop.
     #[test]
     fn a_windows_list_step_keeps_ids_and_no_title() {
-        let report = json!({ "status": "completed", "code": "ok", "windows": [
-            { "id": 65830, "title": "Private title", "process": "app.exe" },
-            { "id": 131_402, "title": "Another" },
-            { "title": "no id" },
-        ] });
+        let window = |id: i64, title: &str| win32::window::WindowInfo {
+            id: win32::window::WindowId(id),
+            title: title.to_owned(),
+            class: "Class".to_owned(),
+            pid: 1,
+            process: Some("app.exe".to_owned()),
+            bounds: win32::Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+            minimized: false,
+            maximized: false,
+            topmost: false,
+            foreground: false,
+        };
+        let report = crate::window_act::list_report(
+            &[window(65830, "Private title"), window(131_402, "Another")],
+            None,
+            None,
+        );
+        assert!(
+            report.get("code").is_none(),
+            "the real report names no code"
+        );
+        let code = report["code"].as_str().unwrap_or("ok");
         assert_eq!(
-            listed_ids("windows_list", &report),
+            listed_ids("windows_list", code, &report),
             Some(vec![65830, 131_402])
         );
-        assert_eq!(listed_ids("screen_text", &report), None);
+        assert_eq!(listed_ids("screen_text", code, &report), None);
+        // A list that failed gives none, whatever it carries.
         assert_eq!(
             listed_ids(
                 "windows_list",
-                &json!({ "code": "failed", "windows": [{ "id": 1 }] })
+                "failed",
+                &json!({ "windows": [{ "id": 1 }] })
             ),
             None
         );
+        // A row with no id is passed over; a long list is cut at the bound.
+        let odd = json!({ "windows": [{ "id": 7 }, { "title": "no id" }] });
+        assert_eq!(listed_ids("windows_list", "ok", &odd), Some(vec![7]));
         let many: Vec<Value> = (0..200).map(|id| json!({ "id": id })).collect();
-        let kept = listed_ids("windows_list", &json!({ "code": "ok", "windows": many }));
+        let kept = listed_ids("windows_list", "ok", &json!({ "windows": many }));
         assert_eq!(kept.map(|ids| ids.len()), Some(LISTED_IDS_MOST));
     }
 
