@@ -1429,7 +1429,14 @@ fn size_lines(calls: &[prompts::Sizes]) -> Vec<String> {
         total.add(call);
         out.push(format!(
             "{:<10} {:>8} {:>8} {:>8} {:>9} {:>9} {:>8} {:>7}",
-            call.operation_id.chars().take(8).collect::<String>(),
+            // A call is named `motus-exec-<operation>-<n>`: the operation is its longest part.
+            call.operation_id
+                .split('-')
+                .max_by_key(|part| part.len())
+                .unwrap_or_default()
+                .chars()
+                .take(8)
+                .collect::<String>(),
             call.system,
             call.tools,
             call.user,
@@ -1576,7 +1583,10 @@ mod operation_tests {
             sizes.results.insert("screen_text".into(), (50, 2));
             sizes
         };
-        let lines = super::size_lines(&[call("0123456789abcdef", 7000), call("ffff", 1000)]);
+        let lines = super::size_lines(&[
+            call("motus-exec-0123456789abcdef-3", 7000),
+            call("ffff", 1000),
+        ]);
         assert_eq!(lines.len(), 6);
         assert!(lines[1].starts_with("01234567 "), "{}", lines[1]);
         assert!(

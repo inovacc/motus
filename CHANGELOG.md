@@ -17,6 +17,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A reading of a window (`windows_inspect`, `screen_text`) that answered the same thing three times in a row with no
+  act between is not made a fourth time: the agent is told to finish or give up with what the window shows (BUG-087:
+  five readings of an empty page until the token limit).
+- `motus debug --sizes` names each call by its operation, not by the prefix every call shares.
 ## 0.3.5 (2026-12-12)
 
 - `motus debug --sizes`: what each recorded model call sent, in characters by part (rules, tool definitions, the
