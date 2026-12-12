@@ -1228,6 +1228,7 @@ impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
                     "foreground_window_id",
                     "foreground_process",
                     "foreground_matched_filter",
+                    "foreground_note",
                 ] {
                     if let Some(object) = report.as_object_mut() {
                         object.remove(field);

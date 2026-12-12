@@ -1762,6 +1762,11 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => files_apply(a).await,
                 Err(refused) => refused,
             },
+            // The pointer with nothing pressed: the agent's pointer_move (BUG-073).
+            "mouse_move" => match parse::<PointArgs>(tool, arguments) {
+                Ok(a) => mouse_move(&self.desktop, &self.caller, a).await,
+                Err(refused) => refused,
+            },
             "mouse_scroll" => match parse::<ScrollArgs>(tool, arguments) {
                 Ok(a) => mouse_scroll(&self.desktop, &self.caller, a).await,
                 Err(refused) => refused,
@@ -8303,6 +8308,54 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    /// BUG-078, BUG-079 and the `mouse_move` of rc.3: the agent's tests run against worlds written
+    /// for them, so a tool the real world does not answer passed every test. Every tool name the
+    /// agent asks of its world (`.call("name"` in agent.rs) has an arm in `LiveTools::call`.
+    #[test]
+    fn every_tool_the_agent_asks_of_its_world_is_answered_by_the_real_one() {
+        let agent = include_str!("agent.rs");
+        // The agent's own code only: its tests call worlds of their own.
+        let agent = agent.split("\nmod tests {").next().unwrap_or(agent);
+        let tools = include_str!("tools.rs");
+        let from = tools
+            .find("impl crate::agent::World for LiveTools")
+            .expect("the real world");
+        let live = &tools[from..];
+        let live = &live[..live.find("\nimpl LiveTools").expect("its end")];
+        // An acquisition runs in a world around the real one, which answers its own three tools.
+        let acquiring = include_str!("acquisition.rs");
+        let acquiring = acquiring.split("\nmod tests {").next().unwrap_or(acquiring);
+        let mut asked = std::collections::BTreeSet::new();
+        for (at, _) in agent.match_indices(".call(") {
+            let rest = agent[at + ".call(".len()..].trim_start();
+            if let Some(name) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) {
+                asked.insert(name.to_owned());
+            }
+        }
+        assert!(
+            asked.contains("mouse_move") && asked.contains("screen_capture"),
+            "{asked:?}"
+        );
+        let unanswered: Vec<&String> = asked
+            .iter()
+            .filter(|name| {
+                let quoted = format!("\"{name}\"");
+                ![
+                    format!("{quoted} =>"),
+                    format!("{quoted} |"),
+                    format!("| {quoted}"),
+                    format!("tool == {quoted}"),
+                ]
+                .iter()
+                .any(|arm| live.contains(arm.as_str()) || acquiring.contains(arm.as_str()))
+            })
+            .collect();
+        assert!(
+            unanswered.is_empty(),
+            "the real world has no arm for {unanswered:?}"
+        );
+    }
     use crate::testing;
 
     fn local(session: &str) -> Caller {
