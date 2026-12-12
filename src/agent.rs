@@ -106,6 +106,9 @@ pub struct Limits {
     /// ends after [`ACQUISITION_REFUSALS_MOST`] refusals instead of the same refusal twice, or when
     /// the request's item limit is reached.
     pub acquisition: bool,
+    /// The clipboard holds a secret the caller put there: a paste chord (ctrl+v, shift+insert) is
+    /// run only while the keyboard focus is in a password field (BUG-090).
+    pub clipboard_secret: bool,
 }
 
 /// The refusals an acquisition's loop meets before it ends.
@@ -157,6 +160,12 @@ const BROWSERS: [&str; 6] = [
 /// The characters above which the agent pastes a text instead of typing it key by key (operator,
 /// 2026-12-11: a script for a developer console is pasted with one Ctrl+V, not typed).
 const PASTE_ABOVE_CHARS: usize = 80;
+
+/// Whether `keys` is a chord that pastes the clipboard: ctrl+v or shift+insert, however spelled.
+fn is_paste(keys: &str) -> bool {
+    crate::keys::parse(keys)
+        .is_ok_and(|combo| matches!(combo.label.as_str(), "ctrl+v" | "shift+insert"))
+}
 
 /// Whether the agent pastes `text` (one Ctrl+V) rather than typing it: a text of several lines, or
 /// one longer than [`PASTE_ABOVE_CHARS`].
@@ -1340,6 +1349,10 @@ impl<W: World> Run<'_, W> {
             }
         }
         let mut arguments = json!({ field: value, "idempotency_key": self.key() });
+        // The clipboard holds a secret: a paste goes only into a password field (BUG-090).
+        if tool == "keyboard_press_keys" && self.limits.clipboard_secret && is_paste(value) {
+            arguments["only_into_password"] = json!(true);
+        }
         if tool == "keyboard_type_text" && pasted(value) {
             arguments["by"] = json!("paste");
         }
@@ -2325,6 +2338,19 @@ pub async fn run_as<M: Model, W: World>(
                         );
                         break 'run ("completed", "answered".into(), summary, Vec::new());
                     }
+                    // An end with nothing said is no answer: the caller would read an empty line
+                    // (BUG-095).
+                    "finish"
+                        if call.arguments["summary"]
+                            .as_str()
+                            .is_none_or(|said| said.trim().is_empty()) =>
+                    {
+                        refused(
+                            "summary_missing",
+                            "finish needs `summary`: the answer to the objective, or what was done and \
+                             what the screen shows now, in words the caller can read",
+                        )
+                    }
                     "finish" => match state.verify(&call.arguments).await {
                         Ok(held) => {
                             let summary =
@@ -2920,6 +2946,7 @@ mod tests {
 
     fn limits() -> Limits {
         Limits {
+            clipboard_secret: false,
             browse: false,
             allow_mutations: true,
             max_model_calls: 6,
@@ -2989,6 +3016,7 @@ mod tests {
         ]);
         let desk = Desk::new();
         let reading = Limits {
+            clipboard_secret: false,
             browse: false,
             allow_mutations: false,
             ..limits()
@@ -3077,6 +3105,7 @@ mod tests {
             &script,
             &desk,
             Limits {
+                clipboard_secret: false,
                 min_checks: 2,
                 ..limits()
             },
@@ -3136,6 +3165,111 @@ mod tests {
         assert!(!pasted(&"é".repeat(PASTE_ABOVE_CHARS)));
         assert!(pasted("a\nb"));
         assert!(pasted("\n"));
+    }
+
+    /// BUG-095: an end that says nothing is refused; the answer has to be in `summary`.
+    #[tokio::test]
+    async fn a_finish_with_no_answer_text_is_refused() {
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(Vec::new()),
+            allow_clarification: false,
+        };
+        let script = Script::of(vec![
+            Ok(vec![("finish", json!({ "checks": [] }))]),
+            Ok(vec![("finish", json!({ "summary": "  ", "checks": [] }))]),
+            Ok(vec![(
+                "finish",
+                json!({ "summary": "the window shows a form", "checks": [] }),
+            )]),
+        ]);
+        let desk = Desk::new();
+        let report = run_as(
+            &brief,
+            "say what the window shows",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            codes,
+            ["summary_missing", "summary_missing", "answered"],
+            "{report}"
+        );
+        assert_eq!(report["summary"], "the window shows a form");
+    }
+
+    /// BUG-090: with a secret on the clipboard, the agent's paste chord is sent with the order to
+    /// go only into a password field; any other key, and any paste without the secret, is not.
+    #[tokio::test]
+    async fn a_paste_of_a_secret_clipboard_is_sent_only_for_a_password_field() {
+        assert!(is_paste("ctrl+v"));
+        assert!(is_paste("Ctrl+V"));
+        assert!(is_paste("shift+insert"));
+        assert!(!is_paste("ctrl+shift+v"));
+        assert!(!is_paste("ctrl+c"));
+        assert!(!is_paste("v"));
+        assert!(!is_paste(""));
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["keyboard_press_keys".into()]),
+            allow_clarification: false,
+        };
+        let pressed = |secret: bool| {
+            let brief = &brief;
+            async move {
+                let script = Script::of(vec![
+                    Ok(vec![
+                        ("keyboard_press_keys", json!({ "keys": "ctrl+v" })),
+                        ("keyboard_press_keys", json!({ "keys": "enter" })),
+                    ]),
+                    Ok(vec![("give_up", json!({ "reason": "pressed" }))]),
+                ]);
+                let desk = Desk::new();
+                let _ = run_as(
+                    brief,
+                    "paste",
+                    Limits {
+                        clipboard_secret: secret,
+                        ..limits()
+                    },
+                    "motus-exec-test",
+                    &script,
+                    &desk,
+                    &|_, _| {},
+                    &AtomicBool::new(false),
+                )
+                .await;
+                let sent: Vec<Value> = desk
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(t, _)| *t == "keyboard_press_keys")
+                    .map(|(_, a)| a.clone())
+                    .collect();
+                sent
+            }
+        };
+        let sent = pressed(true).await;
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["only_into_password"], true);
+        assert!(sent[1].get("only_into_password").is_none());
+        let sent = pressed(false).await;
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].get("only_into_password").is_none());
     }
 
     #[tokio::test]
@@ -3271,6 +3405,7 @@ mod tests {
         ]);
         let desk = Desk::new();
         let reading = Limits {
+            clipboard_secret: false,
             browse: false,
             allow_mutations: false,
             ..limits()
@@ -3348,11 +3483,13 @@ mod tests {
         // An objective that may only read, or an acquisition, changes no window.
         for limits in [
             Limits {
+                clipboard_secret: false,
                 browse: false,
                 allow_mutations: false,
                 ..limits()
             },
             Limits {
+                clipboard_secret: false,
                 acquisition: true,
                 ..limits()
             },
@@ -3401,6 +3538,7 @@ mod tests {
 
     fn browse_limits() -> Limits {
         Limits {
+            clipboard_secret: false,
             allow_mutations: false,
             browse: true,
             ..limits()
@@ -3569,6 +3707,7 @@ mod tests {
         let (report, calls) = browsing("msedge.exe", browse_limits(), activate.clone()).await;
         assert_eq!(desk_calls(&calls), ["windows_activate"], "{report}");
         let off = Limits {
+            clipboard_secret: false,
             allow_mutations: false,
             browse: false,
             ..limits()
@@ -3584,6 +3723,7 @@ mod tests {
     #[tokio::test]
     async fn without_browse_or_changes_browser_go_is_refused_and_touches_nothing() {
         let off = Limits {
+            clipboard_secret: false,
             allow_mutations: false,
             browse: false,
             ..limits()
@@ -3650,6 +3790,7 @@ mod tests {
     #[tokio::test]
     async fn an_acquisition_may_not_browse() {
         let acquiring = Limits {
+            clipboard_secret: false,
             acquisition: true,
             allow_mutations: false,
             browse: true,
@@ -3697,6 +3838,7 @@ mod tests {
         ]);
         let world = Starter(Mutex::new(Vec::new()));
         let reading = Limits {
+            clipboard_secret: false,
             browse: false,
             allow_mutations: false,
             ..limits()
@@ -3789,6 +3931,7 @@ mod tests {
         ]);
         let eyes = Eyes(Mutex::new(Vec::new()));
         let reading = Limits {
+            clipboard_secret: false,
             browse: false,
             allow_mutations: false,
             ..limits()
@@ -3857,6 +4000,7 @@ mod tests {
         ]);
         let eyes = Eyes(Mutex::new(Vec::new()));
         let reading = Limits {
+            clipboard_secret: false,
             browse: false,
             allow_mutations: false,
             ..limits()
@@ -4644,6 +4788,7 @@ mod tests {
         ]);
         let screen = Screen(Mutex::new(Vec::new()));
         let reading = Limits {
+            clipboard_secret: false,
             browse: false,
             allow_mutations: false,
             ..limits()
@@ -4833,6 +4978,7 @@ mod tests {
         ]);
         let screen = Screen(Mutex::new(Vec::new()));
         let reading = Limits {
+            clipboard_secret: false,
             browse: false,
             allow_mutations: false,
             ..limits()
@@ -5026,6 +5172,7 @@ a" })]
         ]);
         let shell = Shell(Mutex::new(Vec::new()));
         let reading = Limits {
+            clipboard_secret: false,
             browse: false,
             allow_mutations: false,
             ..limits()
@@ -5146,6 +5293,7 @@ a" })]
         ]);
         let eyes = Eyes(Mutex::new(Vec::new()));
         let reading = Limits {
+            clipboard_secret: false,
             browse: false,
             allow_mutations: false,
             ..limits()
@@ -5318,6 +5466,7 @@ a" })]
         ]);
         let desk = Desk::new();
         let acquiring = Limits {
+            clipboard_secret: false,
             acquisition: true,
             ..limits()
         };

@@ -112,7 +112,26 @@ fn line_of(call: &Call, outcome: &ToolOutcome, image: Option<&Path>) -> Value {
 /// turn the failed call was to take. Returns one line per call made and whether any failed.
 /// When a run stops early holding the turn, sends the `desktop_release` it was to send later, so the
 /// turn does not outlive the process (BUG-052). Its answer is one more line.
-async fn give_back(forward: &dyn Forward, rest: &[Call], held: bool, lines: &mut Vec<Value>) {
+/// The arguments a call is sent with: a `desktop_release` that names no lease takes the lease of the
+/// turn this run acquired, which a batch cannot know when it is written (BUG-097).
+fn arguments_of(call: &Call, lease: Option<&str>) -> Value {
+    let mut arguments = call.arguments.clone();
+    if call.tool == "desktop_release"
+        && arguments.get("lease_id").and_then(Value::as_str).is_none()
+        && let (Some(lease), Some(fields)) = (lease, arguments.as_object_mut())
+    {
+        fields.insert("lease_id".into(), json!(lease));
+    }
+    arguments
+}
+
+async fn give_back(
+    forward: &dyn Forward,
+    rest: &[Call],
+    held: bool,
+    lease: Option<&str>,
+    lines: &mut Vec<Value>,
+) {
     let Some(release) = rest
         .iter()
         .find(|c| c.tool == "desktop_release")
@@ -123,7 +142,7 @@ async fn give_back(forward: &dyn Forward, rest: &[Call], held: bool, lines: &mut
     match forward
         .call(
             &release.tool,
-            release.arguments.clone(),
+            arguments_of(release, lease),
             Some(CLIENT.to_owned()),
         )
         .await
@@ -142,20 +161,36 @@ pub async fn call_each(
     let mut failed = false;
     // Whether this run holds the turn of the desktop: a run that stops early gives it back (BUG-052).
     let mut held = false;
+    // The lease of the turn this run acquired, for its own release line.
+    let mut lease: Option<String> = None;
     for (index, call) in calls.iter().enumerate() {
         let outcome = forward
-            .call(&call.tool, call.arguments.clone(), Some(CLIENT.to_owned()))
+            .call(
+                &call.tool,
+                arguments_of(call, lease.as_deref()),
+                Some(CLIENT.to_owned()),
+            )
             .await;
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(why) => {
                 lines.push(json!({ "tool": call.tool, "is_error": true, "error": why }));
-                give_back(forward, &calls[index + 1..], held, &mut lines).await;
+                give_back(
+                    forward,
+                    &calls[index + 1..],
+                    held,
+                    lease.as_deref(),
+                    &mut lines,
+                )
+                .await;
                 return (lines, true);
             }
         };
         match call.tool.as_str() {
-            "desktop_acquire" if !outcome.is_error => held = true,
+            "desktop_acquire" if !outcome.is_error => {
+                held = true;
+                lease = outcome.report["lease_id"].as_str().map(str::to_owned);
+            }
             "desktop_release" if !outcome.is_error => held = false,
             _ => {}
         }
@@ -170,7 +205,14 @@ pub async fn call_each(
                             "is_error": true,
                             "error": format!("the image could not be written to {}: {e}", path.display()),
                         }));
-                        give_back(forward, &calls[index + 1..], held, &mut lines).await;
+                        give_back(
+                            forward,
+                            &calls[index + 1..],
+                            held,
+                            lease.as_deref(),
+                            &mut lines,
+                        )
+                        .await;
                         return (lines, true);
                     }
                 }
@@ -408,6 +450,32 @@ mod tests {
                 arguments: json!({}),
             })
             .collect()
+    }
+
+    /// BUG-097: the release line of a batch takes the lease its own acquire was given; a lease the
+    /// line names is kept.
+    #[tokio::test]
+    async fn a_batch_releases_the_turn_with_the_lease_its_acquire_was_given() {
+        let fake = Fake {
+            asked: Mutex::new(Vec::new()),
+            answers: Mutex::new(vec![
+                Ok(outcome(
+                    json!({"status": "granted", "lease_id": "abc"}),
+                    None,
+                    false,
+                )),
+                Ok(outcome(json!({"status": "released"}), None, false)),
+                Ok(outcome(json!({"status": "released"}), None, false)),
+            ]),
+        };
+        let mut batch = calls(&["desktop_acquire", "desktop_release", "desktop_release"]);
+        batch[2].arguments = json!({ "lease_id": "named" });
+        let (_, failed) = call_each(&fake, &batch, None).await;
+        assert!(!failed);
+        let asked = fake.asked.lock().expect("asked");
+        assert_eq!(asked[0].1, json!({}));
+        assert_eq!(asked[1].1, json!({ "lease_id": "abc" }));
+        assert_eq!(asked[2].1, json!({ "lease_id": "named" }));
     }
 
     #[tokio::test]

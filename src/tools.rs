@@ -1605,6 +1605,7 @@ impl LiveTools {
                 );
             };
             let asked = crate::mcp::ExecuteArgs {
+                clipboard_secret: None,
                 acquisition: None,
                 objective: objective.to_owned(),
                 agent: Some(agent.to_owned()),
@@ -2206,6 +2207,7 @@ fn prepare_with_budget(
         mission_budget: mission_budget.clone(),
     };
     let limits = crate::agent::Limits {
+        clipboard_secret: false,
         // An agent narrows what the caller allows and never widens it.
         allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
         // An agent that may not change things may not browse either (Codex review of M-51).
@@ -3170,6 +3172,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         _ => (None, None),
     };
     Some(crate::mcp::ExecuteArgs {
+        clipboard_secret: None,
         acquisition: None,
         objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
         then_objectives: later.filter(|_| rest.is_some()),
@@ -3576,6 +3579,7 @@ pub(crate) async fn motus_mission_submit(
         d,
         caller,
         crate::mcp::ExecuteArgs {
+            clipboard_secret: None,
             objective: a.objective,
             allow_mutations: Some(a.allow_mutations),
             browse: None,
@@ -4162,6 +4166,7 @@ fn start_acquirer(
         approval_scope: None,
     };
     let limits = crate::agent::Limits {
+        clipboard_secret: false,
         browse: false,
         allow_mutations: false,
         max_model_calls: 60,
@@ -6441,6 +6446,21 @@ pub(crate) async fn keyboard_press_keys(
     k: KeysArgs,
 ) -> ToolOutcome {
     match crate::keys::parse(&k.keys) {
+        // A paste of a secret: checked right before the keys, so nothing is sent into a field that
+        // shows what it receives (BUG-090). The focus is read once; a focus that moves in the few
+        // milliseconds between this reading and the keys is not seen.
+        Ok(_)
+            if k.only_into_password == Some(true)
+                && !win32::uia::focused().is_ok_and(|field| field.is_password) =>
+        {
+            ToolOutcome::of(code::refusal(
+                "keyboard_press_keys",
+                code::NOT_A_PASSWORD_FIELD,
+                "the keyboard focus is not in a password field: nothing was sent. Click the \
+                 password field first, then press the keys again"
+                    .into(),
+            ))
+        }
         Ok(combo) => ToolOutcome::of(
             d.run(Action::Keys { combo }, k.idempotency_key, caller.clone())
                 .await,
@@ -6546,6 +6566,7 @@ mod episode_tests {
             .build()
             .expect("a runtime");
         let follow = || crate::mcp::ExecuteArgs {
+            clipboard_secret: None,
             acquisition: None,
             objective: "fill the form".into(),
             allow_mutations: Some(true),

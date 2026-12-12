@@ -85,6 +85,9 @@ pub enum Command {
         /// Only read, but may open web addresses and go back and forward in a browser window.
         #[arg(long)]
         browse: bool,
+        /// The clipboard holds a secret you put there (a password): a paste goes only into a password field.
+        #[arg(long)]
+        clipboard_secret: bool,
         /// The agent to carry it out, by name. Not given: Motus picks one.
         #[arg(long)]
         agent: Option<String>,
