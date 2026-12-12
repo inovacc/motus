@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A `windows_list` step of an objective really keeps `window_ids` now: 0.3.6-rc.5 never wrote them (BUG-108).
 - No capture returns pixels while a Windows credential, consent or sign-in window is on its area: it is refused
   `protected_window`, for a window, a region and the whole desktop alike. The picture kept with an act is not taken,
   a recording's frames are black and a watch ends while one is there (BUG-106).
