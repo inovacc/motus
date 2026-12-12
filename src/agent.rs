@@ -317,6 +317,13 @@ fn text_seen(window: i64, capture: &Value, from_line: usize) -> Value {
     let more = end < lines.len();
     let ocr_cut = text["truncated"] == true;
     let mut seen = json!({ "status": "completed", "code": "ok", "window": window, "truncated": ocr_cut || more, "from_line": from_line, "lines_total": lines.len(), "lines": kept });
+    if lines.is_empty() && !ocr_cut {
+        // An empty list read as a reading cost an extra call (BUG-111: the model had read the
+        // foreground window, not the one windows_list gave, and took it as a cached answer).
+        seen["note"] = json!(
+            "no text was read in this window: it shows none the reader finds (a picture, an empty or blank window), or it is not the window you meant (check the id against windows_list). screen_ask reads its picture"
+        );
+    }
     if more {
         seen["next_from_line"] = json!(end);
     } else if ocr_cut {
@@ -5432,6 +5439,19 @@ a" })]
             json!({ "status": "completed", "code": "ok", "window": 7, "truncated": false, "from_line": 0, "lines_total": 2,
             "lines": [{ "text": "Invoice 4217", "place": [20, 24, 310, 70] }, { "text": "Total 90,00", "place": [20, 80, 280, 120] }] })
         );
+        // BUG-111: a window that gave no line says so, and how to go on.
+        let empty = text_seen(
+            7,
+            &json!({ "status": "completed", "text": { "lines": [], "truncated": false } }),
+            0,
+        );
+        assert_eq!(
+            (&empty["code"], &empty["lines_total"]),
+            (&json!("ok"), &json!(0))
+        );
+        let note = empty["note"].as_str().unwrap();
+        assert!(note.starts_with("no text was read") && note.contains("screen_ask"));
+        assert!(text_seen(7, &capture, 0).get("note").is_none());
         // No OCR language: a failed step with that code.
         let none = text_seen(
             7,
