@@ -42,7 +42,7 @@ fn main() -> ExitCode {
         Command::Restart => restart(out),
         Command::Update { check } => motus::update(out, check),
         Command::Config => motus::show_config(out),
-        Command::Debug { export } => motus::debug(out, export),
+        Command::Debug { export, sizes } => motus::debug(out, export, sizes),
         Command::Approvals { action } => match action {
             Some(commands::ApprovalAction::Show { id }) => motus::approval_preview(out, id),
             action => motus::approvals(

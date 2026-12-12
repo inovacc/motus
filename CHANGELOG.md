@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus debug --sizes`: what each recorded model call sent, in characters by part (rules, tool definitions, the
+  model's own words, the tools' answers by tool) and the tokens it cost, then the totals. Counts only (BUG-077).
 - The agent's rules say to give up at once when the objective names something on the screen that the first reading
   does not show (BUG-081: 15 model calls looking for a page that was not open).
 - The agent's `pointer_move` reaches the desktop: its world did not answer `mouse_move` ("not a tool an objective

@@ -63,6 +63,7 @@ The debugger mode: whether Motus records its model calls (debug.record_prompts),
 | Option | What it does |
 |---|---|
 | `--export` | Write every record as JSON lines, oldest first, to this file (`-` for this output): the prompts in plain text, for fine-tuning |
+| `--sizes` | What each recorded call sent, in characters by part (rules, tool definitions, the model's own words, the tools' answers) and the tokens it cost; then the totals. Counts only |
 
 ## `motus trail`
 

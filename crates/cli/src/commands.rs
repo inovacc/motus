@@ -49,6 +49,9 @@ pub enum Command {
         /// Write every record as JSON lines, oldest first, to this file (`-` for this output): the prompts in plain text, for fine-tuning
         #[arg(long)]
         export: Option<std::path::PathBuf>,
+        /// What each recorded call sent, in characters by part (rules, tool definitions, the model's own words, the tools' answers) and the tokens it cost; then the totals. Counts only
+        #[arg(long, conflicts_with = "export")]
+        sizes: bool,
     },
     /// What the policy decided: refusals, your approvals, and calls that sent something out. Newest first.
     Trail {
