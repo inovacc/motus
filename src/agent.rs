@@ -257,6 +257,21 @@ const OPENING_TOOLS: [&str; 6] = [
     "browser_go",
 ];
 
+/// Every window id of a list that answered ok, `None` for any other answer (Codex): a failed or
+/// malformed list is no baseline, and no window is new against it.
+fn all_listed(list: &Value) -> Option<Vec<i64>> {
+    if list["status"] != "completed" || list["code"] != "ok" {
+        return None;
+    }
+    Some(
+        list["windows"]
+            .as_array()?
+            .iter()
+            .filter_map(|window| window["id"].as_i64())
+            .collect(),
+    )
+}
+
 /// The windows a list answers that were not among `before`: id, class and program, never a
 /// title (screen content). At most [`LISTED_IDS_MOST`].
 fn opened_windows(before: &[i64], after: &Value) -> Vec<Value> {
@@ -2640,11 +2655,7 @@ pub async fn run_as<M: Model, W: World>(
                 && OPENING_TOOLS.contains(&call.name.as_str());
             if opens && state.listed.is_none() {
                 let before = world.call("windows_list", json!({})).await;
-                state.listed = listed_ids(
-                    "windows_list",
-                    before["code"].as_str().unwrap_or("ok"),
-                    &before,
-                );
+                state.listed = all_listed(&before);
             }
             if let Some(window) = acted_on.filter(|w| !state.before_acts.contains_key(w)) {
                 let before = world
@@ -3085,16 +3096,14 @@ pub async fn run_as<M: Model, W: World>(
             };
             let mut report = report;
             // A window listed now that was not before the act: named by id, class and program (BUG-066).
+            // Only after an act that answered ok, against a list that answered ok (Codex).
             if opens
                 && report["status"] == "completed"
+                && report["code"] == "ok"
                 && let Some(before) = state.listed.clone()
             {
                 let after = world.call("windows_list", json!({})).await;
-                if let Some(now) = listed_ids(
-                    "windows_list",
-                    after["code"].as_str().unwrap_or("ok"),
-                    &after,
-                ) {
+                if let Some(now) = all_listed(&after) {
                     let opened = opened_windows(&before, &after);
                     if !opened.is_empty() {
                         report["new_windows"] = json!(opened);
@@ -3234,7 +3243,8 @@ pub async fn run_as<M: Model, W: World>(
                     state.seen.window(*id);
                 }
                 step["window_ids"] = json!(ids);
-                state.listed = Some(ids);
+                // Every id, not the first 64 the step keeps: a window past them is not new (Codex).
+                state.listed = all_listed(&report).or(state.listed.take());
             }
             // The windows this act opened, by id, class and program (BUG-066).
             if !report["new_windows"].is_null() {
