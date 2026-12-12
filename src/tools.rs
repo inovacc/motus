@@ -6514,8 +6514,15 @@ pub(crate) async fn keyboard_press_keys(
             ))
         }
         Ok(combo) => ToolOutcome::of(
-            d.run(Action::Keys { combo }, k.idempotency_key, caller.clone())
-                .await,
+            d.run(
+                Action::Keys {
+                    combo,
+                    window: k.window,
+                },
+                k.idempotency_key,
+                caller.clone(),
+            )
+            .await,
         ),
         Err(e) => ToolOutcome::of(code::refused("keyboard_press_keys", e)),
     }

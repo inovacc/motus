@@ -306,6 +306,11 @@ pub struct KeysArgs {
     /// else nothing is sent (`not_a_password_field`). For a paste of a secret.
     #[serde(default)]
     pub only_into_password: Option<bool>,
+    /// The window you expect the keys to go to: when a window of another program is in front at
+    /// the first key, nothing is sent (`window_not_foreground`, with both ids). A dialog of the
+    /// same program passes. Omit for no comparison.
+    #[serde(default, alias = "window_id")]
+    pub window: Option<i64>,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,

@@ -124,6 +124,9 @@ pub enum Action {
     },
     Keys {
         combo: keys::Combo,
+        /// The window the caller expects in front; another program's window there at the first key
+        /// refuses the press, nothing sent (BUG-045). `None`: no comparison.
+        window: Option<i64>,
     },
     /// Modifiers held across several taps, released in reverse order whatever happens.
     HoldKeys {
@@ -307,7 +310,7 @@ impl Action {
             Self::Drag { from, to, button } => {
                 serde_json::json!({"from": from, "to": to, "button": format!("{button:?}")})
             }
-            Self::Keys { combo } => serde_json::json!({"keys": combo.label}),
+            Self::Keys { combo, .. } => serde_json::json!({"keys": combo.label}),
             Self::HoldKeys { sequence } => {
                 serde_json::json!({"keys": sequence.label, "taps": sequence.taps.len()})
             }
@@ -1241,7 +1244,7 @@ impl Desktop {
             Action::Type { text } => return self.do_type(&guard, &operation_id, &text),
             Action::Scroll { x, y, dx, dy } => self.do_scroll(&guard, x, y, dx, dy),
             Action::Drag { from, to, button } => self.do_drag(&guard, from, to, button),
-            Action::Keys { combo } => self.do_keys(&guard, &combo),
+            Action::Keys { combo, window } => self.do_keys(&guard, &combo, window),
             Action::HoldKeys { sequence } => {
                 return self.do_hold_keys(&guard, &operation_id, &sequence);
             }
@@ -1307,6 +1310,10 @@ impl Desktop {
                 )
             },
             Err(Stop::Os(e)) => blank(&operation_id, kind, Status::Failed, Some(e)),
+            Err(Stop::Refused { code, detail }) => Report {
+                code,
+                ..blank(&operation_id, kind, Status::Refused, Some(detail))
+            },
         }
     }
 
@@ -1464,10 +1471,24 @@ impl Desktop {
         &self,
         guard: &Guard<'_>,
         combo: &keys::Combo,
+        window: Option<i64>,
     ) -> Result<((i32, i32), Option<String>), Stop> {
         let mut rng = Rng::from_entropy();
         let at = input::cursor_pos().map_err(Stop::os)?;
         guard.check(Some(at), false)?;
+        // The window the keys are for, compared at the first key with typing's rule: a dialog of
+        // the same program passes, another program's window refuses, nothing sent (BUG-045).
+        if let Some(expected) = window {
+            let pid = win32::window::window_info_untitled(win32::window::WindowId(expected))
+                .map_or(0, |w| w.pid);
+            let now = win32::window::foreground();
+            if front_moved(Some((expected, pid)), now.as_ref().map(|f| (f.id.0, f.pid))) {
+                return Err(Stop::Refused {
+                    code: crate::code::WINDOW_NOT_FOREGROUND,
+                    detail: not_in_front_detail(expected, now.as_ref()),
+                });
+            }
+        }
         let mut held: Vec<u16> = Vec::new();
         let pressed = (|| {
             for &m in &combo.modifiers {
@@ -1513,7 +1534,7 @@ impl Desktop {
         guard.check(Some(at), false)?;
         win32::clipboard::write_text(text).map_err(Stop::os)?;
         let combo = keys::parse("ctrl+v").map_err(Stop::Os)?;
-        let (at, _) = self.do_keys(guard, &combo)?;
+        let (at, _) = self.do_keys(guard, &combo, None)?;
         Ok((
             at,
             Some(format!("pasted {} characters", text.chars().count())),
@@ -1592,7 +1613,7 @@ impl Desktop {
                 guard.code(),
                 Some(guard.why().into()),
             ),
-            (Some(Stop::Os(e)), _) => report(
+            (Some(Stop::Os(e) | Stop::Refused { detail: e, .. }), _) => report(
                 if anything_sent {
                     Status::Partial
                 } else {
@@ -1806,8 +1827,10 @@ impl Desktop {
                 (Status::Interrupted, true, Some(guard.why().to_owned()))
             }
             Err(Stop::Human { .. }) => (Status::Partial, true, Some(guard.why().to_owned())),
-            Err(Stop::Os(e)) if typed == 0 => (Status::Failed, false, Some(e)),
-            Err(Stop::Os(e)) => (Status::Partial, false, Some(e)),
+            Err(Stop::Os(e) | Stop::Refused { detail: e, .. }) if typed == 0 => {
+                (Status::Failed, false, Some(e))
+            }
+            Err(Stop::Os(e) | Stop::Refused { detail: e, .. }) => (Status::Partial, false, Some(e)),
         };
         let detail = if stray > 0 {
             Some(format!(
@@ -1858,6 +1881,22 @@ fn front_moved(target: Option<(i64, u32)>, now: Option<(i64, u32)>) -> bool {
         (None, Some(_)) => false,
         (Some((_, pid)), Some((_, now_pid))) if pid != 0 && now_pid != 0 => pid != now_pid,
         (Some((id, _)), Some((now_id, _))) => id != now_id,
+    }
+}
+
+/// Why a key press was refused: the window it was for and the one in front, by id, and the
+/// process name of the one in front; never a title.
+fn not_in_front_detail(expected: i64, now: Option<&win32::window::Foreground>) -> String {
+    match now {
+        Some(f) => format!(
+            "the keys were for window {expected}, and window {} ({}) of another program is in front: \
+             nothing was sent. Bring window {expected} to the front (windows_activate), then press again",
+            f.id.0,
+            f.process.as_deref().unwrap_or("unknown program")
+        ),
+        None => format!(
+            "the keys were for window {expected}, and no window is in front: nothing was sent"
+        ),
     }
 }
 
@@ -1950,6 +1989,11 @@ enum Stop {
         sent_button: bool,
     },
     Os(String),
+    /// Not started: the state did not allow it; nothing was sent.
+    Refused {
+        code: &'static str,
+        detail: String,
+    },
 }
 
 impl Stop {
@@ -2240,6 +2284,26 @@ mod tests {
         // No window in front now: never a key, whatever came before.
         assert!(front_moved(None, None));
         assert!(!front_moved(None, Some((8, 200))));
+    }
+
+    /// BUG-045: a refused key press names both windows by id and the program in front, no title.
+    #[test]
+    fn a_key_press_refused_for_the_front_names_both_windows_and_no_title() {
+        let to = win32::window::Foreground {
+            id: win32::window::WindowId(9),
+            pid: 200,
+            process: Some("casement.exe".into()),
+        };
+        let detail = not_in_front_detail(7, Some(&to));
+        assert!(detail.contains("window 7") && detail.contains("window 9 (casement.exe)"));
+        assert!(detail.contains("nothing was sent"));
+        assert!(not_in_front_detail(7, None).contains("no window is in front"));
+        // The rule compared at the first key: another program refuses, a dialog of the same
+        // program passes, an unknown process falls back to the window id.
+        assert!(front_moved(Some((7, 100)), Some((9, 200))));
+        assert!(!front_moved(Some((7, 100)), Some((9, 100))));
+        assert!(front_moved(Some((7, 0)), Some((9, 100))));
+        assert!(!front_moved(Some((7, 0)), Some((7, 100))));
     }
 
     #[test]

@@ -177,7 +177,14 @@ impl Hand {
         match crate::keys::parse(combo) {
             Ok(combo) => {
                 self.desktop
-                    .run(Action::Keys { combo }, key, caller())
+                    .run(
+                        Action::Keys {
+                            combo,
+                            window: None,
+                        },
+                        key,
+                        caller(),
+                    )
                     .await
             }
             Err(e) => crate::code::refused("keyboard_press_keys", e),
