@@ -216,6 +216,37 @@ fn changes_front(keys: &str) -> bool {
     .contains(&keys.as_str())
 }
 
+/// The summary of a `give_up` that gave no reason (BUG-121): that none was given, and the calls
+/// that answered not ok on the way (refused acts and refused `finish`es alike), by tool and code,
+/// with counts; never a text the model wrote.
+fn gave_up_unsaid(steps: &[Value]) -> String {
+    let mut met: Vec<(String, String, usize)> = Vec::new();
+    for step in steps {
+        let (Some(tool), Some(code)) = (step["tool"].as_str(), step["code"].as_str()) else {
+            continue;
+        };
+        if code == "ok" {
+            continue;
+        }
+        match met.iter_mut().find(|(t, c, _)| t == tool && c == code) {
+            Some(seen) => seen.2 += 1,
+            None => met.push((tool.to_owned(), code.to_owned(), 1)),
+        }
+    }
+    if met.is_empty() {
+        return "the agent gave up without saying why; every call of this run answered ok"
+            .to_owned();
+    }
+    let met: Vec<String> = met
+        .iter()
+        .map(|(tool, code, n)| format!("{tool} {code} ({n} times)"))
+        .collect();
+    format!(
+        "the agent gave up without saying why; not ok on the way: {}",
+        met.join(", ")
+    )
+}
+
 /// The most window ids a `windows_list` step keeps.
 const LISTED_IDS_MOST: usize = 64;
 
@@ -2994,7 +3025,13 @@ pub async fn run_as<M: Model, W: World>(
                         }
                     }
                     "give_up" => {
-                        let reason = call.arguments["reason"].as_str().unwrap_or("").to_owned();
+                        let reason = call.arguments["reason"].as_str().unwrap_or("").trim();
+                        // No reason from the model: the person still learns why, from what the run met (BUG-121).
+                        let reason = if reason.is_empty() {
+                            gave_up_unsaid(&state.steps)
+                        } else {
+                            reason.to_owned()
+                        };
                         state.note(json!({ "tool": "give_up", "status": "completed",
                         "code": "needs_operator" }));
                         break 'run ("failed", "needs_operator".into(), reason, Vec::new());
@@ -6761,6 +6798,39 @@ a" })]
             .filter(|s| s["code"] == "window_not_foreground")
             .count();
         assert_eq!(refused, 1, "{report}");
+    }
+
+    /// BUG-121: a give_up with no reason still says why, from the refusals the run met.
+    #[tokio::test]
+    async fn a_give_up_with_no_reason_names_what_was_refused() {
+        let missing = || ("windows_inspect", json!({}));
+        let script = Script::of(vec![
+            Ok(vec![missing()]),
+            // A different request each time: two identical refusals would end the run by themselves.
+            Ok(vec![("windows_inspect", json!({ "window": "seven" }))]),
+            Ok(vec![("give_up", json!({ "reason": "  " }))]),
+        ]);
+        let report = go(&script, &Desk::new(), limits()).await;
+        assert_eq!(report["code"], "needs_operator", "{report}");
+        assert_eq!(
+            report["summary"],
+            "the agent gave up without saying why; not ok on the way: windows_inspect invalid (2 times)",
+            "{report}"
+        );
+        let script = Script::of(vec![Ok(vec![("give_up", json!({}))])]);
+        let report = go(&script, &Desk::new(), limits()).await;
+        assert_eq!(
+            report["summary"],
+            "the agent gave up without saying why; every call of this run answered ok",
+            "{report}"
+        );
+        // A reason given is kept as it is.
+        let script = Script::of(vec![Ok(vec![(
+            "give_up",
+            json!({ "reason": "no such window" }),
+        )])]);
+        let report = go(&script, &Desk::new(), limits()).await;
+        assert_eq!(report["summary"], "no such window", "{report}");
     }
 
     /// BUG-089: one refusal names every lack, so one more call is enough.
