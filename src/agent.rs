@@ -1421,11 +1421,9 @@ impl<W: World> Run<'_, W> {
         if capture["status"] != "completed" {
             return capture;
         }
-        let Some((x, y)) = visual_label_point(&capture, label) else {
-            return refused(
-                "label_not_unique",
-                "the exact label must occur once in a complete OCR reading",
-            );
+        let (x, y) = match visual_label_point(&capture, label) {
+            Ok(point) => point,
+            Err((code, why)) => return refused(code, why),
         };
         let front = self.world.call("windows_list", json!({})).await;
         if front["foreground_window_id"].as_i64() != Some(window) {
@@ -1964,17 +1962,38 @@ impl Seen {
     }
 }
 
-/// Resolve a whole OCR word sequence, never a model-provided point.
-fn visual_label_point(capture: &Value, label: &str) -> Option<(i64, i64)> {
-    if capture["text"]["truncated"] != false || capture["scale"].as_f64()? != 1.0 {
-        return None;
+/// Resolve a whole OCR word sequence, never a model-provided point. `Err` is the refusal's code
+/// and reason, one per cause, with counts only (BUG-118): the reading was cut, the picture
+/// scaled, the label empty, found nowhere, found more than once, or placed outside the picture.
+fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'static str, String)> {
+    let unknown = || {
+        (
+            "position_unknown",
+            "the reading gave no usable place for the label".to_owned(),
+        )
+    };
+    if capture["text"]["truncated"] != false {
+        return Err((
+            "reading_cut",
+            "the reading of the window was cut, so the label cannot be told to occur once"
+                .to_owned(),
+        ));
+    }
+    // No scale given: nothing says how a place in the picture maps to the screen (Codex).
+    let scale = capture["scale"].as_f64().ok_or_else(unknown)?;
+    if scale != 1.0 {
+        return Err((
+            "picture_scaled",
+            "the picture of the window was scaled, so a place in it is not a place on the screen"
+                .to_owned(),
+        ));
     }
     let label: Vec<_> = label.split_whitespace().collect();
     if label.is_empty() {
-        return None;
+        return Err(("invalid", "label is empty".to_owned()));
     }
-    let mut matches = capture["text"]["lines"]
-        .as_array()?
+    let lines = capture["text"]["lines"].as_array().ok_or_else(unknown)?;
+    let matches: Vec<&[Value]> = lines
         .iter()
         .filter_map(|line| line["words"].as_array())
         .flat_map(|words| words.windows(label.len()))
@@ -1983,32 +2002,69 @@ fn visual_label_point(capture: &Value, label: &str) -> Option<(i64, i64)> {
                 .iter()
                 .zip(&label)
                 .all(|(word, expected)| word["text"].as_str() == Some(*expected))
-        });
-    let words = matches.next()?;
-    if matches.next().is_some() {
-        return None;
-    }
-    let first = &words.first()?["place"];
-    let last = &words.last()?["place"];
-    let (left, top, right, bottom) = (
-        first[0].as_i64()?,
-        first[1].as_i64()?,
-        last[2].as_i64()?,
-        first[3].as_i64()?,
+        })
+        .collect();
+    let words = match matches.as_slice() {
+        [] => {
+            return Err((
+                "label_not_found",
+                format!(
+                    "no run of words in the {} lines read equals the label; OCR often misreads light \
+                     or small text such as a placeholder: read the window with windows_inspect and \
+                     act on the control by its selector",
+                    lines.len()
+                ),
+            ));
+        }
+        [one] => *one,
+        many => {
+            return Err((
+                "label_not_unique",
+                format!(
+                    "the label occurs {} times in the reading; it is clicked only where it occurs once",
+                    many.len()
+                ),
+            ));
+        }
+    };
+    let first = &words.first().ok_or_else(unknown)?["place"];
+    let last = &words.last().ok_or_else(unknown)?["place"];
+    let place = (
+        first[0].as_i64(),
+        first[1].as_i64(),
+        last[2].as_i64(),
+        first[3].as_i64(),
+        capture["image"]["width"].as_i64(),
+        capture["image"]["height"].as_i64(),
+        capture["area"]["x"].as_i64(),
+        capture["area"]["y"].as_i64(),
     );
-    if left < 0
-        || top < 0
-        || right <= left
-        || bottom <= top
-        || right > capture["image"]["width"].as_i64()?
-        || bottom > capture["image"]["height"].as_i64()?
-    {
-        return None;
+    let (
+        Some(left),
+        Some(top),
+        Some(right),
+        Some(bottom),
+        Some(width),
+        Some(height),
+        Some(x),
+        Some(y),
+    ) = place
+    else {
+        return Err(unknown());
+    };
+    if left < 0 || top < 0 || right <= left || bottom <= top || right > width || bottom > height {
+        return Err(unknown());
     }
-    Some((
-        capture["area"]["x"].as_i64()? + (left + right) / 2,
-        capture["area"]["y"].as_i64()? + (top + bottom) / 2,
-    ))
+    // Within the picture (checked above), so each half is in range; the offset of the area is
+    // added checked (Codex).
+    let point = (
+        x.checked_add(left + (right - left) / 2),
+        y.checked_add(top + (bottom - top) / 2),
+    );
+    match point {
+        (Some(px), Some(py)) => Ok((px, py)),
+        _ => Err(unknown()),
+    }
 }
 
 /// The selector an accessibility element is given in the map: its kind and its name. None for an
@@ -5865,14 +5921,41 @@ a" })]
                 {"text": "Informações", "place": [90, 20, 150, 40]}
             ]}]}
         });
-        assert_eq!(visual_label_point(&capture, "Serviços"), Some((-460, 130)));
-        assert_eq!(visual_label_point(&capture, "Serv"), None);
+        let code =
+            |capture: &Value, label: &str| visual_label_point(capture, label).err().map(|e| e.0);
+        assert_eq!(visual_label_point(&capture, "Serviços"), Ok((-460, 130)));
+        // BUG-118: each reason it does not click has its own code.
+        assert_eq!(code(&capture, "Serv"), Some("label_not_found"));
+        assert_eq!(code(&capture, "  "), Some("invalid"));
         let line = capture["text"]["lines"][0].clone();
         capture["text"]["lines"].as_array_mut().unwrap().push(line);
-        assert_eq!(visual_label_point(&capture, "Serviços"), None);
+        let twice = visual_label_point(&capture, "Serviços").unwrap_err();
+        assert_eq!(twice.0, "label_not_unique");
+        assert!(twice.1.contains("occurs 2 times"), "{}", twice.1);
         capture["text"]["lines"].as_array_mut().unwrap().pop();
+        capture["scale"] = json!(0.5);
+        assert_eq!(code(&capture, "Serviços"), Some("picture_scaled"));
+        capture["scale"] = json!(1);
+        capture["image"]["width"] = json!(50);
+        assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
+        capture["image"]["width"] = json!(400);
+        // Codex: an unknown scale is no scaling, and the area's offset is added checked.
+        let scale = capture["scale"].take();
+        assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
+        capture["scale"] = scale;
+        capture["area"]["x"] = json!(i64::MAX - 40);
+        assert_eq!(
+            visual_label_point(&capture, "Serviços"),
+            Ok((i64::MAX, 130))
+        );
+        capture["area"]["x"] = json!(i64::MAX - 39);
+        assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
+        capture["area"]["x"] = json!(-500);
         capture["text"]["truncated"] = json!(true);
-        assert_eq!(visual_label_point(&capture, "Serviços"), None);
+        assert_eq!(code(&capture, "Serviços"), Some("reading_cut"));
+        // No reason carries the text read.
+        let found = visual_label_point(&capture, "Informações").unwrap_err();
+        assert!(!found.1.contains("Informações"), "{}", found.1);
     }
 
     #[test]
