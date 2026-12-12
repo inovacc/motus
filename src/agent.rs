@@ -167,6 +167,33 @@ fn is_paste(keys: &str) -> bool {
         .is_ok_and(|combo| matches!(combo.label.as_str(), "ctrl+v" | "shift+insert"))
 }
 
+/// In words, which kind of control the typed text went to and whether it holds it now, from what
+/// the typing report already measures (`field`, `verification`); never the field's name or text.
+/// The model judged one field while its keys went to another (BUG-090 c).
+fn went_to(report: &Value) -> &'static str {
+    let field = &report["field"];
+    if field.is_null() {
+        return "Motus could not tell which control had the keyboard focus: read the window before \
+                judging any field";
+    }
+    if field["is_password"] == true {
+        return "the keys went to a password field; its text cannot be read back. If you meant \
+                another field, it did not receive them: click that field first";
+    }
+    if field["kind"] == "other" {
+        return "the control with the keyboard focus is not a text field: the text may have gone \
+                nowhere. Click the field you mean, then type again";
+    }
+    match report["verification"].as_str() {
+        Some("verified") => "the focused text field now holds what was typed",
+        Some("mismatch") => {
+            "the focused text field does not hold what was typed: read it before typing again"
+        }
+        Some("focus_moved") => "the keyboard focus moved while the text was being typed",
+        _ => "the keys went to a text field whose text could not be read back: read the window",
+    }
+}
+
 /// Whether the agent pastes `text` (one Ctrl+V) rather than typing it: a text of several lines, or
 /// one longer than [`PASTE_ABOVE_CHARS`].
 fn pasted(text: &str) -> bool {
@@ -434,7 +461,9 @@ fn offered_by_definition() -> Vec<Value> {
         tool(
             "keyboard_type_text",
             "Type text into the control that has the focus, as a keyboard would. Prefer set_text of \
-             windows_control_act when the map offers it.",
+             windows_control_act when the map offers it. The keys go wherever the focus is: click \
+             the field first unless you just did, and read `went_to` in the answer before judging \
+             any field.",
             json!({ "text": { "type": "string" } }),
             &["text"],
         ),
@@ -1356,8 +1385,11 @@ impl<W: World> Run<'_, W> {
         if tool == "keyboard_type_text" && pasted(value) {
             arguments["by"] = json!("paste");
         }
-        let report = self.world.call(tool, arguments).await;
+        let mut report = self.world.call(tool, arguments).await;
         if report["status"] == "completed" {
+            if tool == "keyboard_type_text" {
+                report["went_to"] = json!(went_to(&report));
+            }
             self.acted += 1;
             self.keyed = true;
             // The maps are of before the keys: an act on a control needs a new one.
@@ -3208,6 +3240,30 @@ mod tests {
             "{report}"
         );
         assert_eq!(report["summary"], "the window shows a form");
+    }
+
+    /// BUG-090 (c): each kind of place the keys can go to is said in words, from the report alone.
+    #[test]
+    fn the_typing_answer_says_where_the_keys_went() {
+        let said = |report: Value| went_to(&report);
+        assert!(said(json!({ "verification": "verified" })).contains("could not tell"));
+        assert!(
+            said(json!({ "field": { "kind": "edit", "is_password": true }, "verification": "not_available" }))
+                .contains("password field")
+        );
+        assert!(
+            said(json!({ "field": { "kind": "other", "is_password": false }, "verification": "not_available" }))
+                .contains("not a text field")
+        );
+        let edit = |verification: &str| {
+            said(
+                json!({ "field": { "kind": "edit", "is_password": false }, "verification": verification }),
+            )
+        };
+        assert!(edit("verified").contains("now holds"));
+        assert!(edit("mismatch").contains("does not hold"));
+        assert!(edit("focus_moved").contains("focus moved"));
+        assert!(edit("not_available").contains("could not be read back"));
     }
 
     /// BUG-090: with a secret on the clipboard, the agent's paste chord is sent with the order to
