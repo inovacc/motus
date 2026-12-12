@@ -1010,16 +1010,26 @@ pub fn objective(
     // `browse` reads only, besides the web addresses it may open (BACKLOG M-51).
     let arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "clipboard_secret": clipboard_secret, "agent": agent });
     let report = engine_call("motus-do", "motus_execute", &arguments)?;
+    for line in objective_lines(&report) {
+        lines(&line);
+    }
+    Ok(u8::from(report["status"] != "completed"))
+}
+
+#[cfg(feature = "server")]
+/// The lines `motus do` prints for the answer of an objective: how it ended, its summary or why,
+/// the operation and its cost, and which window is in front as it ended (BUG-085). Ids only.
+fn objective_lines(report: &serde_json::Value) -> Vec<String> {
     let text = |key: &str| report[key].as_str().unwrap_or_default().to_owned();
-    lines(&format!("{} ({})", text("status"), text("code")));
+    let mut out = vec![format!("{} ({})", text("status"), text("code"))];
     for (label, key) in [("", "summary"), ("why: ", "detail")] {
         if !text(key).is_empty() {
-            lines(&format!("{label}{}", text(key)));
+            out.push(format!("{label}{}", text(key)));
         }
     }
     if let Some(id) = report["operation_id"].as_str() {
         let numbers = &report["numbers"];
-        lines(&format!(
+        out.push(format!(
             "operation {id}, agent {}, {} tool calls, {} ms of {} waiting for the model",
             report["agent"]["name"].as_str().unwrap_or("-"),
             numbers["tool_calls"],
@@ -1027,7 +1037,18 @@ pub fn objective(
             report["elapsed_ms"]
         ));
     }
-    Ok(u8::from(report["status"] != "completed"))
+    let front = &report["in_front_at_end"];
+    if let Some(window) = front["window_id"].as_i64() {
+        out.push(format!(
+            "in front at the end: window {window}, which this objective typed or clicked in: {}",
+            if front["acted_in"] == true {
+                "yes"
+            } else {
+                "no"
+            }
+        ));
+    }
+    out
 }
 
 #[cfg(feature = "server")]
@@ -1615,6 +1636,24 @@ mod operation_tests {
             "  answers of screen_text: 100 characters in 4 answers sent"
         );
         assert_eq!(super::size_lines(&[]).len(), 2);
+    }
+
+    /// BUG-085: `motus do` says which window is in front at the end, and whether the objective's
+    /// input went there; with no such field, no such line.
+    #[test]
+    fn an_objective_prints_the_window_in_front_at_its_end() {
+        let mut answer = serde_json::json!({ "status": "completed", "code": "done",
+            "summary": "typed", "operation_id": "op3", "agent": { "name": "desk" },
+            "numbers": { "tool_calls": 2, "model_ms": 10 }, "elapsed_ms": 20 });
+        let without = super::objective_lines(&answer);
+        assert_eq!(without.len(), 3, "{without:?}");
+        assert!(!without.iter().any(|l| l.starts_with("in front")));
+        answer["in_front_at_end"] = serde_json::json!({ "window_id": 9, "acted_in": false });
+        let with = super::objective_lines(&answer);
+        assert_eq!(
+            with.last().map(String::as_str),
+            Some("in front at the end: window 9, which this objective typed or clicked in: no")
+        );
     }
 
     #[test]
