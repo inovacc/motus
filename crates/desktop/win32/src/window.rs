@@ -261,6 +261,10 @@ fn touches(frames: &[Rect], area: Rect) -> bool {
 
 /// Whether a shown window of one of [`SECRET_HOSTS`] is on part of `area` now. Asked by everything
 /// that reads pixels of the screen, before and after it reads them.
+///
+/// Limit: a window is matched by its program's file name, and a program Windows will not let this
+/// process open has no name here, so such a window is not matched. Whether that happens for the
+/// credential dialog has not been observed (BUG-106).
 pub fn secret_window_on(area: Rect) -> Result<bool, Error> {
     Ok(touches(&shown_of(&SECRET_HOSTS)?, area))
 }
