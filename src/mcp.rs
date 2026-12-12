@@ -299,6 +299,10 @@ pub struct KeysArgs {
     /// A key or combination joined by '+': "enter", "ctrl+s", "shift+tab", "alt+f4",
     /// "ctrl+shift+t". The Windows key is not available, except "win+tab".
     pub keys: String,
+    /// True: the keys are pressed only while the keyboard focus is in a password field; anywhere
+    /// else nothing is sent (`not_a_password_field`). For a paste of a secret.
+    #[serde(default)]
+    pub only_into_password: Option<bool>,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
@@ -399,6 +403,11 @@ pub struct ExecuteArgs {
     /// When false nothing that changes the desktop is run; the objective can only be answered
     /// from what is read. Default true.
     pub allow_mutations: Option<bool>,
+    /// True when you put a secret (a password) on the clipboard for this objective: Motus then
+    /// presses a paste chord (ctrl+v, shift+insert) only while the keyboard focus is in a password
+    /// field, and refuses it anywhere else (`not_a_password_field`). Default false.
+    #[serde(default)]
+    pub clipboard_secret: Option<bool>,
     /// With allow_mutations false, still lets the agent open an http(s) address, go back and forward in a browser window (browser_go); nothing else that changes the desktop. Default false.
     pub browse: Option<bool>,
     /// The most requests Motus makes to its model (1-40). Default 12.

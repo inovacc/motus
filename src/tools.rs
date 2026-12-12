@@ -1517,6 +1517,7 @@ pub(crate) fn live_tools_for_test(
     caller: &Caller,
 ) -> impl crate::agent::World {
     LiveTools {
+        clipboard_secret: false,
         desktop: Arc::clone(desktop),
         caller: caller.clone(),
         guard: crate::policy::Guard {
@@ -1543,6 +1544,8 @@ fn child_cancel_token(
 
 /// Motus's own tools for an objective, run for the caller that gave it.
 struct LiveTools {
+    /// The objective was given with a secret on the clipboard: a run it starts keeps the rule.
+    clipboard_secret: bool,
     desktop: Arc<Desktop>,
     caller: Caller,
     /// The objective's caller is held to its own level for every tool the objective uses.
@@ -1605,6 +1608,7 @@ impl LiveTools {
                 );
             };
             let asked = crate::mcp::ExecuteArgs {
+                clipboard_secret: Some(self.clipboard_secret),
                 acquisition: None,
                 objective: objective.to_owned(),
                 agent: Some(agent.to_owned()),
@@ -2206,6 +2210,7 @@ fn prepare_with_budget(
         mission_budget: mission_budget.clone(),
     };
     let limits = crate::agent::Limits {
+        clipboard_secret: a.clipboard_secret.unwrap_or(false),
         // An agent narrows what the caller allows and never widens it.
         allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
         // An agent that may not change things may not browse either (Codex review of M-51).
@@ -2252,6 +2257,7 @@ fn prepare_with_budget(
         objective,
         model,
         world: LiveTools {
+            clipboard_secret: limits.clipboard_secret,
             desktop: Arc::clone(d),
             caller: caller.clone(),
             guard: crate::policy::Guard {
@@ -3170,6 +3176,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         _ => (None, None),
     };
     Some(crate::mcp::ExecuteArgs {
+        clipboard_secret: a.clipboard_secret,
         acquisition: None,
         objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
         then_objectives: later.filter(|_| rest.is_some()),
@@ -3576,6 +3583,7 @@ pub(crate) async fn motus_mission_submit(
         d,
         caller,
         crate::mcp::ExecuteArgs {
+            clipboard_secret: None,
             objective: a.objective,
             allow_mutations: Some(a.allow_mutations),
             browse: None,
@@ -4145,6 +4153,7 @@ fn start_acquirer(
     let desktop = Arc::clone(d);
     let next = Arc::clone(d);
     let tools = LiveTools {
+        clipboard_secret: false,
         desktop: Arc::clone(d),
         caller: caller.clone(),
         // The acts are checked by the acquisition's own rules, not by the caller's level; the
@@ -4162,6 +4171,7 @@ fn start_acquirer(
         approval_scope: None,
     };
     let limits = crate::agent::Limits {
+        clipboard_secret: false,
         browse: false,
         allow_mutations: false,
         max_model_calls: 60,
@@ -5542,6 +5552,7 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             return;
         }
         let world = LiveTools {
+            clipboard_secret: false,
             desktop: Arc::clone(d),
             caller,
             guard,
@@ -6441,6 +6452,21 @@ pub(crate) async fn keyboard_press_keys(
     k: KeysArgs,
 ) -> ToolOutcome {
     match crate::keys::parse(&k.keys) {
+        // A paste of a secret: checked right before the keys, so nothing is sent into a field that
+        // shows what it receives (BUG-090). The focus is read once; a focus that moves in the few
+        // milliseconds between this reading and the keys is not seen.
+        Ok(_)
+            if k.only_into_password == Some(true)
+                && !win32::uia::focused().is_ok_and(|field| field.is_password) =>
+        {
+            ToolOutcome::of(code::refusal(
+                "keyboard_press_keys",
+                code::NOT_A_PASSWORD_FIELD,
+                "the keyboard focus is not in a password field: nothing was sent. Click the \
+                 password field first, then press the keys again"
+                    .into(),
+            ))
+        }
         Ok(combo) => ToolOutcome::of(
             d.run(Action::Keys { combo }, k.idempotency_key, caller.clone())
                 .await,
@@ -6546,6 +6572,7 @@ mod episode_tests {
             .build()
             .expect("a runtime");
         let follow = || crate::mcp::ExecuteArgs {
+            clipboard_secret: None,
             acquisition: None,
             objective: "fill the form".into(),
             allow_mutations: Some(true),

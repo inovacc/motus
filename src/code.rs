@@ -28,6 +28,9 @@ pub const SESSION_LOCKED: &str = "session_locked";
 pub const BUSY: &str = "busy";
 /// The request itself cannot be carried out as written.
 pub const INVALID: &str = "invalid";
+/// A paste of a secret was asked while the keyboard focus was not in a password field.
+#[cfg(feature = "server")]
+pub const NOT_A_PASSWORD_FIELD: &str = "not_a_password_field";
 /// Windows refused, or the result did not match.
 pub const FAILED: &str = "failed";
 /// An elevated window is in front: Windows drops the input an unelevated program sends to it.

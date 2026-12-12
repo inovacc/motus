@@ -17,6 +17,14 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `finish` with no answer text is refused (`summary_missing`): a read-only objective ended "completed (answered)" with
+  an empty answer (BUG-095).
+- `motus tool --batch`: a `desktop_release` line that names no lease takes the lease its own `desktop_acquire` was
+  given; before, the release was refused and the turn stayed held until idle (BUG-097).
+- `motus do --clipboard-secret` (`clipboard_secret` of `motus_execute`): the caller put a secret on the clipboard; a
+  paste chord (ctrl+v, shift+insert) is then sent only while the keyboard focus is in a password field, and refused
+  anywhere else with `not_a_password_field` (BUG-090: a pasted password landed in a visible field).
+  `keyboard_press_keys` takes `only_into_password` for the same check.
 - The map of a window the model is given no longer carries what only Motus uses (who read a row, its class, instance,
   id, depth and position) nor the fields at their usual value; Motus keeps the whole map to aim. Measured before: one
   map of a browser window was about 12 800 characters on every model call after it (BUG-077).

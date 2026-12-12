@@ -997,10 +997,11 @@ pub fn objective(
     text: String,
     read_only: bool,
     browse: bool,
+    clipboard_secret: bool,
     agent: Option<String>,
 ) -> Outcome {
     // `browse` reads only, besides the web addresses it may open (BACKLOG M-51).
-    let arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "agent": agent });
+    let arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "clipboard_secret": clipboard_secret, "agent": agent });
     let report = engine_call("motus-do", "motus_execute", &arguments)?;
     let text = |key: &str| report[key].as_str().unwrap_or_default().to_owned();
     lines(&format!("{} ({})", text("status"), text("code")));
