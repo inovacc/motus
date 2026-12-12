@@ -26,8 +26,8 @@ From 0.3.6-rc.3 the built-in agent is offered `screen_ask` (BUG-101), so a readi
 |---|---|---|---|---|---|---|---|
 | 2026-12-12 | planchet | anthropic/fast | 0.3.6-rc.3 | bcf62dc2fce70bc48e2f046d9c04fa3f | tray clock 02:30 and date 12/12/2026 | right | objective as in the rc.1 runs; steps: windows_list, screen_text, screen_ask, finish; 4 calls, 18 252 input tokens |
 | 2026-12-12 | planchet | anthropic/fast | 0.3.6-rc.3 | 8466c5786e1a0afa60637028f355252f | tray clock 02:33 and date | right | objective told to use screen_ask; steps: windows_list, screen_ask, finish; 3 calls, 13 778 input tokens |
-
-One run each. The tool order is from the `steps` table of operations.sqlite (planchet).
 | 2026-12-12 | planchet | anthropic/medium | 0.3.6-rc.3 | 60a1598419bf00feb764d2fb1c6b3a1f | tray clock 02:55 and date | right, not from a picture | screen_text and screen_ask were refused on the taskbar's id (BUG-105); the reading came from the control's text and OCR |
 | 2026-12-12 | planchet | anthropic/medium | 0.3.6-rc.4 | 691d36d7071936e5db6e486bbc694695 | tray clock 03:59 and date 12/12/2026 | right, not from a picture | steps: windows_list, screen_text, windows_inspect, finish; screen_ask not called: two text sources agreed; 3 calls, 14 864 input tokens |
 | 2026-12-12 | planchet | anthropic/medium | 0.3.6-rc.4 | 65e4894924237c2179b04133ed5532d5 | tray clock 04:02 and date 12/12/2026 | right, from a picture | objective told to ask screen_ask about the taskbar window; steps: windows_list, windows_inspect, screen_ask on the taskbar id, finish; 4 calls, 21 933 input tokens |
+
+One run each. The tool order is from the `steps` table of operations.sqlite (planchet).
