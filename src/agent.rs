@@ -2762,6 +2762,10 @@ pub async fn run_as<M: Model, W: World>(
                             let report = world.call("screen_capture", look).await;
                             if report["status"] == "completed" {
                                 let first = !state.looks.contains_key(&window);
+                                // A window seen to change: acts that changed nothing before may now (Codex).
+                                if !first && report["unchanged"] != true {
+                                    unchanged_acts.clear();
+                                }
                                 if let Some(hash) = report["hash"].as_str() {
                                     state.looks.insert(window, hash.to_owned());
                                 }
@@ -2943,7 +2947,18 @@ pub async fn run_as<M: Model, W: World>(
                 .then(|| report["window_id"].as_i64())
                 .flatten()
             });
-            if let (Some(window), true) = (compared, report["code"] == "ok")
+            // Keys to a window with no look yet: its look now, so the next key is compared (Codex).
+            if let (Some(window), true, true) =
+                (compared, report["code"] == "ok", acted_on.is_none())
+                && !state.before_acts.contains_key(&window)
+            {
+                let look = world
+                    .call("screen_capture", json!({ "window": window }))
+                    .await;
+                if let Some(hash) = look["hash"].as_str() {
+                    state.before_acts.insert(window, hash.to_owned());
+                }
+            } else if let (Some(window), true) = (compared, report["code"] == "ok")
                 && let Some(last) = state.before_acts.get(&window).cloned()
             {
                 tokio::time::sleep(std::time::Duration::from_millis(AFTER_ACT_MS)).await;
@@ -6504,6 +6519,31 @@ a" })]
                 .starts_with("4 different acts in a row"),
             "{report}"
         );
+        assert_eq!(report["usage"]["model_calls"], 5, "{report}");
+        // Keys alone: the first gives the window its look, the next four change nothing (Codex).
+        let keys = Script::of(vec![
+            Ok(vec![key("tab")]),
+            Ok(vec![key("enter")]),
+            Ok(vec![key("escape")]),
+            Ok(vec![key("f12")]),
+            Ok(vec![key("space")]),
+            Ok(vec![key("f5")]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["keyboard_press_keys".into()]),
+                ..Brief::default()
+            },
+            "open the console",
+            many,
+            "motus-exec-test",
+            &keys,
+            &Stuck(Desk::new()),
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["code"], "needs_operator", "{report}");
         assert_eq!(report["usage"]["model_calls"], 5, "{report}");
     }
 
