@@ -2876,7 +2876,18 @@ fn at_level(operation: &Value, level: &str) -> Value {
         out["step_list"] = json!(steps.iter().map(brief).collect::<Vec<_>>());
         return out;
     }
-    // detailed: every step as it was kept, and the report without the steps said twice.
+    // detailed: every step as it was kept, less any text the model wrote (BUG-115), and the
+    // report without the steps said twice.
+    let steps: Vec<Value> = steps
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            if row["step"]["arguments"].is_object() {
+                row["step"]["arguments"] = crate::agent::recorded(&row["step"]["arguments"]);
+            }
+            row
+        })
+        .collect();
     out["step_list"] = json!(steps);
     let mut rest = report.clone();
     if let Some(map) = rest.as_object_mut() {

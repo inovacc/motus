@@ -1181,7 +1181,9 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
         let arguments = if body["arguments"].is_null() {
             String::new()
         } else {
-            format!("  {}", body["arguments"])
+            // Printed as the store keeps them, less any text the model wrote (BUG-115): a step
+            // stored before the arguments were kept by counts is printed by counts too.
+            format!("  {}", crate::agent::recorded(&body["arguments"]))
         };
         let arguments: String = arguments.chars().take(160).collect();
         out.push(format!(
@@ -1616,6 +1618,32 @@ mod operation_tests {
     }
 
     #[test]
+    fn a_stored_step_is_printed_without_the_texts_the_model_wrote() {
+        // A refused finish stored before BUG-115: its check's text and its summary were kept.
+        let operation = serde_json::json!({
+            "operation_id": "op2", "objective": "x", "state": "failed", "code": "token_limit",
+            "steps": [
+                { "n": 0, "step": { "tool": "finish", "code": "checks_failed", "status": "refused",
+                    "arguments": { "summary": "ab", "checks": [{ "equals": "secret line", "field": "screen_text", "window_id": 7 }] } } },
+            ],
+        });
+        let lines = super::operation_lines(&operation);
+        let step = lines
+            .iter()
+            .find(|l| l.contains("checks_failed"))
+            .expect("the step line");
+        assert!(step.contains("\"equals_chars\":11"), "{step}");
+        assert!(step.contains("\"summary_chars\":2"), "{step}");
+        assert!(step.contains("\"field\":\"screen_text\""), "{step}");
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("secret line") || l.contains("\"equals\":\"")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
     fn an_operation_reads_as_what_was_asked_how_it_ended_what_it_cost_and_each_step() {
         let operation = serde_json::json!({
             "operation_id": "op1", "objective": "Say which windows are open.", "state": "completed", "code": "answered",
@@ -1640,7 +1668,7 @@ mod operation_tests {
         );
         assert_eq!(
             lines[4],
-            "   0  windows_list           ok  {\"title\":\"x\"}"
+            "   0  windows_list           ok  {\"title_given\":true}"
         );
         assert_eq!(
             lines[5],
