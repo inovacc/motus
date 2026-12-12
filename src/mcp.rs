@@ -1205,12 +1205,22 @@ impl MotusMcp {
         desktop's bounds, the pointer position and the latest operations."
     )]
     async fn status(&self) -> String {
-        self.tools
+        let mut outcome = self
+            .tools
             .gated("status", &self.caller(), |d, c| async move {
                 tools::status(&d, &c).await
             })
-            .await
-            .text()
+            .await;
+        // The mode this server is in, which is what its gate goes by (BUG-092).
+        if !outcome.is_error
+            && let serde_json::Value::Object(report) = &mut outcome.report
+        {
+            report.insert(
+                "mode".into(),
+                serde_json::Value::from(self.tools.mode_name()),
+            );
+        }
+        outcome.text()
     }
 
     #[tool(

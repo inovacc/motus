@@ -36,7 +36,7 @@ fn main() -> ExitCode {
     let alone = tray_start && motus::leave_own_console();
     let outcome = match cli.command.unwrap_or(Command::Run { no_tray: false }) {
         Command::Run { no_tray } => run(out, no_tray),
-        Command::Status => motus::status(out),
+        Command::Status => status(out),
         Command::Doctor => motus::doctor(out),
         Command::Autostart { action } => autostart::autostart(out, action),
         Command::Restart => restart(out),
@@ -323,4 +323,40 @@ fn mcp_stdio(err: motus::Lines, own_engine: bool, port: Option<&str>) -> motus::
         )
         .into()),
     }
+}
+
+/// `motus status`: the library's lines, with the mode the Motus that is running says it is in.
+fn status(out: motus::Lines) -> motus::Outcome {
+    motus::status_with(out, running_mode())
+}
+
+/// The mode the running Motus answers to its `status` tool (BUG-092). Only a control pipe that
+/// already exists and is this user's is asked, for at most two seconds: `motus status` starts no
+/// Motus and never waits on one. `None` when none is up, it is older, or it did not answer.
+fn running_mode() -> Option<String> {
+    use motus::Forward as _;
+    let name = motus::control_pipe_name().ok()?;
+    if !matches!(control::probe(&name), control::Probe::Ours) {
+        return None;
+    }
+    let forward = control::PipeForward::new(name);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    let answer = runtime
+        .block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                forward.call(
+                    "status",
+                    serde_json::json!({}),
+                    Some("motus status".to_owned()),
+                ),
+            )
+            .await
+        })
+        .ok()?
+        .ok()?;
+    answer.report["mode"].as_str().map(str::to_owned)
 }

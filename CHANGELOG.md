@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus status` prints the mode the running Motus loaded and names the configuration when it asks for another; the
+  `status` tool answers `mode` (BUG-092).
 - The agent's typing answer says in words (`went_to`) which kind of control the keys went to (a password field, a
   text field, a control that is no text field) and whether the field holds what was typed (BUG-090 c).
 - Every tool that names a window takes it as `window` and as `window_id` (BUG-098).
