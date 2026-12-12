@@ -17,6 +17,11 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- The built-in agent `desktop` is offered `screen_ask`: it reads a picture of the window when the text read on this
+  machine is doubtful, while `[ai] pictures_to_model` allows it. Before, it had no way to look at a picture and
+  answered from misread OCR text (BUG-101).
+- Policy: `screen_capture` with `ask` is an external call (it sends the picture to the model), so a caller held to
+  reading may capture but may not have a picture read.
 - `finish` with no answer text is refused (`summary_missing`): a read-only objective ended "completed (answered)" with
   an empty answer (BUG-095).
 - `motus tool --batch`: a `desktop_release` line that names no lease takes the lease its own `desktop_acquire` was
