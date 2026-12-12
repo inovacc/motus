@@ -142,33 +142,101 @@ pub(crate) fn list(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
+/// Records that could not be read, counted by cause (BUG-112: one number hid which).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unread {
+    /// The file could not be opened or read.
+    pub file: usize,
+    /// Larger than any record Motus keeps.
+    pub large: usize,
+    /// Windows would not unseal it: sealed under another Windows account, or damaged.
+    pub sealed: usize,
+    /// Unsealed, but not JSON.
+    pub not_record: usize,
+}
+
+impl Unread {
+    pub(crate) fn total(self) -> usize {
+        self.file + self.large + self.sealed + self.not_record
+    }
+
+    /// One line per cause that happened; none when every record was read.
+    pub(crate) fn lines(self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.sealed > 0 {
+            lines.push(format!(
+                "{} records Windows would not unseal: a record opens only under the Windows account \
+                 that ran Motus when it was written; run this under that account (or the record is \
+                 damaged)",
+                self.sealed
+            ));
+        }
+        if self.file > 0 {
+            lines.push(format!("{} record files could not be read", self.file));
+        }
+        if self.large > 0 {
+            lines.push(format!(
+                "{} record files are larger than any record Motus keeps",
+                self.large
+            ));
+        }
+        if self.not_record > 0 {
+            lines.push(format!(
+                "{} records are not records Motus wrote",
+                self.not_record
+            ));
+        }
+        lines
+    }
+
+    fn count(&mut self, why: Why) {
+        match why {
+            Why::File => self.file += 1,
+            Why::Large => self.large += 1,
+            Why::Sealed => self.sealed += 1,
+            Why::NotRecord => self.not_record += 1,
+        }
+    }
+}
+
+/// Why one record could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    File,
+    Large,
+    Sealed,
+    NotRecord,
+}
+
+/// One record, unsealed: its plain bytes and the record they hold.
+fn open(path: &Path) -> Result<(Vec<u8>, Value), Why> {
+    let sealed = std::fs::read(path).map_err(|_| Why::File)?;
+    if sealed.len() > MAX_RECORD_BYTES.saturating_mul(2) {
+        return Err(Why::Large);
+    }
+    let plain = win32::dpapi::unprotect(&sealed, ENTROPY).map_err(|_| Why::Sealed)?;
+    let record = serde_json::from_slice::<Value>(&plain).map_err(|_| Why::NotRecord)?;
+    Ok((plain, record))
+}
+
 /// Writes every record in `dir` to `out` as one JSON line each, oldest first. Returns how many
-/// were written and how many could not be read (another user's, damaged, too large).
-pub(crate) fn export(dir: &Path, out: &mut dyn Write) -> Result<(usize, usize), String> {
-    let (mut written, mut unreadable) = (0, 0);
+/// were written and the ones that could not be read, by cause.
+pub(crate) fn export(dir: &Path, out: &mut dyn Write) -> Result<(usize, Unread), String> {
+    let (mut written, mut unread) = (0, Unread::default());
     for path in list(dir)? {
-        let Ok(sealed) = std::fs::read(&path) else {
-            unreadable += 1;
-            continue;
+        let plain = match open(&path) {
+            Ok((plain, _)) => plain,
+            Err(why) => {
+                unread.count(why);
+                continue;
+            }
         };
-        if sealed.len() > MAX_RECORD_BYTES.saturating_mul(2) {
-            unreadable += 1;
-            continue;
-        }
-        let Ok(plain) = win32::dpapi::unprotect(&sealed, ENTROPY) else {
-            unreadable += 1;
-            continue;
-        };
-        if serde_json::from_slice::<Value>(&plain).is_err() {
-            unreadable += 1;
-            continue;
-        }
         out.write_all(&plain)
             .and_then(|()| out.write_all(b"\n"))
             .map_err(|error| error.to_string())?;
         written += 1;
     }
-    Ok((written, unreadable))
+    Ok((written, unread))
 }
 
 /// What one recorded call sent, in characters by part, and what it cost: counts, never the text.
@@ -274,25 +342,20 @@ pub(crate) fn sizes(record: &Value) -> Sizes {
     sizes
 }
 
-/// The sizes of every record in `dir`, oldest first, and how many could not be read.
-pub(crate) fn all_sizes(dir: &Path) -> Result<(Vec<Sizes>, usize), String> {
-    let (mut read, mut unreadable) = (Vec::new(), 0);
+/// The sizes of every record in `dir`, oldest first, and the ones that could not be read, by cause.
+pub(crate) fn all_sizes(dir: &Path) -> Result<(Vec<Sizes>, Unread), String> {
+    let (mut read, mut unread) = (Vec::new(), Unread::default());
     for path in list(dir)? {
-        let record = std::fs::read(&path)
-            .ok()
-            .filter(|sealed| sealed.len() <= MAX_RECORD_BYTES.saturating_mul(2))
-            .and_then(|sealed| win32::dpapi::unprotect(&sealed, ENTROPY).ok())
-            .and_then(|plain| serde_json::from_slice::<Value>(&plain).ok());
-        match record {
-            Some(record) => read.push(sizes(&record)),
-            None => unreadable += 1,
+        match open(&path) {
+            Ok((_, record)) => read.push(sizes(&record)),
+            Err(why) => unread.count(why),
         }
     }
-    Ok((read, unreadable))
+    Ok((read, unread))
 }
 #[cfg(test)]
 mod tests {
-    use super::{Call, export, file_name, keep, list, prune, shape};
+    use super::{Call, ENTROPY, Unread, all_sizes, export, file_name, keep, list, prune, shape};
     use serde_json::json;
 
     #[test]
@@ -423,7 +486,34 @@ mod tests {
         std::fs::write(dir.join("not-a-record.txt"), "x").unwrap();
         std::fs::write(dir.join("00000000000000000003-damaged.dpapi"), "x").unwrap();
         let mut out = Vec::new();
-        assert_eq!(export(&dir, &mut out).unwrap(), (2, 1));
+        let (written, unread) = export(&dir, &mut out).unwrap();
+        assert_eq!(written, 2);
+        // BUG-112: each cause is counted on its own and said in words.
+        assert_eq!(
+            unread,
+            Unread {
+                sealed: 1,
+                ..Unread::default()
+            }
+        );
+        assert_eq!(unread.total(), 1);
+        assert!(unread.lines()[0].starts_with("1 records Windows would not unseal"));
+        // Unsealed but not a record, and a file that is not a file: counted apart.
+        let sealed = win32::dpapi::protect(b"not a record", ENTROPY).unwrap();
+        std::fs::write(dir.join("00000000000000000004-not-json.dpapi"), sealed).unwrap();
+        std::fs::create_dir(dir.join("00000000000000000005-folder.dpapi")).unwrap();
+        let (read, unread) = all_sizes(&dir).unwrap();
+        assert_eq!(read.len(), 2);
+        assert_eq!(
+            unread,
+            Unread {
+                file: 1,
+                sealed: 1,
+                not_record: 1,
+                ..Unread::default()
+            }
+        );
+        assert_eq!(unread.lines().len(), 3);
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2);
@@ -436,6 +526,8 @@ mod tests {
     fn a_missing_folder_has_no_records() {
         let dir = std::env::temp_dir().join("motus-prompts-none-such");
         assert!(list(&dir).unwrap().is_empty());
-        assert_eq!(export(&dir, &mut Vec::new()).unwrap(), (0, 0));
+        let (written, unread) = export(&dir, &mut Vec::new()).unwrap();
+        assert_eq!((written, unread.total()), (0, 0));
+        assert!(unread.lines().is_empty());
     }
 }
