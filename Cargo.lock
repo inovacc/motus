@@ -275,7 +275,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
 name = "build"
-version = "0.3.6-rc.3"
+version = "0.3.6-rc.4"
 dependencies = [
  "anyhow",
  "serde",
@@ -386,7 +386,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli"
-version = "0.3.6-rc.3"
+version = "0.3.6-rc.4"
 dependencies = [
  "base64 0.22.1",
  "build",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "link"
-version = "0.3.6-rc.3"
+version = "0.3.6-rc.4"
 dependencies = [
  "anyhow",
  "hyper-util",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "motus"
-version = "0.3.6-rc.3"
+version = "0.3.6-rc.4"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3235,7 +3235,7 @@ dependencies = [
 
 [[package]]
 name = "win32"
-version = "0.3.6-rc.3"
+version = "0.3.6-rc.4"
 dependencies = [
  "libloading",
  "sha2 0.10.9",
