@@ -3176,7 +3176,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         _ => (None, None),
     };
     Some(crate::mcp::ExecuteArgs {
-        clipboard_secret: None,
+        clipboard_secret: a.clipboard_secret,
         acquisition: None,
         objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
         then_objectives: later.filter(|_| rest.is_some()),
