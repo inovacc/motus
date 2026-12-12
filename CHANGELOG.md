@@ -17,6 +17,13 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- The agent's rules say to give up at once when the objective names something on the screen that the first reading
+  does not show (BUG-081: 15 model calls looking for a page that was not open).
+- The agent's `pointer_move` reaches the desktop: its world did not answer `mouse_move` ("not a tool an objective
+  uses", marina's operation 5b933476… and planchet's c81dd6eb… on rc.3). A test now checks that every tool the agent
+  asks of its world has an answer in the real one.
+- `windows_list` says, in `foreground_note`, when the window in front is not one the list holds (the taskbar, the
+  desktop, a window without a title), so its answer does not disagree with itself (BUG-080).
 - A capture that was taken says `completed` and `ok` like every other report. The agent's tools took one without it
   for a failure: `screen_click_label` answered ok and clicked nothing, `screen_text` passed the whole capture report on
   (words and places, about 20 thousand tokens a call) and `screen_changed` never compared (BUG-078, marina's operation

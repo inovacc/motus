@@ -767,6 +767,11 @@ pub fn foreground_elevated_now() -> bool {
 /// window is in front (`foreground_window_id`, its process, and whether its row is among
 /// `windows`), whatever the filter says. A window outside the filter is named by id and process
 /// only, never by title.
+/// Why the window in front can be absent from the list.
+const FRONT_NOT_LISTED: &str = "the window in front is not one this list holds: the list has the \
+     windows of applications with a title; the taskbar, the desktop and a window without a title are \
+     left out. It is not a window to look for";
+
 pub fn list_report(
     windows: &[WindowInfo],
     needle: Option<&str>,
@@ -808,12 +813,18 @@ pub fn list_report(
             .find(|w| Some(w.id.0) == front_id)
             .and_then(|w| w.process.clone())
     });
-    json!({
+    let mut report = json!({
         "windows": rows,
         "foreground_window_id": front_id,
         "foreground_process": front_process,
         "foreground_matched_filter": front_id.is_some_and(|id| shown.iter().any(|w| w.id.0 == id)),
-    })
+    });
+    // A window in front that the list does not hold at all (not one the filter left out): said, so
+    // the answer does not disagree with itself (BUG-080).
+    if front_id.is_some_and(|id| !windows.iter().any(|w| w.id.0 == id)) {
+        report["foreground_note"] = json!(FRONT_NOT_LISTED);
+    }
+    report
 }
 
 #[cfg(test)]
@@ -1342,8 +1353,18 @@ mod tests {
         let r = list_report(&windows, None, Some(&front));
         assert_eq!(r["foreground_window_id"], 50);
         assert_eq!(r["foreground_process"], Value::Null);
+        assert_eq!(r["foreground_note"], FRONT_NOT_LISTED);
+        // A window the filter left out is in the list of windows: no note.
+        let front_listed = Foreground {
+            id: WindowId(1),
+            pid: 10,
+            process: None,
+        };
+        let left_out = list_report(&windows, Some("nothing"), Some(&front_listed));
+        assert_eq!(left_out["foreground_note"], Value::Null);
         assert_eq!(r["foreground_matched_filter"], false);
         let none = list_report(&windows, None, None);
+        assert_eq!(none["foreground_note"], Value::Null);
         assert_eq!(none["foreground_window_id"], Value::Null);
         assert_eq!(none["foreground_matched_filter"], false);
         // Without a live read, the row marked in front is the one named.
