@@ -133,6 +133,26 @@ struct Shot {
     screen: win32::Rect,
 }
 
+/// What a capture that was taken answers. It says `completed` and `ok` like every other report:
+/// the agent's tools read a capture by its status, and one without it was taken for a failure
+/// (BUG-078: `screen_click_label` answered ok and clicked nothing).
+fn taken_meta(operation_id: &str, at_unix_ms: u128, shot: &Shot) -> Value {
+    json!({
+        "status": "completed",
+        "code": code::OK,
+        "snapshot_id": operation_id,
+        "captured_at_unix_ms": at_unix_ms,
+        "target": shot.target,
+        "coordinate_space": "physical pixels of the virtual desktop",
+        "area": { "x": shot.area.x, "y": shot.area.y, "width": shot.area.width, "height": shot.area.height },
+        "image": { "width": shot.width, "height": shot.height },
+        "scale": shot.scale,
+        "to_screen": "x = area.x + image_x * scale; y = area.y + image_y * scale",
+        "virtual_screen": { "x": shot.screen.x, "y": shot.screen.y, "width": shot.screen.width, "height": shot.screen.height },
+        "method": "gdi_bitblt",
+    })
+}
+
 fn intersect(a: win32::Rect, b: win32::Rect) -> Option<win32::Rect> {
     let x0 = a.x.max(b.x);
     let y0 = a.y.max(b.y);
@@ -378,18 +398,7 @@ impl Desktop {
             Some(shot.png.len()),
         );
         self.flash(shot.area);
-        let meta = json!({
-            "snapshot_id": operation_id,
-            "captured_at_unix_ms": at_unix_ms,
-            "target": shot.target,
-            "coordinate_space": "physical pixels of the virtual desktop",
-            "area": { "x": shot.area.x, "y": shot.area.y, "width": shot.area.width, "height": shot.area.height },
-            "image": { "width": shot.width, "height": shot.height },
-            "scale": shot.scale,
-            "to_screen": "x = area.x + image_x * scale; y = area.y + image_y * scale",
-            "virtual_screen": { "x": shot.screen.x, "y": shot.screen.y, "width": shot.screen.width, "height": shot.screen.height },
-            "method": "gdi_bitblt",
-        });
+        let meta = taken_meta(&operation_id, at_unix_ms, &shot);
         CaptureOutcome::Taken {
             png: shot.png,
             meta,
@@ -425,6 +434,34 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-078: a capture that was taken says so in the words every report uses.
+    #[test]
+    fn a_capture_that_was_taken_says_completed_and_ok() {
+        let r = win32::Rect {
+            x: -10,
+            y: 0,
+            width: 40,
+            height: 30,
+        };
+        let shot = Shot {
+            png: Vec::new(),
+            area: r,
+            target: json!("desktop"),
+            width: 40,
+            height: 30,
+            scale: 1.0,
+            screen: r,
+        };
+        let meta = taken_meta("op", 5, &shot);
+        assert_eq!(
+            (&meta["status"], &meta["code"]),
+            (&json!("completed"), &json!("ok"))
+        );
+        assert_eq!(meta["scale"], 1.0);
+        assert_eq!(meta["area"]["x"], -10);
+        assert_eq!(meta["virtual_screen"]["width"], 40);
+    }
 
     /// BUG-055: a window with another over part of it is not captured; one over nothing of it, one
     /// minimized, or one below it does not count.

@@ -1782,6 +1782,8 @@ impl crate::agent::World for LiveTools {
                 }
                 Err(refused) => refused,
             },
+            // Where the desktop is and how large: pointer_move turns thousandths into pixels with it.
+            "status" => status(&self.desktop, &self.caller).await,
             "screen_capture" => match parse::<CaptureArgs>(tool, arguments) {
                 Ok(a) => {
                     screen_capture_for_operation(
