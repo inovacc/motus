@@ -172,6 +172,10 @@ fn is_paste(keys: &str) -> bool {
 /// The model judged one field while its keys went to another (BUG-090 c).
 fn went_to(report: &Value) -> &'static str {
     let field = &report["field"];
+    if report["verification"] == "focus_moved" {
+        return "the keyboard focus moved while the text was being sent: read the window before \
+                judging any field";
+    }
     if field.is_null() {
         return "Motus could not tell which control had the keyboard focus: read the window before \
                 judging any field";
@@ -181,15 +185,15 @@ fn went_to(report: &Value) -> &'static str {
                 another field, it did not receive them: click that field first";
     }
     if field["kind"] == "other" {
-        return "the control with the keyboard focus is not a text field: the text may have gone \
-                nowhere. Click the field you mean, then type again";
+        return "Windows does not report the control with the keyboard focus as a text field (a \
+                page or a terminal may still take text): read the window to see whether the text \
+                arrived; if it did not, click the field you mean and send it again";
     }
     match report["verification"].as_str() {
-        Some("verified") => "the focused text field now holds what was typed",
+        Some("verified") => "the focused text field now holds what was sent",
         Some("mismatch") => {
-            "the focused text field does not hold what was typed: read it before typing again"
+            "the focused text field does not hold what was sent: read it before sending again"
         }
-        Some("focus_moved") => "the keyboard focus moved while the text was being typed",
         _ => "the keys went to a text field whose text could not be read back: read the window",
     }
 }
@@ -3253,7 +3257,7 @@ mod tests {
         );
         assert!(
             said(json!({ "field": { "kind": "other", "is_password": false }, "verification": "not_available" }))
-                .contains("not a text field")
+                .contains("as a text field")
         );
         let edit = |verification: &str| {
             said(
@@ -3263,6 +3267,11 @@ mod tests {
         assert!(edit("verified").contains("now holds"));
         assert!(edit("mismatch").contains("does not hold"));
         assert!(edit("focus_moved").contains("focus moved"));
+        // A focus that moved is said first, whatever the field was before.
+        assert!(
+            said(json!({ "field": { "kind": "edit", "is_password": true }, "verification": "focus_moved" }))
+                .contains("focus moved")
+        );
         assert!(edit("not_available").contains("could not be read back"));
     }
 
