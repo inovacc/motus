@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A long `screen_text` reading of the agent says how many lines there are (`lines_total`) and where to read on
+  (`next_from_line`); `from_line` gives the rest. The agent is told not to count from a cut reading (BUG-096).
 - A `windows_list` step of an objective keeps the ids it gave (`window_ids`, numbers only), so a later step that names
   a window can be checked against the list (BUG-105).
 - The answer of `motus_execute` names the tools that were not ok (`not_ok`: tool, code, times; at most five), whatever
