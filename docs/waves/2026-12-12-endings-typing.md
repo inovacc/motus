@@ -132,7 +132,7 @@ How the proofs below are run and read.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 1.1 | - | - | - | open |
+| 1.1 | installed 0.3.5, `operations show 664e400c…`: `finish  checks_failed  {"checks":[{"equals":"<a text of the screen>",` | `a_stored_step_is_printed_without_the_texts_the_model_wrote` failed with the printing change taken out (`src/lib.rs:1632`), then passed | this branch, `task run -- operations show 664e400c9605f7c6b7b0740ed37a7992` on the store of this machine: `finish                 checks_failed  {"checks":[{"equals_chars":9,"field":"screen_text"` and `{"equals_chars":26,"field":"text"`; 0 lines hold `"equals":"`. The read-only objective of the new-step proof was not run (it spends tokens and needs the key in `P`) | proven |
 | 1.2 | - | - | - | open |
 | 1.3 | - | - | - | open |
 | 1.4 | - | - | - | open |
@@ -141,6 +141,7 @@ How the proofs below are run and read.
 
 | Date | What changed | Why |
 |---|---|---|
+| 2026-12-12 | Item 1.1 is delivered alone, in pull request #183 (`fix/finish-checks`); items 1.2 to 1.4 follow in a branch of their own | 1.1 stops a breach of the rule that the step history keeps no screen content (`AGENTS.md:47`), and its proof needs no model and no go |
 
 ### Wave 2: a run that ends without `finish`
 

@@ -1802,34 +1802,78 @@ fn origin_of(row: &Value, client: Option<(i64, i64)>) -> Option<(i64, i64)> {
     }
 }
 
-/// The arguments of a step as kept in the report: a `value` is replaced by its length, and what a
-/// model read off the screen into an evidence record (title, author, participants, event_at,
-/// project_context, related_entities) by whether it was given.
-fn recorded(arguments: &Value) -> Value {
-    let mut kept = arguments.clone();
-    for field in ["label", "value", "text", "stdin", "to"] {
-        if let Some(value) = arguments[field].as_str() {
-            kept[format!("{field}_chars")] = json!(value.chars().count());
-            if let Some(map) = kept.as_object_mut() {
-                map.remove(field);
+/// The arguments' fields whose text is kept as it is: a place on the screen (a selector), a
+/// choice among the words a tool takes (a field, an action, a key combination, a state), or a
+/// name Motus gave (an agent, a reading). Every other text is something the model wrote, which may
+/// quote the screen, and is kept only as its number of characters (BUG-115).
+const KEPT_AS_WRITTEN: [&str; 11] = [
+    "selector",
+    "to_selector",
+    "field",
+    "action",
+    "keys",
+    "button",
+    "kind",
+    "state",
+    "by",
+    "agent",
+    "reading_id",
+];
+
+/// The arguments of a step as kept in the report and as printed from the store: numbers, booleans
+/// and the fields of [`KEPT_AS_WRITTEN`] as they are; any other text, at any depth, by its number
+/// of characters (`<key>_chars`), and a list of texts by its number of items (`<key>_items`); what
+/// a model read off the screen into an evidence record (title, author, participants, event_at,
+/// project_context, related_entities) by whether it was given. Applying it to arguments it already
+/// kept changes nothing, so steps stored before it are printed the same way.
+pub(crate) fn recorded(arguments: &Value) -> Value {
+    let Some(map) = arguments.as_object() else {
+        return arguments.clone();
+    };
+    let mut kept = serde_json::Map::new();
+    for (key, value) in map {
+        let evidence = [
+            "title",
+            "author",
+            "participants",
+            "event_at",
+            "project_context",
+            "related_entities",
+        ];
+        if evidence.contains(&key.as_str()) {
+            kept.insert(format!("{key}_given"), json!(true));
+            continue;
+        }
+        match value {
+            // A key combination is kept only when it is one: any other text there is the model's.
+            Value::String(text)
+                if !KEPT_AS_WRITTEN.contains(&key.as_str())
+                    || (key == "keys" && crate::keys::parse(text).is_err()) =>
+            {
+                kept.insert(format!("{key}_chars"), json!(text.chars().count()));
+            }
+            Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_string) => {
+                if KEPT_AS_WRITTEN.contains(&key.as_str()) {
+                    kept.insert(key.clone(), value.clone());
+                } else {
+                    kept.insert(format!("{key}_items"), json!(items.len()));
+                }
+            }
+            Value::Array(items) => {
+                kept.insert(
+                    key.clone(),
+                    Value::Array(items.iter().map(recorded).collect()),
+                );
+            }
+            Value::Object(_) => {
+                kept.insert(key.clone(), recorded(value));
+            }
+            _ => {
+                kept.insert(key.clone(), value.clone());
             }
         }
     }
-    for field in [
-        "title",
-        "author",
-        "participants",
-        "event_at",
-        "project_context",
-        "related_entities",
-    ] {
-        if let Some(map) = kept.as_object_mut()
-            && map.remove(field).is_some()
-        {
-            map.insert(format!("{field}_given"), json!(true));
-        }
-    }
-    kept
+    Value::Object(kept)
 }
 
 /// Carries `objective` out and returns the report. `checkpoint` is given each step, with its
@@ -3289,6 +3333,52 @@ mod tests {
         assert!(!pasted(&"é".repeat(PASTE_ABOVE_CHARS)));
         assert!(pasted("a\nb"));
         assert!(pasted("\n"));
+    }
+
+    /// BUG-115: a step keeps no text the model wrote, at any depth; places and fixed words stay.
+    #[test]
+    fn a_step_keeps_the_texts_the_model_wrote_only_by_their_length() {
+        let kept = recorded(&json!({
+            "summary": "x",
+            "checks": [
+                { "window_id": 7, "selector": "[CLASS:Edit; INSTANCE:1]", "field": "screen_text", "equals": "" },
+                { "window_id": 7, "field": "text", "equals": "a line read off the screen" },
+            ],
+            "question": "what does it say",
+            "args": ["/c", "dir"],
+            "keys": "ctrl+a",
+            "nested": { "deep": { "note": "abc" } },
+            "double": true,
+            "title": "a page title",
+        }));
+        assert_eq!(kept["summary_chars"], 1);
+        assert_eq!(kept["checks"][0]["equals_chars"], 0);
+        assert_eq!(kept["checks"][1]["equals_chars"], 26);
+        assert_eq!(kept["checks"][0]["selector"], "[CLASS:Edit; INSTANCE:1]");
+        assert_eq!(kept["checks"][0]["field"], "screen_text");
+        assert_eq!(kept["checks"][1]["window_id"], 7);
+        assert_eq!(kept["question_chars"], 16);
+        assert_eq!(kept["args_items"], 2);
+        assert_eq!(kept["keys"], "ctrl+a");
+        assert_eq!(kept["nested"]["deep"]["note_chars"], 3);
+        assert_eq!(kept["double"], true);
+        assert_eq!(kept["title_given"], true);
+        let text = kept.to_string();
+        for written in [
+            "a line read off the screen",
+            "what does it say",
+            "a page title",
+            "dir",
+            "abc",
+        ] {
+            assert!(!text.contains(written), "{written} kept in {text}");
+        }
+        // What it kept, kept again, is the same: steps stored with counts print unchanged.
+        assert_eq!(recorded(&kept), kept);
+        // A text given as keys that is no key combination is the model's words, kept by length.
+        let words = recorded(&json!({ "keys": "a line read off the screen" }));
+        assert_eq!(words["keys_chars"], 26);
+        assert!(words["keys"].is_null());
     }
 
     /// BUG-095: an end that says nothing is refused; the answer has to be in `summary`.
