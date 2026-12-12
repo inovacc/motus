@@ -17,6 +17,11 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A capture that was taken says `completed` and `ok` like every other report. The agent's tools took one without it
+  for a failure: `screen_click_label` answered ok and clicked nothing, `screen_text` passed the whole capture report on
+  (words and places, about 20 thousand tokens a call) and `screen_changed` never compared (BUG-078, marina's operation
+  c5b968bb…).
+- `pointer_move` to a place of the desktop reads the desktop's size: the agent's world answered no `status` (BUG-079).
 - `motus operations show` says, under a step, when the window looked the same after the act and when the act kept
   evidence.
 - Bringing a window to the front is asked up to four times over about two seconds before `foreground_refused`: a
