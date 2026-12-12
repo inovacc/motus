@@ -63,9 +63,10 @@ pub(crate) const ACTING_TOOLS: [&str; 14] = [
 pub(crate) const DEFAULT_TOOLS: [&str; 3] =
     ["windows_list", "windows_inspect", "windows_control_act"];
 /// The tools of the built-in agent `desktop`: the three, the pointer and the keyboard aimed through
-/// the map, and the text of a window read on this machine. Nothing that starts a program, moves
-/// files or sends a picture to a model.
-pub(crate) const DESKTOP_TOOLS: [&str; 15] = [
+/// the map, and the text of a window read on this machine, and a question about its picture answered by the
+/// model (`screen_ask`, only while `[ai] pictures_to_model` allows it; BUG-101). Nothing that starts
+/// a program or moves files.
+pub(crate) const DESKTOP_TOOLS: [&str; 16] = [
     "windows_list",
     // The pointer over a control or a place of the desktop, nothing pressed (BUG-073).
     "pointer_move",
@@ -83,6 +84,8 @@ pub(crate) const DESKTOP_TOOLS: [&str; 15] = [
     "keyboard_press_keys",
     "keyboard_type_text",
     "screen_text",
+    // The picture, when the text read on this machine is doubtful (BUG-101).
+    "screen_ask",
     "screen_click_label",
 ];
 /// The agent built in for organising a folder (BACKLOG M-30).
@@ -538,7 +541,7 @@ mod tests {
         );
         assert!(
             !own.iter()
-                .any(|t| ["command_run", "files_apply", "screen_ask"].contains(&t.as_str())),
+                .any(|t| ["command_run", "files_apply"].contains(&t.as_str())),
             "{own:?}"
         );
         assert!(own.iter().all(|t| TOOLS.contains(&t.as_str())));
