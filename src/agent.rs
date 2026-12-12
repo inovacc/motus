@@ -608,10 +608,11 @@ pub fn offered() -> Vec<Value> {
                 "checks": { "type": "array", "items": { "type": "object", "properties": {
                     "window_id": window,
                     "selector": { "type": "string" },
-                    "field": { "type": "string", "description": "text, check, or screen_text. For screen_text use selector screen; it holds when one line read from the window contains equals, so give a short piece of one line." },
+                    "field": { "type": "string", "description": "text, check, screen_text, or window. For screen_text use selector screen; it holds when one line read from the window contains equals, so give a short piece of one line. window names the window alone, with no selector and no equals." },
                     "equals": { "type": "string", "description":
                         "For text and check: the exact text, or checked or unchecked. For screen_text: a piece of one line." },
-                }, "required": ["window_id", "selector", "field", "equals"] } },
+                    "absent": { "type": "boolean", "description": "true: what the check names must be gone. For text and screen_text, the field or window held equals earlier in this objective and no longer holds it; for window, the window was listed earlier and is not open now. Refused when this objective never saw it present." },
+                }, "required": ["window_id", "field"] } },
             }),
             &["summary"],
         ),
@@ -643,6 +644,10 @@ struct Run<'a, W> {
     origins: BTreeMap<i64, (i64, i64)>,
     /// The keyboard or the pointer was used: what it changed is not known by control, so the end needs a check.
     keyed: bool,
+    /// What this objective saw present, for a check of absence at the end (BUG-091): the texts each
+    /// field held in a map Motus read, the lines read from each window, and the windows listed or
+    /// read. Kept in memory for the run only; never in a step.
+    seen: Seen,
     /// The browser windows already read once in this run: their page's elements are there.
     woken: Vec<i64>,
     /// The windows whose last reading was refused with `elevated_window`: no map can come from them (BUG-036).
@@ -841,6 +846,12 @@ impl<W: World> Run<'_, W> {
                     by_selector.insert(selector, element_as_control(element));
                 }
             }
+            for (selector, row) in &by_selector {
+                if let Some(text) = row["text"].as_str() {
+                    self.seen.field(window, selector, text);
+                }
+            }
+            self.seen.window(window);
             self.maps.insert(window, by_selector);
             self.elevated.retain(|w| *w != window);
             self.last_window = Some(window);
@@ -1555,40 +1566,69 @@ impl<W: World> Run<'_, W> {
 
     /// Reads the windows the checks name again and compares. `Err` carries every lack at once, a
     /// malformed check alone excepted (BUG-089): the checks asked for and given, the changed
-    /// controls no check covers, and each check that did not hold.
+    /// controls no check covers, the absences never seen present (BUG-091), and each check that
+    /// did not hold.
     async fn verify(&mut self, arguments: &Value) -> Result<Vec<Value>, Lacks> {
         let empty = Vec::new();
         let checks = arguments["checks"].as_array().unwrap_or(&empty);
-        let mut asked: Vec<(i64, String, String, String)> = Vec::new();
+        let mut asked: Vec<Check> = Vec::new();
         for check in checks {
-            let (Some(window), Some(selector), Some(field), Some(equals)) = (
-                check["window_id"].as_i64(),
-                check["selector"].as_str(),
-                check["field"].as_str(),
-                check["equals"].as_str(),
-            ) else {
+            let (Some(window), Some(field)) =
+                (check["window_id"].as_i64(), check["field"].as_str())
+            else {
                 return Err(Lacks::invalid(
                     "a check needs window_id, selector, field and equals",
                 ));
             };
-            if !matches!(field, "text" | "check" | "screen_text") {
-                return Err(Lacks::invalid("field is text, check or screen_text"));
+            if !matches!(field, "text" | "check" | "screen_text" | "window") {
+                return Err(Lacks::invalid(
+                    "field is text, check, screen_text or window",
+                ));
             }
-            asked.push((
+            let absent = check["absent"] == true;
+            // A window check names the window alone; the others name what to find in it.
+            let (selector, equals) = if field == "window" {
+                (String::new(), String::new())
+            } else {
+                let (Some(selector), Some(equals)) =
+                    (check["selector"].as_str(), check["equals"].as_str())
+                else {
+                    return Err(Lacks::invalid(
+                        "a check needs window_id, selector, field and equals",
+                    ));
+                };
+                (selector.to_owned(), equals.to_owned())
+            };
+            if absent && field == "check" {
+                return Err(Lacks::invalid(
+                    "absent is for text, screen_text and window: a check box is checked or unchecked",
+                ));
+            }
+            if absent && field != "window" && equals.trim().is_empty() {
+                return Err(Lacks::invalid(
+                    "a check of absence needs the text that must be gone in equals",
+                ));
+            }
+            asked.push(Check {
                 window,
-                selector.to_owned(),
-                field.to_owned(),
-                equals.to_owned(),
-            ));
+                selector,
+                field: field.to_owned(),
+                equals,
+                absent,
+            });
         }
         let mut lacks = Lacks::default();
+        // A check of absence covers no changed control: the change itself is what is checked.
         let uncovered: Vec<&str> = self
             .changed
             .iter()
             .filter(|(window, selector)| {
-                !asked
-                    .iter()
-                    .any(|(w, s, field, _)| w == window && s == selector && field != "screen_text")
+                !asked.iter().any(|c| {
+                    c.window == *window
+                        && c.selector == *selector
+                        && matches!(c.field.as_str(), "text" | "check")
+                        && !c.absent
+                })
             })
             .map(|(_, selector)| selector.as_str())
             .collect();
@@ -1617,16 +1657,65 @@ impl<W: World> Run<'_, W> {
                 ),
             );
         }
-        let mut windows: Vec<i64> = asked.iter().map(|(w, ..)| *w).collect();
+        // An absence holds only against a presence this objective saw: never seen, it proves
+        // nothing (BUG-091).
+        let unseen = asked
+            .iter()
+            .filter(|c| c.absent && !self.seen.saw(c))
+            .count();
+        if unseen > 0 {
+            lacks.add(
+                "absent_unseen",
+                format!(
+                    "{unseen} checks of absence name what this objective never saw present: read the field or the window, or list the windows, while it is there"
+                ),
+            );
+        }
+        let mut windows: Vec<i64> = asked
+            .iter()
+            .filter(|c| matches!(c.field.as_str(), "text" | "check"))
+            .map(|c| c.window)
+            .collect();
         windows.sort_unstable();
         windows.dedup();
         for window in windows {
             self.inspect(window).await;
         }
+        // The windows open now, read once for every window check.
+        let open: Option<Vec<i64>> = if asked.iter().any(|c| c.field == "window") {
+            let list = self.world.call("windows_list", json!({})).await;
+            // A list with no array of windows read nothing: it cannot show a window is gone.
+            list["windows"]
+                .as_array()
+                .filter(|_| list["status"] == "completed")
+                .map(|all| all.iter().filter_map(|w| w["id"].as_i64()).collect())
+        } else {
+            None
+        };
         let mut held = Vec::new();
         let total = asked.len();
         let mut screen_failed: Vec<usize> = Vec::new();
-        for (window, selector, field, equals) in asked {
+        for Check {
+            window,
+            selector,
+            field,
+            equals,
+            absent,
+        } in asked
+        {
+            if field == "window" {
+                // Not read: the list failed. Read: the window is there or it is not.
+                let there = open.as_ref().map(|ids| ids.contains(&window));
+                let holds = there.is_some_and(|there| there != absent);
+                let result = json!({ "window_id": window, "field": field, "absent": absent,
+                    "matched": holds });
+                if holds {
+                    held.push(result);
+                } else {
+                    lacks.failed.push(result);
+                }
+                continue;
+            }
             if field == "screen_text" {
                 let capture = self
                     .world
@@ -1635,18 +1724,28 @@ impl<W: World> Run<'_, W> {
                         json!({"window": window, "read_text": true}),
                     )
                     .await;
-                let lines = capture["text"]["lines"].as_array();
-                let visible = capture["status"] == "completed"
-                    && !equals.trim().is_empty()
-                    && lines.is_some_and(|lines| {
-                        lines.iter().any(|line| {
-                            line["text"]
-                                .as_str()
-                                .is_some_and(|line| line.contains(&equals))
-                        })
-                    });
-                let result = json!({"window_id": window, "field": field, "matched": visible});
-                if visible {
+                let lines = capture["text"]["lines"]
+                    .as_array()
+                    .filter(|_| capture["status"] == "completed");
+                let found = lines.map(|lines| {
+                    lines.iter().any(|line| {
+                        line["text"]
+                            .as_str()
+                            .is_some_and(|line| line.contains(&equals))
+                    })
+                });
+                let holds = if absent {
+                    // A reading with no line of text read nothing: it cannot show a text is gone.
+                    lines.is_some_and(|lines| lines.iter().any(|line| line["text"].is_string()))
+                        && found == Some(false)
+                } else {
+                    !equals.trim().is_empty() && found == Some(true)
+                };
+                let mut result = json!({"window_id": window, "field": field, "matched": holds});
+                if absent {
+                    result["absent"] = json!(true);
+                }
+                if holds {
                     held.push(result);
                 } else {
                     screen_failed.push(lines.map_or(0, Vec::len));
@@ -1655,6 +1754,21 @@ impl<W: World> Run<'_, W> {
                 continue;
             }
             let row = self.maps.get(&window).and_then(|map| map.get(&selector));
+            if absent {
+                // The field is read and its text does not hold what it held before.
+                let now = row
+                    .filter(|row| row["text_withheld"] != true)
+                    .and_then(|row| row["text"].as_str());
+                let holds = now.is_some_and(|now| !now.contains(&equals));
+                let result = json!({ "window_id": window, "selector": selector, "field": field,
+                    "absent": true, "matched": holds });
+                if holds {
+                    held.push(result);
+                } else {
+                    lacks.failed.push(result);
+                }
+                continue;
+            }
             let found = match row {
                 None => Value::Null,
                 // A password field's text is never read: it cannot be compared.
@@ -1703,10 +1817,11 @@ struct Lacks {
 
 impl Lacks {
     /// The order a refusal's code is chosen in: the first lack present names it.
-    const ORDER: [&'static str; 4] = [
+    const ORDER: [&'static str; 5] = [
         "summary_missing",
         "output_contract",
         "checks_missing",
+        "absent_unseen",
         "checks_failed",
     ];
 
@@ -1752,6 +1867,83 @@ impl Lacks {
             refusal["failed"] = json!(self.failed);
         }
         refusal
+    }
+}
+
+/// One check of a `finish`, as given.
+struct Check {
+    window: i64,
+    /// Empty for a `window` check.
+    selector: String,
+    /// `text`, `check`, `screen_text` or `window`.
+    field: String,
+    /// Empty for a `window` check.
+    equals: String,
+    /// The text or the window must be gone (BUG-091).
+    absent: bool,
+}
+
+/// The most texts kept per field, and lines per window, for checks of absence.
+const SEEN_MOST: usize = 2_000;
+
+/// What an objective saw present, so a check of absence can hold against it (BUG-091). In memory
+/// for the run only.
+#[derive(Default)]
+struct Seen {
+    fields: BTreeMap<(i64, String), Vec<String>>,
+    lines: BTreeMap<i64, Vec<String>>,
+    windows: Vec<i64>,
+}
+
+impl Seen {
+    fn field(&mut self, window: i64, selector: &str, text: &str) {
+        let key = (window, selector.to_owned());
+        if self.fields.len() >= SEEN_MOST && !self.fields.contains_key(&key) {
+            return;
+        }
+        let texts = self.fields.entry(key).or_default();
+        if texts.len() < SEEN_MOST && !texts.iter().any(|t| t == text) {
+            texts.push(text.to_owned());
+        }
+    }
+
+    fn lines(&mut self, window: i64, capture: &Value) {
+        if capture["status"] != "completed" {
+            return;
+        }
+        if self.lines.len() >= SEEN_MOST && !self.lines.contains_key(&window) {
+            return;
+        }
+        let kept = self.lines.entry(window).or_default();
+        for line in capture["text"]["lines"].as_array().into_iter().flatten() {
+            if let Some(text) = line["text"].as_str()
+                && kept.len() < SEEN_MOST
+                && !kept.iter().any(|t| t == text)
+            {
+                kept.push(text.to_owned());
+            }
+        }
+    }
+
+    fn window(&mut self, window: i64) {
+        if self.windows.len() < SEEN_MOST && !self.windows.contains(&window) {
+            self.windows.push(window);
+        }
+    }
+
+    /// The check's text or window was present earlier in this objective.
+    fn saw(&self, check: &Check) -> bool {
+        match check.field.as_str() {
+            "window" => self.windows.contains(&check.window),
+            "screen_text" => self
+                .lines
+                .get(&check.window)
+                .is_some_and(|lines| lines.iter().any(|line| line.contains(&check.equals))),
+            _ => self
+                .fields
+                .get(&(check.window, check.selector.clone()))
+                .is_some_and(|texts| texts.iter().any(|t| t.contains(&check.equals))),
+        }
     }
 }
 
@@ -2088,6 +2280,7 @@ pub async fn run_as<M: Model, W: World>(
         changed: Vec::new(),
         origins: BTreeMap::new(),
         keyed: false,
+        seen: Seen::default(),
         woken: Vec::new(),
         elevated: Vec::new(),
         searched: false,
@@ -2451,16 +2644,16 @@ pub async fn run_as<M: Model, W: World>(
                             (_, None) => {
                                 refused("invalid", "from_line is a whole number, 0 or more")
                             }
-                            (Some(window), Some(from_line)) => text_seen(
-                                window,
-                                &world
+                            (Some(window), Some(from_line)) => {
+                                let capture = world
                                     .call(
                                         "screen_capture",
                                         json!({ "window": window, "read_text": true }),
                                     )
-                                    .await,
-                                from_line,
-                            ),
+                                    .await;
+                                state.seen.lines(window, &capture);
+                                text_seen(window, &capture, from_line)
+                            }
                         }
                     }
                     "screen_changed" => match call.arguments["window"].as_i64() {
@@ -2705,6 +2898,9 @@ pub async fn run_as<M: Model, W: World>(
                 &report,
             );
             if let Some(ids) = ids {
+                for id in &ids {
+                    state.seen.window(*id);
+                }
                 step["window_ids"] = json!(ids);
             }
             // The pictures and the record the action left: kept with the step, given by reference.
@@ -5858,6 +6054,152 @@ a" })]
         let report = run("write", limits(), "t", &script, &desk, &|_, _| {}, &flag).await;
         assert_eq!(report["usage"]["model_calls"], 0);
         assert_eq!(report["code"], "cancelled");
+    }
+
+    fn gone(field: &str, equals: &str) -> Value {
+        json!({ "window_id": 7, "selector": EDIT, "field": field, "equals": equals, "absent": true })
+    }
+
+    fn finish_codes(report: &Value) -> Vec<String> {
+        report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["tool"] == "finish")
+            .map(|s| s["code"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    /// BUG-091 (a): a text a field held earlier and no longer holds is a check that holds; it
+    /// covers no changed control.
+    #[tokio::test]
+    async fn a_text_seen_in_a_field_and_gone_holds_as_absent() {
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![write("gamma")]),
+            Ok(vec![write("")]),
+            Ok(vec![finish(json!([gone("text", "gamma")]))]),
+            Ok(vec![finish(json!([gone("text", "gamma"), text_is("")]))]),
+        ]);
+        let desk = Desk::new();
+        let report = go(&script, &desk, limits()).await;
+        assert_eq!(report["code"], "done", "{report}");
+        assert_eq!(
+            finish_codes(&report),
+            ["checks_missing", "done"],
+            "{report}"
+        );
+    }
+
+    /// BUG-091: an absence never seen present is refused; one seen and still there fails.
+    #[tokio::test]
+    async fn an_absence_never_seen_is_refused_and_one_still_there_fails() {
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![finish(json!([gone("text", "zzzz-never-shown")]))]),
+            // The field holds "old": seen, and still there.
+            Ok(vec![finish(json!([gone("text", "old")]))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let desk = Desk::new();
+        let report = go(&script, &desk, limits()).await;
+        assert_eq!(
+            finish_codes(&report),
+            ["absent_unseen", "checks_failed", "answered"],
+            "{report}"
+        );
+    }
+
+    /// A desk whose window list and screen readings change from one call to the next.
+    struct Shifting {
+        lists: Mutex<Vec<Vec<i64>>>,
+        readings: Mutex<Vec<Vec<&'static str>>>,
+    }
+
+    impl World for Shifting {
+        async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+            fn next<T: Clone>(queue: &Mutex<Vec<T>>) -> T {
+                let mut queue = queue.lock().expect("queue");
+                if queue.len() > 1 {
+                    queue.remove(0)
+                } else {
+                    queue[0].clone()
+                }
+            }
+            match tool {
+                "windows_list" => {
+                    let ids = next(&self.lists);
+                    let windows: Vec<Value> = ids.iter().map(|id| json!({ "id": id })).collect();
+                    json!({ "status": "completed", "code": "ok", "windows": windows })
+                }
+                "screen_capture" => {
+                    let lines: Vec<Value> = next(&self.readings)
+                        .iter()
+                        .map(|text| json!({ "text": text }))
+                        .collect();
+                    json!({ "status": "completed", "code": "ok", "text": { "lines": lines } })
+                }
+                _ => json!({ "status": "completed", "code": "ok" }),
+            }
+        }
+    }
+
+    /// BUG-091 (b): a window listed earlier and not open now holds as gone; one never listed is
+    /// refused.
+    #[tokio::test]
+    async fn a_window_listed_and_closed_holds_as_absent() {
+        let window_gone = |id: i64| json!({ "window_id": id, "field": "window", "absent": true });
+        let script = Script::of(vec![
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![finish(json!([window_gone(9)]))]),
+            Ok(vec![finish(json!([window_gone(8)]))]),
+        ]);
+        let world = Shifting {
+            lists: Mutex::new(vec![vec![7, 8], vec![7]]),
+            readings: Mutex::new(vec![vec![]]),
+        };
+        let report = run(
+            "close it",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(finish_codes(&report), ["absent_unseen", "done"], "{report}");
+    }
+
+    /// BUG-091: a line read earlier and gone holds; a reading with no lines read nothing.
+    #[tokio::test]
+    async fn a_line_gone_from_the_screen_holds_and_an_empty_reading_does_not() {
+        let line_gone = json!({ "window_id": 7, "selector": "screen", "field": "screen_text",
+            "equals": "gamma", "absent": true });
+        let script = Script::of(vec![
+            Ok(vec![("screen_text", json!({ "window": 7 }))]),
+            Ok(vec![finish(json!([line_gone.clone()]))]),
+            Ok(vec![finish(json!([line_gone]))]),
+        ]);
+        let world = Shifting {
+            lists: Mutex::new(vec![vec![7]]),
+            readings: Mutex::new(vec![vec!["alpha gamma"], vec![], vec!["alpha"]]),
+        };
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["screen_text".into()]),
+                ..Brief::default()
+            },
+            "clear it",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(finish_codes(&report), ["checks_failed", "done"], "{report}");
     }
 
     /// BUG-089: one refusal names every lack, so one more call is enough.
