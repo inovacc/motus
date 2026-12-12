@@ -656,7 +656,8 @@ fn listed_by_title(title: &str, owner_titled: impl FnOnce() -> bool) -> bool {
     !title.is_empty() || owner_titled()
 }
 
-/// Whether the direct owner of `hwnd` is a shown window with a title.
+/// Whether the direct owner of `hwnd` is a shown, uncloaked window with a title: one the list
+/// itself would hold (Codex).
 fn owned_by_titled(hwnd: HWND) -> bool {
     // SAFETY: the calls below only read properties of window handles; a stale handle makes them
     // fail, which answers false.
@@ -664,6 +665,7 @@ fn owned_by_titled(hwnd: HWND) -> bool {
         match GetWindow(hwnd, GW_OWNER) {
             Ok(owner) if !owner.is_invalid() => {
                 IsWindowVisible(owner).as_bool()
+                    && !is_cloaked(owner)
                     && !read_text(|b| GetWindowTextW(owner, b)).is_empty()
             }
             _ => false,
