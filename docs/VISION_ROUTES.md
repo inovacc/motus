@@ -1,5 +1,5 @@
 # Vision routes: which model read the screen best
-<!-- rev:002 (RFC 3339) 2026-12-12T04:10:06Z -->
+<!-- rev:003 (RFC 3339) 2026-12-12T04:18:19Z -->
 
 Operator, 2026-12-12: sessions may change the route Motus reads pictures with and keep which one was most accurate.
 One row per reading a session judged. The route is `[ai] model` of config.toml at the time of the run (BACKLOG M-55
@@ -13,8 +13,9 @@ makes it an argument and moves this table into the application).
 | 2026-12-12 | planchet | anthropic/fast | 0.3.6-rc.1 | 29b86246de101b02b9911b55f3d6073d | tray clock 00:51 and date 12/12/2026 | time wrong, date right | "0&51"; took PTB2 for an AM/PM marker; says it read by OCR; 3 calls, 11 412 input tokens |
 | 2026-12-12 | planchet | anthropic/medium | 0.3.6-rc.1 | 4981773b38a26e9d69a9ceeefb32b9d8 | tray clock about 00:54 and date | time wrong, date right | "Off 54" (OCR); ended needs_operator after a repeated reading was refused; 7 calls, 31 822 input tokens |
 | 2026-12-12 | planchet | anthropic/smart | 0.3.6-rc.1 | 5db8e75a365e8b559fcd4e191f51e96f | tray clock about 00:57 and date | time not read, date right | ended done with the time unread; 8 calls, 36 091 input tokens |
-| 2026-12-12 | planchet | anthropic/max | 0.3.6-rc.1 | 779ea8f2c926a3d966c6d1b89e66a0f4 | tray clock 01:01 and date | right | named PTB2 as the input indicator; says it read a screen capture; 4 calls, 15 694 input tokens |
+| 2026-12-12 | planchet | anthropic/max | 0.3.6-rc.1 | 779ea8f2c926a3d966c6d1b89e66a0f4 | tray clock 01:01 and date | right | named PTB2 as the input indicator; its summary says "via a screen capture" but its steps are windows_list, screen_text, screen_text, finish; 4 calls, 15 694 input tokens |
 
-One run per route, same objective, same guest (Windows 10, 1615x920 frame). What differs between the rows is not only
-the model: fast and medium answered from the OCR text, max asked for the picture. Open: whether the picture reached
-the model on the three cheaper routes (BUG-101).
+One run per route, same objective, same guest (Windows 10, 1615x920 frame). No run sent a picture to the model: the
+step lists hold `screen_text` only, no `screen_ask` (planchet, from each report). The four routes were given OCR text
+and differ in what they made of it; these rows compare reasoning over OCR, not vision. The summary of max names a
+source it did not use (BUG-101).
