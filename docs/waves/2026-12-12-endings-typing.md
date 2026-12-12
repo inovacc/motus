@@ -163,7 +163,7 @@ How the proofs below are run and read.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 2.1 | - | - | - | open |
+| 2.1 | by the code at 008ca84: the three limit endings answer `not finished after …` only, and `do` prints no step that was not ok | `a_limit_ending_says_the_answer_offered_and_not_checked` (step, token and time limits, and a request refused twice) failed with the keeping of the offered answer taken out, then passed; `an_objective_prints_the_window_in_front_at_its_end` covers the `not ok:` line | not run: the `exec` spends model tokens and needs the platform key in `P` | built |
 | 2.2 | - | - | - | already built |
 | 2.3 | - | - | - | already built |
 | 2.4 | - | - | - | already built |

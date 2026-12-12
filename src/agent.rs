@@ -3072,7 +3072,12 @@ pub async fn run_as<M: Model, W: World>(
                 "content": for_model(&report) }));
         }
     };
-    let (status, code, summary, checks) = ending;
+    let (status, code, mut summary, checks) = ending;
+    // Every other ending that is not an answer says the answer offered too: a cancel, a request
+    // refused twice, the person needed (BUG-110 b, Codex).
+    if status != "completed" && offered.is_some() && !summary.contains("; not checked: ") {
+        summary.push_str(&not_checked(&offered));
+    }
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let model_ms = u64::try_from(model_ms).unwrap_or(u64::MAX);
     let mut report = json!({
@@ -6737,6 +6742,19 @@ a" })]
         let summary = report["summary"].as_str().unwrap_or_default();
         assert!(
             summary.ends_with("; not checked: none offered"),
+            "{summary}"
+        );
+        // The same request refused twice ends the run for the person: it says the answer too.
+        let report = go(
+            &Script::of(vec![refused(1), refused(1)]),
+            &Desk::new(),
+            limits(),
+        )
+        .await;
+        assert_eq!(report["code"], "needs_operator", "{report}");
+        let summary = report["summary"].as_str().unwrap_or_default();
+        assert!(
+            summary.ends_with("; not checked: window 7 is in front"),
             "{summary}"
         );
     }
