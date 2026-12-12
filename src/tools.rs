@@ -1517,6 +1517,7 @@ pub(crate) fn live_tools_for_test(
     caller: &Caller,
 ) -> impl crate::agent::World {
     LiveTools {
+        clipboard_secret: false,
         desktop: Arc::clone(desktop),
         caller: caller.clone(),
         guard: crate::policy::Guard {
@@ -1543,6 +1544,8 @@ fn child_cancel_token(
 
 /// Motus's own tools for an objective, run for the caller that gave it.
 struct LiveTools {
+    /// The objective was given with a secret on the clipboard: a run it starts keeps the rule.
+    clipboard_secret: bool,
     desktop: Arc<Desktop>,
     caller: Caller,
     /// The objective's caller is held to its own level for every tool the objective uses.
@@ -1605,7 +1608,7 @@ impl LiveTools {
                 );
             };
             let asked = crate::mcp::ExecuteArgs {
-                clipboard_secret: None,
+                clipboard_secret: Some(self.clipboard_secret),
                 acquisition: None,
                 objective: objective.to_owned(),
                 agent: Some(agent.to_owned()),
@@ -2207,7 +2210,7 @@ fn prepare_with_budget(
         mission_budget: mission_budget.clone(),
     };
     let limits = crate::agent::Limits {
-        clipboard_secret: false,
+        clipboard_secret: a.clipboard_secret.unwrap_or(false),
         // An agent narrows what the caller allows and never widens it.
         allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
         // An agent that may not change things may not browse either (Codex review of M-51).
@@ -2254,6 +2257,7 @@ fn prepare_with_budget(
         objective,
         model,
         world: LiveTools {
+            clipboard_secret: limits.clipboard_secret,
             desktop: Arc::clone(d),
             caller: caller.clone(),
             guard: crate::policy::Guard {
@@ -4149,6 +4153,7 @@ fn start_acquirer(
     let desktop = Arc::clone(d);
     let next = Arc::clone(d);
     let tools = LiveTools {
+        clipboard_secret: false,
         desktop: Arc::clone(d),
         caller: caller.clone(),
         // The acts are checked by the acquisition's own rules, not by the caller's level; the
@@ -5547,6 +5552,7 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             return;
         }
         let world = LiveTools {
+            clipboard_secret: false,
             desktop: Arc::clone(d),
             caller,
             guard,
