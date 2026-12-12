@@ -1762,6 +1762,11 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => windows_set_state(&self.desktop, &self.caller, a).await,
                 Err(refused) => refused,
             },
+            // The size and place of a window, for an objective (BACKLOG M-57).
+            "windows_move" => match parse::<MoveWindowArgs>(tool, arguments) {
+                Ok(a) => windows_move(&self.desktop, &self.caller, a).await,
+                Err(refused) => refused,
+            },
             "windows_close" => match parse::<CloseWindowArgs>(tool, arguments) {
                 Ok(a) => windows_close(&self.desktop, &self.caller, a).await,
                 Err(refused) => refused,

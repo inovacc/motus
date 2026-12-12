@@ -17,10 +17,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 22] = [
+pub(crate) const TOOLS: [&str; 23] = [
     "pointer_move",
     "browser_go",
     "windows_set_state",
+    "windows_move",
     "windows_close",
     "agent_run",
     "screen_text",
@@ -43,9 +44,10 @@ pub(crate) const TOOLS: [&str; 22] = [
 ];
 /// The tools that change the desktop, the files or another agent's run: an agent offered none of them
 /// only reads (BUG-053).
-pub(crate) const ACTING_TOOLS: [&str; 14] = [
+pub(crate) const ACTING_TOOLS: [&str; 15] = [
     "pointer_move",
     "windows_set_state",
+    "windows_move",
     "windows_close",
     "windows_activate",
     "windows_control_act",
@@ -66,7 +68,7 @@ pub(crate) const DEFAULT_TOOLS: [&str; 3] =
 /// the map, and the text of a window read on this machine, and a question about its picture answered by the
 /// model (`screen_ask`, only while `[ai] pictures_to_model` allows it; BUG-101). Nothing that starts
 /// a program or moves files.
-pub(crate) const DESKTOP_TOOLS: [&str; 16] = [
+pub(crate) const DESKTOP_TOOLS: [&str; 17] = [
     "windows_list",
     // The pointer over a control or a place of the desktop, nothing pressed (BUG-073).
     "pointer_move",
@@ -75,6 +77,8 @@ pub(crate) const DESKTOP_TOOLS: [&str; 16] = [
     "windows_activate",
     // The frame of a window without the pointer (BACKLOG M-45): AutoIt-style window acts, not clicks.
     "windows_set_state",
+    // A window's outer size and place (M-57).
+    "windows_move",
     "windows_close",
     "windows_inspect",
     "windows_control_act",

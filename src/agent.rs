@@ -386,6 +386,17 @@ fn offered_by_definition() -> Vec<Value> {
             &["window_id", "state"],
         ),
         tool(
+            "windows_move",
+            "Set a window's outer size and place without the pointer: never drag its frame or use its \
+             system menu for that. x and y are its left and top edges and width and height its outer \
+             size, in pixels, in the coordinates of windows_list; omit any to keep it. A maximized \
+             window is restored first. The answer gives the frame asked for and the frame the window \
+             really got (bounds): read it, a window may refuse a size.",
+            json!({ "window_id": { "type": "integer" }, "x": { "type": "integer" }, "y": { "type": "integer" },
+                "width": { "type": "integer", "minimum": 1 }, "height": { "type": "integer", "minimum": 1 } }),
+            &["window_id"],
+        ),
+        tool(
             "browser_go",
             "In a browser window (a window whose process is a browser, as windows_list shows), open \
              an address in its address bar, or go back or forward. `to` is an http:// or https:// \
@@ -2602,11 +2613,11 @@ pub async fn run_as<M: Model, W: World>(
                     },
                     // The frame of a window, without the pointer (BACKLOG M-45): as windows_activate, only
                     // an objective that may change things, and never an acquisition.
-                    "windows_set_state" | "windows_close" => {
-                        let tool = if call.name == "windows_close" {
-                            "windows_close"
-                        } else {
-                            "windows_set_state"
+                    "windows_set_state" | "windows_close" | "windows_move" => {
+                        let tool = match call.name.as_str() {
+                            "windows_close" => "windows_close",
+                            "windows_move" => "windows_move",
+                            _ => "windows_set_state",
                         };
                         match call.arguments["window_id"].as_i64() {
                             Some(window) if limits.allow_mutations && !limits.acquisition => {
@@ -2614,6 +2625,14 @@ pub async fn run_as<M: Model, W: World>(
                                     json!({"window_id": window, "idempotency_key": state.key()});
                                 if tool == "windows_set_state" {
                                     arguments["state"] = call.arguments["state"].clone();
+                                }
+                                // The frame asked for; a value left out is kept (M-57).
+                                if tool == "windows_move" {
+                                    for key in ["x", "y", "width", "height"] {
+                                        if !call.arguments[key].is_null() {
+                                            arguments[key] = call.arguments[key].clone();
+                                        }
+                                    }
                                 }
                                 world.call(tool, arguments).await
                             }
@@ -6545,6 +6564,73 @@ a" })]
         .await;
         assert_eq!(report["code"], "needs_operator", "{report}");
         assert_eq!(report["usage"]["model_calls"], 5, "{report}");
+    }
+
+    /// M-57: an objective sets a window's size and place; the engine gets the frame asked for,
+    /// with what was left out left out, and a read-only objective is refused.
+    #[tokio::test]
+    async fn an_objective_sets_a_window_size_through_windows_move() {
+        struct Frames(Mutex<Vec<Value>>);
+        impl World for Frames {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                assert_eq!(tool, "windows_move");
+                self.0.lock().unwrap().push(arguments);
+                json!({ "status": "completed", "code": "ok", "window_id": 7,
+                    "bounds": { "x": 0, "y": 0, "width": 1280, "height": 900 } })
+            }
+        }
+        let brief = Brief {
+            tools: Some(vec!["windows_move".into()]),
+            ..Brief::default()
+        };
+        let moved = || {
+            Ok(vec![(
+                "windows_move",
+                json!({ "window_id": 7, "width": 1280 }),
+            )])
+        };
+        let script = Script::of(vec![moved(), Ok(vec![finish(json!([]))])]);
+        let world = Frames(Mutex::new(Vec::new()));
+        let report = run_as(
+            &brief,
+            "make it 1280 wide",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][0]["code"], "ok", "{report}");
+        let sent = world.0.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["width"], 1280);
+        assert!(
+            sent[0]["height"].is_null() && sent[0]["x"].is_null(),
+            "{sent:?}"
+        );
+        // Reading only: refused, the engine never asked.
+        let mut read_only = limits();
+        read_only.allow_mutations = false;
+        let script = Script::of(vec![moved(), Ok(vec![finish(json!([]))])]);
+        let world = Frames(Mutex::new(Vec::new()));
+        let report = run_as(
+            &brief,
+            "make it 1280 wide",
+            read_only,
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            report["steps"][0]["code"], "mutation_not_allowed",
+            "{report}"
+        );
+        assert!(world.0.lock().unwrap().is_empty());
     }
 
     /// BUG-089: one refusal names every lack, so one more call is enough.
