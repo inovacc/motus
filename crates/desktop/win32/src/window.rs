@@ -105,8 +105,9 @@ pub fn is_shown(window: WindowId) -> bool {
     .as_bool()
 }
 
-/// Every visible, uncloaked top-level window with a title and at least 32 pixels on a side (or
-/// minimized), in Z order (topmost first).
+/// Every visible, uncloaked top-level window with a title, or with none and an owner that has one
+/// (a dialog, BUG-120), and at least 32 pixels on a side (or minimized), in Z order (topmost
+/// first).
 pub fn list_windows() -> Result<Vec<WindowInfo>, Error> {
     let mut handles: Vec<HWND> = Vec::new();
     // SAFETY: `collect` only pushes into the Vec passed through lparam, which outlives the call.
@@ -618,7 +619,9 @@ fn describe(hwnd: HWND, foreground: HWND, titled_only: bool) -> Option<WindowInf
             return None;
         }
         let title = read_text(|b| GetWindowTextW(hwnd, b));
-        if titled_only && title.is_empty() {
+        // A dialog of a titled window (a browser's F12 prompt) has no title of its own: it is
+        // listed and acted on like its owner (BUG-120). The taskbar, owned by nothing, is not.
+        if titled_only && !listed_by_title(&title, || owned_by_titled(hwnd)) {
             return None;
         }
         let bounds = frame_bounds(hwnd)?;
@@ -646,6 +649,29 @@ fn describe(hwnd: HWND, foreground: HWND, titled_only: bool) -> Option<WindowInf
 /// works in (BUG-050: a 16x16 tool window was listed as an open window). A minimized window keeps
 /// its listing whatever its frame reads.
 const SMALLEST_SIDE: i32 = 32;
+
+/// Whether a window with this title is in the list of open windows: a title, or none and an owner
+/// that has one (a dialog, BUG-120). The owner is looked up only for a window with no title.
+fn listed_by_title(title: &str, owner_titled: impl FnOnce() -> bool) -> bool {
+    !title.is_empty() || owner_titled()
+}
+
+/// Whether the direct owner of `hwnd` is a shown, uncloaked window with a title: one the list
+/// itself would hold (Codex).
+fn owned_by_titled(hwnd: HWND) -> bool {
+    // SAFETY: the calls below only read properties of window handles; a stale handle makes them
+    // fail, which answers false.
+    unsafe {
+        match GetWindow(hwnd, GW_OWNER) {
+            Ok(owner) if !owner.is_invalid() => {
+                IsWindowVisible(owner).as_bool()
+                    && !is_cloaked(owner)
+                    && !read_text(|b| GetWindowTextW(owner, b)).is_empty()
+            }
+            _ => false,
+        }
+    }
+}
 
 fn too_small(bounds: Rect, minimized: bool) -> bool {
     !minimized && (bounds.width < SMALLEST_SIDE || bounds.height < SMALLEST_SIDE)
@@ -814,6 +840,17 @@ mod tests {
                 .iter()
                 .any(|l| l.id == taskbar)
         );
+    }
+
+    /// BUG-120: a window with no title is listed only when its owner has one (a dialog); the owner
+    /// is not looked up for a titled window.
+    #[test]
+    fn a_window_with_no_title_is_listed_only_as_the_dialog_of_a_titled_one() {
+        assert!(listed_by_title("Notepad", || panic!(
+            "not looked up for a titled window"
+        )));
+        assert!(listed_by_title("", || true));
+        assert!(!listed_by_title("", || false));
     }
 
     #[test]
