@@ -79,7 +79,7 @@ rule that only destructive acts are asked first; editing a draft is not one.
   * **Read-only proofs:** items 1.1 and 1.2 are proven read-only.
   * **No unguarded keys in wave 1:** no wave 1 proof presses keys. 1.3 (a) types (guarded at every key) and presses a button of the page.
   * **Decision 7:** the VM is added.
-  * **I8's alt+tab target:** moot. 3.1's proof now uses the page's `Open later` window, a front change made by no act of the objective.
+  * **I8's alt+tab target:** moot. 3.1's proof now brings a window of another program (Notepad, started 15 s after its command) to the front between two acts of the objective.
 
 ### [Z9] `egm-zoom-out`: Major. Item 3.2 rebuilds a role map
 * ***AI Suggestion:*** PROPOSE FIX
@@ -149,4 +149,21 @@ The resolved file has four waves, 13 items and 16 rows: 16 + 0 + 11 + 123 = 150.
 
 ## Codex
 
-(written after Codex's run on the resolved file)
+
+Codex `codex exec -s read-only` with the "Plan" prompt of `judge.md`, on the resolved file at cf4f965.
+
+* **First run:** inconclusive. Codex's file read was cut short, and it looked for a `docs/ROADMAP.md` this repository
+  does not have, so it judged nothing (exit 0).
+* **Second run:** the same prompt, plus the sentence that the repository has no roadmap and that the file is read
+  in line ranges. Its answer is `codex_plan.md`: seven findings and a `CLEAN:` line on the row citations.
+
+| Codex finding | Answer |
+|---|---|
+| [PROOF] 1.4: the proof shows only `do` output, not the compact answer | Answered, not changed. `motus do` prints from the compact answer: `objective` calls `motus_execute` through `engine_call` (`src/lib.rs:1012`), and `motus_execute_for_mcp` returns `compact_execute_report` (`src/tools.rs:3067-3073`). So the `do` line can exist only if the compact answer carries the field. The "with and without" cases are the test's, not the proof's |
+| [PROOF] 2.1 and [ACCEPTANCE] 2.1: only `step_limit` is proven; BUG-110 names `token_limit` | Applied. A second command with `"max_tokens":1000` (the least allowed, `src/mcp.rs:427`) expects `"code": "token_limit",` and `not checked: `. The time limit is covered by the test only |
+| [PROOF] 2.5: the sequence cannot give two `window_covered` refusals with an `ok` between them | Contested. The objective asks for four readings: `a` while covered (refused), `a` brought forward (`ok`), `b` brought forward, then `a` read again with the same request (refused a second time). That is two refusals of one request with an `ok` between them; at the base the second one ends the run (`src/agent.rs:2651-2664`). Listed for the operator: Codex reads one refusal, this file reads two |
+| [PROOF] 3.1: `Open later` opens a window of the same program, which `front_moved` lets through | Applied. The proof now brings forward a window of another program: Notepad, started by the session 15 s after its command, between the `windows_activate` step and the key press. Its precondition line is the Notepad process's start time between the two steps |
+| [ACCEPTANCE] 3.2: BUG-064 asks for the name too | Answered, not changed. The name is listed as a part left open under "Not in this run", because a report carries counts and field kinds only (`AGENTS.md:47`) |
+| [MISSING] counts: 94 and 53 not established from the cited excerpts | Answered, not changed. The counts come from the readings stated in the header line (`Register reading`), at rev 145 and rev 156. Codex did not recount them, so they are listed as not checked by Codex in the pull request |
+
+Codex left no finding marked CRITICAL.
