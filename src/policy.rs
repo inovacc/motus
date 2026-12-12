@@ -126,6 +126,15 @@ pub(crate) fn impact(tool: &str) -> Impact {
 /// closes what is in front or deletes without the bin cannot be undone, whatever the tool's class.
 pub(crate) fn impact_of(tool: &str, arguments: &serde_json::Value) -> Impact {
     let base = impact(tool);
+    // A capture with a question sends the picture to the model: that leaves the machine and spends
+    // the budget, whatever a capture alone is (Codex review of BUG-101).
+    if tool == "screen_capture"
+        && arguments["ask"]
+            .as_str()
+            .is_some_and(|question| !question.trim().is_empty())
+    {
+        return base.max(Impact::External);
+    }
     let closes = |keys: &str| {
         let mut parts: Vec<String> = keys
             .split('+')
@@ -445,6 +454,22 @@ mod call_tests {
         );
         assert_eq!(
             impact_of("status", &json!({"keys": "alt+f4"})),
+            Impact::Read
+        );
+        // A capture alone looks; a capture with a question is a model call; a blank question is none.
+        assert_eq!(
+            impact_of("screen_capture", &json!({"window": 7})),
+            Impact::Read
+        );
+        assert_eq!(
+            impact_of(
+                "screen_capture",
+                &json!({"window": 7, "ask": "what time is it"})
+            ),
+            Impact::External
+        );
+        assert_eq!(
+            impact_of("screen_capture", &json!({"window": 7, "ask": " "})),
             Impact::Read
         );
         assert_eq!(
