@@ -110,11 +110,24 @@ fn write_image(dir: &Path, n: usize, tool: &str, png: &[u8]) -> std::io::Result<
             .open(&path)
         {
             Ok(mut file) => {
-                file.write_all(png)?;
+                // A picture cut short is not left as if it were one: the file goes, the error names it.
+                if let Err(e) = file.write_all(png) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(std::io::Error::new(
+                        e.kind(),
+                        format!("{}: {e}", path.display()),
+                    ));
+                }
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+            Err(e) => {
+                return Err(std::io::Error::new(
+                    e.kind(),
+                    format!("{}: {e}", path.display()),
+                ));
+            }
         }
     }
     Err(std::io::Error::new(
@@ -228,12 +241,11 @@ pub async fn call_each(
             (Some(dir), Some(png)) => match write_image(dir, index + 1, &call.tool, png) {
                 Ok(path) => Some(path),
                 Err(e) => {
-                    let path = image_path(dir, index + 1, &call.tool);
                     lines.push(json!({
-                            "tool": call.tool,
-                            "is_error": true,
-                            "error": format!("the image could not be written to {}: {e}", path.display()),
-                        }));
+                        "tool": call.tool,
+                        "is_error": true,
+                        "error": format!("the image could not be written: {e}"),
+                    }));
                     give_back(
                         forward,
                         &calls[index + 1..],
