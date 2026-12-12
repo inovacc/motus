@@ -187,8 +187,10 @@ const INPUT_TOOLS: [&str; 9] = [
 
 /// The acts that leave their window in front (BUG-045): an activation is not an input tool and is
 /// recorded where it answers.
-const FRONTING_TOOLS: [&str; 5] = [
+const FRONTING_TOOLS: [&str; 6] = [
     "keyboard_type_text",
+    // It activates the browser window itself (Codex).
+    "browser_go",
     "keyboard_press_keys",
     "screen_click_label",
     "control_click",
@@ -208,6 +210,8 @@ fn changes_front(keys: &str) -> bool {
         "ctrl+escape",
         "alt+esc",
         "alt+escape",
+        // Closes the window in front: what comes there is not this objective's act (Codex).
+        "alt+f4",
     ]
     .contains(&keys.as_str())
 }
@@ -6748,6 +6752,8 @@ a" })]
         // After the alt+tab: none, since that key changed the front itself.
         assert_eq!(named[..3], [None, Some(7), Some(7)], "{report}");
         assert_eq!(named[3], None, "{report}");
+        assert!(changes_front("Alt + F4") && changes_front("win+tab") && !changes_front("ctrl+a"));
+        assert!(FRONTING_TOOLS.contains(&"browser_go"));
         let refused = report["steps"]
             .as_array()
             .unwrap()
