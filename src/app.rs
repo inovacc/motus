@@ -918,7 +918,7 @@ fn mode_line(asked: &str, up: bool, running: Option<&str>) -> String {
     }
 }
 
-pub(crate) fn status(lines: &Lines) -> Outcome {
+pub(crate) fn status(lines: &Lines, running: Option<&str>) -> Outcome {
     let (paths, config) = load()?;
     let up = std::net::TcpStream::connect_timeout(
         &([127, 0, 0, 1], config.server.port).into(),
@@ -931,12 +931,9 @@ pub(crate) fn status(lines: &Lines) -> Outcome {
         .server
         .mode_with(paths.ai_key.is_file() || crate::relay::active())
         .name();
-    // The running Motus is asked which mode it loaded: its gate goes by that, not by the file.
-    let running = up
-        .then(|| crate::engine_call("motus status", "status", &serde_json::json!({})).ok())
-        .flatten()
-        .and_then(|answer| answer["mode"].as_str().map(str::to_owned));
-    lines(&mode_line(asked, up, running.as_deref()));
+    // `running` is the mode the Motus that is up says it loaded: its gate goes by that, not by
+    // the file. The caller asked it; this function starts nothing.
+    lines(&mode_line(asked, up, running));
     lines(&format!("folder    {}", paths.dir.display()));
     // The folder of Motus 0.2 and earlier, still on disk: no longer read (BACKLOG M-40).
     if let Some(old) = crate::config::old_home() {

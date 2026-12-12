@@ -316,13 +316,20 @@ pub fn control_pipe_name() -> Result<String, Error> {
 #[cfg(feature = "server")]
 /// Whether a Motus server listens on the configured port: `Ok(0)` yes, `Ok(1)` no.
 pub fn status(lines: Lines) -> Outcome {
+    status_with(lines, None)
+}
+
+/// As [`status`], with the mode the Motus that is running answered to its `status` tool, when the
+/// caller asked it: the line then says that mode, and names the configuration when it differs.
+#[cfg(feature = "server")]
+pub fn status_with(lines: Lines, running_mode: Option<String>) -> Outcome {
     #[cfg(windows)]
     {
-        app::status(&lines)
+        app::status(&lines, running_mode.as_deref())
     }
     #[cfg(not(windows))]
     {
-        let _ = lines;
+        let _ = (lines, running_mode);
         Err(not_windows())
     }
 }
