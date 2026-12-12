@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus operations show` says, under a step, when the window looked the same after the act and when the act kept
+  evidence.
 - Bringing a window to the front is asked up to four times over about two seconds before `foreground_refused`: a
   notification of Windows that holds the front for a moment no longer ends a run (BUG-076, marina's operation
   954f4083…).
