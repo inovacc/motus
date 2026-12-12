@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Bringing a window to the front is asked up to four times over about two seconds before `foreground_refused`: a
+  notification of Windows that holds the front for a moment no longer ends a run (BUG-076, marina's operation
+  954f4083…).
 - The agent has a `pointer_move` tool: the pointer goes to the middle of a control of the map (a menu or a tooltip
   that opens under it) or to a place of the desktop in thousandths, and nothing is pressed (BUG-073).
 - A candidate version (`0.3.5-rc.1`) counts as the version it is a candidate of: the updater does not offer it an

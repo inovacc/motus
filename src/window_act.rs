@@ -313,14 +313,28 @@ fn missing(id: i64) -> ActOutcome {
     }
 }
 
+/// How many times an activation is asked, and the wait between two: about two seconds in all.
+const ACTIVATE_TRIES: u32 = 4;
+const ACTIVATE_WAIT_MS: u64 = 700;
+
 /// Puts window `id` in front and reads back which window is. The read-back is its own call after
 /// the attempt: what `raise` returned is not the verdict.
 pub fn activate(sys: &dyn WindowSystem, id: i64) -> ActOutcome {
     if !sys.exists(id) {
         return missing(id);
     }
-    let raised = sys.raise(id);
-    let foreground = sys.foreground();
+    let mut raised = sys.raise(id);
+    let mut foreground = sys.foreground();
+    // Another window can hold the front for a moment (a notification of Windows): it is asked
+    // again a few times before the refusal is the answer (BUG-076).
+    for _ in 1..ACTIVATE_TRIES {
+        if foreground == Some(id) {
+            break;
+        }
+        sys.pause(ACTIVATE_WAIT_MS);
+        raised = sys.raise(id);
+        foreground = sys.foreground();
+    }
     let (status, code) = activation_verdict(id, foreground);
     let detail = match (status, raised) {
         (Status::Completed, _) => Some(format!("window {id} is in front")),
@@ -928,6 +942,9 @@ mod tests {
         present: bool,
         /// Where the foreground is after `raise`.
         front_after: Option<i64>,
+        /// Where the foreground is once this many pauses were taken: a window that held the front
+        /// for a moment and let go.
+        front_after_pauses: Option<(usize, i64)>,
         /// Whether the window is minimized after `minimize`.
         minimized_after: Option<bool>,
         raise_error: Option<&'static str>,
@@ -969,6 +986,7 @@ mod tests {
             Self {
                 present: true,
                 front_after: None,
+                front_after_pauses: None,
                 minimized_after: Some(true),
                 raise_error: None,
                 calls: RefCell::new(Vec::new()),
@@ -1100,7 +1118,10 @@ mod tests {
         }
         fn foreground(&self) -> Option<i64> {
             self.calls.borrow_mut().push("foreground");
-            self.front_after
+            match self.front_after_pauses {
+                Some((pauses, front)) if self.pauses.borrow().len() >= pauses => Some(front),
+                _ => self.front_after,
+            }
         }
         fn is_minimized(&self, _: i64) -> Option<bool> {
             self.calls.borrow_mut().push("is_minimized");
@@ -1138,9 +1159,45 @@ mod tests {
                 foreground_is_target: false,
             })
         );
-        // The verdict came after a read of the foreground, not from what raise returned.
+        // The verdict came after a read of the foreground, not from what raise returned; it was
+        // asked four times, with a wait between, before the refusal was the answer.
         assert_eq!(
             sys.calls.borrow().as_slice(),
+            [
+                "exists",
+                "raise",
+                "foreground",
+                "raise",
+                "foreground",
+                "raise",
+                "foreground",
+                "raise",
+                "foreground"
+            ]
+        );
+        assert_eq!(sys.pauses.borrow().as_slice(), [700, 700, 700]);
+    }
+
+    /// BUG-076: a notification held the front for a moment; the window comes to the front on a
+    /// later try, and a window already in front is not asked twice.
+    #[test]
+    fn an_activation_is_asked_again_while_another_window_holds_the_front_for_a_moment() {
+        let sys = Fake {
+            front_after: Some(99),
+            front_after_pauses: Some((2, 7)),
+            ..Fake::new()
+        };
+        let out = activate(&sys, 7);
+        assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+        assert_eq!(sys.pauses.borrow().len(), 2);
+        let at_once = Fake {
+            front_after: Some(7),
+            ..Fake::new()
+        };
+        assert_eq!(activate(&at_once, 7).code, "ok");
+        assert!(at_once.pauses.borrow().is_empty());
+        assert_eq!(
+            at_once.calls.borrow().as_slice(),
             ["exists", "raise", "foreground"]
         );
     }
