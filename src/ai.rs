@@ -1231,7 +1231,8 @@ mod tests {
                 200,
             );
         let mut out = Vec::new();
-        assert_eq!(crate::prompts::export(&dir, &mut out).unwrap(), (1, 0));
+        let (written, unread) = crate::prompts::export(&dir, &mut out).unwrap();
+        assert_eq!((written, unread.total()), (1, 0));
         let record: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(record["operation_id"], "motus-test-0002");
         assert_eq!(record["request"]["messages"][0]["content"], "press OK");

@@ -1485,14 +1485,12 @@ pub fn debug(lines: Lines, export: Option<std::path::PathBuf>, sizes: bool) -> O
         let (paths, config) = engine::load()?;
         let dir = &paths.prompts;
         if sizes {
-            let (read, unreadable) = prompts::all_sizes(dir)?;
+            let (read, unread) = prompts::all_sizes(dir)?;
             for line in size_lines(&read) {
                 lines(&line);
             }
-            if unreadable > 0 {
-                lines(&format!(
-                    "{unreadable} records could not be read and were left out"
-                ));
+            for line in unread.lines() {
+                lines(&format!("left out: {line}"));
             }
             return Ok(0);
         }
@@ -1510,7 +1508,7 @@ pub fn debug(lines: Lines, export: Option<std::path::PathBuf>, sizes: bool) -> O
             lines(&format!("records         {}", prompts::list(dir)?.len()));
             return Ok(0);
         };
-        let (written, unreadable) = if target.as_os_str() == "-" {
+        let (written, unread) = if target.as_os_str() == "-" {
             // One record at a time reaches `lines`: the export never holds more than one.
             struct ToLines<'a>(&'a Lines, Vec<u8>);
             impl std::io::Write for ToLines<'_> {
@@ -1538,12 +1536,10 @@ pub fn debug(lines: Lines, export: Option<std::path::PathBuf>, sizes: bool) -> O
             ));
             counted
         };
-        if unreadable > 0 {
-            lines(&format!(
-                "{unreadable} records could not be read and were left out"
-            ));
+        for line in unread.lines() {
+            lines(&format!("left out: {line}"));
         }
-        Ok(u8::from(written == 0 && unreadable > 0))
+        Ok(u8::from(written == 0 && unread.total() > 0))
     }
     #[cfg(not(windows))]
     {

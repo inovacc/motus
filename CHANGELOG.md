@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus debug --export` and `--sizes` say why records were left out, by cause; a record opens only under the Windows account that ran Motus when it was written (BUG-112).
 - The person's key or move while the border shows before an act now stops that act, and a capture no longer flashes the border while the person is using the computer (BUG-109).
 - A `windows_list` step of an objective really keeps `window_ids` now: 0.3.6-rc.5 never wrote them (BUG-108).
 - No capture returns pixels while a Windows credential, consent or sign-in window is on its area: it is refused
