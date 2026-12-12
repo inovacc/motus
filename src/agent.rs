@@ -247,6 +247,33 @@ fn gave_up_unsaid(steps: &[Value]) -> String {
     )
 }
 
+/// The acts after which a window may open, named in the answer (BUG-066).
+const OPENING_TOOLS: [&str; 6] = [
+    "windows_control_act",
+    "screen_click_label",
+    "control_click",
+    "control_drag",
+    "keyboard_press_keys",
+    "browser_go",
+];
+
+/// The windows a list answers that were not among `before`: id, class and program, never a
+/// title (screen content). At most [`LISTED_IDS_MOST`].
+fn opened_windows(before: &[i64], after: &Value) -> Vec<Value> {
+    after["windows"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter(|row| row["id"].as_i64().is_some_and(|id| !before.contains(&id)))
+                .take(LISTED_IDS_MOST)
+                .map(|row| {
+                    json!({ "window_id": row["id"], "class": row["class"], "process": row["process"] })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The most window ids a `windows_list` step keeps.
 const LISTED_IDS_MOST: usize = 64;
 
@@ -755,6 +782,8 @@ struct Run<'a, W> {
     /// a click, a drag, keys): a key press names it, and another program in front refuses the
     /// press (BUG-045). `None` after a key that itself changes the front, and before any such act.
     front: Option<i64>,
+    /// The window ids of the last list this run read; an act compares against it (BUG-066).
+    listed: Option<Vec<i64>>,
     acted: u32,
     /// The hash of the last picture `screen_changed` took of each window in this run.
     looks: BTreeMap<i64, String>,
@@ -2443,6 +2472,7 @@ pub async fn run_as<M: Model, W: World>(
         keyed: false,
         acted_in: Vec::new(),
         front: None,
+        listed: None,
         in_front_at_end: None,
         seen: Seen::default(),
         woken: Vec::new(),
@@ -2602,6 +2632,20 @@ pub async fn run_as<M: Model, W: World>(
                     .or_else(|| call.arguments["window"].as_i64())
             })
             .flatten();
+            // An act that may open a window: the windows listed before it, so one that opens is named
+            // after it (BUG-066). The last list the run read serves; with none, it is read now.
+            let opens = brief.offers(&call.name)
+                && limits.allow_mutations
+                && !limits.acquisition
+                && OPENING_TOOLS.contains(&call.name.as_str());
+            if opens && state.listed.is_none() {
+                let before = world.call("windows_list", json!({})).await;
+                state.listed = listed_ids(
+                    "windows_list",
+                    before["code"].as_str().unwrap_or("ok"),
+                    &before,
+                );
+            }
             if let Some(window) = acted_on.filter(|w| !state.before_acts.contains_key(w)) {
                 let before = world
                     .call("screen_capture", json!({ "window": window }))
@@ -3040,6 +3084,27 @@ pub async fn run_as<M: Model, W: World>(
                 }
             };
             let mut report = report;
+            // A window listed now that was not before the act: named by id, class and program (BUG-066).
+            if opens
+                && report["status"] == "completed"
+                && let Some(before) = state.listed.clone()
+            {
+                let after = world.call("windows_list", json!({})).await;
+                if let Some(now) = listed_ids(
+                    "windows_list",
+                    after["code"].as_str().unwrap_or("ok"),
+                    &after,
+                ) {
+                    let opened = opened_windows(&before, &after);
+                    if !opened.is_empty() {
+                        report["new_windows"] = json!(opened);
+                        report["new_windows_note"] = json!(
+                            "a window opened after this act (a dialog, a prompt, a save box): read it with windows_inspect before acting further"
+                        );
+                    }
+                    state.listed = Some(now);
+                }
+            }
             // Keys name no window: the one their report says they went to is compared, against its
             // last look (BUG-119).
             let compared = acted_on.or_else(|| {
@@ -3169,6 +3234,11 @@ pub async fn run_as<M: Model, W: World>(
                     state.seen.window(*id);
                 }
                 step["window_ids"] = json!(ids);
+                state.listed = Some(ids);
+            }
+            // The windows this act opened, by id, class and program (BUG-066).
+            if !report["new_windows"].is_null() {
+                step["new_windows"] = report["new_windows"].clone();
             }
             // The pictures and the record the action left: kept with the step, given by reference.
             if !report["evidence"].is_null() {
@@ -6833,6 +6903,65 @@ a" })]
         assert_eq!(report["summary"], "no such window", "{report}");
     }
 
+    /// BUG-066: a window that opens after an act is named in its answer and its step, by id,
+    /// class and program, never by title.
+    #[tokio::test]
+    async fn a_window_opened_by_an_act_is_named_in_its_step() {
+        struct Opens(Mutex<u32>);
+        impl World for Opens {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "windows_list" => {
+                        let mut lists = self.0.lock().unwrap();
+                        *lists += 1;
+                        let mut windows = vec![
+                            json!({ "id": 7, "title": "Page", "class": "Main", "process": "app.exe" }),
+                        ];
+                        if *lists > 1 {
+                            windows.push(json!({ "id": 66338, "title": "", "class": "#32770", "process": "app.exe" }));
+                        }
+                        json!({ "status": "completed", "code": "ok", "foreground_window_id": 7, "windows": windows })
+                    }
+                    "keyboard_press_keys" => {
+                        json!({ "status": "completed", "code": "ok", "window_id": 7 })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+                }
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "ctrl+s" }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["keyboard_press_keys".into()]),
+                ..Brief::default()
+            },
+            "save it",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Opens(Mutex::new(0)),
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let step = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tool"] == "keyboard_press_keys")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            step["new_windows"],
+            json!([{ "window_id": 66338, "class": "#32770", "process": "app.exe" }]),
+            "{report}"
+        );
+        assert!(!report.to_string().contains("Page"), "{report}");
+    }
+
     /// BUG-089: one refusal names every lack, so one more call is enough.
     #[tokio::test]
     async fn one_refusal_of_finish_names_everything_the_answer_lacks() {
@@ -6937,7 +7066,7 @@ a" })]
             .unwrap()
             .iter()
             .map(|(t, _)| *t)
-            .filter(|t| *t != "screen_capture")
+            .filter(|t| *t != "screen_capture" && *t != "windows_list")
             .collect();
         // Read first (no map), the act, then the reading after it that every act already makes.
         assert_eq!(
