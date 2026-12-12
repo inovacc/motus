@@ -30,13 +30,15 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// The `ping` that `pid` started. By name: cmd may have another child (a console host), and
+    /// watching that one says nothing about the tree kill (BUG-107).
     fn child_of(pid: u32) -> Option<u32> {
         let out = Command::new("powershell")
             .args([
                 "-NoProfile",
                 "-Command",
                 &format!(
-                    "(Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}' | Select-Object -First 1).ProcessId"
+                    "(Get-CimInstance Win32_Process -Filter \"ParentProcessId={pid} AND Name='PING.EXE'\" | Select-Object -First 1).ProcessId"
                 ),
             ])
             .output()
@@ -44,12 +46,23 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().parse().ok()
     }
 
-    fn alive(pid: u32) -> bool {
+    /// The row `tasklist` gives for `pid` as CSV (image name first), none when it is gone.
+    fn row(pid: u32) -> Option<String> {
         let out = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .output()
             .expect("tasklist");
-        String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+        // The PID is the second field, quoted: `"name","pid",...`. Looked for as `","pid","` so a
+        // comma inside an image name does not move it; the filter already left only this PID.
+        let field = format!("\",\"{pid}\",\"");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find(|line| line.contains(&field))
+            .map(str::to_owned)
+    }
+
+    fn alive(pid: u32) -> bool {
+        row(pid).is_some()
     }
 
     /// cmd.exe starts ping; killing the tree of cmd must take ping with it.
@@ -84,6 +97,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        assert!(gone, "ping {ping} survived the tree kill");
+        assert!(
+            gone,
+            "ping {ping} survived the tree kill; tasklist says: {:?}",
+            row(ping)
+        );
     }
 }
