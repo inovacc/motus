@@ -171,10 +171,169 @@ pub(crate) fn export(dir: &Path, out: &mut dyn Write) -> Result<(usize, usize), 
     Ok((written, unreadable))
 }
 
+/// What one recorded call sent, in characters by part, and what it cost: counts, never the text.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sizes {
+    pub operation_id: String,
+    /// The rules given to the model.
+    pub system: usize,
+    /// The definitions of the tools offered.
+    pub tools: usize,
+    /// The objective and what callers said.
+    pub user: usize,
+    /// What the model said before: its texts and its tool calls.
+    pub assistant: usize,
+    /// The tools' answers in the conversation, by tool name: characters and how many answers.
+    pub results: std::collections::BTreeMap<String, (usize, usize)>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+impl Sizes {
+    /// The characters of every tool answer.
+    pub fn results_chars(&self) -> usize {
+        self.results
+            .values()
+            .fold(0usize, |sum, (chars, _)| sum.saturating_add(*chars))
+    }
+
+    /// Adds `other`'s counts to these; the operation id is left as it is.
+    pub fn add(&mut self, other: &Sizes) {
+        self.system = self.system.saturating_add(other.system);
+        self.tools = self.tools.saturating_add(other.tools);
+        self.user = self.user.saturating_add(other.user);
+        self.assistant = self.assistant.saturating_add(other.assistant);
+        for (name, (chars, answers)) in &other.results {
+            let slot = self.results.entry(name.clone()).or_default();
+            slot.0 = slot.0.saturating_add(*chars);
+            slot.1 = slot.1.saturating_add(*answers);
+        }
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+    }
+}
+
+/// The characters of a message's content: of the text when it is text, else of its JSON.
+fn chars_of(value: &Value) -> usize {
+    match value {
+        Value::Null => 0,
+        Value::String(text) => text.chars().count(),
+        other => other.to_string().chars().count(),
+    }
+}
+
+/// The sizes of one record ([`shape`]): its request's parts and the usage its reply reported.
+pub(crate) fn sizes(record: &Value) -> Sizes {
+    let request = &record["request"];
+    let mut sizes = Sizes {
+        operation_id: record["operation_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        tools: chars_of(&request["tools"]),
+        input_tokens: record["response"]["usage"]["prompt_tokens"]
+            .as_u64()
+            .unwrap_or(0),
+        output_tokens: record["response"]["usage"]["completion_tokens"]
+            .as_u64()
+            .unwrap_or(0),
+        ..Sizes::default()
+    };
+    // Which tool a call id belongs to: the model's earlier messages name it.
+    let mut names = std::collections::BTreeMap::new();
+    for message in request["messages"].as_array().into_iter().flatten() {
+        let content = chars_of(&message["content"]);
+        match message["role"].as_str() {
+            Some("system") => sizes.system = sizes.system.saturating_add(content),
+            Some("assistant") => {
+                for call in message["tool_calls"].as_array().into_iter().flatten() {
+                    if let (Some(id), Some(name)) =
+                        (call["id"].as_str(), call["function"]["name"].as_str())
+                    {
+                        names.insert(id.to_owned(), name.to_owned());
+                    }
+                }
+                sizes.assistant = sizes
+                    .assistant
+                    .saturating_add(content)
+                    .saturating_add(chars_of(&message["tool_calls"]));
+            }
+            Some("tool") => {
+                let name = message["tool_call_id"]
+                    .as_str()
+                    .and_then(|id| names.get(id))
+                    .cloned()
+                    .unwrap_or_else(|| "unknown".to_owned());
+                let slot = sizes.results.entry(name).or_default();
+                slot.0 = slot.0.saturating_add(content);
+                slot.1 = slot.1.saturating_add(1);
+            }
+            _ => sizes.user = sizes.user.saturating_add(content),
+        }
+    }
+    sizes
+}
+
+/// The sizes of every record in `dir`, oldest first, and how many could not be read.
+pub(crate) fn all_sizes(dir: &Path) -> Result<(Vec<Sizes>, usize), String> {
+    let (mut read, mut unreadable) = (Vec::new(), 0);
+    for path in list(dir)? {
+        let record = std::fs::read(&path)
+            .ok()
+            .filter(|sealed| sealed.len() <= MAX_RECORD_BYTES.saturating_mul(2))
+            .and_then(|sealed| win32::dpapi::unprotect(&sealed, ENTROPY).ok())
+            .and_then(|plain| serde_json::from_slice::<Value>(&plain).ok());
+        match record {
+            Some(record) => read.push(sizes(&record)),
+            None => unreadable += 1,
+        }
+    }
+    Ok((read, unreadable))
+}
 #[cfg(test)]
 mod tests {
     use super::{Call, export, file_name, keep, list, prune, shape};
     use serde_json::json;
+
+    #[test]
+    fn the_sizes_of_a_call_are_counts_by_part_and_name_the_tool_of_each_answer() {
+        let record = json!({
+            "operation_id": "op1",
+            "request": {
+                "tools": [{ "name": "a" }],
+                "messages": [
+                    { "role": "system", "content": "rules" },
+                    { "role": "user", "content": "do it" },
+                    { "role": "assistant", "content": null, "tool_calls": [
+                        { "id": "c1", "function": { "name": "windows_inspect", "arguments": "{}" } },
+                        { "id": "c2", "function": { "name": "screen_text", "arguments": "{}" } }] },
+                    { "role": "tool", "tool_call_id": "c1", "content": "0123456789" },
+                    { "role": "tool", "tool_call_id": "c2", "content": "áé" },
+                    { "role": "tool", "tool_call_id": "c1", "content": "012" },
+                    { "role": "tool", "tool_call_id": "gone", "content": "x" },
+                ],
+            },
+            "response": { "usage": { "prompt_tokens": 40, "completion_tokens": 3 } },
+        });
+        let sizes = super::sizes(&record);
+        assert_eq!(sizes.operation_id, "op1");
+        assert_eq!((sizes.system, sizes.user), (5, 5));
+        assert_eq!(sizes.tools, r#"[{"name":"a"}]"#.len());
+        assert!(sizes.assistant > 0);
+        assert_eq!(sizes.results["windows_inspect"], (13, 2));
+        // Characters, not bytes.
+        assert_eq!(sizes.results["screen_text"], (2, 1));
+        assert_eq!(sizes.results["unknown"], (1, 1));
+        assert_eq!(sizes.results_chars(), 16);
+        assert_eq!((sizes.input_tokens, sizes.output_tokens), (40, 3));
+        let mut total = super::Sizes::default();
+        total.add(&sizes);
+        total.add(&sizes);
+        assert_eq!(total.results["windows_inspect"], (26, 4));
+        assert_eq!(total.input_tokens, 80);
+        // A record with no request or reply counts nothing.
+        assert_eq!(super::sizes(&json!({})), super::Sizes::default());
+    }
 
     #[test]
     fn past_the_folder_limit_the_oldest_records_go_and_the_new_one_stays() {

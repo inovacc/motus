@@ -1415,15 +1415,72 @@ pub fn update(lines: Lines, check_only: bool) -> Outcome {
     }
 }
 
+/// What the recorded model calls sent, as lines: one per call with the characters of each part and
+/// the tokens its reply reported, then the totals and the tools whose answers weigh most. Counts
+/// only: no text of a prompt.
+#[cfg(all(windows, feature = "server"))]
+fn size_lines(calls: &[prompts::Sizes]) -> Vec<String> {
+    let mut out = vec![format!(
+        "{:<10} {:>8} {:>8} {:>8} {:>9} {:>9} {:>8} {:>7}",
+        "operation", "rules", "tools", "said", "model", "answers", "tok in", "tok out"
+    )];
+    let mut total = prompts::Sizes::default();
+    for call in calls {
+        total.add(call);
+        out.push(format!(
+            "{:<10} {:>8} {:>8} {:>8} {:>9} {:>9} {:>8} {:>7}",
+            call.operation_id.chars().take(8).collect::<String>(),
+            call.system,
+            call.tools,
+            call.user,
+            call.assistant,
+            call.results_chars(),
+            call.input_tokens,
+            call.output_tokens
+        ));
+    }
+    out.push(format!(
+        "{:<10} {:>8} {:>8} {:>8} {:>9} {:>9} {:>8} {:>7}",
+        format!("{} calls", calls.len()),
+        total.system,
+        total.tools,
+        total.user,
+        total.assistant,
+        total.results_chars(),
+        total.input_tokens,
+        total.output_tokens
+    ));
+    let mut by_tool: Vec<(&String, &(usize, usize))> = total.results.iter().collect();
+    by_tool.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(b.0)));
+    for (name, (chars, answers)) in by_tool {
+        out.push(format!(
+            "  answers of {name}: {chars} characters in {answers} answers sent"
+        ));
+    }
+    out
+}
+
 #[cfg(feature = "server")]
 /// The debugger mode: whether model calls are recorded, where, and how many records there are.
 /// With `export`, every record is written there (a file, or `-` for this output) as JSON lines,
 /// oldest first: the plain text of the prompts, for fine-tuning.
-pub fn debug(lines: Lines, export: Option<std::path::PathBuf>) -> Outcome {
+pub fn debug(lines: Lines, export: Option<std::path::PathBuf>, sizes: bool) -> Outcome {
     #[cfg(windows)]
     {
         let (paths, config) = engine::load()?;
         let dir = &paths.prompts;
+        if sizes {
+            let (read, unreadable) = prompts::all_sizes(dir)?;
+            for line in size_lines(&read) {
+                lines(&line);
+            }
+            if unreadable > 0 {
+                lines(&format!(
+                    "{unreadable} records could not be read and were left out"
+                ));
+            }
+            return Ok(0);
+        }
         let Some(target) = export else {
             let on = if config.debug.record_prompts {
                 "on"
@@ -1475,7 +1532,7 @@ pub fn debug(lines: Lines, export: Option<std::path::PathBuf>) -> Outcome {
     }
     #[cfg(not(windows))]
     {
-        let _ = (lines, export);
+        let _ = (lines, export, sizes);
         Err(not_windows())
     }
 }
@@ -1502,6 +1559,48 @@ fn not_windows() -> Error {
 
 #[cfg(all(test, windows, feature = "server"))]
 mod operation_tests {
+    #[test]
+    fn the_sizes_read_as_one_line_a_call_the_totals_and_the_heaviest_answers_first() {
+        let call = |op: &str, map: usize| {
+            let mut sizes = crate::prompts::Sizes {
+                operation_id: op.to_owned(),
+                system: 100,
+                tools: 2000,
+                user: 30,
+                assistant: 40,
+                input_tokens: 900,
+                output_tokens: 20,
+                ..Default::default()
+            };
+            sizes.results.insert("windows_inspect".into(), (map, 1));
+            sizes.results.insert("screen_text".into(), (50, 2));
+            sizes
+        };
+        let lines = super::size_lines(&[call("0123456789abcdef", 7000), call("ffff", 1000)]);
+        assert_eq!(lines.len(), 6);
+        assert!(lines[1].starts_with("01234567 "), "{}", lines[1]);
+        assert!(
+            lines[1].ends_with("     7050      900      20"),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[3].starts_with("2 calls "), "{}", lines[3]);
+        assert!(
+            lines[3].ends_with("     8100     1800      40"),
+            "{}",
+            lines[3]
+        );
+        assert_eq!(
+            lines[4],
+            "  answers of windows_inspect: 8000 characters in 2 answers sent"
+        );
+        assert_eq!(
+            lines[5],
+            "  answers of screen_text: 100 characters in 4 answers sent"
+        );
+        assert_eq!(super::size_lines(&[]).len(), 2);
+    }
+
     #[test]
     fn an_operation_reads_as_what_was_asked_how_it_ended_what_it_cost_and_each_step() {
         let operation = serde_json::json!({
