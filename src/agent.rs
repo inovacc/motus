@@ -2352,6 +2352,15 @@ pub async fn run_as<M: Model, W: World>(
     };
     // Whether a plan's moves were made: an objective that moved files did not only answer.
     let mut files_moved = false;
+    // The last answer offered to a `finish` that was refused, so a run that ends at a limit still
+    // says it, marked as not checked (BUG-110 b). In memory only; the step keeps its length.
+    let mut offered: Option<String> = None;
+    let not_checked = |offered: &Option<String>| {
+        format!(
+            "; not checked: {}",
+            offered.as_deref().unwrap_or("none offered")
+        )
+    };
     let ending: (&str, String, String, Vec<Value>) = 'run: loop {
         if cancel.load(Ordering::Relaxed) {
             break cancelled();
@@ -2360,7 +2369,10 @@ pub async fn run_as<M: Model, W: World>(
             break (
                 "failed",
                 "step_limit".into(),
-                format!("not finished after {calls} requests to the model"),
+                format!(
+                    "not finished after {calls} requests to the model{}",
+                    not_checked(&offered)
+                ),
                 Vec::new(),
             );
         }
@@ -2368,7 +2380,11 @@ pub async fn run_as<M: Model, W: World>(
             break (
                 "failed",
                 "time_limit".into(),
-                format!("not finished after {} s", limits.max_time.as_secs()),
+                format!(
+                    "not finished after {} s{}",
+                    limits.max_time.as_secs(),
+                    not_checked(&offered)
+                ),
                 Vec::new(),
             );
         }
@@ -2377,9 +2393,10 @@ pub async fn run_as<M: Model, W: World>(
                 "failed",
                 "token_limit".into(),
                 format!(
-                    "not finished after {} tokens (the budget is {})",
+                    "not finished after {} tokens (the budget is {}){}",
                     input_tokens + output_tokens,
-                    limits.max_tokens
+                    limits.max_tokens,
+                    not_checked(&offered)
                 ),
                 Vec::new(),
             );
@@ -2795,6 +2812,9 @@ pub async fn run_as<M: Model, W: World>(
                     // for the agent's output contract, and what its checks lack (BUG-089).
                     "finish" => {
                         let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
+                        if !summary.trim().is_empty() {
+                            offered = Some(summary.clone());
+                        }
                         let mut lacks = Lacks::default();
                         if summary.trim().is_empty() {
                             lacks.add(
@@ -6664,6 +6684,61 @@ a" })]
         assert_eq!(report["status"], "failed", "{report}");
         assert_eq!(report["code"], "ai_key_missing");
         assert_eq!(report["usage"]["model_calls"], 2);
+    }
+
+    /// BUG-110 (b): a run that a limit ends after a refused `finish` still says the answer it
+    /// offered, marked as not checked; with none offered, it says so.
+    #[tokio::test]
+    async fn a_limit_ending_says_the_answer_offered_and_not_checked() {
+        // Each attempt asks a check of its own: the same request refused twice ends the run sooner.
+        let refused = |n: u32| {
+            Ok(vec![(
+                "finish",
+                json!({ "summary": "window 7 is in front",
+                    "checks": [{ "window_id": 7, "selector": "screen", "field": "screen_text",
+                        "equals": format!("zzzz-not-on-screen-{n}") }] }),
+            )])
+        };
+        // The step limit: three requests, each refused.
+        let mut few = limits();
+        few.max_model_calls = 3;
+        let report = go(
+            &Script::of(vec![refused(1), refused(2), refused(3)]),
+            &Desk::new(),
+            few,
+        )
+        .await;
+        assert_eq!(report["code"], "step_limit", "{report}");
+        let summary = report["summary"].as_str().unwrap_or_default();
+        assert!(
+            summary.ends_with("; not checked: window 7 is in front"),
+            "{summary}"
+        );
+        // The token limit: one answer costs 110 tokens.
+        let mut small = limits();
+        small.max_tokens = 100;
+        let report = go(
+            &Script::of(vec![refused(1), refused(2)]),
+            &Desk::new(),
+            small,
+        )
+        .await;
+        assert_eq!(report["code"], "token_limit", "{report}");
+        let summary = report["summary"].as_str().unwrap_or_default();
+        assert!(
+            summary.ends_with("; not checked: window 7 is in front"),
+            "{summary}"
+        );
+        // The time limit, before any answer was offered.
+        let mut none = limits();
+        none.max_time = Duration::ZERO;
+        let report = go(&Script::of(vec![refused(1)]), &Desk::new(), none).await;
+        assert_eq!(report["code"], "time_limit", "{report}");
+        let summary = report["summary"].as_str().unwrap_or_default();
+        assert!(
+            summary.ends_with("; not checked: none offered"),
+            "{summary}"
+        );
     }
 
     #[tokio::test]

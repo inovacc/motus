@@ -1037,6 +1037,24 @@ fn objective_lines(report: &serde_json::Value) -> Vec<String> {
             report["elapsed_ms"]
         ));
     }
+    // The steps that were not ok, by tool and code: the summary is the model's words and may leave
+    // a refusal out (BUG-110 b). Names and codes only.
+    let not_ok: Vec<String> = report["not_ok"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| {
+            format!(
+                "{} {} ({} times)",
+                row["tool"].as_str().unwrap_or("-"),
+                row["code"].as_str().unwrap_or("-"),
+                row["times"]
+            )
+        })
+        .collect();
+    if !not_ok.is_empty() {
+        out.push(format!("not ok: {}", not_ok.join(", ")));
+    }
     let front = &report["in_front_at_end"];
     if let Some(window) = front["window_id"].as_i64() {
         out.push(format!(
@@ -1648,6 +1666,15 @@ mod operation_tests {
         let without = super::objective_lines(&answer);
         assert_eq!(without.len(), 3, "{without:?}");
         assert!(!without.iter().any(|l| l.starts_with("in front")));
+        assert!(!without.iter().any(|l| l.starts_with("not ok")));
+        // BUG-110 (b): the steps that were not ok, by tool and code.
+        let mut refused = answer.clone();
+        refused["not_ok"] =
+            serde_json::json!([{ "tool": "finish", "code": "checks_failed", "times": 2 }]);
+        assert!(
+            super::objective_lines(&refused)
+                .contains(&"not ok: finish checks_failed (2 times)".to_owned())
+        );
         answer["in_front_at_end"] = serde_json::json!({ "window_id": 9, "acted_in": false });
         let with = super::objective_lines(&answer);
         assert_eq!(
