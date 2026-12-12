@@ -1979,7 +1979,9 @@ fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'sta
                 .to_owned(),
         ));
     }
-    if capture["scale"].as_f64() != Some(1.0) {
+    // No scale given: nothing says how a place in the picture maps to the screen (Codex).
+    let scale = capture["scale"].as_f64().ok_or_else(unknown)?;
+    if scale != 1.0 {
         return Err((
             "picture_scaled",
             "the picture of the window was scaled, so a place in it is not a place on the screen"
@@ -2053,7 +2055,16 @@ fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'sta
     if left < 0 || top < 0 || right <= left || bottom <= top || right > width || bottom > height {
         return Err(unknown());
     }
-    Ok((x + (left + right) / 2, y + (top + bottom) / 2))
+    // Within the picture (checked above), so each half is in range; the offset of the area is
+    // added checked (Codex).
+    let point = (
+        x.checked_add(left + (right - left) / 2),
+        y.checked_add(top + (bottom - top) / 2),
+    );
+    match point {
+        (Some(px), Some(py)) => Ok((px, py)),
+        _ => Err(unknown()),
+    }
 }
 
 /// The selector an accessibility element is given in the map: its kind and its name. None for an
@@ -5928,6 +5939,18 @@ a" })]
         capture["image"]["width"] = json!(50);
         assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
         capture["image"]["width"] = json!(400);
+        // Codex: an unknown scale is no scaling, and the area's offset is added checked.
+        let scale = capture["scale"].take();
+        assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
+        capture["scale"] = scale;
+        capture["area"]["x"] = json!(i64::MAX - 40);
+        assert_eq!(
+            visual_label_point(&capture, "Serviços"),
+            Ok((i64::MAX, 130))
+        );
+        capture["area"]["x"] = json!(i64::MAX - 39);
+        assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
+        capture["area"]["x"] = json!(-500);
         capture["text"]["truncated"] = json!(true);
         assert_eq!(code(&capture, "Serviços"), Some("reading_cut"));
         // No reason carries the text read.
