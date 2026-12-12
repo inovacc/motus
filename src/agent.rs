@@ -321,7 +321,7 @@ fn text_seen(window: i64, capture: &Value, from_line: usize) -> Value {
         // An empty list read as a reading cost an extra call (BUG-111: the model had read the
         // foreground window, not the one windows_list gave, and took it as a cached answer).
         seen["note"] = json!(
-            "no text was read in this window: it shows none the reader finds (a picture, an empty or blank window), or it is not the window you meant (check the id against windows_list). screen_ask reads its picture"
+            "no text was read in this window. It may hold only pictures or nothing, the reader may have missed text, or it may not be the window you meant (check the id against windows_list). screen_ask reads its picture"
         );
     }
     if more {
