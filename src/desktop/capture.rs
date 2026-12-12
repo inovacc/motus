@@ -432,6 +432,7 @@ impl Desktop {
         }
         // Not over the person's own work: while they use the computer (or it is locked or
         // stopped) a capture lights nothing (BUG-109).
+        let epoch = self.activity.epoch();
         if !matches!(self.state(), super::State::Available) {
             return;
         }
@@ -445,7 +446,10 @@ impl Desktop {
             let _turn = turn;
             let monitor =
                 win32::border::monitor_at(area.x + area.width / 2, area.y + area.height / 2);
-            if let (Some(border), Some(monitor)) = (me.border(), monitor) {
+            // Asked again just before it shows: the person may have started meanwhile.
+            let free =
+                me.activity.epoch() == epoch && matches!(me.state(), super::State::Available);
+            if let (true, Some(border), Some(monitor)) = (free, me.border(), monitor) {
                 border.show(monitor, colour);
                 std::thread::sleep(FLASH);
                 border.hide();

@@ -969,6 +969,10 @@ impl Desktop {
         let mut pictures: Option<(crate::evidence::Shots, Value, Option<Value>)> = None;
         // Only this task takes numbers, and only while it holds the scheduler turn.
         let next_generation = self.generation.load(Ordering::Acquire) + 1;
+        // The person's input is counted from here, read before the desktop is found free: a key
+        // or a move after this point, during the border's lead or the picture before the act,
+        // stops it (BUG-109). Read after `execute` starts, it let that input through.
+        let epoch = self.activity.epoch();
         let report = match self.state() {
             // An elevated window is in front: Windows would drop the input and report nothing,
             // so nothing is sent and the caller is told why.
@@ -992,10 +996,6 @@ impl Desktop {
                 )
             },
             State::Available => {
-                // The person's input is counted from here, the moment the desktop was found free:
-                // a key or a move during the border's lead or the picture before the act stops it
-                // (BUG-109). Read after `execute` starts, it let that input through.
-                let epoch = self.activity.epoch();
                 let generation = next_generation;
                 self.generation.store(generation, Ordering::Release);
                 self.executing.store(true, Ordering::Release);
