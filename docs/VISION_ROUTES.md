@@ -1,5 +1,5 @@
 # Vision routes: which model read the screen best
-<!-- rev:003 (RFC 3339) 2026-12-12T04:18:19Z -->
+<!-- rev:004 (RFC 3339) 2026-12-12T05:34:24Z -->
 
 Operator, 2026-12-12: sessions may change the route Motus reads pictures with and keep which one was most accurate.
 One row per reading a session judged. The route is `[ai] model` of config.toml at the time of the run (BACKLOG M-55
@@ -19,3 +19,12 @@ One run per route, same objective, same guest (Windows 10, 1615x920 frame). No r
 step lists hold `screen_text` only, no `screen_ask` (planchet, from each report). The four routes were given OCR text
 and differ in what they made of it; these rows compare reasoning over OCR, not vision. The summary of max names a
 source it did not use (BUG-101).
+
+From 0.3.6-rc.3 the built-in agent is offered `screen_ask` (BUG-101), so a reading can come from a picture.
+
+| Date | Session | Route | Motus | Operation | What was read | Right or wrong | Note |
+|---|---|---|---|---|---|---|---|
+| 2026-12-12 | planchet | anthropic/fast | 0.3.6-rc.3 | bcf62dc2fce70bc48e2f046d9c04fa3f | tray clock 02:30 and date 12/12/2026 | right | objective as in the rc.1 runs; its summary says screen_text then a confirming screen_ask; 4 calls, 18 252 input tokens |
+| 2026-12-12 | planchet | anthropic/fast | 0.3.6-rc.3 | 8466c5786e1a0afa60637028f355252f | tray clock 02:33 and date | right | objective told to use screen_ask; 3 calls, 13 778 input tokens |
+
+One run each. The tool order is from the agent's summary, not from a step list (BUG-104).
