@@ -2179,6 +2179,9 @@ impl ServerHandler for MotusMcp {
         let tool = request.name.to_string();
         let call = ToolCallContext::new(&serving, request, context);
         let mut response = self.tool_router.call(call).await?;
+        if let CallToolResponse::Complete(result) = &mut response {
+            crate::tools::refuse_unparsed_arguments(&tool, result);
+        }
         if let (false, CallToolResponse::Complete(result)) = (unknown.is_empty(), &mut response) {
             crate::tools::note_ignored_in(&tool, &mut result.content, &unknown);
         }
