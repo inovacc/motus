@@ -381,6 +381,82 @@ pub fn frame(id: WindowId) -> Option<Rect> {
     frame_bounds(hwnd).or_else(|| outer_rect(hwnd).map(rect_of))
 }
 
+/// The work area (the monitor less the taskbar and docked bars) of the monitor that holds most
+/// of window `id`, in the space of [`frame`]; `None` when the window does not exist (M-52).
+pub fn work_area(id: WindowId) -> Option<Rect> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    if !exists(id) {
+        return None;
+    }
+    // SAFETY: a window handle and a flag; with DEFAULTTONEAREST it always names a monitor.
+    let monitor = unsafe { MonitorFromWindow(id.hwnd(), MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(std::mem::size_of::<MONITORINFO>()).ok()?,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a properly sized MONITORINFO that GetMonitorInfoW fills.
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return None;
+    }
+    let r = info.rcWork;
+    Some(Rect {
+        x: r.left,
+        y: r.top,
+        width: r.right.checked_sub(r.left)?,
+        height: r.bottom.checked_sub(r.top)?,
+    })
+}
+
+/// Whether each corner of `frame` lies inside the work area of some monitor: a window spread over
+/// two screens is inside; one whose corner sits behind a taskbar or on no screen is not (M-52).
+pub fn within_work_areas(frame: Rect) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
+    };
+    let (Some(right), Some(bottom)) = (
+        frame
+            .x
+            .checked_add(frame.width)
+            .and_then(|r| r.checked_sub(1)),
+        frame
+            .y
+            .checked_add(frame.height)
+            .and_then(|b| b.checked_sub(1)),
+    ) else {
+        return false;
+    };
+    [
+        (frame.x, frame.y),
+        (right, frame.y),
+        (frame.x, bottom),
+        (right, bottom),
+    ]
+    .into_iter()
+    .all(|(x, y)| {
+        // SAFETY: a point and a flag; with DEFAULTTONULL a point on no monitor gives null.
+        let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) };
+        if monitor.is_invalid() {
+            return false;
+        }
+        let Ok(size) = u32::try_from(std::mem::size_of::<MONITORINFO>()) else {
+            return false;
+        };
+        let mut info = MONITORINFO {
+            cbSize: size,
+            ..Default::default()
+        };
+        // SAFETY: `info` is a properly sized MONITORINFO that GetMonitorInfoW fills.
+        if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+            return false;
+        }
+        let w = info.rcWork;
+        x >= w.left && x < w.right && y >= w.top && y < w.bottom
+    })
+}
+
 /// Moves and resizes the window so that its visible frame becomes `to` (the same space and
 /// measure as `bounds` in `windows_list`). `SetWindowPos` takes the outer rectangle, which has
 /// invisible borders the frame lacks, so they are added back. Never changes the Z order or the

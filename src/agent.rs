@@ -808,6 +808,8 @@ struct Run<'a, W> {
     woken: Vec<i64>,
     /// The windows whose last reading was refused with `elevated_window`: no map can come from them (BUG-036).
     elevated: Vec<i64>,
+    /// The windows already moved inside their screen's work area in this run (M-52): once each.
+    brought_inside: Vec<i64>,
     /// In an acquisition: the last act was the search query set on the search field, so `enter` may follow.
     searched: bool,
     /// In an acquisition: the window of the last reading or act; where a key press lands.
@@ -971,12 +973,89 @@ impl<W: World> Run<'_, W> {
         self.steps.push(step);
     }
 
+    /// M-52: for a reading whose window reaches past the work area, whether it was moved inside
+    /// (true) or only said (false), with the sentence for the model; `None` when it is inside.
+    async fn bring_inside(&mut self, window: i64, report: &Value) -> Option<(bool, String)> {
+        let to = report["window"]["inside_work_area"].as_object()?;
+        let may = self.limits.allow_mutations && !self.limits.acquisition;
+        if !may || self.brought_inside.contains(&window) {
+            return Some((
+                false,
+                format!(
+                    "window {window} reaches past its screen's work area (behind the taskbar or off \
+                     the monitor): part of it may be hidden from this reading{}",
+                    if may {
+                        ""
+                    } else {
+                        "; this objective may not move it"
+                    }
+                ),
+            ));
+        }
+        self.brought_inside.push(window);
+        let mut arguments = json!({ "window_id": window, "idempotency_key": self.key() });
+        for key in ["x", "y", "width", "height"] {
+            arguments[key] = to.get(key).cloned().unwrap_or(Value::Null);
+        }
+        let moved = self.world.call("windows_move", arguments).await;
+        let code = moved["code"].as_str().unwrap_or("ok");
+        if !matches!(code, "ok" | "adjusted") {
+            return Some((
+                false,
+                format!(
+                    "window {window} reaches past its screen's work area; moving it inside failed \
+                     ({code}): part of it may be hidden from this reading"
+                ),
+            ));
+        }
+        Some((
+            true,
+            format!(
+                "window {window} reached past its screen's work area; Motus moved it inside before \
+                 reading it ({code})"
+            ),
+        ))
+    }
+
     /// Reads the map of `window` and keeps its controls by selector.
     async fn inspect(&mut self, window: i64) -> Value {
         let mut report = self
             .world
             .call("windows_inspect", json!({ "window": window }))
             .await;
+        // A window reaching past its screen's work area (behind the taskbar, off the monitor) is
+        // moved inside it before it is read, once per run, where the objective may change windows;
+        // a read-only objective is told (M-52).
+        let mut note = self
+            .bring_inside(window, &report)
+            .await
+            .map(|(moved, note)| {
+                (
+                    if moved {
+                        "brought_inside"
+                    } else {
+                        "off_work_area"
+                    },
+                    note,
+                )
+            });
+        if let Some(("brought_inside", _)) = note {
+            report = self
+                .world
+                .call("windows_inspect", json!({ "window": window }))
+                .await;
+            // The move is believed only from the new reading: a window Windows kept where it was
+            // (a fixed size, a minimum) still reaches past, and is said so (Codex).
+            if report["window"]["inside_work_area"].is_object() {
+                note = Some((
+                    "off_work_area",
+                    format!(
+                        "window {window} reaches past its screen's work area; Motus moved it, but \
+                         Windows kept part of it outside: part of it may be hidden from this reading"
+                    ),
+                ));
+            }
+        }
         // A browser builds the accessibility tree of its page only after it is first asked: the
         // first reading of its window has no fields. It is read once more, a moment later (BUG-035).
         let browser = report["controls"].as_array().is_some_and(|controls| {
@@ -993,6 +1072,10 @@ impl<W: World> Run<'_, W> {
                 .world
                 .call("windows_inspect", json!({ "window": window }))
                 .await;
+        }
+        // Said on the reading the model gets, the browser's second one included.
+        if let Some((key, note)) = note {
+            report[key] = json!(note);
         }
         if let Some(controls) = report["controls"].as_array() {
             let mut by_selector: BTreeMap<String, Value> = controls
@@ -2532,6 +2615,7 @@ pub async fn run_as<M: Model, W: World>(
         woken: Vec::new(),
         elevated: Vec::new(),
         searched: false,
+        brought_inside: Vec::new(),
         last_window: None,
         acted: 0,
         looks: BTreeMap::new(),
@@ -7222,6 +7306,150 @@ a" })]
         assert_eq!(reads[0]["window_not_listed"], true, "{report}");
         assert!(reads[1]["window_not_listed"].is_null(), "{report}");
         assert!(!report.to_string().contains("Clock"), "{report}");
+    }
+
+    /// M-52: a window reaching past the work area is moved inside once, then read again, where the
+    /// objective may change windows; a read-only objective is only told.
+    #[tokio::test]
+    async fn a_window_off_the_work_area_is_brought_inside_or_said() {
+        struct Low {
+            calls: Mutex<Vec<(&'static str, Value)>>,
+            stuck: bool,
+        }
+        impl World for Low {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                let moved = self
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(t, _)| *t == "windows_move");
+                self.calls.lock().unwrap().push((tool, arguments));
+                match tool {
+                    "windows_move" => json!({ "status": "completed", "code": "ok" }),
+                    _ if moved && !self.stuck => {
+                        json!({ "status": "completed", "code": "ok", "controls": [],
+                        "window": { "bounds": { "x": 0, "y": 20, "width": 300, "height": 400 } } })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "controls": [],
+                        "window": { "bounds": { "x": 0, "y": 900, "width": 300, "height": 400 },
+                            "inside_work_area": { "x": 0, "y": 640, "width": 300, "height": 400 } } }),
+                }
+            }
+        }
+        async fn read(limits: Limits, stuck: bool) -> (Vec<(&'static str, Value)>, String) {
+            let brief = Brief {
+                tools: Some(vec!["windows_inspect".into()]),
+                ..Brief::default()
+            };
+            let world = Low {
+                calls: Mutex::new(Vec::new()),
+                stuck,
+            };
+            let script = Script::of(vec![
+                Ok(vec![("windows_inspect", json!({ "window": 7 }))]),
+                Ok(vec![("windows_inspect", json!({ "window": 7 }))]),
+                Ok(vec![finish(json!([]))]),
+            ]);
+            let _ = run_as(
+                &brief,
+                "read the panel",
+                limits,
+                "motus-exec-test",
+                &script,
+                &world,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            // The request after the first reading: later ones replace an older reading with a note.
+            let seen = script
+                .seen
+                .lock()
+                .unwrap()
+                .get(1)
+                .map(|m| Value::from(m.clone()).to_string())
+                .unwrap_or_default();
+            (world.calls.into_inner().unwrap(), seen)
+        }
+        let (calls, seen) = read(limits(), false).await;
+        let tools: Vec<&str> = calls.iter().map(|(t, _)| *t).collect();
+        // Read, moved once, read again; the second reading moves nothing.
+        assert_eq!(
+            tools,
+            [
+                "windows_inspect",
+                "windows_move",
+                "windows_inspect",
+                "windows_inspect"
+            ],
+            "{seen}"
+        );
+        assert_eq!(calls[1].1["y"], 640);
+        assert_eq!(calls[1].1["height"], 400);
+        assert!(seen.contains("Motus moved it inside"), "{seen}");
+        let (calls, seen) = read(
+            Limits {
+                allow_mutations: false,
+                ..limits()
+            },
+            false,
+        )
+        .await;
+        assert!(calls.iter().all(|(t, _)| *t != "windows_move"), "{calls:?}");
+        assert!(seen.contains("this objective may not move it"), "{seen}");
+        // A window Windows keeps where it was is not said to be inside, and is moved once only.
+        let (calls, seen) = read(limits(), true).await;
+        assert_eq!(
+            calls.iter().filter(|(t, _)| *t == "windows_move").count(),
+            1
+        );
+        assert!(seen.contains("Windows kept part of it outside"), "{seen}");
+        assert!(!seen.contains("Motus moved it inside"), "{seen}");
+    }
+
+    /// The frame inside the work area: moved the least, shrunk where larger, none when inside.
+    #[test]
+    fn the_frame_inside_the_work_area_moves_the_least() {
+        use crate::window_act::inside;
+        use win32::Rect;
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        };
+        let at = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        // Inside, and touching each edge: nothing.
+        assert_eq!(inside(at(0, 0, 1920, 1040), area), None);
+        assert_eq!(inside(at(100, 100, 300, 300), area), None);
+        // One pixel past the bottom edge, behind the taskbar: up by one.
+        assert_eq!(
+            inside(at(0, 741, 300, 300), area),
+            Some(at(0, 740, 300, 300))
+        );
+        // Off the left and the top.
+        assert_eq!(
+            inside(at(-50, -10, 300, 300), area),
+            Some(at(0, 0, 300, 300))
+        );
+        // Larger than the area: shrunk to it.
+        assert_eq!(
+            inside(at(10, 10, 3000, 300), area),
+            Some(at(0, 10, 1920, 300))
+        );
+        // Far off: no overflow.
+        assert_eq!(
+            inside(at(i32::MAX - 10, 0, 300, 300), area),
+            Some(at(1620, 0, 300, 300))
+        );
+        // No size: none.
+        assert_eq!(inside(at(0, 2000, 0, 0), area), None);
     }
 
     /// BUG-089: one refusal names every lack, so one more call is enough.

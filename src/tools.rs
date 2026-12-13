@@ -998,11 +998,18 @@ pub(crate) async fn windows_inspect(args: crate::mcp::InspectArgs) -> ToolOutcom
         // What AutoItX cannot address is read through UI Automation, once the window is known
         // to exist, answer and not be elevated.
         let elements = read.is_ok().then(|| win32::uia::windowless_elements(id));
-        (win32::window::window_info(id), read, elements)
+        let info = win32::window::window_info(id);
+        // The work area is given only for a window with a corner outside every screen's work
+        // area: one spread over two screens is left as it is (M-52).
+        let area = info
+            .as_ref()
+            .filter(|w| !win32::window::within_work_areas(w.bounds))
+            .and_then(|_| win32::window::work_area(id));
+        (info, read, elements, area)
     })
     .await;
     match result {
-        Ok((info, read, elements)) => inspect_outcome(window, info, read, elements),
+        Ok((info, read, elements, area)) => inspect_outcome(window, info, read, elements, area),
         Err(error) => ToolOutcome::of(json!({
             "action": "windows_inspect",
             "status": "failed",
@@ -1022,6 +1029,7 @@ pub(crate) fn inspect_outcome(
     info: Option<win32::window::WindowInfo>,
     read: Result<win32::autoitx::Controls, win32::autoitx::ControlTextError>,
     elements: Option<Result<win32::uia::Elements, win32::Error>>,
+    work_area: Option<win32::Rect>,
 ) -> ToolOutcome {
     let mut report = json!({ "action": "windows_inspect", "window_id": window });
     let listed = match read {
@@ -1050,6 +1058,13 @@ pub(crate) fn inspect_outcome(
     report["elements_truncated"] = json!(elements.truncated);
     let mut answer = report.clone();
     // A hidden or untitled window is not one `windows_list` shows, but it exists and has controls.
+    // A restored window that reaches past its screen's work area (behind the taskbar, off the
+    // monitor) is said, with the frame it would take inside it (M-52); `windows_move` places it.
+    let place = info
+        .as_ref()
+        .filter(|w| !w.minimized && !w.maximized)
+        .zip(work_area)
+        .and_then(|(w, area)| Some((area, crate::window_act::inside(w.bounds, area)?)));
     answer["window"] = match info {
         Some(w) => json!({
             "listed": true,
@@ -1063,6 +1078,13 @@ pub(crate) fn inspect_outcome(
         }),
         None => json!({ "listed": false }),
     };
+    if let Some((area, to)) = place {
+        let rect =
+            |r: win32::Rect| json!({ "x": r.x, "y": r.y, "width": r.width, "height": r.height });
+        answer["window"]["work_area"] = rect(area);
+        answer["window"]["inside_work_area"] = rect(to);
+        report["off_work_area"] = json!(true);
+    }
     let facts = &listed.window;
     answer["window"]["client_size"] = json!(
         facts
@@ -8892,7 +8914,7 @@ mod tests {
             E::NotConfigured,
         ] {
             let code = error.code();
-            let out = inspect_outcome(7, None, Err(error), None);
+            let out = inspect_outcome(7, None, Err(error), None, None);
             assert!(out.is_error);
             assert_eq!(out.report["code"], code);
             assert_eq!(out.report["status"], "refused");
@@ -8906,6 +8928,7 @@ mod tests {
                 controls: Vec::new(),
                 truncated: false,
             }),
+            None,
             None,
         );
         assert_eq!(none.report["elements_code"], "not_read");

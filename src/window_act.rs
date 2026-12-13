@@ -600,6 +600,36 @@ impl MoveRequest {
     }
 }
 
+/// The frame `frame` takes inside `area` (M-52): moved the least that makes it fit, and shrunk
+/// to the area on a side where it is larger. `None` when it is inside already, or when either
+/// rectangle has no size.
+pub fn inside(frame: Rect, area: Rect) -> Option<Rect> {
+    if frame.width <= 0 || frame.height <= 0 || area.width <= 0 || area.height <= 0 {
+        return None;
+    }
+    let width = frame.width.min(area.width);
+    let height = frame.height.min(area.height);
+    // In i64: a far-off frame plus its size cannot overflow.
+    let place = |at: i32, size: i32, from: i32, span: i32| -> i32 {
+        let (at, size, from, span) = (
+            i64::from(at),
+            i64::from(size),
+            i64::from(from),
+            i64::from(span),
+        );
+        let last = from + span - size;
+        // `size <= span`, so `from <= last` and both are within the area: i32 again.
+        i32::try_from(at.clamp(from, last)).unwrap_or(i32::MAX)
+    };
+    let to = Rect {
+        x: place(frame.x, width, area.x, area.width),
+        y: place(frame.y, height, area.y, area.height),
+        width,
+        height,
+    };
+    (to != frame).then_some(to)
+}
+
 /// Moves and resizes window `id`. A maximized or minimized window is restored first (a
 /// maximized window cannot be placed), and the report says so. The frame is read back: equal to
 /// the request is `ok`; anything else Windows did (a minimum size, DPI rounding) is `adjusted`
