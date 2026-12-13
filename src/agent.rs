@@ -910,6 +910,8 @@ struct Run<'a, W> {
     /// The window and question of the last `screen_ask` of this run: `fresh` alone asks it again
     /// (BUG-135).
     last_ask: Option<(i64, String)>,
+    /// The ask of the step running now, kept as `last_ask` once answered.
+    pending_ask: Option<(i64, String)>,
     /// The `screen_ask` readings answered again without the model (M-50).
     skipped: u32,
     /// Credential-shaped values left out of what the model told its caller (BUG-069).
@@ -2914,6 +2916,7 @@ pub async fn run_as<M: Model, W: World>(
         before_acts: BTreeMap::new(),
         asked: BTreeMap::new(),
         last_ask: None,
+        pending_ask: None,
         skipped: 0,
         secrets_withheld: 0,
         asked_for_reason: false,
@@ -3224,7 +3227,8 @@ pub async fn run_as<M: Model, W: World>(
                     "screen_ask" => match ask_target(&call.arguments, state.last_ask.as_ref()) {
                         (Some(window), Some(question)) if !question.trim().is_empty() => {
                             let question = question.as_str();
-                            state.last_ask = Some((window, question.trim().to_owned()));
+                            // Kept as the last ask only once it is answered (Codex).
+                            state.pending_ask = Some((window, question.trim().to_owned()));
                             // The same question about a picture that has not changed is answered again
                             // without the model (M-50): Motus compares the hash before it asks.
                             let key = (window, question.trim().to_owned());
@@ -3792,6 +3796,17 @@ pub async fn run_as<M: Model, W: World>(
             // How long a wait waited, cut to the time left or by a cancel (BUG-136).
             if !report["waited_ms"].is_null() {
                 step["waited_ms"] = report["waited_ms"].clone();
+            }
+            // A screen_ask answered becomes the one fresh alone asks again; a step that asked it
+            // again says which window, and the length of the question (BUG-135, Codex).
+            if let Some(ask) = state.pending_ask.take() {
+                if call.arguments["question"].is_null() {
+                    step["asked_again"] =
+                        json!({ "window": ask.0, "question_chars": ask.1.chars().count() });
+                }
+                if answered_ok(&report) {
+                    state.last_ask = Some(ask);
+                }
             }
             // A typing read back: whether the field held it, and what kind of control had the focus
             // (never its text). A reading of a window clears the mark (BUG-129).
@@ -5826,7 +5841,10 @@ mod tests {
         impl World for Eyes {
             async fn call(&self, tool: &'static str, arguments: Value) -> Value {
                 if tool == "screen_capture" {
-                    self.0.lock().unwrap().push(arguments);
+                    self.0.lock().unwrap().push(arguments.clone());
+                }
+                if arguments["window"] == 8 {
+                    return json!({ "status": "refused", "code": "pictures_not_allowed" });
                 }
                 json!({ "status": "completed", "code": "ok", "hash": "h1", "answer": "a" })
             }
@@ -5836,6 +5854,12 @@ mod tests {
             Ok(vec![(
                 "screen_ask",
                 json!({ "window": 7, "question": "is a card shown?" }),
+            )]),
+            Ok(vec![("screen_ask", json!({ "fresh": true }))]),
+            // A refused ask is not the one fresh alone asks again (Codex).
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 8, "question": "x" }),
             )]),
             Ok(vec![("screen_ask", json!({ "fresh": true }))]),
             Ok(vec![finish(json!([]))]),
@@ -5858,8 +5882,15 @@ mod tests {
         assert_eq!(report["steps"][0]["code"], "invalid", "{report}");
         assert_eq!(report["steps"][1]["code"], "ok", "{report}");
         assert_eq!(report["steps"][2]["code"], "ok", "{report}");
+        assert_eq!(
+            report["steps"][2]["asked_again"],
+            json!({ "window": 7, "question_chars": 16 }),
+            "{report}"
+        );
+        assert!(report["steps"][1]["asked_again"].is_null(), "{report}");
         let looks = eyes.0.lock().unwrap();
-        assert_eq!(looks.len(), 2, "{looks:?}");
+        assert_eq!(looks.len(), 4, "{looks:?}");
+        assert_eq!(looks[3]["window"], 7, "{looks:?}");
         assert_eq!(looks[1]["window"], 7);
         assert_eq!(looks[1]["ask"], "is a card shown?");
         assert!(
