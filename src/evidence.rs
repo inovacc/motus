@@ -240,6 +240,10 @@ pub fn element_row(e: &win32::uia::Element) -> Value {
     } else if let Some(value) = &e.value {
         row["value"] = json!(value);
     }
+    // A state, never content: on, off, expanded, collapsed (BUG-138).
+    if let Some(state) = e.state {
+        row["state"] = json!(state);
+    }
     row
 }
 

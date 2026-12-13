@@ -144,6 +144,9 @@ pub struct Element {
     pub password: bool,
     /// What the element holds, when it has a value. Never read for a password field.
     pub value: Option<String>,
+    /// Its toggle or expand state, for a kind a press can turn (`on`, `off`, `mixed`,
+    /// `expanded`, `collapsed`, `partly`, `leaf`); `None` when it has neither pattern (BUG-138).
+    pub state: Option<&'static str>,
 }
 
 /// The elements of a window, in the order of the tree, parents before children.
@@ -449,6 +452,11 @@ unsafe fn walk(
                         offscreen: element.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()),
                         password,
                         value,
+                        state: if pressable(kind) {
+                            turn_state(&element)
+                        } else {
+                            None
+                        },
                     });
                 }
                 // A document is deferred, and its content later gets a depth of its own.
@@ -479,6 +487,57 @@ unsafe fn walk(
 }
 
 /// The value of an element that has one, cut at [`MAX_VALUE_CHARS`].
+/// Whether a press can turn this kind of element on or off, open or shut: only these are asked
+/// for a toggle or expand state, which costs two pattern queries.
+fn pressable(kind: &str) -> bool {
+    matches!(
+        kind,
+        "button"
+            | "split_button"
+            | "check_box"
+            | "menu_item"
+            | "tree_item"
+            | "list_item"
+            | "tab_item"
+            | "combo_box"
+            | "hyperlink"
+    )
+}
+
+/// The toggle state of an element, else its expand state, as a fixed word; `None` when it has
+/// neither pattern. Read-only (BUG-138).
+fn turn_state(element: &IUIAutomationElement) -> Option<&'static str> {
+    use windows::Win32::UI::Accessibility::{
+        ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, ExpandCollapseState_LeafNode,
+        ExpandCollapseState_PartiallyExpanded, IUIAutomationExpandCollapsePattern,
+        IUIAutomationTogglePattern, ToggleState_Indeterminate, ToggleState_Off, ToggleState_On,
+        UIA_ExpandCollapsePatternId, UIA_TogglePatternId,
+    };
+    // SAFETY: pattern queries and property reads on a live element; an error is `None`.
+    unsafe {
+        if let Ok(toggle) =
+            element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+        {
+            return match toggle.CurrentToggleState().ok()? {
+                s if s == ToggleState_On => Some("on"),
+                s if s == ToggleState_Off => Some("off"),
+                s if s == ToggleState_Indeterminate => Some("mixed"),
+                _ => None,
+            };
+        }
+        let expand = element
+            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+            .ok()?;
+        match expand.CurrentExpandCollapseState().ok()? {
+            s if s == ExpandCollapseState_Expanded => Some("expanded"),
+            s if s == ExpandCollapseState_Collapsed => Some("collapsed"),
+            s if s == ExpandCollapseState_PartiallyExpanded => Some("partly"),
+            s if s == ExpandCollapseState_LeafNode => Some("leaf"),
+            _ => None,
+        }
+    }
+}
+
 fn read_value(element: &IUIAutomationElement) -> Option<String> {
     // SAFETY: a pattern query on a live element; it returns an owned COM interface or an error.
     unsafe {
