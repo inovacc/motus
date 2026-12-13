@@ -920,6 +920,9 @@ const OLD_READING: &str = r#"{"status":"completed","code":"ok","note":"an older 
 /// What stands in the history for a reading that answered exactly what the last one of the same
 /// tool on the same window answered: that one stays, and this one costs a line (BUG-131).
 const SAME_READING: &str = r#"{"status":"completed","code":"ok","unchanged":true,"note":"the same as the last reading of this window by this tool, which is still in this conversation: nothing it shows changed. Reading it again gives nothing new; act, read another way, or finish"}"#;
+/// The line for a reading asked `fresh` that answered what the last one did: taken anew, not kept
+/// (BUG-133).
+const SAME_READING_FRESH: &str = r#"{"status":"completed","code":"ok","unchanged":true,"read_anew":true,"note":"read anew just now, not kept from before, and it answered what the last reading of this window by this tool answered, which is still in this conversation: for this question the window has not changed. Act, read another way, or finish"}"#;
 
 /// Whether `content`, the answer of an ok `tool` on `window`, is what the last reading of that
 /// window by that tool answered, still whole in `messages`.
@@ -3789,6 +3792,19 @@ pub async fn run_as<M: Model, W: World>(
             if !report["evidence"].is_null() {
                 step["evidence"] = report["evidence"].clone();
             }
+            // A reading that answered what the last one of its tool and window did: the step says
+            // so, and the model gets one line for it (BUG-131, BUG-133).
+            let same_reading = code == "ok"
+                && same_as_last_reading(
+                    &messages,
+                    &readings,
+                    &call.name,
+                    &call.arguments["window"],
+                    &for_model(&report),
+                );
+            if same_reading {
+                step["same_as_last_reading"] = json!(true);
+            }
             state.note(step);
             // An act that changed nothing is remembered until the window changes (M-50).
             if report["screen_unchanged"] == true && !unchanged_acts.contains(&unchanged_key) {
@@ -3893,16 +3909,15 @@ pub async fn run_as<M: Model, W: World>(
             }
             let mut content = for_model(&report);
             if code == "ok" {
-                if same_as_last_reading(
-                    &messages,
-                    &readings,
-                    &call.name,
-                    &call.arguments["window"],
-                    &content,
-                ) {
+                if same_reading {
                     // Nothing changed since the last reading of this kind: it stays, and this one
-                    // is a line (BUG-131).
-                    content = SAME_READING.to_owned();
+                    // is a line (BUG-131). Asked fresh, the line says it was read anew: the model
+                    // took the other one for a cached answer (BUG-133, rc.13).
+                    content = if call.arguments["fresh"] == true {
+                        SAME_READING_FRESH.to_owned()
+                    } else {
+                        SAME_READING.to_owned()
+                    };
                 } else {
                     dropped += drop_older_readings(
                         &mut messages,
