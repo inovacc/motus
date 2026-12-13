@@ -96,8 +96,36 @@ pub fn run(args: BuildArgs) -> Result<i32, motus::Error> {
     match args.action {
         Some(BuildAction::Doctor) => crate::doctor::run(Context::load()?),
         Some(BuildAction::Target(action)) => crate::target::run(Context::load()?, action),
+        Some(BuildAction::VmSuite(v)) => vm_suite(Context::load()?, v),
         None => run_cargo_command(args),
     }
+}
+
+/// `motus build vm-suite`: the test set a virtual machine runs, from the current workspace, built
+/// in the caller's environment (its `CARGO_TARGET_DIR`).
+fn vm_suite(ctx: Context, args: crate::commands::VmSuiteArgs) -> Result<i32, motus::Error> {
+    let cargo_bin = ctx.cargo.map_err(motus::Error::from)?;
+    let Some(project) = ctx.project else {
+        return Err("no Cargo workspace here".into());
+    };
+    let jobs = effective_jobs(args.jobs, ctx.settings.jobs);
+    let suite = ::build::suite::bundle(
+        &cargo_bin,
+        &project.workspace_root,
+        &args.out,
+        jobs,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .map_err(|e| motus::Error::from(format!("{e:#}")))?;
+    println!(
+        "{}: {} steps, {} left out, {} files, at most {} s",
+        args.out.display(),
+        suite.entries.len(),
+        suite.excluded.len(),
+        suite.files.len() + 1,
+        suite.total_timeout_s
+    );
+    Ok(0)
 }
 
 fn run_cargo_command(args: BuildArgs) -> Result<i32, motus::Error> {

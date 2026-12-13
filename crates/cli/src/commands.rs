@@ -484,6 +484,18 @@ pub enum BuildAction {
     Target(TargetAction),
     /// Check what the governor needs: real Cargo, root, free space, sccache, settings; exit code 0 when no check failed, 1 otherwise.
     Doctor,
+    /// Build the workspace's test programs and write the set a virtual machine runs into a new folder: the programs, the AutoItX library and suite.json (one step per program for its ordinary tests, one per ignored test alone; what tests/vm-suite.toml leaves out, with why; each file's SHA-256).
+    VmSuite(VmSuiteArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct VmSuiteArgs {
+    /// The folder the set is written to; missing or empty.
+    #[arg(long, value_name = "DIR")]
+    pub out: std::path::PathBuf,
+    /// At most N compile jobs (the cap in build.toml still applies).
+    #[arg(long, value_name = "N")]
+    pub jobs: Option<u32>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -720,6 +732,9 @@ mod tests {
             {
                 Command::Build(b) => match b.action {
                     Some(BuildAction::Doctor) => "doctor".into(),
+                    Some(BuildAction::VmSuite(v)) => {
+                        format!("vm-suite out={} jobs={:?}", v.out.display(), v.jobs)
+                    }
                     Some(BuildAction::Target(TargetAction::List)) => "target list".into(),
                     Some(BuildAction::Target(TargetAction::Stats)) => "target stats".into(),
                     Some(BuildAction::Target(TargetAction::Clean(c))) => format!(
@@ -752,6 +767,10 @@ mod tests {
             r#"cargo jobs=Some(2) ["check"]"#
         );
         assert_eq!(kind("motus build target list"), "target list");
+        assert_eq!(
+            kind("motus build vm-suite --out dist --jobs 2"),
+            "vm-suite out=dist jobs=Some(2)"
+        );
         assert_eq!(kind("motus build target stats"), "target stats");
         assert_eq!(
             kind("motus build target clean --dry-run"),

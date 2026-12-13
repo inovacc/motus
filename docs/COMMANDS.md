@@ -369,6 +369,15 @@ Totals: managed directories, size, free space on the root's volume, the last run
 
 Check what the governor needs: real Cargo, root, free space, sccache, settings; exit code 0 when no check failed, 1 otherwise
 
+## `motus build vm-suite`
+
+Build the workspace's test programs and write the set a virtual machine runs into a new folder: the programs, the AutoItX library and suite.json (one step per program for its ordinary tests, one per ignored test alone; what tests/vm-suite.toml leaves out, with why; each file's SHA-256)
+
+| Option | What it does |
+|---|---|
+| `--out` | The folder the set is written to; missing or empty |
+| `--jobs` | At most N compile jobs (the cap in build.toml still applies) |
+
 ## `motus pair listen`
 
 Wait for one other machine to pair: prints this machine's name and addresses, opens the pairing port for five minutes or one pairing, and closes it. Makes this machine's identity on first use
