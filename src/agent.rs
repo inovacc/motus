@@ -917,6 +917,30 @@ fn refused(code: &str, detail: impl Into<String>) -> Value {
 /// What stands in the history for a reading of a window that a later one replaced.
 const OLD_READING: &str = r#"{"status":"completed","code":"ok","note":"an older reading of this window; a later one in this conversation replaced it"}"#;
 
+/// What stands in the history for a reading that answered exactly what the last one of the same
+/// tool on the same window answered: that one stays, and this one costs a line (BUG-131).
+const SAME_READING: &str = r#"{"status":"completed","code":"ok","unchanged":true,"note":"the same as the last reading of this window by this tool, which is still in this conversation: nothing it shows changed. Reading it again gives nothing new; act, read another way, or finish"}"#;
+
+/// Whether `content`, the answer of an ok `tool` on `window`, is what the last reading of that
+/// window by that tool answered, still whole in `messages`.
+fn same_as_last_reading(
+    messages: &[Value],
+    readings: &[(String, String, usize)],
+    tool: &str,
+    window: &Value,
+    content: &str,
+) -> bool {
+    if window.is_null() {
+        return false;
+    }
+    let window = window.to_string();
+    readings
+        .iter()
+        .rev()
+        .find(|(t, w, _)| t == tool && *w == window)
+        .is_some_and(|(_, _, at)| messages.get(*at).is_some_and(|m| m["content"] == content))
+}
+
 /// Called before the report of an ok `tool` on `window` is added to `messages`: the earlier
 /// readings of that window by that tool become one line, so each model call carries the newest
 /// reading only. Tools that read no window are left alone.
@@ -3867,16 +3891,29 @@ pub async fn run_as<M: Model, W: World>(
                 elevated.remove(&None);
                 last_elevated = None;
             }
+            let mut content = for_model(&report);
             if code == "ok" {
-                dropped += drop_older_readings(
-                    &mut messages,
-                    &mut readings,
+                if same_as_last_reading(
+                    &messages,
+                    &readings,
                     &call.name,
                     &call.arguments["window"],
-                );
+                    &content,
+                ) {
+                    // Nothing changed since the last reading of this kind: it stays, and this one
+                    // is a line (BUG-131).
+                    content = SAME_READING.to_owned();
+                } else {
+                    dropped += drop_older_readings(
+                        &mut messages,
+                        &mut readings,
+                        &call.name,
+                        &call.arguments["window"],
+                    );
+                }
             }
             messages.push(json!({ "role": "tool", "tool_call_id": call.id,
-                "content": for_model(&report) }));
+                "content": content }));
         }
     };
     let (status, code, mut summary, checks) = ending;
@@ -5872,6 +5909,20 @@ mod tests {
         assert_eq!(messages[5]["content"], super::OLD_READING);
         assert_eq!(messages[1]["content"], super::OLD_READING);
         assert_eq!(messages[6]["content"], "map three of 7");
+        // BUG-131: the same answer again is seen as such, for that tool and window only.
+        let readings = vec![
+            ("windows_inspect".to_owned(), "7".to_owned(), 6),
+            ("screen_text".to_owned(), "7".to_owned(), 2),
+        ];
+        let same = |tool: &str, window: Value, text: &str| {
+            super::same_as_last_reading(&messages, &readings, tool, &window, text)
+        };
+        assert!(same("windows_inspect", json!(7), "map three of 7"));
+        assert!(!same("windows_inspect", json!(7), "map four of 7"));
+        assert!(!same("windows_inspect", json!(8), "map three of 7"));
+        assert!(!same("screen_text", json!(7), "map three of 7"));
+        assert!(same("screen_text", json!(7), "text one of 7"));
+        assert!(!same("windows_list", Value::Null, "the windows"));
     }
 
     #[tokio::test]
