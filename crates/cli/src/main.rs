@@ -68,8 +68,17 @@ fn main() -> ExitCode {
             read_only,
             browse,
             clipboard_secret,
+            paste_file,
             agent,
-        } => motus::objective(out, objective, read_only, browse, clipboard_secret, agent),
+        } => motus::objective(
+            out,
+            objective,
+            read_only,
+            browse,
+            clipboard_secret,
+            agent,
+            paste_file,
+        ),
         Command::Tool {
             name,
             arguments,
