@@ -1978,7 +1978,24 @@ impl<W: World> Run<'_, W> {
         if tool == "keyboard_type_text" && pasted(value) {
             arguments["by"] = json!("paste");
         }
-        let mut report = self.world.call(tool, arguments).await;
+        let mut report = self.world.call(tool, arguments.clone()).await;
+        // BUG-149, planchet's c8c641b4: Enter closed the Open dialog the keys were aimed at, while
+        // the Notepad this objective had read was in front. Nothing was sent; the keys go once to
+        // the window in front when this objective read or acted in it, and are refused otherwise.
+        if tool == "keyboard_press_keys" && report["code"] == crate::code::WINDOW_CLOSED {
+            self.front = None;
+            let listed = self.world.call("windows_list", json!({})).await;
+            if answered_ok(&listed)
+                && let Some(now) = listed["foreground_window_id"].as_i64()
+                && (self.maps.contains_key(&now) || self.acted_in.contains(&now))
+            {
+                self.front = Some(now);
+                arguments["window"] = json!(now);
+                // A key of its own: the refused press is remembered under the first one.
+                arguments["idempotency_key"] = json!(format!("{}-front", self.key()));
+                report = self.world.call(tool, arguments).await;
+            }
+        }
         if report["status"] == "completed" {
             if tool == "keyboard_type_text" {
                 report["went_to"] = json!(went_to(&report));
@@ -3981,7 +3998,7 @@ pub async fn run_as<M: Model, W: World>(
                 }
             }
             let code = report["code"].as_str().unwrap_or("ok").to_owned();
-            if code == "window_not_foreground" {
+            if code == "window_not_foreground" || code == "window_closed" {
                 state.not_in_front = true;
             } else if answered_ok(&report)
                 && (call.name == "windows_activate"
@@ -8801,6 +8818,122 @@ a" })]
             "{report}"
         );
         assert!(!report.to_string().contains("Page"), "{report}");
+    }
+
+    /// BUG-149, planchet's c8c641b4: Enter closed the Open dialog (131) and the next keys were
+    /// aimed at it while the Notepad the objective knew (66) was in front. The keys go once to the
+    /// window in front when the objective acted in it; to an unknown one they are not sent.
+    #[tokio::test]
+    async fn keys_whose_window_closed_go_once_to_the_known_window_in_front() {
+        struct Closing {
+            front: Mutex<i64>,
+            presses: Mutex<Vec<Option<i64>>>,
+        }
+        impl World for Closing {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "windows_list" => json!({ "status": "completed", "code": "ok",
+                        "windows": [{ "id": *self.front.lock().unwrap() }],
+                        "foreground_window_id": *self.front.lock().unwrap() }),
+                    "keyboard_press_keys" => {
+                        let aimed = arguments["window"].as_i64();
+                        self.presses.lock().unwrap().push(aimed);
+                        if aimed == Some(131) {
+                            return json!({ "status": "refused", "code": "window_closed" });
+                        }
+                        // ctrl+o in Notepad opens the dialog, Enter there closes it.
+                        let went = match arguments["keys"].as_str() {
+                            Some("ctrl+o") => 66,
+                            _ => 131,
+                        };
+                        json!({ "status": "completed", "code": "ok", "window_id": went })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+                }
+            }
+        }
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let script = Script::of(vec![
+            Ok(vec![key("ctrl+o")]),
+            Ok(vec![key("enter")]),
+            Ok(vec![key("ctrl+o")]),
+            Ok(vec![key("enter")]),
+            Ok(vec![key("ctrl+o")]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let world = Closing {
+            front: Mutex::new(66),
+            presses: Mutex::new(Vec::new()),
+        };
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["keyboard_press_keys".into()]),
+                ..Brief::default()
+            },
+            "open the file",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        // Press 3 is aimed at the closed dialog, refused, then sent to Notepad 66.
+        let presses = world.presses.lock().unwrap().clone();
+        assert_eq!(
+            &presses[..4],
+            [None, Some(66), Some(131), Some(66)],
+            "{report}"
+        );
+        assert_eq!(report["steps"][2]["code"], "ok", "{report}");
+    }
+
+    /// BUG-149: the window in front is not one the objective read or acted in: nothing is sent.
+    #[tokio::test]
+    async fn keys_whose_window_closed_are_not_sent_to_an_unknown_window() {
+        struct Stranger(Mutex<Vec<Option<i64>>>);
+        impl World for Stranger {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "windows_list" => json!({ "status": "completed", "code": "ok",
+                        "windows": [{ "id": 99 }], "foreground_window_id": 99 }),
+                    "keyboard_press_keys" => {
+                        let aimed = arguments["window"].as_i64();
+                        self.0.lock().unwrap().push(aimed);
+                        if aimed == Some(131) {
+                            json!({ "status": "refused", "code": "window_closed" })
+                        } else {
+                            json!({ "status": "completed", "code": "ok", "window_id": 131 })
+                        }
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+                }
+            }
+        }
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let script = Script::of(vec![
+            Ok(vec![key("enter")]),
+            Ok(vec![key("ctrl+o")]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let world = Stranger(Mutex::new(Vec::new()));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["keyboard_press_keys".into()]),
+                ..Brief::default()
+            },
+            "open the file",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(*world.0.lock().unwrap(), [None, Some(131)], "{report}");
+        assert_eq!(report["steps"][1]["code"], "window_closed", "{report}");
     }
 
     /// BUG-130: after a refusal for a window not in front, keys are refused until windows_activate.

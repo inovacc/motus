@@ -1496,9 +1496,14 @@ impl Desktop {
                 .map_or(0, |w| w.pid);
             let now = win32::window::foreground();
             if front_moved(Some((expected, pid)), now.as_ref().map(|f| (f.id.0, f.pid))) {
+                let closed = !win32::window::exists(win32::window::WindowId(expected));
                 return Err(Stop::Refused {
-                    code: crate::code::WINDOW_NOT_FOREGROUND,
-                    detail: not_in_front_detail(expected, now.as_ref()),
+                    code: if closed {
+                        crate::code::WINDOW_CLOSED
+                    } else {
+                        crate::code::WINDOW_NOT_FOREGROUND
+                    },
+                    detail: not_in_front_detail(expected, closed, now.as_ref()),
                 });
             }
         }
@@ -1899,7 +1904,27 @@ fn front_moved(target: Option<(i64, u32)>, now: Option<(i64, u32)>) -> bool {
 
 /// Why a key press was refused: the window it was for and the one in front, by id, and the
 /// process name of the one in front; never a title.
-fn not_in_front_detail(expected: i64, now: Option<&win32::window::Foreground>) -> String {
+fn not_in_front_detail(
+    expected: i64,
+    closed: bool,
+    now: Option<&win32::window::Foreground>,
+) -> String {
+    // BUG-149: a window that has closed reads pid 0, so the rule compared ids and the detail said
+    // "another program" for a dialog of the same program that Enter had just closed.
+    if closed {
+        return match now {
+            Some(f) => format!(
+                "the keys were for window {expected}, which has closed; window {} ({}) is in front: \
+                 nothing was sent. Press again aimed at the window you mean (windows_activate it first)",
+                f.id.0,
+                f.process.as_deref().unwrap_or("unknown program")
+            ),
+            None => format!(
+                "the keys were for window {expected}, which has closed, and no window is in front: \
+                 nothing was sent"
+            ),
+        };
+    }
     match now {
         Some(f) => format!(
             "the keys were for window {expected}, and window {} ({}) of another program is in front: \
@@ -2365,10 +2390,19 @@ mod tests {
             pid: 200,
             process: Some("casement.exe".into()),
         };
-        let detail = not_in_front_detail(7, Some(&to));
+        let detail = not_in_front_detail(7, false, Some(&to));
         assert!(detail.contains("window 7") && detail.contains("window 9 (casement.exe)"));
         assert!(detail.contains("nothing was sent"));
-        assert!(not_in_front_detail(7, None).contains("no window is in front"));
+        assert!(not_in_front_detail(7, false, None).contains("no window is in front"));
+        // BUG-149: a closed window is said to have closed, never "another program".
+        let closed = not_in_front_detail(7, true, Some(&to));
+        assert!(
+            closed.contains("window 7, which has closed")
+                && !closed.contains("another program")
+                && closed.contains("window 9 (casement.exe)"),
+            "{closed}"
+        );
+        assert!(not_in_front_detail(7, true, None).contains("which has closed"));
         // The rule compared at the first key: another program refuses, a dialog of the same
         // program passes, an unknown process falls back to the window id.
         assert!(front_moved(Some((7, 100)), Some((9, 200))));
