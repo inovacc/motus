@@ -276,6 +276,15 @@ fn answered_ok(report: &Value) -> bool {
 
 /// Every window id of a list that answered ok, `None` for any other answer (Codex): a failed or
 /// malformed list is no baseline, and no window is new against it.
+/// The program of each window a list gave, kept by id (M-36). A title is never kept.
+fn remember_programs(programs: &mut BTreeMap<i64, String>, list: &Value) {
+    for row in list["windows"].as_array().into_iter().flatten() {
+        if let (Some(id), Some(program)) = (row["id"].as_i64(), row["process"].as_str()) {
+            programs.insert(id, program.to_owned());
+        }
+    }
+}
+
 fn all_listed(list: &Value) -> Option<Vec<i64>> {
     if !answered_ok(list) {
         return None;
@@ -831,6 +840,8 @@ struct Run<'a, W> {
     front: Option<i64>,
     /// The window ids of the last list this run read; an act compares against it (BUG-066).
     listed: Option<Vec<i64>>,
+    /// The program of each window a list gave, by id (never a title): an act names it (M-36).
+    programs: BTreeMap<i64, String>,
     acted: u32,
     /// The hash of the last picture `screen_changed` took of each window in this run.
     looks: BTreeMap<i64, String>,
@@ -2649,6 +2660,7 @@ pub async fn run_as<M: Model, W: World>(
         acted_in: Vec::new(),
         front: None,
         listed: None,
+        programs: BTreeMap::new(),
         in_front_at_end: None,
         seen: Seen::default(),
         woken: Vec::new(),
@@ -2832,6 +2844,7 @@ pub async fn run_as<M: Model, W: World>(
             if opens && state.listed.is_none() {
                 let before = world.call("windows_list", json!({})).await;
                 state.listed = all_listed(&before);
+                remember_programs(&mut state.programs, &before);
             }
             if let Some(window) = acted_on.filter(|w| !state.before_acts.contains_key(w)) {
                 let before = world
@@ -3338,6 +3351,7 @@ pub async fn run_as<M: Model, W: World>(
                             "a window opened after this act (a dialog, a prompt, a save box): read it with windows_inspect before acting further"
                         );
                     }
+                    remember_programs(&mut state.programs, &after);
                     state.listed = Some(now);
                 }
             }
@@ -3472,6 +3486,22 @@ pub async fn run_as<M: Model, W: World>(
                 step["window_ids"] = json!(ids);
                 // Every id, not the first 64 the step keeps: a window past them is not new (Codex).
                 state.listed = all_listed(&report).or(state.listed.take());
+                remember_programs(&mut state.programs, &report);
+            }
+            // The program of the window an act went to, from the last list (M-36).
+            let name = call.name.as_str();
+            if ACTS_ON_A_WINDOW.contains(&name)
+                || KEY_TOOLS.contains(&name)
+                || matches!(name, "windows_activate" | "windows_move" | "browser_go")
+            {
+                // The window the act named, or, for keys, the one their report says they went to.
+                let window = call.arguments["window_id"]
+                    .as_i64()
+                    .or_else(|| call.arguments["window"].as_i64())
+                    .or_else(|| report["window_id"].as_i64());
+                if let Some(program) = window.and_then(|w| state.programs.get(&w)) {
+                    step["program"] = json!(program);
+                }
             }
             // A reading of a window the list did not give (BUG-117).
             if not_listed {
@@ -3632,6 +3662,7 @@ pub async fn run_as<M: Model, W: World>(
             "model_ms": model_ms,
         },
         "numbers": numbers(&state.steps, model_ms, elapsed_ms),
+        "account": account(&state.steps),
         "elapsed_ms": elapsed_ms,
     });
     if let Some(front) = state.in_front_at_end {
@@ -3645,6 +3676,20 @@ pub async fn run_as<M: Model, W: World>(
         report["clarification_questions"] = json!(questions);
     }
     report
+}
+
+/// The acts of an objective in order (M-36): step number, tool, the program of the window it
+/// went to when a list named it, and its code. Never a title, a typed text or an address.
+fn account(steps: &[Value]) -> Value {
+    let acts: Vec<Value> = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step["program"].is_string())
+        .map(|(n, step)| {
+            json!({ "step": n, "tool": step["tool"], "program": step["program"], "code": step["code"] })
+        })
+        .collect();
+    json!(acts)
 }
 
 /// What an objective cost besides tokens, counted from its steps: the calls of tools (the two
@@ -7502,6 +7547,13 @@ a" })]
         assert_eq!(
             step["new_windows"],
             json!([{ "window_id": 66338, "class": "#32770", "process": "app.exe" }]),
+            "{report}"
+        );
+        // M-36: the act names the program of the window the keys went to, and the account lists it.
+        assert_eq!(step["program"], "app.exe", "{report}");
+        assert_eq!(
+            report["account"],
+            json!([{ "step": 0, "tool": "keyboard_press_keys", "program": "app.exe", "code": "ok" }]),
             "{report}"
         );
         assert!(!report.to_string().contains("Page"), "{report}");
