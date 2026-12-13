@@ -40,6 +40,10 @@ pub struct Focused {
     /// The control's text when UIA exposes it (TextPattern, else ValuePattern). Never read for
     /// a password field.
     pub text: Option<String>,
+    /// The control's ValuePattern value alone, the reading a map's `value_chars` comes from. A
+    /// page's edit can expose a text range that is not what it holds (BUG-140), so the read-back
+    /// after typing also compares this one. Never read for a password field.
+    pub value: Option<String>,
 }
 
 /// The largest text read back from a field (characters); longer fields are reported unread so
@@ -85,10 +89,10 @@ pub fn focused() -> Result<Focused, Error> {
             .ok()
             .filter(|r| r.right > r.left && r.bottom > r.top)
             .map(|r| [r.left, r.top, r.right, r.bottom]);
-        let text = if is_password {
-            None
+        let (text, value) = if is_password {
+            (None, None)
         } else {
-            read_text(&element)
+            (read_text(&element), read_value_pattern(&element))
         };
         Ok(Focused {
             kind,
@@ -97,7 +101,19 @@ pub fn focused() -> Result<Focused, Error> {
             pid,
             rect,
             text,
+            value,
         })
+    }
+}
+
+fn read_value_pattern(element: &IUIAutomationElement) -> Option<String> {
+    // SAFETY: a pattern query on a live element; it returns an owned COM interface or an error.
+    unsafe {
+        let pattern = element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()?;
+        let value = pattern.CurrentValue().ok()?.to_string();
+        (value.chars().count() < MAX_TEXT as usize).then_some(value)
     }
 }
 

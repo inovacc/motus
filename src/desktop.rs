@@ -1945,9 +1945,9 @@ fn read_back(before: Option<&uia::Focused>, typed: &str) -> &'static str {
     let Some(before) = before else {
         return "not_available";
     };
-    let Some(base) = before.text.as_deref() else {
+    if before.text.is_none() && before.value.is_none() {
         return "not_available";
-    };
+    }
     let mut verdict = verify::Verdict::Mismatch;
     for attempt in 0..5 {
         if attempt > 0 {
@@ -1959,10 +1959,15 @@ fn read_back(before: Option<&uia::Focused>, typed: &str) -> &'static str {
         if now.pid != before.pid || now.class != before.class {
             return "focus_moved";
         }
-        let Some(after) = now.text.as_deref() else {
+        // Both readings: the text range, and the value a map counts (BUG-140).
+        let Some(v) = verify::check_readings(
+            before.text.as_deref().zip(now.text.as_deref()),
+            before.value.as_deref().zip(now.value.as_deref()),
+            typed,
+        ) else {
             return "not_available";
         };
-        verdict = verify::check(base, after, typed);
+        verdict = v;
         if verdict == verify::Verdict::Verified {
             break;
         }

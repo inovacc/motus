@@ -61,9 +61,54 @@ pub fn check(before: &str, after: &str, typed: &str) -> Verdict {
     }
 }
 
+/// The verdict from two readings of one field, each a (before, after) pair: its text (UIA's
+/// TextPattern) and its value (ValuePattern). Either one showing the typed text inserted once is
+/// enough: a page's edit can expose a text range that is not what it holds while its value is
+/// exactly the typed text (BUG-140). `None` when the field gave neither reading on both sides.
+pub fn check_readings(
+    text: Option<(&str, &str)>,
+    value: Option<(&str, &str)>,
+    typed: &str,
+) -> Option<Verdict> {
+    let verdicts = [text, value].map(|r| r.map(|(before, after)| check(before, after, typed)));
+    if verdicts.contains(&Some(Verdict::Verified)) {
+        Some(Verdict::Verified)
+    } else {
+        verdicts.into_iter().flatten().next()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_that_holds_the_typed_text_verifies_when_the_text_reading_disagrees() {
+        let typed = "Reschedule the meeting about project Alder";
+        // The page's text range reads something else; its value went from empty to exactly
+        // what was typed (planchet, rc.16, ST-097: value_chars 0 then 42).
+        assert_eq!(
+            check_readings(Some(("", "Ask Lumi")), Some(("", typed)), typed),
+            Some(Verdict::Verified)
+        );
+        assert_eq!(
+            check_readings(Some(("", typed)), Some(("", "x")), typed),
+            Some(Verdict::Verified)
+        );
+        assert_eq!(
+            check_readings(Some(("", "Ask Lumi")), Some(("", "Reschedule")), typed),
+            Some(Verdict::Mismatch)
+        );
+        assert_eq!(
+            check_readings(None, Some(("", "Reschedule")), typed),
+            Some(Verdict::Mismatch)
+        );
+        assert_eq!(
+            check_readings(None, Some(("", typed)), typed),
+            Some(Verdict::Verified)
+        );
+        assert_eq!(check_readings(None, None, typed), None);
+    }
 
     #[test]
     fn insertion_anywhere_is_verified() {
