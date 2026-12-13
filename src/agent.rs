@@ -1665,14 +1665,18 @@ impl<W: World> Run<'_, W> {
         if front["foreground_window_id"].as_i64() != Some(window) {
             return refused("window_not_foreground", "the target window lost focus");
         }
-        let report = self
+        let mut report = self
             .world
             .call(
                 "mouse_click",
                 json!({"x": x, "y": y, "button": "left", "idempotency_key": self.key()}),
             )
             .await;
+        // Where the click went, on the screen, kept with the step (BUG-114): a click on a label is
+        // placed from a reading, and a click the page never got is told from where it landed.
         if report["status"] == "completed" {
+            // Only a click that ran has a point it went to (Codex).
+            report["clicked_at"] = json!({ "x": x, "y": y });
             self.acted += 1;
             self.keyed = true;
             self.inspect(window).await;
@@ -3399,6 +3403,10 @@ pub async fn run_as<M: Model, W: World>(
             // The windows this act opened, by id, class and program (BUG-066).
             if !report["new_windows"].is_null() {
                 step["new_windows"] = report["new_windows"].clone();
+            }
+            // The point a click on a label went to (BUG-114).
+            if !report["clicked_at"].is_null() {
+                step["clicked_at"] = report["clicked_at"].clone();
             }
             // The pictures and the record the action left: kept with the step, given by reference.
             if !report["evidence"].is_null() {
@@ -7450,6 +7458,64 @@ a" })]
         );
         // No size: none.
         assert_eq!(inside(at(0, 2000, 0, 0), area), None);
+    }
+
+    /// BUG-114: the step of a click on a label keeps the evidence its click left, as every act does.
+    #[tokio::test]
+    async fn a_click_on_a_label_keeps_its_evidence_and_its_point() {
+        struct Page;
+        impl World for Page {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "windows_list" => json!({ "foreground_window_id": 7, "windows": [
+                        { "id": 7, "title": "t", "class": "c", "process": "p.exe" }] }),
+                    "windows_inspect" => {
+                        json!({ "status": "completed", "code": "ok", "controls": [] })
+                    }
+                    "screen_capture" => json!({ "status": "completed", "code": "ok", "hash": "h",
+                        "scale": 1.0, "image": { "width": 400, "height": 300 },
+                        "area": { "x": 100, "y": 50 },
+                        "text": { "truncated": false, "lines": [ { "words": [
+                            { "text": "Use", "place": [10, 20, 40, 34] },
+                            { "text": "it", "place": [44, 20, 60, 34] } ] } ] } }),
+                    "mouse_click" => json!({ "status": "completed", "code": "ok",
+                        "evidence": { "before": "b.png", "after": "a.png" } }),
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![(
+                "screen_click_label",
+                json!({ "window": 7, "label": "Use it" }),
+            )]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["screen_click_label".into()]),
+                ..Brief::default()
+            },
+            "press the button",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Page,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let step = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tool"] == "screen_click_label")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(step["code"], "ok", "{report}");
+        assert_eq!(step["evidence"]["after"], "a.png", "{report}");
+        // The middle of the words, on the screen: x 100 + (10 + 60) / 2, y 50 + (20 + 34) / 2.
+        assert_eq!(step["clicked_at"], json!({ "x": 135, "y": 77 }), "{report}");
     }
 
     /// BUG-089: one refusal names every lack, so one more call is enough.
