@@ -1416,6 +1416,15 @@ impl<W: World> Run<'_, W> {
         }
         // One step of the loop, several acts: each has a key of its own, or Motus's journal
         // answers the later ones with the record of the first and they never run (BUG-034).
+        // A toggle or expand state before the press, to say after it whether it turned (BUG-138).
+        let turn = |run: &Self| {
+            run.maps
+                .get(&window)
+                .and_then(|map| map.get(selector))
+                .map(|row| row["state"].clone())
+                .filter(|state| state.is_string())
+        };
+        let before = if action == "press" { turn(self) } else { None };
         let part = |n: u8| format!("{}.{n}", self.key());
         let mut steps: Vec<(&'static str, Value)> = vec![(
             "mouse_click",
@@ -1457,7 +1466,13 @@ impl<W: World> Run<'_, W> {
         }
         // The window is read again by Motus itself, so the next act meets a current map.
         self.inspect(window).await;
-        json!({ "status": "completed", "code": "ok", "action": action, "selector": selector, "by": "pointer_and_keyboard" })
+        let mut report = json!({ "status": "completed", "code": "ok", "action": action, "selector": selector, "by": "pointer_and_keyboard" });
+        if let Some(before) = before {
+            // After: null when the element is no longer in the map or says no state.
+            report["state_before"] = before;
+            report["state_after"] = turn(self).unwrap_or(Value::Null);
+        }
+        report
     }
 
     /// The middle of a control of a map Motus read, as a screen point; or the refusal.
@@ -2662,7 +2677,7 @@ fn element_as_control(element: &Value) -> Value {
         "selector": element["selector"], "reader": "uia", "kind": element["kind"], "on_screen": true,
         "position": element["position"], "enabled": element["enabled"], "visible": true, "actions": element["actions"],
         "text": element["value"], "text_withheld": element["value_withheld"] == true,
-        "name": element["name"], "in_page": element["in_page"] == true,
+        "name": element["name"], "in_page": element["in_page"] == true, "state": element["state"],
     })
 }
 
@@ -3929,6 +3944,11 @@ pub async fn run_as<M: Model, W: World>(
                 }
                 state.not_held = report["verification"] == "mismatch";
                 state.not_held_in = report["window_id"].as_i64().or(state.front);
+            }
+            // A press on a toggle or an expander: its state before and after (BUG-138).
+            if call.name == "windows_control_act" && report.get("state_before").is_some() {
+                step["state_before"] = report["state_before"].clone();
+                step["state_after"] = report["state_after"].clone();
             }
             // An act after which the window looked the same (M-50).
             if report["screen_unchanged"] == true {
@@ -6476,6 +6496,71 @@ mod tests {
         assert!(!super::point_in((500, 550), (400, 450, 600, 550)));
         assert!(super::field_rect(&json!([1, 2, 3])).is_none());
         assert!(super::field_rect(&Value::Null).is_none());
+    }
+
+    /// BUG-138: a press on a toggle of a page says its state before and after, so a press the page
+    /// took is told from one it ignored.
+    #[tokio::test]
+    async fn a_press_on_a_toggle_says_its_state_before_and_after() {
+        struct Page(std::sync::atomic::AtomicUsize);
+        impl World for Page {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                // The page turns on the first click and ignores the next ones.
+                if tool != "windows_inspect" {
+                    if tool == "mouse_click" {
+                        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    return json!({ "status": "completed", "code": "ok" });
+                }
+                let clicks = self.0.load(std::sync::atomic::Ordering::SeqCst);
+                let state = if clicks == 0 { "collapsed" } else { "expanded" };
+                json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 100, "y": 200 } },
+                    "controls": [{ "selector": "[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]", "position": { "left": 0, "top": 0, "right": 800, "bottom": 600 } }],
+                    "elements": [
+                        { "reader": "uia", "kind": "button", "name": "Inspector", "state": state, "enabled": true, "offscreen": false,
+                          "position": { "left": 140, "top": 270, "right": 200, "bottom": 300 }, "actions": [] },
+                        { "reader": "uia", "kind": "button", "name": "Plain", "enabled": true, "offscreen": false,
+                          "position": { "left": 240, "top": 270, "right": 300, "bottom": 300 }, "actions": [] },
+                    ] })
+            }
+        }
+        let press = |selector: &str| {
+            (
+                "windows_control_act",
+                json!({ "window_id": 7, "selector": selector, "action": "press" }),
+            )
+        };
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![press("[ELEMENT:button; NAME:Inspector]")]),
+            Ok(vec![press("[ELEMENT:button; NAME:Inspector]")]),
+            Ok(vec![press("[ELEMENT:button; NAME:Plain]")]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["windows_inspect".into(), "windows_control_act".into()]),
+                ..Brief::default()
+            },
+            "open the inspector",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Page(std::sync::atomic::AtomicUsize::new(0)),
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let steps = report["steps"].as_array().unwrap();
+        assert_eq!(steps[1]["code"], "ok", "{report}");
+        assert_eq!(steps[1]["state_before"], "collapsed", "{report}");
+        assert_eq!(steps[1]["state_after"], "expanded", "{report}");
+        // The page ignored the second press: the same state on both sides.
+        assert_eq!(steps[2]["state_before"], "expanded", "{report}");
+        assert_eq!(steps[2]["state_after"], "expanded", "{report}");
+        // A button with no state says nothing of one.
+        assert_eq!(steps[3]["code"], "ok", "{report}");
+        assert!(steps[3].get("state_before").is_none(), "{report}");
     }
 
     #[tokio::test]
