@@ -1977,6 +1977,9 @@ pub struct FieldReport {
     pub is_password: bool,
     pub class: String,
     pub readable: bool,
+    /// Where the focused control is on the screen (left, top, right, bottom); a place, not
+    /// content (BUG-137).
+    pub rect: Option<[i32; 4]>,
 }
 
 impl FieldReport {
@@ -1991,6 +1994,7 @@ impl FieldReport {
             is_password: f.is_password,
             class: f.class.clone(),
             readable: f.text.is_some(),
+            rect: f.rect,
         }
     }
 }
