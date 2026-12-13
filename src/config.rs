@@ -115,7 +115,9 @@ pub struct Ai {
     /// accepted (the operator's rule, 2026-12-02).
     pub model: String,
     /// The route pictures of the screen are read by (`anthropic/<tier>`), when it is not `model`:
-    /// a picture may need a stronger tier than the text of an objective (M-55). Empty: `model`.
+    /// a picture may need a stronger tier than the text of an objective (M-55). Empty: `model`,
+    /// and the key is left out of a written file, so a Motus without it still reads that file.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub vision_model: String,
     /// The most tokens the objectives of one caller may use in 24 hours; 0 is no limit. Reached:
     /// a new objective of that caller is refused with `budget_limit`.
@@ -161,6 +163,10 @@ impl Price {
 
 impl Ai {
     /// The route a picture of the screen goes to: `vision_model`, else `model` (M-55).
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn vision_route(&self) -> &str {
         if self.vision_model.is_empty() {
             &self.model
@@ -1078,6 +1084,9 @@ mod tests {
     #[test]
     fn pictures_take_the_vision_route_when_one_is_set() {
         assert_eq!(Config::default().ai.vision_route(), "anthropic/fast");
+        // Unset, it is not written: a Motus that does not know the key still reads the file (Codex).
+        let written = Config::default().to_toml().expect("writes");
+        assert!(!written.contains("vision_model"), "{written}");
         let c = Config::parse("[ai]\nvision_model = \"anthropic/smart\"\n").expect("parses");
         assert_eq!(c.ai.vision_route(), "anthropic/smart");
         assert_eq!(c.ai.model, "anthropic/fast");

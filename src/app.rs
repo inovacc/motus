@@ -836,9 +836,15 @@ pub(crate) fn ai_models(lines: &Lines) -> Outcome {
             .unwrap_or("")
             .to_owned();
         lines(&format!(
-            "{route:<17}{}{}",
+            "{route:<17}{}{}{}",
             if *route == config.ai.model {
                 " the configuration's route"
+            } else {
+                ""
+            },
+            // Where pictures of the screen go, when that is a route of its own (M-55).
+            if *route == config.ai.vision_route() && config.ai.vision_route() != config.ai.model {
+                " the route for pictures"
             } else {
                 ""
             },
