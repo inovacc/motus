@@ -49,6 +49,11 @@ jobs:
       - name: task package
         run: task package JOBS=4
 
+      # The test set a virtual machine runs (Planchet, base-win10-build): the test programs, the
+      # AutoItX library and suite.json, zipped beside motus.exe with its SHA-256.
+      - name: task package:tests
+        run: task package:tests JOBS=4 OUT=target/vm-tests
+
       - name: The program says the tag's version
         if: github.ref_type == 'tag'
         shell: bash
@@ -66,6 +71,11 @@ jobs:
           Set-Content -Path dist/motus.exe.sha256 -Value "$hash  motus.exe" -NoNewline
           Copy-Item vendor/autoitx/LICENSE-AutoIt.txt, THIRD-PARTY-NOTICES.md dist/
           Write-Host "motus.exe SHA-256 $hash"
+          $tests = "motus-tests-$env:GITHUB_REF_NAME.zip"
+          Compress-Archive -Path target/vm-tests/* -DestinationPath "dist/$tests"
+          $thash = (Get-FileHash "dist/$tests" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path "dist/$tests.sha256" -Value "$thash  $tests" -NoNewline
+          Write-Host "$tests SHA-256 $thash"
 
       - name: Publish the release
         if: github.ref_type == 'tag'
@@ -79,3 +89,4 @@ jobs:
           --verify-tag
           $( [[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease )
           dist/motus.exe dist/motus.exe.sha256 dist/LICENSE-AutoIt.txt dist/THIRD-PARTY-NOTICES.md
+          "dist/motus-tests-$GITHUB_REF_NAME.zip" "dist/motus-tests-$GITHUB_REF_NAME.zip.sha256"

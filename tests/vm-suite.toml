@@ -1,0 +1,32 @@
+# The test set a virtual machine runs (`motus build vm-suite --out <dir>`, `task package:tests`).
+# Every test of every program runs there: the ordinary ones in one step per program, each
+# `#[ignore]` test alone in its own step. Only what is listed here is left out, each with why;
+# a name no program lists as ignored stops the build, so a renamed test is not lost silently.
+# The guest has no network (its network card is disconnected) and runs no step elevated.
+
+# Seconds one ignored test may take, and the ordinary tests of one program together: upper bounds
+# chosen before any run in the guest; the first run measures the real times.
+alone_timeout_s = 120
+program_timeout_s = 300
+
+[[exclude]]
+name = "hand::tests::a_real_objective_writes_a_line_in_motus_own_window"
+why = "a paid call to Motus's model: needs a network and a sealed key"
+
+[[exclude]]
+name = "hand::tests::a_real_objective_clicks_and_types_a_line_in_notepad"
+why = "a paid call to Motus's model: needs a network and a sealed key"
+
+[[exclude]]
+name = "hand::tests::a_real_objective_fills_a_form_in_a_page_in_edge"
+why = "a paid call to Motus's model: needs a network and a sealed key"
+
+[[exclude]]
+name = "ai::tests::a_root_that_is_only_in_the_windows_store_is_trusted"
+why = "changes the machine's root store: needs an elevated step"
+
+[[exclude]]
+name = "hand::tests::the_executable_opened_with_a_double_click_leaves_only_its_icon_and_takes_the_credential"
+why = "needs motus.exe beside the test program, which the set does not carry yet"
+
+[timeouts]

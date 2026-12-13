@@ -22,5 +22,6 @@ pub mod policy;
 pub mod proc;
 pub mod project;
 pub mod sccache;
+pub mod suite;
 
 pub use policy::effective_jobs;
