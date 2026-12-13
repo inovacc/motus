@@ -140,13 +140,6 @@ const ACTS_ON_A_WINDOW: [&str; 5] = [
 const UNCHANGED_ACTS_MOST: usize = 4;
 /// The key tools: compared after, against the window their report says the keys went to (BUG-119).
 const KEY_TOOLS: [&str; 2] = ["keyboard_press_keys", "keyboard_type_text"];
-/// The tools that read a window; one after a typing not held clears that mark (BUG-129).
-const READS_A_WINDOW: [&str; 4] = [
-    "windows_inspect",
-    "screen_text",
-    "screen_ask",
-    "screen_capture",
-];
 
 /// Whether a key chord ends in Enter: `enter`, `return`, `ctrl+enter` (BUG-129).
 fn presses_enter(keys: &str) -> bool {
@@ -867,7 +860,8 @@ struct Run<'a, W> {
     origins: BTreeMap<i64, (i64, i64)>,
     /// The keyboard or the pointer was used: what it changed is not known by control, so the end needs a check.
     keyed: bool,
-    /// The last typing was read back and the field did not hold it, with no reading since (BUG-129).
+    /// The last typing was read back and the field did not hold it, and no Enter was refused for it
+    /// yet. A reading does not clear it: on rc.13 the model read the field and still sent (BUG-129).
     not_held: bool,
     /// The window the typing not held went to, when its report named it (Codex).
     not_held_in: Option<i64>,
@@ -3334,7 +3328,7 @@ pub async fn run_as<M: Model, W: World>(
                         )
                     }
                     // Enter right after a typing the field did not hold sends what is not there:
-                    // refused once, until the field is read (BUG-129).
+                    // refused once, read in between or not (BUG-129).
                     "keyboard_press_keys"
                         if state.not_held
                             // Only where the keys go to that window, or where Motus cannot tell
@@ -3809,7 +3803,7 @@ pub async fn run_as<M: Model, W: World>(
                 }
             }
             // A typing read back: whether the field held it, and what kind of control had the focus
-            // (never its text). A reading of a window clears the mark (BUG-129).
+            // (never its text). Only the next Enter, or another typing, clears the mark (BUG-129).
             if call.name == "keyboard_type_text" && step["code"] == "ok" {
                 if let Some(verification) = report["verification"].as_str() {
                     step["verification"] = json!(verification);
@@ -3819,8 +3813,6 @@ pub async fn run_as<M: Model, W: World>(
                 }
                 state.not_held = report["verification"] == "mismatch";
                 state.not_held_in = report["window_id"].as_i64().or(state.front);
-            } else if READS_A_WINDOW.contains(&call.name.as_str()) {
-                state.not_held = false;
             }
             // An act after which the window looked the same (M-50).
             if report["screen_unchanged"] == true {
@@ -8327,10 +8319,11 @@ a" })]
         assert_eq!(report["steps"][1]["code"], "ok", "{report}");
     }
 
-    /// BUG-129: a typing the field did not hold is recorded as such, and Enter right after it is
-    /// refused once; after a reading of the window, Enter goes.
+    /// BUG-129: a typing the field did not hold is recorded as such, and the first Enter after it
+    /// is refused, even with a reading in between (rc.13: the model read and sent anyway); the
+    /// next Enter goes.
     #[tokio::test]
-    async fn enter_after_a_typing_not_held_is_refused_until_the_window_is_read() {
+    async fn enter_after_a_typing_not_held_is_refused_once_even_after_a_reading() {
         struct Field;
         impl World for Field {
             async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
@@ -8345,8 +8338,8 @@ a" })]
         }
         let script = Script::of(vec![
             Ok(vec![("keyboard_type_text", json!({ "text": "hello" }))]),
-            Ok(vec![("keyboard_press_keys", json!({ "keys": "enter" }))]),
             Ok(vec![("screen_text", json!({ "window": 7 }))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "enter" }))]),
             Ok(vec![("keyboard_press_keys", json!({ "keys": "Enter" }))]),
             Ok(vec![finish(json!([]))]),
         ]);
@@ -8371,7 +8364,7 @@ a" })]
         let steps = report["steps"].as_array().unwrap();
         assert_eq!(steps[0]["verification"], "mismatch", "{report}");
         assert_eq!(steps[0]["field_kind"], "edit", "{report}");
-        assert_eq!(steps[1]["code"], "text_not_held", "{report}");
+        assert_eq!(steps[2]["code"], "text_not_held", "{report}");
         assert_eq!(steps[3]["code"], "ok", "{report}");
         assert!(!report.to_string().contains("hello"), "{report}");
         assert!(presses_enter("ctrl+Enter") && presses_enter("return") && !presses_enter("tab"));
