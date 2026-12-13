@@ -34,6 +34,8 @@ mod keyboard;
 mod keys;
 #[cfg(feature = "server")]
 mod limit;
+#[cfg(feature = "server")]
+mod machine;
 mod motion;
 #[cfg(windows)]
 mod origin;
@@ -311,6 +313,13 @@ pub fn control_pipe_name() -> Result<String, Error> {
     let sid = win32::session::user_sid()?;
     let home = std::env::var_os("MOTUS_HOME").map(|h| control::resolved_home(&h));
     Ok(control::pipe_name(&sid, home.as_deref()))
+}
+
+#[cfg(feature = "server")]
+/// `motus system`: which Windows this is, the line Motus's agent is given (M-56).
+pub fn system(lines: Lines) -> Outcome {
+    lines(&machine::line());
+    Ok(0)
 }
 
 #[cfg(feature = "server")]

@@ -456,6 +456,10 @@ Make one small model call with the stored key and say which route served it and 
 
 The routes Motus may ask for, which one the configuration and each agent name, and what each was used for here (operations, model calls, tokens). Nothing is sent to the platform
 
+## `motus system`
+
+Which Windows this is, in the one line Motus gives its own agent: Windows 10 or 11, version, build, architecture, interface language, and whether it is a virtual machine. Read from Windows, no network
+
 ## `motus commands`
 
 Print this program's commands as the Markdown of docs/COMMANDS.md

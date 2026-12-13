@@ -1,10 +1,143 @@
-//! Facts about the machine that the rest of Motus asks for: free disk space.
+//! Facts about the machine that the rest of Motus asks for: free disk space, and which Windows
+//! this is (M-56).
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
+use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-use windows::core::PCWSTR;
+use windows::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+};
+use windows::Win32::System::SystemInformation::{
+    GetNativeSystemInfo, PROCESSOR_ARCHITECTURE_AMD64, PROCESSOR_ARCHITECTURE_ARM64,
+    PROCESSOR_ARCHITECTURE_INTEL, SYSTEM_INFO,
+};
+use windows::core::{HSTRING, PCWSTR};
+
+/// Which Windows this is, as Windows keeps it in the registry, read once with no network. Every
+/// field is `None` when its value cannot be read. `product` is Windows's own name, which says
+/// "Windows 10" on Windows 11 too: the build tells them apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowsVersion {
+    /// `ProductName`, for example "Windows 10 Pro".
+    pub product: Option<String>,
+    /// `DisplayVersion`, for example "24H2".
+    pub display_version: Option<String>,
+    /// `CurrentBuild`, for example 26100.
+    pub build: Option<u32>,
+    /// `UBR`, the update revision after the build.
+    pub revision: Option<u32>,
+    /// The machine's maker and model as its firmware gives them: a virtual machine names its
+    /// hypervisor there.
+    pub firmware_maker: Option<String>,
+    pub firmware_model: Option<String>,
+}
+
+const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+const BIOS: &str = r"HARDWARE\DESCRIPTION\System\BIOS";
+
+/// Reads [`WindowsVersion`] from `HKEY_LOCAL_MACHINE`.
+pub fn windows_version() -> WindowsVersion {
+    WindowsVersion {
+        product: machine_text(CURRENT_VERSION, "ProductName"),
+        display_version: machine_text(CURRENT_VERSION, "DisplayVersion"),
+        build: machine_text(CURRENT_VERSION, "CurrentBuild").and_then(|b| b.trim().parse().ok()),
+        revision: machine_number(CURRENT_VERSION, "UBR"),
+        firmware_maker: machine_text(BIOS, "SystemManufacturer"),
+        firmware_model: machine_text(BIOS, "SystemProductName"),
+    }
+}
+
+/// The machine's processor architecture as Windows gives it to every program, emulated or not:
+/// "x86_64", "aarch64" or "x86"; `None` for any other.
+pub fn native_architecture() -> Option<&'static str> {
+    let mut info = SYSTEM_INFO::default();
+    // SAFETY: `info` is a writable SYSTEM_INFO the call fills.
+    unsafe { GetNativeSystemInfo(&mut info) };
+    // SAFETY: the union's struct form is the one GetNativeSystemInfo documents and fills.
+    let architecture = unsafe { info.Anonymous.Anonymous.wProcessorArchitecture };
+    match architecture {
+        PROCESSOR_ARCHITECTURE_AMD64 => Some("x86_64"),
+        PROCESSOR_ARCHITECTURE_ARM64 => Some("aarch64"),
+        PROCESSOR_ARCHITECTURE_INTEL => Some("x86"),
+        _ => None,
+    }
+}
+
+/// The language of the person's Windows interface, as a locale name ("en-US"); `None` when it
+/// cannot be read.
+pub fn interface_language() -> Option<String> {
+    // SAFETY: no arguments; returns the user's UI language id.
+    let language = unsafe { GetUserDefaultUILanguage() };
+    let mut name = [0u16; 85];
+    // SAFETY: `name` is a writable buffer of LOCALE_NAME_MAX_LENGTH units; the call writes at
+    // most that many, the NUL included, and returns the count written (0 on failure).
+    let written = unsafe { LCIDToLocaleName(u32::from(language), Some(&mut name), 0) };
+    let written = usize::try_from(written).ok().filter(|n| *n > 1)?;
+    Some(String::from_utf16_lossy(&name[..written - 1]))
+}
+
+/// A `REG_SZ` value under `HKEY_LOCAL_MACHINE\<key>`; `None` when absent or unreadable.
+fn machine_text(key: &str, value: &str) -> Option<String> {
+    let (key, value) = (HSTRING::from(key), HSTRING::from(value));
+    let mut bytes = 0u32;
+    // SAFETY: a size query: no buffer, `bytes` receives the size the value needs.
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &value,
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut bytes),
+        )
+    };
+    if code != ERROR_SUCCESS {
+        return None;
+    }
+    let mut wide = vec![0u16; (bytes as usize).div_ceil(2)];
+    // SAFETY: `wide` holds at least `bytes` bytes, the size the query above reported.
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &value,
+            RRF_RT_REG_SZ,
+            None,
+            Some(wide.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if code != ERROR_SUCCESS {
+        return None;
+    }
+    let end = wide.iter().position(|&u| u == 0).unwrap_or(wide.len());
+    let text = String::from_utf16_lossy(&wide[..end]).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// A `REG_DWORD` value under `HKEY_LOCAL_MACHINE\<key>`; `None` when absent or unreadable.
+fn machine_number(key: &str, value: &str) -> Option<u32> {
+    let (key, value) = (HSTRING::from(key), HSTRING::from(value));
+    let mut number = 0u32;
+    let mut bytes = std::mem::size_of::<u32>() as u32;
+    // SAFETY: `number` is a writable u32 and `bytes` says so; RRF_RT_REG_DWORD writes 4 bytes.
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &value,
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut number as *mut u32).cast()),
+            Some(&mut bytes),
+        )
+    };
+    (code == ERROR_SUCCESS).then_some(number)
+}
 
 /// Bytes available to the current user on the volume holding `path`, or on the volume of its
 /// nearest existing ancestor when `path` itself does not exist yet. `None` when no ancestor
@@ -33,6 +166,18 @@ pub fn free_disk_space(path: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The keys every Windows keeps: a product name and a build. What they hold is not asserted
+    /// (it is this machine's), only that they were read.
+    #[test]
+    fn this_windows_names_its_product_and_build() {
+        let version = windows_version();
+        assert!(version.product.is_some(), "{version:?}");
+        assert!(version.build.is_some_and(|b| b > 0), "{version:?}");
+        assert!(native_architecture().is_some());
+        let language = interface_language().expect("a UI language");
+        assert!(language.contains('-') || language.len() == 2, "{language}");
+    }
 
     #[test]
     fn the_system_drive_reports_free_space() {
