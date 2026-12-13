@@ -899,7 +899,7 @@ pub(crate) fn ai_judge(lines: &Lines, operation: &str, right: bool) -> Outcome {
     match store.judge_vision(operation.trim(), right) {
         Ok(route) => {
             lines(&format!(
-                "kept: the pictures of {} were read {} by {route}",
+                "kept: operation {}, pictures read by {route}: {}",
                 operation.trim(),
                 if right { "right" } else { "wrong" }
             ));

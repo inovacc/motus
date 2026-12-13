@@ -1627,7 +1627,9 @@ impl Store {
     }
 
     /// The pictures an operation's model read (its `screen_ask` steps), from its report.
-    const PICTURES_READ: &'static str = "(SELECT COUNT(*) FROM json_each(report, '$.steps')
+    const PICTURES_READ: &'static str =
+        "(SELECT COUNT(*) FROM json_each(CASE WHEN json_type(report, '$.steps') = 'array'
+        THEN json_extract(report, '$.steps') ELSE '[]' END)
         WHERE json_extract(value, '$.tool') = 'screen_ask')";
 
     /// Keeps the person's verdict on how an ended operation's pictures were read: `right` or
@@ -1769,6 +1771,12 @@ mod tests {
             json!([{ "tool": "windows_inspect" }]),
         );
         ended("old", None, json!([{ "tool": "screen_ask" }]));
+        // Steps that are not a list read as no picture, not as an error (Codex).
+        ended(
+            "odd",
+            Some("anthropic/fast"),
+            json!({ "tool": "screen_ask" }),
+        );
         store.begin("running", "local", "read it").unwrap();
 
         assert_eq!(store.judge_vision("a", true).unwrap(), "anthropic/smart");
@@ -1780,7 +1788,7 @@ mod tests {
             store.judge_vision("nothing", true),
             Err(StoreError::Unknown)
         ));
-        for refused in ["running", "no-picture", "old"] {
+        for refused in ["running", "no-picture", "old", "odd"] {
             assert!(
                 matches!(
                     store.judge_vision(refused, true),
