@@ -948,6 +948,13 @@ const READ_ONLY: &str = "This objective may only read: it changes nothing on the
      no clicks on controls, no selecting or dragging, no clipboard). Copying or transcribing a \
      text here means writing what you read, exactly, into your answer.";
 
+/// The same for a read-only objective given browse: it may bring a browser window to the front
+/// and open addresses, and still changes nothing in a page (Codex).
+const READ_ONLY_BROWSING: &str = "This objective may only read, with browse: it may bring a browser \
+     window to the front and open addresses (browser_go), and changes nothing in a page (no typing \
+     into it, no clicks on it, no selecting or dragging, no clipboard). Copying or transcribing a \
+     text here means writing what you read, exactly, into your answer.";
+
 fn refused(code: &str, detail: impl Into<String>) -> Value {
     json!({ "status": "refused", "code": code, "detail": detail.into() })
 }
@@ -3008,8 +3015,15 @@ pub async fn run_as<M: Model, W: World>(
         Some(machine) => format!("{}\n\n{machine}", brief.system()),
         None => brief.system(),
     };
-    if !limits.allow_mutations {
-        system = format!("{system}\n\n{READ_ONLY}");
+    // What a read-only objective may not do, before its first step; an acquisition has its own
+    // rules, and browse may open addresses (Codex).
+    if !limits.allow_mutations && !limits.acquisition {
+        let line = if limits.browse {
+            READ_ONLY_BROWSING
+        } else {
+            READ_ONLY
+        };
+        system = format!("{system}\n\n{line}");
     }
     let mut messages = vec![
         json!({ "role": "system", "content": system }),
@@ -4731,10 +4745,12 @@ mod tests {
                 json!({ "status": "completed", "code": "ok" })
             }
         }
-        let told = |allow_mutations: bool| async move {
+        let told = |allow_mutations: bool, browse: bool, acquisition: bool| async move {
             let script = Script::of(vec![Ok(vec![finish(json!([]))])]);
             let mut limits = limits();
             limits.allow_mutations = allow_mutations;
+            limits.browse = browse;
+            limits.acquisition = acquisition;
             run_as(
                 &Brief::default(),
                 "copy the three lines literally",
@@ -4749,11 +4765,20 @@ mod tests {
             let seen = script.seen.lock().unwrap();
             seen[0][0]["content"].as_str().unwrap().to_owned()
         };
-        let reading = told(false).await;
+        let reading = told(false, false, false).await;
         assert!(reading.ends_with(super::READ_ONLY), "{reading}");
         assert!(reading.contains("writing what you read"), "{reading}");
-        let acting = told(true).await;
+        let acting = told(true, false, false).await;
         assert!(!acting.contains(super::READ_ONLY), "{acting}");
+        // Browse may open addresses; an acquisition has rules of its own (Codex).
+        let browsing = told(false, true, false).await;
+        assert!(browsing.ends_with(super::READ_ONLY_BROWSING), "{browsing}");
+        assert!(!browsing.contains(super::READ_ONLY), "{browsing}");
+        let acquiring = told(false, false, true).await;
+        assert!(
+            !acquiring.contains("This objective may only read"),
+            "{acquiring}"
+        );
     }
 
     /// BUG-122: a read-only objective without browse, refused an activation and a key, is told
