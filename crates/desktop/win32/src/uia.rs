@@ -342,23 +342,45 @@ pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, 
         // The window's own controls first, then what its documents hold: a page of hundreds of
         // elements used up the 200 before a browser's address bar was reached (BUG-062).
         let mut documents = Vec::new();
-        walk(&walker, &root, 1, until, &mut out, Some(&mut documents));
+        walk(
+            &walker,
+            &root,
+            1,
+            MAX_DEPTH,
+            until,
+            &mut out,
+            Some(&mut documents),
+        );
+        // A branch cut by depth does not end the reading: only the count or the time does
+        // (BUG-128: one deep branch of the frame used to leave every page unread).
         for (document, depth) in documents {
-            if out.truncated {
+            if spent(out.elements.len(), std::time::Instant::now(), until) {
+                out.truncated = true;
                 break;
             }
-            walk(&walker, &document, depth + 1, until, &mut out, None);
+            // A page's content is counted from its document: inside a browser's frame it
+            // starts deep already (BUG-128, rc.13: every page walk ended at depth 12).
+            let limit = depth.saturating_add(MAX_DEPTH);
+            walk(&walker, &document, depth + 1, limit, until, &mut out, None);
         }
         Ok(out)
     }
 }
 
-/// Lists the children of `parent`, each before its own children. With `documents`, a document's
-/// children are not walked now: the document is listed and kept there, with its depth, for later.
+/// Whether the reading has used up its elements or its time: then it ends, everywhere.
+fn spent(count: usize, now: std::time::Instant, until: std::time::Instant) -> bool {
+    count >= MAX_ELEMENTS || now >= until
+}
+
+/// Lists the children of `parent`, each before its own children, down to depth `limit`. With
+/// `documents`, a document's children are not walked now: the document is listed and kept there,
+/// with its depth, for later. A child past `limit` marks the reading truncated and only its
+/// branch is left; its siblings are still read.
 unsafe fn walk(
     walker: &windows::Win32::UI::Accessibility::IUIAutomationTreeWalker,
     parent: &IUIAutomationElement,
     depth: u32,
+    limit: u32,
     until: std::time::Instant,
     out: &mut Elements,
     mut documents: Option<&mut Vec<(IUIAutomationElement, u32)>>,
@@ -367,7 +389,7 @@ unsafe fn walk(
     unsafe {
         let mut next = walker.GetFirstChildElement(parent).ok();
         while let Some(element) = next {
-            if out.elements.len() >= MAX_ELEMENTS || std::time::Instant::now() >= until {
+            if spent(out.elements.len(), std::time::Instant::now(), until) {
                 out.truncated = true;
                 return;
             }
@@ -407,26 +429,26 @@ unsafe fn walk(
                         value,
                     });
                 }
-                // A document at the deepest level is not deferred: its children would pass MAX_DEPTH.
-                if let (true, true, Some(later)) =
-                    (deferred(kind), depth < MAX_DEPTH, documents.as_deref_mut())
-                {
+                // A document is deferred, and its content later gets a depth of its own.
+                if let (true, Some(later)) = (deferred(kind), documents.as_deref_mut()) {
                     later.push((element.clone(), depth));
-                } else if depth < MAX_DEPTH {
+                } else if depth < limit {
                     walk(
                         walker,
                         &element,
                         depth + 1,
+                        limit,
                         until,
                         out,
                         documents.as_deref_mut(),
                     );
-                    if out.truncated {
+                    if spent(out.elements.len(), std::time::Instant::now(), until) {
+                        out.truncated = true;
                         return;
                     }
                 } else if walker.GetFirstChildElement(&element).is_ok() {
+                    // Too deep: this branch is left, its siblings are still read.
                     out.truncated = true;
-                    return;
                 }
             }
             next = walker.GetNextSiblingElement(&element).ok();
@@ -459,6 +481,18 @@ mod tests {
     }
 
     use super::*;
+
+    /// BUG-128: only the count of elements or the time ends a reading; the depth does not.
+    #[test]
+    fn a_reading_ends_on_its_count_or_its_time_only() {
+        let now = std::time::Instant::now();
+        let later = now + std::time::Duration::from_secs(1);
+        assert!(!spent(0, now, later));
+        assert!(!spent(MAX_ELEMENTS - 1, now, later));
+        assert!(spent(MAX_ELEMENTS, now, later));
+        assert!(spent(0, later, later));
+        assert!(spent(0, later, now));
+    }
 
     #[test]
     fn a_control_type_has_one_fixed_name_and_an_unknown_one_is_other() {
