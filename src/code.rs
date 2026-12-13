@@ -56,6 +56,9 @@ pub const FOCUS_MOVED: &str = "focus_moved";
 /// A key press named the window it was for, and another program's window was in front at the
 /// first key: nothing was sent (BUG-045).
 pub const WINDOW_NOT_FOREGROUND: &str = "window_not_foreground";
+/// A key press named the window it was for, and that window has closed (a dialog Enter closed):
+/// nothing was sent (BUG-149).
+pub const WINDOW_CLOSED: &str = "window_closed";
 /// The window did not end in the state that was asked, read back after the attempt.
 pub const STATE_NOT_REACHED: &str = "state_not_reached";
 /// A window move was asked with no value to change.
