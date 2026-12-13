@@ -941,6 +941,20 @@ const NOT_BROWSING: &str = "this objective may only read, and was not given brow
      or browse: true in motus_execute), which brings a browser window to the front and opens \
      addresses (browser_go), and still types nothing into a page and clicks nothing on it";
 
+/// What a read-only objective is told before its first step: what it may not do, and what
+/// copying means there. Asked to copy a text literally, the model tried to select it, was
+/// refused, and ended for the person though it had the lines (BUG-143).
+const READ_ONLY: &str = "This objective may only read: it changes nothing on the screen (no typing, \
+     no clicks on controls, no selecting or dragging, no clipboard). Copying or transcribing a \
+     text here means writing what you read, exactly, into your answer.";
+
+/// The same for a read-only objective given browse: it may bring a browser window to the front
+/// and open addresses, and still changes nothing in a page (Codex).
+const READ_ONLY_BROWSING: &str = "This objective may only read, with browse: it may bring a browser \
+     window to the front and open addresses (browser_go), and changes nothing in a page (no typing \
+     into it, no clicks on it, no selecting or dragging, no clipboard). Copying or transcribing a \
+     text here means writing what you read, exactly, into your answer.";
+
 fn refused(code: &str, detail: impl Into<String>) -> Value {
     json!({ "status": "refused", "code": code, "detail": detail.into() })
 }
@@ -2997,10 +3011,20 @@ pub async fn run_as<M: Model, W: World>(
         operation,
     };
     // The system the agent plans for: which Windows this is (M-56).
-    let system = match world.machine() {
+    let mut system = match world.machine() {
         Some(machine) => format!("{}\n\n{machine}", brief.system()),
         None => brief.system(),
     };
+    // What a read-only objective may not do, before its first step; an acquisition has its own
+    // rules, and browse may open addresses (Codex).
+    if !limits.allow_mutations && !limits.acquisition {
+        let line = if limits.browse {
+            READ_ONLY_BROWSING
+        } else {
+            READ_ONLY
+        };
+        system = format!("{system}\n\n{line}");
+    }
     let mut messages = vec![
         json!({ "role": "system", "content": system }),
         json!({ "role": "user", "content": objective }),
@@ -4709,6 +4733,52 @@ mod tests {
         let plain = Script::of(vec![Ok(vec![finish(json!([]))])]);
         let _ = go(&plain, &Desk::new(), limits()).await;
         assert!(!system_of(&plain).contains("This machine"));
+    }
+
+    /// BUG-143: a read-only objective is told before its first step that it may only read and
+    /// that copying is writing what it reads into the answer; one that may change things is not.
+    #[tokio::test]
+    async fn a_read_only_objective_is_told_that_copying_is_transcribing() {
+        struct Quiet;
+        impl World for Quiet {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                json!({ "status": "completed", "code": "ok" })
+            }
+        }
+        let told = |allow_mutations: bool, browse: bool, acquisition: bool| async move {
+            let script = Script::of(vec![Ok(vec![finish(json!([]))])]);
+            let mut limits = limits();
+            limits.allow_mutations = allow_mutations;
+            limits.browse = browse;
+            limits.acquisition = acquisition;
+            run_as(
+                &Brief::default(),
+                "copy the three lines literally",
+                limits,
+                "motus-exec-test",
+                &script,
+                &Quiet,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let seen = script.seen.lock().unwrap();
+            seen[0][0]["content"].as_str().unwrap().to_owned()
+        };
+        let reading = told(false, false, false).await;
+        assert!(reading.ends_with(super::READ_ONLY), "{reading}");
+        assert!(reading.contains("writing what you read"), "{reading}");
+        let acting = told(true, false, false).await;
+        assert!(!acting.contains(super::READ_ONLY), "{acting}");
+        // Browse may open addresses; an acquisition has rules of its own (Codex).
+        let browsing = told(false, true, false).await;
+        assert!(browsing.ends_with(super::READ_ONLY_BROWSING), "{browsing}");
+        assert!(!browsing.contains(super::READ_ONLY), "{browsing}");
+        let acquiring = told(false, false, true).await;
+        assert!(
+            !acquiring.contains("This objective may only read"),
+            "{acquiring}"
+        );
     }
 
     /// BUG-122: a read-only objective without browse, refused an activation and a key, is told
