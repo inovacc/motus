@@ -12,7 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW,
-    SendInput, VIRTUAL_KEY, VK_BACK, VK_RETURN, VK_TAB,
+    SendInput, VIRTUAL_KEY, VK_BACK, VK_RETURN, VK_TAB, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
@@ -231,6 +231,29 @@ fn send(inputs: &[INPUT]) -> Result<(), Error> {
 /// Presses and releases Backspace (a real key, so the target edits as it would for a person).
 pub fn backspace() -> Result<(), Error> {
     tap_vk(VK_BACK)
+}
+
+/// The virtual key that types `c` on the keyboard layout of the foreground window's thread, when
+/// that layout types it with no shift, ctrl or alt; `None` when it needs one of them or the
+/// layout has no key for it.
+pub fn unshifted_vk_for_char(c: char) -> Option<u16> {
+    let unit = u16::try_from(u32::from(c)).ok()?;
+    // SAFETY: plain queries with no pointers kept; a null window yields thread 0, whose layout
+    // query returns the calling thread's layout.
+    let scan = unsafe {
+        let hwnd = GetForegroundWindow();
+        let thread = if hwnd.is_invalid() {
+            0
+        } else {
+            GetWindowThreadProcessId(hwnd, None)
+        };
+        VkKeyScanExW(unit, GetKeyboardLayout(thread))
+    };
+    if scan == -1 {
+        return None;
+    }
+    let [vk, shift] = scan.to_le_bytes();
+    (shift == 0 && vk != 0).then_some(u16::from(vk))
 }
 
 /// The language id (low word of the HKL) of the keyboard layout active in the foreground

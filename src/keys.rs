@@ -211,8 +211,24 @@ fn key(name: &str) -> Option<u16> {
     Some(vk)
 }
 
-/// Parses `text`; the error says what was wrong in words an agent can act on.
+/// Parses `text`; the error says what was wrong in words an agent can act on. A punctuation key
+/// (`ctrl+]`) is the key that types it on the foreground window's keyboard layout (BUG-134).
 pub fn parse(text: &str) -> Result<Combo, String> {
+    parse_with(text, &win32::input::unshifted_vk_for_char)
+}
+
+/// A single ASCII punctuation character other than `+`, which joins keys.
+fn punctuation(name: &str) -> Option<char> {
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_punctuation() && c != '+' => Some(c),
+        _ => None,
+    }
+}
+
+/// [`parse`] with the keyboard layout given: `layout` answers the virtual key that types a
+/// character with no shift, ctrl or alt, if any.
+fn parse_with(text: &str, layout: &dyn Fn(char) -> Option<u16>) -> Result<Combo, String> {
     let lower = text.trim().to_ascii_lowercase();
     let parts: Vec<&str> = lower.split('+').map(str::trim).collect();
     if parts.iter().any(|p| p.is_empty()) {
@@ -249,11 +265,22 @@ pub fn parse(text: &str) -> Result<Combo, String> {
         modifiers.push(vk);
         label.push(name);
     }
-    let Some(vk) = key(last) else {
-        return Err(format!(
-            "'{last}' is not a key Motus knows (letters, digits, f1-f24, enter, tab, esc, space, \
-             backspace, delete, insert, home, end, pageup, pagedown, arrows, menu)"
-        ));
+    let vk = match (key(last), punctuation(last)) {
+        (Some(vk), _) => vk,
+        (None, Some(c)) => layout(c).ok_or_else(|| {
+            format!(
+                "'{c}' needs shift or AltGr on this keyboard layout, or the layout has no key \
+                 for it; name the keys that type it (e.g. shift+ and the key), or type it with \
+                 keyboard_type_text"
+            )
+        })?,
+        (None, None) => {
+            return Err(format!(
+                "'{last}' is not a key Motus knows (letters, digits, f1-f24, enter, tab, esc, \
+                 space, backspace, delete, insert, home, end, pageup, pagedown, arrows, menu, \
+                 or one punctuation character this keyboard layout types without shift)"
+            ));
+        }
     };
     if vk == 0x1B && modifiers.contains(&VK_CONTROL) && modifiers.contains(&VK_SHIFT) {
         return Err("ctrl+shift+esc (Task Manager) is not available".into());
@@ -347,6 +374,27 @@ pub fn parse_sequence(hold: &str, keys: &[String]) -> Result<Sequence, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-134: a punctuation key is the key the layout types it with, and only without shift.
+    #[test]
+    fn a_punctuation_key_is_the_key_of_the_layout() {
+        // A layout where ']' is its own key (as on US English) and '}' needs shift.
+        let layout = |c: char| (c == ']').then_some(0xDD);
+        let c = parse_with("ctrl+]", &layout).expect("ctrl+]");
+        assert_eq!(c.modifiers, vec![VK_CONTROL]);
+        assert_eq!(c.key, 0xDD);
+        assert_eq!(c.label, "ctrl+]");
+        assert!(parse_with("ctrl+}", &layout).is_err_and(|e| e.contains("shift or AltGr")));
+        // Not punctuation, or the joining '+': the usual answers.
+        assert!(parse_with("ctrl+é", &layout).is_err_and(|e| e.contains("not a key")));
+        assert!(parse_with("ctrl++", &layout).is_err_and(|e| e.contains("empty part")));
+        // Names and letters do not ask the layout.
+        let none = |_: char| None;
+        assert_eq!(
+            parse_with("ctrl+s", &none).map(|c| c.key),
+            Ok(u16::from(b'S'))
+        );
+    }
 
     #[test]
     fn win_tab_is_the_only_windows_key_combination() {
