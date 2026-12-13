@@ -29,7 +29,11 @@ fn now_ms() -> u64 {
 /// stop and while the session is locked, allowed otherwise (the person's input does not stop a
 /// tool that moves nothing).
 fn refusal_for(state: &State, tool: &'static str) -> Option<Value> {
-    matches!(state, State::EmergencyStop | State::SessionLocked { .. }).then(|| {
+    matches!(
+        state,
+        State::EmergencyStop | State::SessionLocked { .. } | State::SecureDesktop { .. }
+    )
+    .then(|| {
         clipboard::refusal(
             tool,
             code::for_state(state),

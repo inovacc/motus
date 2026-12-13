@@ -284,9 +284,10 @@ fn tray_state(state: &State, recording: bool) -> win32::tray::TrayState {
         State::Available => TrayState::Available,
         State::Executing if recording => TrayState::Recording,
         State::Executing => TrayState::Acting,
-        State::PausedByHuman { .. } | State::SessionLocked { .. } | State::EmergencyStop => {
-            TrayState::Held
-        }
+        State::PausedByHuman { .. }
+        | State::SessionLocked { .. }
+        | State::SecureDesktop { .. }
+        | State::EmergencyStop => TrayState::Held,
     }
 }
 

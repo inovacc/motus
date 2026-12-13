@@ -22,8 +22,11 @@ pub const HUMAN_PAUSED: &str = "human_paused";
 pub const STOPPED_BY_PERSON: &str = "stopped_by_person";
 /// The emergency stop is on.
 pub const EMERGENCY_STOP: &str = "emergency_stop";
-/// The input desktop is locked or secure.
+/// The input desktop is the lock screen, or cannot be read while the session is locked.
 pub const SESSION_LOCKED: &str = "session_locked";
+/// A prompt on the secure desktop (UAC consent) holds the input while the session is not locked:
+/// only the person answers it (BUG-150).
+pub const SECURE_DESKTOP: &str = "secure_desktop";
 /// Another action holds the desktop.
 pub const BUSY: &str = "busy";
 /// The request itself cannot be carried out as written.
@@ -96,6 +99,7 @@ pub fn for_state(state: &State) -> &'static str {
         State::Executing => BUSY,
         State::PausedByHuman { .. } => HUMAN_PAUSED,
         State::SessionLocked { .. } => SESSION_LOCKED,
+        State::SecureDesktop { .. } => SECURE_DESKTOP,
         State::EmergencyStop => EMERGENCY_STOP,
     }
 }
@@ -234,6 +238,7 @@ mod tests {
             STOPPED_BY_PERSON,
             EMERGENCY_STOP,
             SESSION_LOCKED,
+            SECURE_DESKTOP,
             BUSY,
             INVALID,
             FAILED,
