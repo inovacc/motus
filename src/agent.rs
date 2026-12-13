@@ -1866,6 +1866,9 @@ impl<W: World> Run<'_, W> {
         if front["foreground_window_id"].as_i64() != Some(window) {
             return refused("window_not_foreground", "the target window lost focus");
         }
+        // What the map read before the click holds under the point: a label matched on plain text
+        // clicks nothing that acts, and still answers ok (BUG-128 c).
+        let under = self.mapped_at(window, (x, y));
         let mut report = self
             .world
             .call(
@@ -1879,12 +1882,44 @@ impl<W: World> Run<'_, W> {
         if report["status"] == "completed" {
             // Only a click that ran has a point it went to (Codex).
             report["clicked_at"] = json!({ "x": x, "y": y });
+            report["clicked_on"] = json!(under);
             self.last_click = Some((window, x, y));
             self.acted += 1;
             self.keyed = true;
             self.inspect(window).await;
         }
         report
+    }
+
+    /// The kind of the smallest control or element of the window's map whose place holds the
+    /// screen point, or `unmapped`. The page's render widget, which holds the whole page, does not
+    /// count. A kind, never a name.
+    fn mapped_at(&self, window: i64, point: (i64, i64)) -> String {
+        let client = self.origins.get(&window).copied();
+        self.maps
+            .get(&window)
+            .into_iter()
+            .flat_map(|map| map.iter())
+            .filter(|(selector, _)| !selector.contains("Chrome_RenderWidgetHostHWND"))
+            .filter_map(|(_, row)| {
+                let side = |name: &str| row["position"][name].as_i64();
+                let (ox, oy) = origin_of(row, client)?;
+                let place = (
+                    ox.checked_add(side("left")?)?,
+                    oy.checked_add(side("top")?)?,
+                    ox.checked_add(side("right")?)?,
+                    oy.checked_add(side("bottom")?)?,
+                );
+                let area = (place.2 - place.0).checked_mul(place.3 - place.1)?;
+                (area > 0 && point_in(point, place)).then_some((area, row))
+            })
+            .min_by_key(|(area, _)| *area)
+            .and_then(|(_, row)| row["kind"].as_str())
+            .filter(|kind| {
+                kind.len() <= 24 && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            })
+            .unwrap_or("unmapped")
+            .to_owned()
     }
 
     /// A keyboard tool, behind the gate: only where changes are allowed. What it did is read at the end.
@@ -4080,6 +4115,10 @@ pub async fn run_as<M: Model, W: World>(
             // The point a click on a label went to (BUG-114).
             if !report["clicked_at"].is_null() {
                 step["clicked_at"] = report["clicked_at"].clone();
+            }
+            // What the map held under that point: a control, plain text, or nothing (BUG-128 c).
+            if !report["clicked_on"].is_null() {
+                step["clicked_on"] = report["clicked_on"].clone();
             }
             // The pictures and the record the action left: kept with the step, given by reference.
             if !report["evidence"].is_null() {
@@ -9179,8 +9218,15 @@ a" })]
                 match tool {
                     "windows_list" => json!({ "foreground_window_id": 7, "windows": [
                         { "id": 7, "title": "t", "class": "c", "process": "p.exe" }] }),
+                    // Under the point (135, 77): a group holding plain text; a button elsewhere.
                     "windows_inspect" => {
-                        json!({ "status": "completed", "code": "ok", "controls": [] })
+                        json!({ "status": "completed", "code": "ok", "controls": [], "elements": [
+                        { "reader": "uia", "kind": "group", "name": "Panel", "enabled": true, "offscreen": false,
+                          "position": { "left": 100, "top": 50, "right": 500, "bottom": 350 } },
+                        { "reader": "uia", "kind": "text", "name": "Use it", "enabled": true, "offscreen": false,
+                          "position": { "left": 110, "top": 65, "right": 170, "bottom": 85 } },
+                        { "reader": "uia", "kind": "button", "name": "Send", "enabled": true, "offscreen": false,
+                          "position": { "left": 300, "top": 65, "right": 360, "bottom": 85 } } ] })
                     }
                     "screen_capture" => json!({ "status": "completed", "code": "ok", "hash": "h",
                         "scale": 1.0, "image": { "width": 400, "height": 300 },
@@ -9229,6 +9275,9 @@ a" })]
         assert_eq!(step["evidence"]["after"], "a.png", "{report}");
         // The middle of the words, on the screen: x 100 + (10 + 60) / 2, y 50 + (20 + 34) / 2.
         assert_eq!(step["clicked_at"], json!({ "x": 135, "y": 77 }), "{report}");
+        // The label matched plain text: the smallest mapped thing under the point is text, not a
+        // control that acts (BUG-128 c). A kind, never its name.
+        assert_eq!(step["clicked_on"], "text", "{report}");
     }
 
     /// BUG-139: a press through accessibility asks for a check at finish, like the keyboard or
