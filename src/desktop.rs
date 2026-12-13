@@ -50,8 +50,11 @@ pub enum State {
     Executing,
     /// The person used the keyboard or mouse; actions resume after a quiet period.
     PausedByHuman { resumes_in_ms: u64 },
-    /// Input goes to a desktop other than the user's (locked, UAC prompt).
+    /// Input goes to a desktop other than the user's while the session is locked.
     SessionLocked { desktop: String },
+    /// A prompt on the secure desktop (UAC consent) holds the input while the session is not
+    /// locked: only the person answers it (BUG-150).
+    SecureDesktop { desktop: String },
     /// Emergency stop: nothing is sent until it is released.
     EmergencyStop,
 }
@@ -78,6 +81,11 @@ pub fn decide(
         InputDesktop::Unavailable => {
             return State::SessionLocked {
                 desktop: "unavailable".into(),
+            };
+        }
+        InputDesktop::Secure(name) => {
+            return State::SecureDesktop {
+                desktop: name.clone(),
             };
         }
     }
@@ -698,6 +706,7 @@ impl Desktop {
         match self.state() {
             State::PausedByHuman { .. } => Some(crate::code::HUMAN_PAUSED),
             State::SessionLocked { .. } => Some(crate::code::SESSION_LOCKED),
+            State::SecureDesktop { .. } => Some(crate::code::SECURE_DESKTOP),
             State::EmergencyStop => Some(crate::code::EMERGENCY_STOP),
             _ => None,
         }
@@ -2318,6 +2327,9 @@ pub fn describe(state: &State) -> String {
         State::SessionLocked { desktop } => {
             format!("the input desktop is '{desktop}' (locked or secure desktop)")
         }
+        State::SecureDesktop { desktop } => format!(
+            "a prompt on the secure desktop ('{desktop}', for example UAC consent) holds the input: only the person answers it"
+        ),
         State::EmergencyStop => "emergency stop is on".into(),
     }
 }
@@ -2467,6 +2479,22 @@ mod tests {
             decide(999_999, 0, RESUME, false, &InputDesktop::Unavailable, false),
             State::SessionLocked { .. }
         ));
+        // BUG-150: a UAC prompt is its own state and code, never a lock.
+        let secure = decide(
+            999_999,
+            0,
+            RESUME,
+            false,
+            &InputDesktop::Secure("Winlogon".into()),
+            false,
+        );
+        assert_eq!(
+            secure,
+            State::SecureDesktop {
+                desktop: "Winlogon".into()
+            }
+        );
+        assert_eq!(crate::code::for_state(&secure), "secure_desktop");
     }
 
     #[test]

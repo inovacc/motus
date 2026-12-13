@@ -4195,12 +4195,28 @@ pub async fn run_as<M: Model, W: World>(
             }
             // An acquisition pauses with the cause, to be resumed by the person (design 4.4).
             if limits.acquisition
-                && (PERSON_CODES.contains(&code.as_str()) || code == "needs_person")
+                && (PERSON_CODES.contains(&code.as_str())
+                    || code == "needs_person"
+                    || code == crate::code::SECURE_DESKTOP)
             {
                 break 'run (
                     "interrupted",
                     code.clone(),
                     format!("{} answered {code}", call.name),
+                    Vec::new(),
+                );
+            }
+            // A UAC prompt holds the input: nobody stopped Motus, and only the person answers it
+            // (BUG-150, planchet's 233efd80 ended stopped_by_person with nobody at the machine).
+            if code == crate::code::SECURE_DESKTOP {
+                break 'run (
+                    "failed",
+                    "needs_operator".into(),
+                    format!(
+                        "{} answered secure_desktop: a prompt on the secure desktop (UAC consent) holds \
+                         the input, and only the person answers it",
+                        call.name
+                    ),
                     Vec::new(),
                 );
             }
@@ -8887,6 +8903,52 @@ a" })]
             "{report}"
         );
         assert_eq!(report["steps"][2]["code"], "ok", "{report}");
+    }
+
+    /// BUG-150, planchet's 233efd80: a UAC prompt answered `secure_desktop` (it was read as
+    /// `session_locked`) and the run ended `stopped_by_person` with nobody at the machine. It ends
+    /// `needs_operator`, naming the prompt; a real lock still ends `stopped_by_person`.
+    #[tokio::test]
+    async fn a_uac_prompt_ends_for_the_operator_and_a_lock_for_the_person() {
+        struct Held(&'static str);
+        impl World for Held {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "windows_activate" => json!({ "status": "refused", "code": self.0 }),
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+                }
+            }
+        }
+        for (held, ends) in [
+            ("secure_desktop", "needs_operator"),
+            ("session_locked", "stopped_by_person"),
+        ] {
+            let script = Script::of(vec![
+                Ok(vec![("windows_activate", json!({ "window_id": 7 }))]),
+                Ok(vec![finish(json!([]))]),
+            ]);
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["windows_activate".into()]),
+                    ..Brief::default()
+                },
+                "open the editor",
+                limits(),
+                "motus-exec-test",
+                &script,
+                &Held(held),
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(report["code"], ends, "{report}");
+            if held == "secure_desktop" {
+                assert!(
+                    report.to_string().contains("only the person answers it"),
+                    "{report}"
+                );
+            }
+        }
     }
 
     /// BUG-149: the window in front is not one the objective read or acted in: nothing is sent.

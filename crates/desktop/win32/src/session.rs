@@ -184,10 +184,34 @@ pub enum InputDesktop {
     /// The input desktop could not be opened: Windows denies it to a normal user while the
     /// session is locked or on the secure desktop.
     Unavailable,
+    /// Input goes to another desktop, or to one that cannot be opened, while Windows says the
+    /// session is not locked: a prompt on the secure desktop (UAC consent), which only the person
+    /// answers (BUG-150). Holds the desktop's name, or `unavailable`.
+    Secure(String),
 }
 
-/// Reads which desktop is receiving input now.
+/// What a desktop that is not the user's means, given Windows' own lock flag (BUG-150): with the
+/// session not locked it is a prompt on the secure desktop; locked, or unreadable, it stays what
+/// it was (fail closed as a lock).
+pub fn with_lock_flag(desktop: InputDesktop, locked: Option<bool>) -> InputDesktop {
+    match (desktop, locked) {
+        (InputDesktop::Other(name), Some(false)) => InputDesktop::Secure(name),
+        (InputDesktop::Unavailable, Some(false)) => InputDesktop::Secure("unavailable".into()),
+        (other, _) => other,
+    }
+}
+
+/// Reads which desktop is receiving input now; a desktop that is not the user's while the session
+/// is not locked is [`InputDesktop::Secure`] (BUG-150).
 pub fn input_desktop() -> InputDesktop {
+    match read_input_desktop() {
+        InputDesktop::Interactive => InputDesktop::Interactive,
+        other => with_lock_flag(other, session_locked()),
+    }
+}
+
+/// The input desktop as its name and the lock flag of the Default desktop read it.
+fn read_input_desktop() -> InputDesktop {
     // SAFETY: requesting read access only; the handle is closed below.
     let desk =
         match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) } {
@@ -288,6 +312,32 @@ mod tests {
         let locked = session_locked();
         println!("locked={locked:?} input_desktop={:?}", input_desktop());
         assert!(locked.is_some(), "WTSSessionInfoEx could not be read");
+    }
+
+    /// BUG-150, planchet's area 9 A (233efd80): the UAC consent prompt on the secure desktop was
+    /// read as a lock. Another desktop with the session not locked is a secure prompt; locked or
+    /// unreadable stays a lock (fail closed).
+    #[test]
+    fn another_desktop_with_the_session_not_locked_is_a_secure_prompt() {
+        let other = || InputDesktop::Other("Winlogon".into());
+        assert_eq!(
+            with_lock_flag(other(), Some(false)),
+            InputDesktop::Secure("Winlogon".into())
+        );
+        assert_eq!(
+            with_lock_flag(InputDesktop::Unavailable, Some(false)),
+            InputDesktop::Secure("unavailable".into())
+        );
+        assert_eq!(with_lock_flag(other(), Some(true)), other());
+        assert_eq!(with_lock_flag(other(), None), other());
+        assert_eq!(
+            with_lock_flag(InputDesktop::Unavailable, None),
+            InputDesktop::Unavailable
+        );
+        assert_eq!(
+            with_lock_flag(InputDesktop::Interactive, Some(false)),
+            InputDesktop::Interactive
+        );
     }
 
     #[test]
