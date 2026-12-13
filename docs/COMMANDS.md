@@ -329,7 +329,7 @@ Serve the MCP tools over stdin and stdout to the process that started this one. 
 | Option | What it does |
 |---|---|
 | `--own-engine` | Do not start a Motus in the notification area: with none up, this process has its own engine |
-| `--port` | Serve on this serial port (COM1 to COM256, opened at 115200 8N1) instead of stdin and stdout: for a machine with no network, such as a virtual machine whose port is a named pipe on its host |
+| `--port` | Serve on this serial port (COM1 to COM256, opened at 115200 8N1) instead of stdin and stdout: for a machine with no network, such as a virtual machine whose port is a named pipe on its host. The session ends only with the line {"jsonrpc":"2.0","method":"notifications/motus/exit"}: a serial line carries no close, so a host that shuts its end without that line leaves Motus waiting |
 | `--relay` | Send Motus's model calls over this serial port to a relay on the host, which adds the key and makes the call (for a machine with no network). No key is needed in this machine |
 
 ## `motus mcp setup`
