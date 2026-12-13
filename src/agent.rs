@@ -714,6 +714,13 @@ fn offered_by_definition() -> Vec<Value> {
 }
 
 /// The tools the model may ask for. Fixed, so the same objective meets the same list.
+/// What a summary or a reason holds: the objective's answer and nothing beside it. A window read
+/// whole carries side panels and notices; quoting one while calling it unrelated put text no one
+/// asked about into a report (BUG-123).
+const ONLY_THE_OBJECTIVE: &str = "Speak only of what the objective asked. Text read from a \
+window that you judge unrelated to it (a side panel, a notice, another page) is left out, not \
+quoted.";
+
 pub fn offered() -> Vec<Value> {
     let window = json!({ "type": "integer", "description": "A window id." });
     vec![
@@ -756,7 +763,7 @@ pub fn offered() -> Vec<Value> {
             "The objective is reached. checks lists what Motus must find when it reads the \
              windows again.",
             json!({
-                "summary": { "type": "string" },
+                "summary": { "type": "string", "description": format!("The answer to the objective. {ONLY_THE_OBJECTIVE}") },
                 "checks": { "type": "array", "items": { "type": "object", "properties": {
                     "window_id": window,
                     "selector": { "type": "string" },
@@ -778,7 +785,7 @@ pub fn offered() -> Vec<Value> {
         tool(
             "give_up",
             "The objective cannot be reached with these tools.",
-            json!({ "reason": { "type": "string" } }),
+            json!({ "reason": { "type": "string", "description": format!("The precise blocker and what remains. {ONLY_THE_OBJECTIVE}") } }),
             &["reason"],
         ),
     ]
@@ -3657,6 +3664,31 @@ mod tests {
         let other = json!({ "status": "completed", "code": "ok", "text": "x", "position": 3 });
         assert_eq!(super::told(&other), other);
         assert!(super::for_model(&report).len() < report.to_string().len() / 2);
+    }
+
+    /// BUG-123: the summary of finish and the reason of give_up are about the objective only; text
+    /// of a side panel the model judges unrelated is left out, not quoted.
+    #[test]
+    fn a_summary_and_a_reason_leave_out_what_the_objective_did_not_ask() {
+        let offered = super::offered();
+        let said = |tool: &str, field: &str| {
+            offered
+                .iter()
+                .find(|t| t["function"]["name"] == tool)
+                .and_then(|t| {
+                    t["function"]["parameters"]["properties"][field]["description"].as_str()
+                })
+                .unwrap_or_default()
+                .to_owned()
+        };
+        for (tool, field) in [("finish", "summary"), ("give_up", "reason")] {
+            let said = said(tool, field);
+            assert!(
+                said.contains("only of what the objective asked")
+                    && said.contains("left out, not quoted"),
+                "{tool}.{field}: {said:?}"
+            );
+        }
     }
 
     /// BUG-039: the model is told the Windows-key rule before it spends a step on win+r.
