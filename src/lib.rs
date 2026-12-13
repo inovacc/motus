@@ -548,6 +548,21 @@ pub fn ai_models(lines: Lines) -> Outcome {
 }
 
 #[cfg(feature = "server")]
+/// `motus ai judge`: the person's verdict on how an ended objective's pictures were read, kept with
+/// the route that read them (M-55). `Ok(0)` kept, `Ok(1)` refused with its reason.
+pub fn ai_judge(lines: Lines, operation: &str, right: bool) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::ai_judge(&lines, operation, right)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, operation, right);
+        Err(not_windows())
+    }
+}
+
+#[cfg(feature = "server")]
 /// One small model call with the stored key: `Ok(0)` answered, `Ok(1)` with the code of why not.
 pub fn ai_check(lines: Lines) -> Outcome {
     #[cfg(windows)]

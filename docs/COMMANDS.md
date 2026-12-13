@@ -457,6 +457,15 @@ Make one small model call with the stored key and say which route served it and 
 
 The routes Motus may ask for, which one the configuration and each agent name, and what each was used for here (operations, model calls, tokens). Nothing is sent to the platform
 
+## `motus ai judge`
+
+Say whether the pictures of an ended objective were read right: the verdict is kept with the route that read them, and `motus ai models` counts it per route. Judging again replaces it. Exit code 0 kept, 1 refused with its reason
+
+| Option | What it does |
+|---|---|
+| `<operation>` | The operation's id (motus operations list) |
+| `<verdict>` | right or wrong |
+
 ## `motus system`
 
 Which Windows this is, in the one line Motus gives its own agent: Windows 10 or 11, version, build, architecture, interface language, and whether it is a virtual machine. Read from Windows, no network

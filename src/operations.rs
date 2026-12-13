@@ -1626,6 +1626,83 @@ impl Store {
         Ok(rows)
     }
 
+    /// The pictures an operation's model read (its `screen_ask` steps), from its report.
+    const PICTURES_READ: &'static str =
+        "(SELECT COUNT(*) FROM json_each(CASE WHEN json_type(report, '$.steps') = 'array'
+        THEN json_extract(report, '$.steps') ELSE '[]' END)
+        WHERE json_extract(value, '$.tool') = 'screen_ask')";
+
+    /// Keeps the person's verdict on how an ended operation's pictures were read: `right` or
+    /// `wrong`, in its report as `vision_judged`, beside `usage.vision_route` (M-55). Refused for
+    /// an operation that is unknown, has not ended, or read no picture. Judging again replaces the
+    /// verdict.
+    pub fn judge_vision(&self, id: &str, right: bool) -> Result<String, StoreError> {
+        let db = self.db();
+        let found: Option<(String, Option<String>, i64)> = db
+            .query_row(
+                &format!(
+                    "SELECT CASE WHEN report IS NULL THEN 'not ended' ELSE state END,
+                            json_extract(report, '$.usage.vision_route'), {}
+                     FROM operations WHERE id = ?1",
+                    Self::PICTURES_READ
+                ),
+                [id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                    ))
+                },
+            )
+            .optional()?;
+        let (state, route, pictures) = found.ok_or(StoreError::Unknown)?;
+        let refused = |from: String| StoreError::State {
+            from,
+            to: "judged".into(),
+        };
+        // No report yet: the operation has not ended.
+        if state == "not ended" {
+            return Err(refused(state));
+        }
+        let route = route.ok_or_else(|| refused("without a route for pictures".into()))?;
+        if pictures == 0 {
+            return Err(refused("without a picture read".into()));
+        }
+        db.execute(
+            "UPDATE operations SET report = json_set(report, '$.vision_judged', ?2) WHERE id = ?1",
+            params![id, if right { "right" } else { "wrong" }],
+        )?;
+        Ok(route)
+    }
+
+    /// Per route for pictures: the operations since `since_ms` that read at least one picture,
+    /// the pictures read, and how many operations the person judged right and wrong (M-55).
+    pub fn vision_by_route(&self, since_ms: i64) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let mut read = db.prepare(&format!(
+            "SELECT json_extract(report, '$.usage.vision_route'), COUNT(*), SUM({0}),
+                    COALESCE(SUM(json_extract(report, '$.vision_judged') = 'right'), 0),
+                    COALESCE(SUM(json_extract(report, '$.vision_judged') = 'wrong'), 0)
+             FROM operations
+             WHERE created_ms >= ?1 AND json_extract(report, '$.usage.vision_route') IS NOT NULL
+                   AND {0} > 0
+             GROUP BY 1 ORDER BY 1",
+            Self::PICTURES_READ
+        ))?;
+        let rows = read
+            .query_map([since_ms], |r| {
+                Ok(json!({
+                    "route": r.get::<_, String>(0)?, "operations": r.get::<_, i64>(1)?,
+                    "pictures": r.get::<_, i64>(2)?, "right": r.get::<_, i64>(3)?,
+                    "wrong": r.get::<_, i64>(4)?,
+                }))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
     pub fn usage(&self, owner: &str, since_ms: i64) -> Result<Value, StoreError> {
         let db = self.db();
         let sum =
@@ -1670,6 +1747,64 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M-55: the person's verdict on how an objective's pictures were read is kept with its
+    /// route, and counted per route; only an ended operation that read a picture is judged.
+    #[test]
+    fn a_verdict_on_the_pictures_is_kept_and_counted_per_route() {
+        let store = Store::in_memory();
+        let ended = |id: &str, route: Option<&str>, steps: Value| {
+            store.begin(id, "local", "read it").unwrap();
+            let mut report = json!({ "status": "completed", "steps": steps, "usage": {} });
+            if let Some(route) = route {
+                report["usage"]["vision_route"] = json!(route);
+            }
+            store.finish(id, COMPLETED, "ok", &report).unwrap();
+        };
+        let asked = json!([{ "tool": "windows_inspect" }, { "tool": "screen_ask" }, { "tool": "screen_ask" }]);
+        ended("a", Some("anthropic/smart"), asked.clone());
+        ended("b", Some("anthropic/smart"), asked.clone());
+        ended("c", Some("anthropic/fast"), asked);
+        ended(
+            "no-picture",
+            Some("anthropic/fast"),
+            json!([{ "tool": "windows_inspect" }]),
+        );
+        ended("old", None, json!([{ "tool": "screen_ask" }]));
+        // Steps that are not a list read as no picture, not as an error (Codex).
+        ended(
+            "odd",
+            Some("anthropic/fast"),
+            json!({ "tool": "screen_ask" }),
+        );
+        store.begin("running", "local", "read it").unwrap();
+
+        assert_eq!(store.judge_vision("a", true).unwrap(), "anthropic/smart");
+        assert_eq!(store.judge_vision("b", false).unwrap(), "anthropic/smart");
+        // Judged again: the later verdict replaces the first.
+        store.judge_vision("c", false).unwrap();
+        store.judge_vision("c", true).unwrap();
+        assert!(matches!(
+            store.judge_vision("nothing", true),
+            Err(StoreError::Unknown)
+        ));
+        for refused in ["running", "no-picture", "old", "odd"] {
+            assert!(
+                matches!(
+                    store.judge_vision(refused, true),
+                    Err(StoreError::State { .. })
+                ),
+                "{refused} was judged"
+            );
+        }
+        assert_eq!(
+            store.vision_by_route(0).unwrap(),
+            vec![
+                json!({ "route": "anthropic/fast", "operations": 1, "pictures": 2, "right": 1, "wrong": 0 }),
+                json!({ "route": "anthropic/smart", "operations": 2, "pictures": 4, "right": 1, "wrong": 1 }),
+            ]
+        );
+    }
 
     #[test]
     fn a_versioned_mission_contract_is_stored_and_returned_with_its_operation() {
