@@ -140,13 +140,6 @@ const ACTS_ON_A_WINDOW: [&str; 5] = [
 const UNCHANGED_ACTS_MOST: usize = 4;
 /// The key tools: compared after, against the window their report says the keys went to (BUG-119).
 const KEY_TOOLS: [&str; 2] = ["keyboard_press_keys", "keyboard_type_text"];
-/// The tools that read a window; one after a typing not held clears that mark (BUG-129).
-const READS_A_WINDOW: [&str; 4] = [
-    "windows_inspect",
-    "screen_text",
-    "screen_ask",
-    "screen_capture",
-];
 
 /// Whether a key chord ends in Enter: `enter`, `return`, `ctrl+enter` (BUG-129).
 fn presses_enter(keys: &str) -> bool {
@@ -705,7 +698,7 @@ fn offered_by_definition() -> Vec<Value> {
             json!({
                 "window": { "type": "integer", "description": "A window id." },
                 "question": { "type": "string" },
-                "fresh": { "type": "boolean", "description": "true: read the picture again even if it looks the same." },
+                "fresh": { "type": "boolean", "description": "true: read the picture again even if it looks the same. Give it with window and question; given alone, it asks the last screen_ask again." },
             }),
             &["window", "question"],
         ),
@@ -759,6 +752,24 @@ const ONLY_THE_OBJECTIVE: &str = "Speak only of what the objective asked. Text r
 window that you judge unrelated to it (a side panel, another page) is left out, not quoted; \
 what stops the objective (a sign-in, a limit reached, an error) is part of it and is said.";
 
+/// The window and question a `screen_ask` asks: its own, or, when it gives neither and only
+/// `fresh: true`, the last one of the run (the model sent fresh alone twice, BUG-135).
+fn ask_target(arguments: &Value, last: Option<&(i64, String)>) -> (Option<i64>, Option<String>) {
+    let fresh_alone = arguments["window"].is_null()
+        && arguments["question"].is_null()
+        && arguments["fresh"] == true;
+    match last {
+        Some((window, question)) if fresh_alone => (Some(*window), Some(question.clone())),
+        _ => (
+            arguments["window"].as_i64(),
+            arguments["question"].as_str().map(str::to_owned),
+        ),
+    }
+}
+
+/// The longest one `wait` of the agent (BUG-136).
+const MAX_WAIT_SECONDS: u64 = 30;
+
 pub fn offered() -> Vec<Value> {
     let window = json!({ "type": "integer", "description": "A window id." });
     vec![
@@ -769,6 +780,14 @@ pub fn offered() -> Vec<Value> {
              pause the run. Not for the final summary: that goes to finish.",
             json!({ "text": { "type": "string", "description": format!("What the caller should know. {ONLY_THE_OBJECTIVE}") } }),
             &["text"],
+        ),
+        tool(
+            "wait",
+            "Wait a number of seconds before the next step: a pause the objective asks for, a \
+             pointer held over something, or a page that needs time to change. It changes nothing \
+             and counts in the objective's time; it is cut to the time left.",
+            json!({ "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS } }),
+            &["seconds"],
         ),
         tool(
             "windows_list",
@@ -841,7 +860,8 @@ struct Run<'a, W> {
     origins: BTreeMap<i64, (i64, i64)>,
     /// The keyboard or the pointer was used: what it changed is not known by control, so the end needs a check.
     keyed: bool,
-    /// The last typing was read back and the field did not hold it, with no reading since (BUG-129).
+    /// The last typing was read back and the field did not hold it, and no Enter was refused for it
+    /// yet. A reading does not clear it: on rc.13 the model read the field and still sent (BUG-129).
     not_held: bool,
     /// The window the typing not held went to, when its report named it (Codex).
     not_held_in: Option<i64>,
@@ -881,6 +901,11 @@ struct Run<'a, W> {
     before_acts: BTreeMap<i64, String>,
     /// The hash of the picture and the answer of each `screen_ask` (window, question) in this run.
     asked: BTreeMap<(i64, String), (String, String)>,
+    /// The window and question of the last `screen_ask` of this run: `fresh` alone asks it again
+    /// (BUG-135).
+    last_ask: Option<(i64, String)>,
+    /// The ask of the step running now, kept as `last_ask` once answered.
+    pending_ask: Option<(i64, String)>,
     /// The `screen_ask` readings answered again without the model (M-50).
     skipped: u32,
     /// Credential-shaped values left out of what the model told its caller (BUG-069).
@@ -1193,7 +1218,7 @@ impl<W: World> Run<'_, W> {
                     by_selector.insert(selector, element_as_control(element));
                 }
             }
-            report["map_counts"] = counts.json();
+            report["map_counts"] = map_counts(&report, &counts);
             for (selector, row) in &by_selector {
                 if let Some(text) = row["text"].as_str() {
                     self.seen.field(window, selector, text);
@@ -2475,6 +2500,31 @@ fn element_selector(
         .ok_or("nine_alike")
 }
 
+/// The counts of a map with whether its reading was cut, and how deep the accessibility walk went:
+/// a control missing from a cut reading may be past the walk's limits (BUG-128, ST-059 on rc.12).
+fn map_counts(report: &Value, counts: &MapCounts) -> Value {
+    let mut told = counts.json();
+    told["controls_truncated"] = json!(report["truncated"] == true);
+    told["elements_truncated"] = json!(report["elements_truncated"] == true);
+    told["elements_code"] = match report["elements_code"].as_str() {
+        Some(code)
+            if code.len() <= 24 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+        {
+            json!(code)
+        }
+        _ => Value::Null,
+    };
+    told["deepest"] = json!(
+        report["elements"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["depth"].as_u64())
+            .max()
+    );
+    told
+}
+
 /// What a map held, by counts only (BUG-128): the controls, and per kind of accessibility element
 /// how many there were, how many got a selector, and why the others did not. Never a name.
 #[derive(Default)]
@@ -2862,6 +2912,8 @@ pub async fn run_as<M: Model, W: World>(
         looks: BTreeMap::new(),
         before_acts: BTreeMap::new(),
         asked: BTreeMap::new(),
+        last_ask: None,
+        pending_ask: None,
         skipped: 0,
         secrets_withheld: 0,
         asked_for_reason: false,
@@ -3169,11 +3221,11 @@ pub async fn run_as<M: Model, W: World>(
                         state.wheel_or_drag("control_scroll", &call.arguments).await
                     }
                     "control_drag" => state.wheel_or_drag("control_drag", &call.arguments).await,
-                    "screen_ask" => match (
-                        call.arguments["window"].as_i64(),
-                        call.arguments["question"].as_str(),
-                    ) {
+                    "screen_ask" => match ask_target(&call.arguments, state.last_ask.as_ref()) {
                         (Some(window), Some(question)) if !question.trim().is_empty() => {
+                            let question = question.as_str();
+                            // Kept as the last ask only once it is answered (Codex).
+                            state.pending_ask = Some((window, question.trim().to_owned()));
                             // The same question about a picture that has not changed is answered again
                             // without the model (M-50): Motus compares the hash before it asks.
                             let key = (window, question.trim().to_owned());
@@ -3210,7 +3262,11 @@ pub async fn run_as<M: Model, W: World>(
                                 }
                             }
                         }
-                        _ => refused("invalid", "window and question are required"),
+                        _ => refused(
+                            "invalid",
+                            "window and question are required; fresh alone asks the last \
+                             screen_ask of this run again, and there is none yet",
+                        ),
                     },
                     "message_caller" => match call.arguments["text"].as_str() {
                         Some(text) => {
@@ -3224,6 +3280,41 @@ pub async fn run_as<M: Model, W: World>(
                             }
                         }
                         None => refused("invalid", "text is required"),
+                    },
+                    // A pause, cut to the objective's time left (BUG-136), waited a second at a
+                    // time so a cancel ends it within a second (Codex).
+                    "wait" => match call.arguments["seconds"].as_u64() {
+                        Some(seconds @ 1..=MAX_WAIT_SECONDS) => {
+                            let left = limits.max_time.saturating_sub(started.elapsed());
+                            let mut ms =
+                                u64::try_from(Duration::from_secs(seconds).min(left).as_millis())
+                                    .unwrap_or(u64::MAX);
+                            if ms == 0 {
+                                refused("time_limit", "the objective's time is used up")
+                            } else {
+                                let mut waited = 0;
+                                let mut last = json!({ "status": "completed", "code": "ok" });
+                                while ms > 0 && !cancel.load(Ordering::Relaxed) {
+                                    let chunk = ms.min(1000);
+                                    last = world.call("wait", json!({ "ms": chunk })).await;
+                                    if !answered_ok(&last) {
+                                        break;
+                                    }
+                                    waited += chunk;
+                                    ms -= chunk;
+                                }
+                                if answered_ok(&last) {
+                                    json!({ "action": "wait", "status": "completed",
+                                        "code": "ok", "waited_ms": waited })
+                                } else {
+                                    last
+                                }
+                            }
+                        }
+                        _ => refused(
+                            "invalid",
+                            format!("seconds is a whole number from 1 to {MAX_WAIT_SECONDS}"),
+                        ),
                     },
                     "browser_go" => state.browser_go(&call.arguments).await,
                     // Keys after a refusal for a window not in front would land wherever the
@@ -3240,7 +3331,7 @@ pub async fn run_as<M: Model, W: World>(
                         )
                     }
                     // Enter right after a typing the field did not hold sends what is not there:
-                    // refused once, until the field is read (BUG-129).
+                    // refused once, read in between or not (BUG-129).
                     "keyboard_press_keys"
                         if state.not_held
                             // Only where the keys go to that window, or where Motus cannot tell
@@ -3699,8 +3790,23 @@ pub async fn run_as<M: Model, W: World>(
             if !report["map_counts"].is_null() {
                 step["map_counts"] = report["map_counts"].clone();
             }
+            // How long a wait waited, cut to the time left or by a cancel (BUG-136).
+            if !report["waited_ms"].is_null() {
+                step["waited_ms"] = report["waited_ms"].clone();
+            }
+            // A screen_ask answered becomes the one fresh alone asks again; a step that asked it
+            // again says which window, and the length of the question (BUG-135, Codex).
+            if let Some(ask) = state.pending_ask.take() {
+                if call.arguments["question"].is_null() {
+                    step["asked_again"] =
+                        json!({ "window": ask.0, "question_chars": ask.1.chars().count() });
+                }
+                if answered_ok(&report) {
+                    state.last_ask = Some(ask);
+                }
+            }
             // A typing read back: whether the field held it, and what kind of control had the focus
-            // (never its text). A reading of a window clears the mark (BUG-129).
+            // (never its text). Only the next Enter, or another typing, clears the mark (BUG-129).
             if call.name == "keyboard_type_text" && step["code"] == "ok" {
                 if let Some(verification) = report["verification"].as_str() {
                     step["verification"] = json!(verification);
@@ -3710,8 +3816,6 @@ pub async fn run_as<M: Model, W: World>(
                 }
                 state.not_held = report["verification"] == "mismatch";
                 state.not_held_in = report["window_id"].as_i64().or(state.front);
-            } else if READS_A_WINDOW.contains(&call.name.as_str()) {
-                state.not_held = false;
             }
             // An act after which the window looked the same (M-50).
             if report["screen_unchanged"] == true {
@@ -4139,6 +4243,25 @@ mod tests {
         assert!(!told.to_string().contains("Welcome"), "{told}");
     }
 
+    /// BUG-128: a map's counts say whether its reading was cut and how deep the walk went.
+    #[test]
+    fn a_map_says_whether_its_reading_was_cut() {
+        let report = json!({ "truncated": false, "elements_truncated": true, "elements_code": "ok",
+            "elements": [{ "depth": 3 }, { "depth": 12 }, { "depth": 7 }] });
+        let told = super::map_counts(&report, &MapCounts::default());
+        assert_eq!(told["elements_truncated"], true, "{told}");
+        assert_eq!(told["controls_truncated"], false, "{told}");
+        assert_eq!(told["deepest"], 12, "{told}");
+        assert_eq!(told["elements_code"], "ok", "{told}");
+        let bare = super::map_counts(
+            &json!({ "elements_code": "Some Page Text" }),
+            &MapCounts::default(),
+        );
+        assert_eq!(bare["elements_truncated"], false, "{bare}");
+        assert!(bare["deepest"].is_null(), "{bare}");
+        assert!(bare["elements_code"].is_null(), "{bare}");
+    }
+
     /// BUG-123: the summary of finish and the reason of give_up are about the objective only; text
     /// of a side panel the model judges unrelated is left out, not quoted.
     #[test]
@@ -4221,7 +4344,8 @@ mod tests {
      {
         let all = Brief::default();
         assert_eq!(all.system(), SYSTEM);
-        assert_eq!(all.offered().len(), offered().len() - 1);
+        // Not offered without a list: ask_clarification, and wait (BUG-136).
+        assert_eq!(all.offered().len(), offered().len() - 2);
         let reader = Brief {
             output_keys: Vec::new(),
             mission: " Only read. ".into(),
@@ -5668,6 +5792,117 @@ mod tests {
         assert!(
             !crate::agents::DESKTOP_TOOLS.contains(&"agent_run")
                 && !crate::agents::DEFAULT_TOOLS.contains(&"agent_run")
+        );
+    }
+
+    /// BUG-136: the agent waits the seconds it asks for, from 1 to 30; other values are refused.
+    #[tokio::test]
+    async fn the_agent_waits_the_seconds_asked_and_no_more_than_thirty() {
+        struct Clock(Mutex<Vec<Value>>);
+        impl World for Clock {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool == "wait" {
+                    self.0.lock().unwrap().push(arguments);
+                }
+                json!({ "status": "completed", "code": "ok" })
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("wait", json!({ "seconds": 2 }))]),
+            Ok(vec![("wait", json!({ "seconds": 31 }))]),
+            Ok(vec![("wait", json!({ "seconds": 0 }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let clock = Clock(Mutex::new(Vec::new()));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["wait".into()]),
+                ..Brief::default()
+            },
+            "wait a moment",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &clock,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][0]["code"], "ok", "{report}");
+        assert_eq!(report["steps"][1]["code"], "invalid", "{report}");
+        assert_eq!(report["steps"][2]["code"], "invalid", "{report}");
+        // A second at a time, so a cancel is seen within a second (Codex).
+        assert_eq!(
+            *clock.0.lock().unwrap(),
+            vec![json!({ "ms": 1000 }), json!({ "ms": 1000 })]
+        );
+        assert_eq!(report["steps"][0]["waited_ms"], 2000, "{report}");
+        assert!(crate::agents::DESKTOP_TOOLS.contains(&"wait"));
+    }
+
+    /// BUG-135: screen_ask with fresh alone asks the last question again, read anew; with no
+    /// earlier one it is refused naming what it needs.
+    #[tokio::test]
+    async fn fresh_alone_asks_the_last_question_again() {
+        struct Eyes(Mutex<Vec<Value>>);
+        impl World for Eyes {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool == "screen_capture" {
+                    self.0.lock().unwrap().push(arguments.clone());
+                }
+                if arguments["window"] == 8 {
+                    return json!({ "status": "refused", "code": "pictures_not_allowed" });
+                }
+                json!({ "status": "completed", "code": "ok", "hash": "h1", "answer": "a" })
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("screen_ask", json!({ "fresh": true }))]),
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 7, "question": "is a card shown?" }),
+            )]),
+            Ok(vec![("screen_ask", json!({ "fresh": true }))]),
+            // A refused ask is not the one fresh alone asks again (Codex).
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 8, "question": "x" }),
+            )]),
+            Ok(vec![("screen_ask", json!({ "fresh": true }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let eyes = Eyes(Mutex::new(Vec::new()));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["screen_ask".into()]),
+                ..Brief::default()
+            },
+            "see the card",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &eyes,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][0]["code"], "invalid", "{report}");
+        assert_eq!(report["steps"][1]["code"], "ok", "{report}");
+        assert_eq!(report["steps"][2]["code"], "ok", "{report}");
+        assert_eq!(
+            report["steps"][2]["asked_again"],
+            json!({ "window": 7, "question_chars": 16 }),
+            "{report}"
+        );
+        assert!(report["steps"][1]["asked_again"].is_null(), "{report}");
+        let looks = eyes.0.lock().unwrap();
+        assert_eq!(looks.len(), 4, "{looks:?}");
+        assert_eq!(looks[3]["window"], 7, "{looks:?}");
+        assert_eq!(looks[1]["window"], 7);
+        assert_eq!(looks[1]["ask"], "is a card shown?");
+        assert!(
+            looks[1]["unless_same_as"].is_null(),
+            "fresh reads anew: {looks:?}"
         );
     }
 
@@ -8099,10 +8334,11 @@ a" })]
         assert_eq!(report["steps"][1]["code"], "ok", "{report}");
     }
 
-    /// BUG-129: a typing the field did not hold is recorded as such, and Enter right after it is
-    /// refused once; after a reading of the window, Enter goes.
+    /// BUG-129: a typing the field did not hold is recorded as such, and the first Enter after it
+    /// is refused, even with a reading in between (rc.13: the model read and sent anyway); the
+    /// next Enter goes.
     #[tokio::test]
-    async fn enter_after_a_typing_not_held_is_refused_until_the_window_is_read() {
+    async fn enter_after_a_typing_not_held_is_refused_once_even_after_a_reading() {
         struct Field;
         impl World for Field {
             async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
@@ -8117,8 +8353,8 @@ a" })]
         }
         let script = Script::of(vec![
             Ok(vec![("keyboard_type_text", json!({ "text": "hello" }))]),
-            Ok(vec![("keyboard_press_keys", json!({ "keys": "enter" }))]),
             Ok(vec![("screen_text", json!({ "window": 7 }))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "enter" }))]),
             Ok(vec![("keyboard_press_keys", json!({ "keys": "Enter" }))]),
             Ok(vec![finish(json!([]))]),
         ]);
@@ -8143,7 +8379,7 @@ a" })]
         let steps = report["steps"].as_array().unwrap();
         assert_eq!(steps[0]["verification"], "mismatch", "{report}");
         assert_eq!(steps[0]["field_kind"], "edit", "{report}");
-        assert_eq!(steps[1]["code"], "text_not_held", "{report}");
+        assert_eq!(steps[2]["code"], "text_not_held", "{report}");
         assert_eq!(steps[3]["code"], "ok", "{report}");
         assert!(!report.to_string().contains("hello"), "{report}");
         assert!(presses_enter("ctrl+Enter") && presses_enter("return") && !presses_enter("tab"));
