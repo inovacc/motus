@@ -801,6 +801,14 @@ pub(crate) fn ai_models(lines: &Lines) -> Outcome {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let (day, all) = (used(now - 86_400_000), used(0));
+    // What each route read in pictures, and how the person judged it (M-55).
+    let pictures: Vec<serde_json::Value> = if paths.operations.exists() {
+        crate::operations::Store::open_beside(&paths.operations)
+            .and_then(|store| store.vision_by_route(0))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let line = |route: &str, rows: &[serde_json::Value]| {
         rows.iter().find(|row| row["route"] == route).map_or_else(
             || "0 operations".to_owned(),
@@ -864,8 +872,44 @@ pub(crate) fn ai_models(lines: &Lines) -> Outcome {
                 format!("  served by {served}")
             }
         ));
+        if let Some(read) = pictures.iter().find(|row| row["route"] == route.as_str()) {
+            lines(&format!("    pictures:      {}", pictures_line(read)));
+        }
     }
     Ok(0)
+}
+
+/// What a route for pictures read here and how the person judged it (M-55): counts only.
+fn pictures_line(row: &serde_json::Value) -> String {
+    format!(
+        "{} pictures in {} operations; judged right {}, wrong {} (motus ai judge)",
+        row["pictures"], row["operations"], row["right"], row["wrong"]
+    )
+}
+
+/// `motus ai judge`: keeps the person's verdict on how an ended objective's pictures were read,
+/// in that operation's record, beside the route that read them (M-55).
+pub(crate) fn ai_judge(lines: &Lines, operation: &str, right: bool) -> Outcome {
+    let (paths, _) = load()?;
+    if !paths.operations.exists() {
+        lines("operation_unknown: no operation has been recorded here");
+        return Ok(1);
+    }
+    let store = crate::operations::Store::open_beside(&paths.operations)?;
+    match store.judge_vision(operation.trim(), right) {
+        Ok(route) => {
+            lines(&format!(
+                "kept: the pictures of {} were read {} by {route}",
+                operation.trim(),
+                if right { "right" } else { "wrong" }
+            ));
+            Ok(0)
+        }
+        Err(error) => {
+            lines(&format!("{}: {error}", error.code()));
+            Ok(1)
+        }
+    }
 }
 
 /// `motus ai check`: one small chat call with the stored key. It costs a few tokens.

@@ -182,6 +182,14 @@ pub enum AiAction {
     Check,
     /// The routes Motus may ask for, which one the configuration and each agent name, and what each was used for here (operations, model calls, tokens). Nothing is sent to the platform.
     Models,
+    /// Say whether the pictures of an ended objective were read right: the verdict is kept with the route that read them, and `motus ai models` counts it per route. Judging again replaces it. Exit code 0 kept, 1 refused with its reason.
+    Judge {
+        /// The operation's id (motus operations list)
+        operation: String,
+        /// right or wrong
+        #[arg(value_parser = ["right", "wrong"])]
+        verdict: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
