@@ -135,6 +135,40 @@ const ACTS_ON_A_WINDOW: [&str; 5] = [
     "control_scroll",
     "control_drag",
 ];
+/// The tools that change something: what an ending without an answer counts as done (BUG-145).
+const ACTING_TOOLS: [&str; 16] = [
+    "windows_control_act",
+    "screen_click_label",
+    "control_click",
+    "control_scroll",
+    "control_drag",
+    "pointer_move",
+    "keyboard_press_keys",
+    "keyboard_type_text",
+    "windows_activate",
+    "windows_set_state",
+    "windows_move",
+    "windows_close",
+    "browser_go",
+    "files_apply",
+    "command_run",
+    "agent_run",
+];
+
+/// The acts that completed, by tool and count; never their arguments (BUG-145).
+fn acts_done(steps: &[Value]) -> BTreeMap<String, u64> {
+    let mut done = BTreeMap::new();
+    for step in steps {
+        if step["code"] != "ok" {
+            continue;
+        }
+        if let Some(tool) = step["tool"].as_str().filter(|t| ACTING_TOOLS.contains(t)) {
+            *done.entry(tool.to_owned()).or_insert(0u64) += 1;
+        }
+    }
+    done
+}
+
 /// How many different acts may change nothing visible, with the screen not changed between them,
 /// before the run ends for the person: past it, more acts only spend the budget (BUG-119).
 const UNCHANGED_ACTS_MOST: usize = 4;
@@ -4205,6 +4239,17 @@ pub async fn run_as<M: Model, W: World>(
     if status != "completed" && offered.is_some() && !summary.contains("; not checked: ") {
         summary.push_str(&not_checked(&offered));
     }
+    // An ending without an answer says what it already changed, so the caller does not do it again
+    // or assume it was not done (BUG-145, warden on 0.1.1).
+    let done = if status == "completed" {
+        BTreeMap::new()
+    } else {
+        acts_done(&state.steps)
+    };
+    if !done.is_empty() {
+        let said: Vec<String> = done.iter().map(|(tool, n)| format!("{tool} {n}")).collect();
+        summary.push_str(&format!("; acts completed: {}", said.join(", ")));
+    }
     // A credential-shaped value the model wrote from the screen is not handed on (BUG-069).
     let (summary, withheld) = crate::tools::withhold_secrets(&summary);
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -4231,6 +4276,9 @@ pub async fn run_as<M: Model, W: World>(
         "account": account(&state.steps),
         "elapsed_ms": elapsed_ms,
     });
+    if !done.is_empty() {
+        report["acts_done"] = json!(done);
+    }
     if let Some(front) = state.in_front_at_end {
         report["in_front_at_end"] = front;
     }
@@ -9413,7 +9461,10 @@ a" })]
         assert_eq!(report["steps"][2]["code"], "control_not_in_map");
         assert_eq!(report["steps"][3]["code"], "action_not_offered");
         assert_eq!(report["code"], "needs_operator");
-        assert_eq!(report["summary"], "no such button");
+        assert_eq!(
+            report["summary"],
+            "no such button; acts completed: windows_control_act 1"
+        );
         assert_eq!(
             desk.acts(),
             1,
@@ -9518,7 +9569,10 @@ a" })]
             Ok(vec![("give_up", json!({ "reason": "moved on" }))]),
         ]);
         let report = run(script).await;
-        assert_eq!(report["summary"], "moved on", "{report}");
+        assert_eq!(
+            report["summary"], "moved on; acts completed: windows_activate 1",
+            "{report}"
+        );
         // Without bringing a window forward, the third windowless answer ends the objective.
         let stuck = Script::of(vec![
             Ok(vec![key("tab")]),
@@ -9598,6 +9652,56 @@ a" })]
         assert_eq!(report["status"], "failed", "{report}");
         assert_eq!(report["code"], "ai_key_missing");
         assert_eq!(report["usage"]["model_calls"], 2);
+    }
+
+    /// BUG-145: a run a limit ends says which acts it already carried out, by tool and count only,
+    /// so the caller knows what changed.
+    #[tokio::test]
+    async fn a_limit_ending_says_which_acts_were_carried_out() {
+        struct Quiet;
+        impl World for Quiet {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                json!({ "status": "completed", "code": "ok" })
+            }
+        }
+        let key = || Ok(vec![("keyboard_press_keys", json!({ "keys": "tab" }))]);
+        let mut few = limits();
+        few.max_model_calls = 2;
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["keyboard_press_keys".into()]),
+                ..Brief::default()
+            },
+            "press tab",
+            few,
+            "motus-exec-test",
+            &Script::of(vec![key(), key()]),
+            &Quiet,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        // A limit or the person needed: any ending that is not an answer.
+        assert_eq!(report["status"], "failed", "{report}");
+        let keys = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["tool"] == "keyboard_press_keys" && s["code"] == "ok")
+            .count();
+        assert!(keys > 0, "{report}");
+        assert_eq!(report["acts_done"]["keyboard_press_keys"], keys, "{report}");
+        let summary = report["summary"].as_str().unwrap_or_default();
+        assert!(
+            summary.ends_with(&format!("; acts completed: keyboard_press_keys {keys}")),
+            "{summary}"
+        );
+        assert!(!summary.contains("tab"), "{summary}");
+        // A run with no act says none.
+        let mut few = limits();
+        few.max_model_calls = 1;
+        let report = go(&Script::of(vec![Ok(vec![inspect()])]), &Desk::new(), few).await;
+        assert!(report.get("acts_done").is_none(), "{report}");
     }
 
     /// BUG-110 (b): a run that a limit ends after a refused `finish` still says the answer it
