@@ -835,6 +835,14 @@ pub fn step_key(operation: &str, n: usize) -> String {
     format!("{operation}-s{n}")
 }
 
+/// The refusal of an activation or a key to an objective that may only read and was not given
+/// browse: what the caller can give, so that a give_up says it (BUG-122).
+const NOT_BROWSING: &str = "this objective may only read, and was not given browse: it cannot \
+     bring a window to the front, open a tab or type an address. If what must be read is not in \
+     front, call give_up and say that the caller can run it again with browse (motus do --browse, \
+     or browse: true in motus_execute), which brings a browser window to the front and opens \
+     addresses (browser_go), and still types nothing into a page and clicks nothing on it";
+
 fn refused(code: &str, detail: impl Into<String>) -> Value {
     json!({ "status": "refused", "code": code, "detail": detail.into() })
 }
@@ -1586,7 +1594,15 @@ impl<W: World> Run<'_, W> {
     /// A keyboard tool, behind the gate: only where changes are allowed. What it did is read at the end.
     async fn keyboard(&mut self, tool: &'static str, field: &str, arguments: &Value) -> Value {
         if !self.limits.allow_mutations && !self.limits.acquisition {
-            return refused("mutation_not_allowed", "this objective may only read");
+            // Keys stay refused with browse too; without it, the caller can give browse (BUG-122).
+            return refused(
+                "mutation_not_allowed",
+                if self.limits.browse {
+                    "this objective may only read"
+                } else {
+                    NOT_BROWSING
+                },
+            );
         }
         let Some(value) = arguments[field].as_str().filter(|v| !v.is_empty()) else {
             return refused("invalid", format!("{field} is required"));
@@ -1643,8 +1659,12 @@ impl<W: World> Run<'_, W> {
     /// window and keyboard tools. Allowed to an objective that may change things or that may browse,
     /// never to an acquisition. A click on a page link is not part of it: a link can be a sign-out.
     async fn browser_go(&mut self, arguments: &Value) -> Value {
-        if !(self.limits.allow_mutations || self.limits.browse) || self.limits.acquisition {
+        if self.limits.acquisition {
             return refused("mutation_not_allowed", "this objective may not browse");
+        }
+        // Read-only without browse: the caller can give browse (BUG-122, Codex).
+        if !(self.limits.allow_mutations || self.limits.browse) {
+            return refused("mutation_not_allowed", NOT_BROWSING);
         }
         let (Some(window), Some(to)) = (arguments["window_id"].as_i64(), arguments["to"].as_str())
         else {
@@ -2751,10 +2771,12 @@ pub async fn run_as<M: Model, W: World>(
                             }
                             report
                         }
-                        Some(_) => refused(
+                        Some(_) if limits.allow_mutations || limits.acquisition => refused(
                             "mutation_not_allowed",
                             "this objective may not activate a window",
                         ),
+                        // Read-only without browse: the caller can give browse (BUG-122).
+                        Some(_) => refused("mutation_not_allowed", NOT_BROWSING),
                         None => refused("invalid", "window_id is required"),
                     },
                     // The frame of a window, without the pointer (BACKLOG M-45): as windows_activate, only
@@ -3809,6 +3831,72 @@ mod tests {
 
     fn inspect() -> (&'static str, Value) {
         ("windows_inspect", json!({ "window": 7 }))
+    }
+
+    /// BUG-122: a read-only objective without browse, refused an activation and a key, is told
+    /// what the caller can give; with browse a key is still refused, in the old words.
+    #[tokio::test]
+    async fn a_read_only_refusal_names_browse_only_when_it_is_not_given() {
+        let script = || {
+            Script::of(vec![
+                Ok(vec![("windows_activate", json!({ "window_id": 7 }))]),
+                Ok(vec![("keyboard_press_keys", json!({ "keys": "ctrl+t" }))]),
+                Ok(vec![(
+                    "browser_go",
+                    json!({ "window_id": 7, "to": "https://example.com" }),
+                )]),
+                Ok(vec![(
+                    "give_up",
+                    json!({ "reason": "the page is not in front" }),
+                )]),
+            ])
+        };
+        // An agent whose definition offers both tools, as the desktop agent does.
+        async fn offered(script: &Script, limits: Limits) -> Value {
+            run_as(
+                &Brief {
+                    tools: Some(vec![
+                        "windows_activate".into(),
+                        "keyboard_press_keys".into(),
+                        "browser_go".into(),
+                    ]),
+                    ..Brief::default()
+                },
+                "read the page",
+                limits,
+                "motus-exec-test",
+                script,
+                &Desk::new(),
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await
+        }
+        let details = |report: &Value| -> Vec<String> {
+            report["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["code"] == "mutation_not_allowed")
+                .map(|s| s["detail"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        };
+        let read_only = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = offered(&script(), read_only).await;
+        let refused = details(&report);
+        assert_eq!(refused.len(), 3, "{report}");
+        assert!(refused.iter().all(|d| d.contains("--browse")), "{report}");
+
+        let browsing = Limits {
+            browse: true,
+            ..read_only
+        };
+        let report = offered(&script(), browsing).await;
+        let refused = details(&report);
+        assert_eq!(refused, ["this objective may only read"], "{report}");
     }
     fn write(value: &str) -> (&'static str, Value) {
         (
