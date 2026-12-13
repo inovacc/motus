@@ -35,6 +35,8 @@ pub struct Focused {
     pub is_password: bool,
     pub class: String,
     pub pid: u32,
+    /// Where the control is on the screen (left, top, right, bottom), when UIA gives it a size.
+    pub rect: Option<[i32; 4]>,
     /// The control's text when UIA exposes it (TextPattern, else ValuePattern). Never read for
     /// a password field.
     pub text: Option<String>,
@@ -78,6 +80,11 @@ pub fn focused() -> Result<Focused, Error> {
             .ok()
             .and_then(|p| u32::try_from(p).ok())
             .unwrap_or(0);
+        let rect = element
+            .CurrentBoundingRectangle()
+            .ok()
+            .filter(|r| r.right > r.left && r.bottom > r.top)
+            .map(|r| [r.left, r.top, r.right, r.bottom]);
         let text = if is_password {
             None
         } else {
@@ -88,6 +95,7 @@ pub fn focused() -> Result<Focused, Error> {
             is_password,
             class,
             pid,
+            rect,
             text,
         })
     }

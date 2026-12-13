@@ -858,6 +858,10 @@ struct Run<'a, W> {
     changed: Vec<(i64, String)>,
     /// Where each window's client area is on the screen, from its last map.
     origins: BTreeMap<i64, (i64, i64)>,
+    /// Where each browser window draws its page on the screen, from its last map (BUG-137).
+    pages: BTreeMap<i64, (i64, i64, i64, i64)>,
+    /// The last click Motus placed on a control or a label: its window and the point (BUG-137).
+    last_click: Option<(i64, i64, i64)>,
     /// The keyboard or the pointer was used: what it changed is not known by control, so the end needs a check.
     keyed: bool,
     /// The last typing was read back and the field did not hold it, and no Enter was refused for it
@@ -1230,9 +1234,14 @@ impl<W: World> Run<'_, W> {
                 (Some(x), Some(y)) => self.origins.insert(window, (x, y)),
                 _ => self.origins.remove(&window),
             };
+            match page {
+                Some(area) => self.pages.insert(window, area),
+                None => self.pages.remove(&window),
+            };
         } else {
             self.maps.remove(&window);
             self.origins.remove(&window);
+            self.pages.remove(&window);
             if report["code"] == "elevated_window" && !self.elevated.contains(&window) {
                 self.elevated.push(window);
             }
@@ -1730,9 +1739,15 @@ impl<W: World> Run<'_, W> {
         } else {
             "mouse_click"
         };
-        let point = json!({ "x": x + (left + right) / 2, "y": y + (top + bottom) / 2, "button": button, "idempotency_key": self.key() });
-        let report = self.world.call(tool, point).await;
+        let (at_x, at_y) = (x + (left + right) / 2, y + (top + bottom) / 2);
+        let point =
+            json!({ "x": at_x, "y": at_y, "button": button, "idempotency_key": self.key() });
+        let mut report = self.world.call(tool, point).await;
         if report["status"] == "completed" {
+            // Where the click went, kept with the step, and the place a typing is compared with
+            // (BUG-137).
+            report["clicked_at"] = json!({ "x": at_x, "y": at_y });
+            self.last_click = Some((window, at_x, at_y));
             self.acted += 1;
             self.keyed = true;
             // The window is read again by Motus itself, so the next act meets a current map.
@@ -1795,6 +1810,7 @@ impl<W: World> Run<'_, W> {
         if report["status"] == "completed" {
             // Only a click that ran has a point it went to (Codex).
             report["clicked_at"] = json!({ "x": x, "y": y });
+            self.last_click = Some((window, x, y));
             self.acted += 1;
             self.keyed = true;
             self.inspect(window).await;
@@ -1857,11 +1873,27 @@ impl<W: World> Run<'_, W> {
         if report["status"] == "completed" {
             if tool == "keyboard_type_text" {
                 report["went_to"] = json!(went_to(&report));
+                // Where the keys went, as two answers and no name, against the page area and the
+                // click of before the keys: inside the page or in the browser's frame, and on the
+                // control the last click hit or not (BUG-137). Read before the maps go (Codex).
+                let window = report["window_id"].as_i64().or(self.front);
+                if let Some(rect) = field_rect(&report["field"]["rect"]) {
+                    if let Some(area) = window.and_then(|w| self.pages.get(&w)) {
+                        report["focus_in_page"] = json!(point_in(centre(rect), *area));
+                    }
+                    if let Some((clicked_in, x, y)) = self.last_click
+                        && window.is_none_or(|w| w == clicked_in)
+                    {
+                        report["focus_at_click"] = json!(point_in((x, y), rect));
+                    }
+                }
             }
             self.acted += 1;
             self.keyed = true;
             // The maps are of before the keys: an act on a control needs a new one.
             self.maps.clear();
+            // The page areas go with the maps: a page that moved is mapped again (Codex).
+            self.pages.clear();
         }
         report
     }
@@ -1952,6 +1984,8 @@ impl<W: World> Run<'_, W> {
         self.acted += 1;
         self.keyed = true;
         self.maps.clear();
+        // The page areas go with the maps: a page that moved is mapped again (Codex).
+        self.pages.clear();
         report
     }
 
@@ -2615,6 +2649,22 @@ fn page_area(report: &Value) -> Option<(i64, i64, i64, i64)> {
     ))
 }
 
+/// A focused control's place, `[left, top, right, bottom]` on the screen, as the typing reported it.
+fn field_rect(rect: &Value) -> Option<(i64, i64, i64, i64)> {
+    let side = |i: usize| rect.get(i)?.as_i64();
+    Some((side(0)?, side(1)?, side(2)?, side(3)?))
+}
+
+/// The middle of a place.
+fn centre((left, top, right, bottom): (i64, i64, i64, i64)) -> (i64, i64) {
+    (left + (right - left) / 2, top + (bottom - top) / 2)
+}
+
+/// Whether a point lies in a place, its left and top edges included, right and bottom not.
+fn point_in((x, y): (i64, i64), (left, top, right, bottom): (i64, i64, i64, i64)) -> bool {
+    (left..right).contains(&x) && (top..bottom).contains(&y)
+}
+
 /// Whether an element's middle (screen pixels) lies in `area`.
 fn centre_in(element: &Value, (left, top, right, bottom): (i64, i64, i64, i64)) -> bool {
     let side = |name: &str| element["position"][name].as_i64();
@@ -2890,6 +2940,8 @@ pub async fn run_as<M: Model, W: World>(
         maps: BTreeMap::new(),
         changed: Vec::new(),
         origins: BTreeMap::new(),
+        pages: BTreeMap::new(),
+        last_click: None,
         keyed: false,
         not_held: false,
         not_held_in: None,
@@ -3820,6 +3872,12 @@ pub async fn run_as<M: Model, W: World>(
                 }
                 if let Some(kind) = report["field"]["kind"].as_str() {
                     step["field_kind"] = json!(kind);
+                }
+                // Where the keys went, computed by the typing before the maps went (BUG-137).
+                for flag in ["focus_in_page", "focus_at_click"] {
+                    if !report[flag].is_null() {
+                        step[flag] = report[flag].clone();
+                    }
                 }
                 state.not_held = report["verification"] == "mismatch";
                 state.not_held_in = report["window_id"].as_i64().or(state.front);
@@ -6247,6 +6305,83 @@ mod tests {
         assert!(!same("screen_text", json!(7), "map three of 7"));
         assert!(same("screen_text", json!(7), "text one of 7"));
         assert!(!same("windows_list", Value::Null, "the windows"));
+    }
+
+    /// BUG-137: a typing says, as two answers and no name, whether the focused control was inside
+    /// the page and whether it held the last click point: the keys that went to the address bar
+    /// and the keys that reached the field and were lost are different rows.
+    #[tokio::test]
+    async fn a_typing_says_whether_the_focus_was_in_the_page_and_at_the_click() {
+        struct Page(Mutex<Vec<[i64; 4]>>);
+        impl World for Page {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                        "window": { "client_origin": { "x": 100, "y": 200 } },
+                        "controls": [{ "selector": "[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]",
+                            "position": { "left": 0, "top": 0, "right": 800, "bottom": 600 } }] }),
+                    "control_click" => json!({ "status": "completed", "code": "ok",
+                        "window_id": 7, "clicked_at": { "x": 500, "y": 500 } }),
+                    "keyboard_type_text" => {
+                        let rect = self.0.lock().unwrap().remove(0);
+                        json!({ "status": "completed", "code": "ok", "window_id": 7,
+                            "verification": "mismatch", "field": { "kind": "edit", "rect": rect } })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+                }
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![(
+                "control_click",
+                json!({ "window_id": 7, "selector": "[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]" }),
+            )]),
+            Ok(vec![("keyboard_type_text", json!({ "text": "x" }))]),
+            // Read again: the typing let the maps and the page areas go (Codex).
+            Ok(vec![inspect()]),
+            Ok(vec![("keyboard_type_text", json!({ "text": "y" }))]),
+            // No new map: the page area of before the last keys is not used.
+            Ok(vec![("keyboard_type_text", json!({ "text": "z" }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        // The field the click hit, in the page; then the address bar, above the page.
+        let page = Page(Mutex::new(vec![
+            [400, 450, 600, 550],
+            [100, 100, 900, 140],
+            [400, 450, 600, 550],
+        ]));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "windows_inspect".into(),
+                    "control_click".into(),
+                    "keyboard_type_text".into(),
+                ]),
+                ..Brief::default()
+            },
+            "type in the field",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &page,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let steps = report["steps"].as_array().unwrap();
+        assert_eq!(steps[2]["focus_in_page"], true, "{report}");
+        assert_eq!(steps[2]["focus_at_click"], true, "{report}");
+        assert_eq!(steps[4]["focus_in_page"], false, "{report}");
+        assert_eq!(steps[4]["focus_at_click"], false, "{report}");
+        assert!(steps[5]["focus_in_page"].is_null(), "{report}");
+        assert_eq!(steps[5]["focus_at_click"], true, "{report}");
+        // The edges: left and top inside, right and bottom outside.
+        assert!(super::point_in((400, 450), (400, 450, 600, 550)));
+        assert!(!super::point_in((600, 500), (400, 450, 600, 550)));
+        assert!(!super::point_in((500, 550), (400, 450, 600, 550)));
+        assert!(super::field_rect(&json!([1, 2, 3])).is_none());
+        assert!(super::field_rect(&Value::Null).is_none());
     }
 
     #[tokio::test]
