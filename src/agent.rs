@@ -274,10 +274,14 @@ fn answered_ok(report: &Value) -> bool {
         && report["code"].as_str().unwrap_or("ok") == "ok"
 }
 
-/// Every window id of a list that answered ok, `None` for any other answer (Codex): a failed or
-/// malformed list is no baseline, and no window is new against it.
-/// The program of each window a list gave, kept by id (M-36). A title is never kept.
+/// The program of each window a list gave, kept by id (M-36). A title is never kept. Only a list
+/// that answered ok counts, and it replaces the last one: a window it no longer gives has no
+/// program, so an id used again is not named by the program it had (Codex).
 fn remember_programs(programs: &mut BTreeMap<i64, String>, list: &Value) {
+    if all_listed(list).is_none() {
+        return;
+    }
+    programs.clear();
     for row in list["windows"].as_array().into_iter().flatten() {
         if let (Some(id), Some(program)) = (row["id"].as_i64(), row["process"].as_str()) {
             programs.insert(id, program.to_owned());
@@ -285,6 +289,8 @@ fn remember_programs(programs: &mut BTreeMap<i64, String>, list: &Value) {
     }
 }
 
+/// Every window id of a list that answered ok, `None` for any other answer (Codex): a failed or
+/// malformed list is no baseline, and no window is new against it.
 fn all_listed(list: &Value) -> Option<Vec<i64>> {
     if !answered_ok(list) {
         return None;
@@ -323,6 +329,8 @@ const LISTED_NAMED_MOST: usize = 8;
 
 /// The most window ids a `windows_list` step keeps.
 const LISTED_IDS_MOST: usize = 64;
+/// The most acts an objective's account lists (M-36); a report stays bounded however long the run.
+const ACCOUNT_MOST: usize = 200;
 
 /// The ids a completed `windows_list` gave, at most [`LISTED_IDS_MOST`]; none for any other tool.
 /// `code` is the step's code: the report of the list itself carries none (BUG-108).
@@ -3494,11 +3502,15 @@ pub async fn run_as<M: Model, W: World>(
                 || KEY_TOOLS.contains(&name)
                 || matches!(name, "windows_activate" | "windows_move" | "browser_go")
             {
-                // The window the act named, or, for keys, the one their report says they went to.
-                let window = call.arguments["window_id"]
+                // Keys: the window their report says they went to; any other act: the one it named.
+                let named = call.arguments["window_id"]
                     .as_i64()
-                    .or_else(|| call.arguments["window"].as_i64())
-                    .or_else(|| report["window_id"].as_i64());
+                    .or_else(|| call.arguments["window"].as_i64());
+                let window = if KEY_TOOLS.contains(&name) {
+                    report["window_id"].as_i64().or(named)
+                } else {
+                    named.or_else(|| report["window_id"].as_i64())
+                };
                 if let Some(program) = window.and_then(|w| state.programs.get(&w)) {
                     step["program"] = json!(program);
                 }
@@ -3685,6 +3697,7 @@ fn account(steps: &[Value]) -> Value {
         .iter()
         .enumerate()
         .filter(|(_, step)| step["program"].is_string())
+        .take(ACCOUNT_MOST)
         .map(|(n, step)| {
             json!({ "step": n, "tool": step["tool"], "program": step["program"], "code": step["code"] })
         })
@@ -7557,6 +7570,59 @@ a" })]
             "{report}"
         );
         assert!(!report.to_string().contains("Page"), "{report}");
+    }
+
+    /// M-36 (Codex): a later list replaces the programs of the earlier one, so a window it no longer
+    /// gives is named by no program; a window it gives keeps its own.
+    #[tokio::test]
+    async fn an_act_names_the_program_of_the_last_list_only() {
+        struct Lists(Mutex<u32>);
+        impl World for Lists {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "windows_list" => {
+                        let mut lists = self.0.lock().unwrap();
+                        *lists += 1;
+                        let mut windows =
+                            vec![json!({ "id": 8, "title": "B", "process": "other.exe" })];
+                        if *lists == 1 {
+                            windows.push(json!({ "id": 7, "title": "A", "process": "old.exe" }));
+                        }
+                        json!({ "foreground_window_id": 8, "windows": windows })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+                }
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![("windows_activate", json!({ "window_id": 7 }))]),
+            Ok(vec![("windows_activate", json!({ "window_id": 8 }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["windows_list".into(), "windows_activate".into()]),
+                ..Brief::default()
+            },
+            "go to the other one",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Lists(Mutex::new(0)),
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let programs: Vec<Value> = report["account"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|act| act["program"].clone())
+            .collect();
+        assert_eq!(programs, vec![json!("other.exe")], "{report}");
+        assert!(!report.to_string().contains("old.exe"), "{report}");
     }
 
     /// BUG-117: the first reading went to the id of the window in front, which the list did not
