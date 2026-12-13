@@ -114,6 +114,11 @@ pub struct Ai {
     /// The route: `anthropic/` and a tier (`fast`, `medium`, `smart`, `max`). No other provider is
     /// accepted (the operator's rule, 2026-12-02).
     pub model: String,
+    /// The route pictures of the screen are read by (`anthropic/<tier>`), when it is not `model`:
+    /// a picture may need a stronger tier than the text of an objective (M-55). Empty: `model`,
+    /// and the key is left out of a written file, so a Motus without it still reads that file.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vision_model: String,
     /// The most tokens the objectives of one caller may use in 24 hours; 0 is no limit. Reached:
     /// a new objective of that caller is refused with `budget_limit`.
     pub daily_tokens_per_caller: u64,
@@ -156,11 +161,27 @@ impl Price {
     }
 }
 
+impl Ai {
+    /// The route a picture of the screen goes to: `vision_model`, else `model` (M-55).
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    pub fn vision_route(&self) -> &str {
+        if self.vision_model.is_empty() {
+            &self.model
+        } else {
+            &self.vision_model
+        }
+    }
+}
+
 impl Default for Ai {
     fn default() -> Self {
         Self {
             base_url: "https://ai.inovacc.dev".into(),
             model: "anthropic/fast".into(),
+            vision_model: String::new(),
             daily_tokens_per_caller: 0,
             pictures_to_model: true,
             objective_tools_denied: Vec::new(),
@@ -879,11 +900,21 @@ impl Config {
                 "ai.base_url must be an https:// address".into(),
             ));
         }
-        let tier = self.ai.model.strip_prefix("anthropic/").unwrap_or("");
         let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-        if tier.is_empty() || !tier.bytes().all(plain) {
+        let route = |value: &str| {
+            let tier = value.strip_prefix("anthropic/").unwrap_or("");
+            !tier.is_empty() && tier.bytes().all(plain)
+        };
+        if !route(&self.ai.model) {
             return Err(ConfigError::Invalid(
                 "ai.model must be anthropic/<tier>, for example anthropic/fast; no other provider is used"
+                    .into(),
+            ));
+        }
+        if !self.ai.vision_model.is_empty() && !route(&self.ai.vision_model) {
+            return Err(ConfigError::Invalid(
+                "ai.vision_model must be empty or anthropic/<tier>, for example anthropic/smart; no \
+                 other provider is used"
                     .into(),
             ));
         }
@@ -1046,6 +1077,28 @@ mod tests {
         assert!(Config::parse("[server]\nmode = \"\"\n").is_err());
         assert!(Config::parse("[server]\nmode = \"Tools\"\n").is_err());
         assert!(Config::parse("[server]\nmode = \"both\"\n").is_err());
+    }
+
+    /// M-55: pictures go to `[ai] vision_model` when it is set, else to `[ai] model`; a value
+    /// that is not an anthropic route refuses the file like `ai.model`.
+    #[test]
+    fn pictures_take_the_vision_route_when_one_is_set() {
+        assert_eq!(Config::default().ai.vision_route(), "anthropic/fast");
+        // Unset, it is not written: a Motus that does not know the key still reads the file (Codex).
+        let written = Config::default().to_toml().expect("writes");
+        assert!(!written.contains("vision_model"), "{written}");
+        let c = Config::parse("[ai]\nvision_model = \"anthropic/smart\"\n").expect("parses");
+        assert_eq!(c.ai.vision_route(), "anthropic/smart");
+        assert_eq!(c.ai.model, "anthropic/fast");
+        let c = Config::parse("[ai]\nmodel = \"anthropic/medium\"\nvision_model = \"\"\n")
+            .expect("parses");
+        assert_eq!(c.ai.vision_route(), "anthropic/medium");
+        for bad in ["openai/gpt", "anthropic/", "anthropic/Smart", "smart"] {
+            match Config::parse(&format!("[ai]\nvision_model = \"{bad}\"\n")) {
+                Err(ConfigError::Invalid(why)) => assert!(why.contains("ai.vision_model"), "{why}"),
+                other => panic!("{bad:?} accepted: {other:?}"),
+            }
+        }
     }
 
     #[test]

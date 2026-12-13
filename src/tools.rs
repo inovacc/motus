@@ -2468,7 +2468,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         if let Some(budget) = &mission_budget {
             let text_route = agent.route.as_deref().unwrap_or(&config.ai.model);
             report["usage"]["mission_text_route"] = json!(text_route);
-            report["usage"]["mission_visual_route"] = json!(config.ai.model);
+            report["usage"]["mission_visual_route"] = json!(config.ai.vision_route());
             report["usage"]["cost"] = mission_cost_of(
                 &config.ai,
                 text_route,
@@ -2784,7 +2784,7 @@ fn mission_cost_of(
     visual_usage: &Value,
 ) -> Value {
     let text = cost_of(ai, Some(text_route), text_usage);
-    let visual = cost_of(ai, Some(&ai.model), visual_usage);
+    let visual = cost_of(ai, Some(ai.vision_route()), visual_usage);
     let total = match (&text, &visual) {
         (Some(text), Some(visual)) if text["currency"] == visual["currency"] => text["micros"]
             .as_u64()
@@ -6114,9 +6114,13 @@ async fn look(
     let loaded = crate::engine::load().map_err(|e| e.to_string());
     let (paths, config) = loaded.map_err(crate::ai::AiError::KeyUnreadable)?;
     let key = crate::ai::Key::load(&paths, crate::app::open_ai_key)?;
-    let client =
-        crate::ai::Client::new(&config.ai.base_url, &config.ai.model, key, crate::ai::Https)
-            .recording(config.debug.record_prompts.then(|| paths.prompts.clone()));
+    let client = crate::ai::Client::new(
+        &config.ai.base_url,
+        config.ai.vision_route(),
+        key,
+        crate::ai::Https,
+    )
+    .recording(config.debug.record_prompts.then(|| paths.prompts.clone()));
     let picture = format!(
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(png)
@@ -7167,6 +7171,17 @@ input_micros_per_million = 7
         assert_eq!(cost["visual"]["micros"], 25);
         assert_eq!(cost["visual"]["route"], "visual-route");
         assert_eq!(cost["total_micros"], 30);
+        // M-55: with a route of their own, pictures are priced at it, not at `model`.
+        ai.model = "text-route".into();
+        ai.vision_model = "visual-route".into();
+        let cost = super::mission_cost_of(
+            &ai,
+            "text-route",
+            &json!({ "input_tokens": 1_000_000, "output_tokens": 1_000_000 }),
+            &json!({ "input_tokens": 2_000_000, "output_tokens": 1_000_000 }),
+        );
+        assert_eq!(cost["visual"]["route"], "visual-route");
+        assert_eq!(cost["visual"]["micros"], 25);
     }
 
     #[test]
