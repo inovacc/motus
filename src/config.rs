@@ -176,6 +176,16 @@ impl Ai {
     }
 }
 
+/// Whether `value` names a route Motus may ask for: `anthropic/` and a tier of lower-case letters,
+/// digits and dashes. No other provider is used (the operator's rule, 2026-12-02).
+pub fn is_route(value: &str) -> bool {
+    let tier = value.strip_prefix("anthropic/").unwrap_or("");
+    !tier.is_empty()
+        && tier
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 impl Default for Ai {
     fn default() -> Self {
         Self {
@@ -900,11 +910,7 @@ impl Config {
                 "ai.base_url must be an https:// address".into(),
             ));
         }
-        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-        let route = |value: &str| {
-            let tier = value.strip_prefix("anthropic/").unwrap_or("");
-            !tier.is_empty() && tier.bytes().all(plain)
-        };
+        let route = is_route;
         if !route(&self.ai.model) {
             return Err(ConfigError::Invalid(
                 "ai.model must be anthropic/<tier>, for example anthropic/fast; no other provider is used"

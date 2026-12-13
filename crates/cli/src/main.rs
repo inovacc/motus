@@ -70,6 +70,7 @@ fn main() -> ExitCode {
             clipboard_secret,
             paste_file,
             agent,
+            vision_route,
         } => motus::objective(
             out,
             objective,
@@ -78,6 +79,7 @@ fn main() -> ExitCode {
             clipboard_secret,
             agent,
             paste_file,
+            vision_route,
         ),
         Command::Tool {
             name,

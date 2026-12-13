@@ -1016,6 +1016,7 @@ pub fn objective(
     clipboard_secret: bool,
     agent: Option<String>,
     paste: Option<std::path::PathBuf>,
+    vision_route: Option<String>,
 ) -> Outcome {
     // A payload longer than an objective may be goes on the clipboard, never into the objective's
     // text; the objective is told to paste it (BUG-071).
@@ -1056,7 +1057,7 @@ pub fn objective(
         None => None,
     };
     // `browse` reads only, besides the web addresses it may open (BACKLOG M-51).
-    let arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "clipboard_secret": clipboard_secret, "agent": agent });
+    let arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "clipboard_secret": clipboard_secret, "agent": agent, "vision_route": vision_route });
     let report = engine_call("motus-do", "motus_execute", &arguments);
     if let Some(pasted) = pasted.as_mut() {
         lines(&pasted.restore());
@@ -1916,6 +1917,7 @@ mod tests {
             false,
             None,
             Some(file.clone()),
+            None,
         );
         let _ = std::fs::remove_file(&file);
         let refused = refused.unwrap_err().to_string();

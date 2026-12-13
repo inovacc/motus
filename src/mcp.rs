@@ -443,6 +443,12 @@ pub struct ExecuteArgs {
     /// agent is told which steps had ended and reads the windows again before it repeats anything.
     /// The report names it in `resumes`. Another state is refused with operation_state.
     pub resume_of: Option<String>,
+    /// The route pictures of the screen are read by for this objective (`anthropic/` and a tier:
+    /// `fast`, `medium`, `smart`, `max`), when they need another than the configuration's: `screen_capture` with
+    /// `ask`. Not given: `[ai] vision_model`, else `[ai] model`. The report names it in
+    /// `usage.mission_visual_route`; an agent run this objective starts takes it too.
+    #[serde(default)]
+    pub vision_route: Option<String>,
     /// Values for the agent, as one JSON object of at most 4000 characters: given to it as data
     /// beside the objective. An agent that names `input_keys` is refused (input_contract) when a
     /// key is missing. The answer of an agent with `output_keys` has this shape.

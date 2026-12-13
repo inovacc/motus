@@ -1561,6 +1561,7 @@ pub(crate) fn live_tools_for_test(
         depth: 0,
         operation_id: String::new(),
         mission_budget: None,
+        vision_route: None,
         cancellation: None,
         pending_approval: Arc::new(Mutex::new(None)),
         approval_scope: None,
@@ -1587,6 +1588,8 @@ struct LiveTools {
     depth: u8,
     operation_id: String,
     mission_budget: Option<Arc<MissionAiBudget>>,
+    /// The route this objective's pictures are read by, when its caller chose one (M-55).
+    vision_route: Option<String>,
     /// A parent operation's cancellation is shared with its child-agent run.
     cancellation: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Set by a refused mission action so the owning run can checkpoint and return for approval.
@@ -1656,6 +1659,7 @@ impl LiveTools {
                 then_objectives: None,
                 then_inputs: None,
                 resume_of: None,
+                vision_route: self.vision_route.clone(),
             };
             match prepare_with_budget(
                 "agent_run",
@@ -1842,6 +1846,7 @@ impl crate::agent::World for LiveTools {
                         &self.caller,
                         a,
                         self.mission_budget.as_ref(),
+                        self.vision_route.as_deref(),
                         &self.operation_id,
                     )
                     .await
@@ -2072,6 +2077,18 @@ fn prepare_with_contract(
     prepare_with_budget(action, d, caller, a, operation_contract, None)
 }
 
+/// The route an objective's caller chose for its pictures, trimmed; `None` when none was given.
+/// A value that is not `anthropic/<tier>` is refused, as in `[ai] vision_model` (M-55).
+fn chosen_vision_route(asked: Option<&str>) -> Result<Option<String>, String> {
+    match asked.map(str::trim) {
+        None => Ok(None),
+        Some(route) if crate::config::is_route(route) => Ok(Some(route.to_owned())),
+        Some(route) => Err(format!(
+            "vision_route must be anthropic/<tier>, for example anthropic/smart; {route:?} is not"
+        )),
+    }
+}
+
 fn prepare_with_budget(
     action: &str,
     d: &Arc<Desktop>,
@@ -2089,6 +2106,9 @@ fn prepare_with_budget(
             "objective is 1 to 4000 characters".into(),
         ));
     }
+    // The route this objective's pictures are read by, when its caller chose one (M-55).
+    let vision_route =
+        chosen_vision_route(a.vision_route.as_deref()).map_err(|why| refuse(code::INVALID, why))?;
     let (paths, config) = crate::engine::load()
         .map_err(|e| e.to_string())
         .map_err(|why| refuse(code::FAILED, why))?;
@@ -2310,6 +2330,7 @@ fn prepare_with_budget(
             depth: 0,
             operation_id: id.clone(),
             mission_budget: mission_budget.clone(),
+            vision_route: vision_route.clone(),
             cancellation: None,
             pending_approval: Arc::new(Mutex::new(None)),
             approval_scope: mission_budget
@@ -2358,6 +2379,8 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     } = p;
     world.cancellation = Some(Arc::clone(&cancel));
     world.pending_approval = Arc::new(Mutex::new(None));
+    // The route pictures went to: the caller's choice for this objective, else the configuration's (M-55).
+    let chosen_vision_route = world.vision_route.clone();
     let lost: Mutex<Option<String>> = Mutex::new(None);
     let checkpoint = |n: usize, step: &Value| {
         if let Ok(store) = &store
@@ -2465,13 +2488,18 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         report["agent"]["tools_denied_by_person"] = json!(taken);
     }
     if let Ok((_, config)) = crate::engine::load() {
+        let visual_route = chosen_vision_route
+            .as_deref()
+            .unwrap_or(config.ai.vision_route());
+        report["usage"]["vision_route"] = json!(visual_route);
         if let Some(budget) = &mission_budget {
             let text_route = agent.route.as_deref().unwrap_or(&config.ai.model);
             report["usage"]["mission_text_route"] = json!(text_route);
-            report["usage"]["mission_visual_route"] = json!(config.ai.vision_route());
+            report["usage"]["mission_visual_route"] = json!(visual_route);
             report["usage"]["cost"] = mission_cost_of(
                 &config.ai,
                 text_route,
+                visual_route,
                 &json!({
                     "input_tokens": budget.text_input_tokens.load(std::sync::atomic::Ordering::Acquire),
                     "output_tokens": budget.text_output_tokens.load(std::sync::atomic::Ordering::Acquire),
@@ -2780,11 +2808,12 @@ fn cost_of(ai: &crate::config::Ai, route: Option<&str>, usage: &Value) -> Option
 fn mission_cost_of(
     ai: &crate::config::Ai,
     text_route: &str,
+    visual_route: &str,
     text_usage: &Value,
     visual_usage: &Value,
 ) -> Value {
     let text = cost_of(ai, Some(text_route), text_usage);
-    let visual = cost_of(ai, Some(ai.vision_route()), visual_usage);
+    let visual = cost_of(ai, Some(visual_route), visual_usage);
     let total = match (&text, &visual) {
         (Some(text), Some(visual)) if text["currency"] == visual["currency"] => text["micros"]
             .as_u64()
@@ -3260,6 +3289,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         max_tokens: a.max_tokens,
         agent: Some(agent.to_owned()),
         resume_of: None,
+        vision_route: None,
         input: own_input,
         then_agent: rest,
     })
@@ -3665,6 +3695,7 @@ pub(crate) async fn motus_mission_submit(
             max_tokens: a.max_tokens,
             agent: None,
             resume_of: a.resume_of.clone(),
+            vision_route: None,
             input: a
                 .clarification
                 .take()
@@ -3817,6 +3848,7 @@ fn acquisition_submit(
         ("max_tokens", a.max_tokens.is_some()),
         ("agent", a.agent.is_some()),
         ("resume_of", a.resume_of.is_some()),
+        ("vision_route", a.vision_route.is_some()),
         ("input", a.input.is_some()),
         ("then_agent", a.then_agent.is_some()),
         ("then_objectives", a.then_objectives.is_some()),
@@ -4238,6 +4270,7 @@ fn start_acquirer(
         depth: 1,
         operation_id: String::new(),
         mission_budget: None,
+        vision_route: None,
         cancellation: None,
         pending_approval: Arc::new(Mutex::new(None)),
         approval_scope: None,
@@ -5631,6 +5664,7 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             depth: 0,
             operation_id: operation.clone(),
             mission_budget: None,
+            vision_route: None,
             cancellation: None,
             pending_approval: Arc::new(Mutex::new(None)),
             approval_scope: None,
@@ -6109,6 +6143,7 @@ async fn look(
     question: &str,
     operation_id: &str,
     mission_budget: Option<&MissionAiBudget>,
+    vision_route: Option<&str>,
 ) -> Result<crate::ai::Answer, crate::ai::AiError> {
     use base64::Engine as _;
     let loaded = crate::engine::load().map_err(|e| e.to_string());
@@ -6116,7 +6151,7 @@ async fn look(
     let key = crate::ai::Key::load(&paths, crate::app::open_ai_key)?;
     let client = crate::ai::Client::new(
         &config.ai.base_url,
-        config.ai.vision_route(),
+        vision_route.unwrap_or(config.ai.vision_route()),
         key,
         crate::ai::Https,
     )
@@ -6242,7 +6277,7 @@ pub(crate) async fn screen_capture(
     caller: &Caller,
     args: CaptureArgs,
 ) -> ToolOutcome {
-    screen_capture_for_operation(d, caller, args, None, "").await
+    screen_capture_for_operation(d, caller, args, None, None, "").await
 }
 
 async fn screen_capture_for_operation(
@@ -6250,6 +6285,7 @@ async fn screen_capture_for_operation(
     caller: &Caller,
     args: CaptureArgs,
     mission_budget: Option<&Arc<MissionAiBudget>>,
+    vision_route: Option<&str>,
     operation_id: &str,
 ) -> ToolOutcome {
     // Taken first: the region is moved into the request below.
@@ -6374,6 +6410,7 @@ async fn screen_capture_for_operation(
             &question,
             operation_id,
             mission_budget.map(Arc::as_ref),
+            vision_route,
         )
         .await
         {
@@ -6666,6 +6703,7 @@ mod episode_tests {
             max_tokens: Some(9000),
             agent: Some("filler".into()),
             resume_of: None,
+            vision_route: None,
             then_objectives: None,
             then_inputs: None,
             input: None,
@@ -7139,6 +7177,51 @@ input_micros_per_million = 7
         );
     }
 
+    /// M-55: an objective may choose the route its pictures go to; only an anthropic route.
+    #[test]
+    fn an_objective_chooses_the_route_of_its_pictures() {
+        assert_eq!(super::chosen_vision_route(None), Ok(None));
+        assert_eq!(
+            super::chosen_vision_route(Some(" anthropic/smart ")),
+            Ok(Some("anthropic/smart".into()))
+        );
+        for bad in ["", "anthropic/", "openai/gpt", "anthropic/Max", "smart"] {
+            let refused = super::chosen_vision_route(Some(bad));
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|why| why.contains("vision_route")),
+                "{bad:?}: {refused:?}"
+            );
+        }
+        let args: crate::mcp::ExecuteArgs = serde_json::from_value(
+            json!({ "objective": "read it", "vision_route": "anthropic/max" }),
+        )
+        .expect("motus_execute takes vision_route");
+        assert_eq!(args.vision_route.as_deref(), Some("anthropic/max"));
+        // Priced at the route the objective chose, not at the configuration's.
+        let mut ai = crate::config::Ai {
+            currency: "USD".into(),
+            ..Default::default()
+        };
+        ai.prices.insert(
+            "anthropic/max".into(),
+            crate::config::Price {
+                input_micros_per_million: 7,
+                output_micros_per_million: 11,
+            },
+        );
+        let cost = super::mission_cost_of(
+            &ai,
+            "anthropic/fast",
+            "anthropic/max",
+            &json!({ "input_tokens": 0, "output_tokens": 0 }),
+            &json!({ "input_tokens": 2_000_000, "output_tokens": 1_000_000 }),
+        );
+        assert_eq!(cost["visual"]["route"], "anthropic/max");
+        assert_eq!(cost["visual"]["micros"], 25);
+    }
+
     #[test]
     fn a_mission_prices_text_and_visual_usage_on_their_own_routes() {
         let mut ai = crate::config::Ai {
@@ -7163,6 +7246,7 @@ input_micros_per_million = 7
         let cost = super::mission_cost_of(
             &ai,
             "text-route",
+            ai.vision_route(),
             &json!({ "input_tokens": 1_000_000, "output_tokens": 1_000_000 }),
             &json!({ "input_tokens": 2_000_000, "output_tokens": 1_000_000 }),
         );
@@ -7177,6 +7261,7 @@ input_micros_per_million = 7
         let cost = super::mission_cost_of(
             &ai,
             "text-route",
+            ai.vision_route(),
             &json!({ "input_tokens": 1_000_000, "output_tokens": 1_000_000 }),
             &json!({ "input_tokens": 2_000_000, "output_tokens": 1_000_000 }),
         );
