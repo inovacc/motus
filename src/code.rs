@@ -62,6 +62,8 @@ pub const WINDOW_NOT_FOREGROUND: &str = "window_not_foreground";
 /// A key press named the window it was for, and that window has closed (a dialog Enter closed):
 /// nothing was sent (BUG-149).
 pub const WINDOW_CLOSED: &str = "window_closed";
+/// The window exists and is not shown (hidden or cloaked): nothing was done to it (BUG-154).
+pub const WINDOW_NOT_SHOWN: &str = "window_not_shown";
 /// The window did not end in the state that was asked, read back after the attempt.
 pub const STATE_NOT_REACHED: &str = "state_not_reached";
 /// A window move was asked with no value to change.

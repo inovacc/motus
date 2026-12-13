@@ -121,6 +121,11 @@ pub fn name_refusal(found: &Found, windows: &[WindowInfo]) -> Option<Value> {
 /// The Windows calls a window act makes. Tests replace it; only [`Real`] touches the desktop.
 pub trait WindowSystem {
     fn exists(&self, id: i64) -> bool;
+    /// Whether Windows draws the window now: visible and not cloaked (BUG-154). A test that does
+    /// not say so has every window shown.
+    fn is_shown(&self, _id: i64) -> bool {
+        true
+    }
     /// Restores the window when minimized and asks Windows to put it in front.
     fn raise(&self, id: i64) -> Result<(), String>;
     /// Asks the window to minimize.
@@ -175,6 +180,9 @@ pub struct Real;
 impl WindowSystem for Real {
     fn exists(&self, id: i64) -> bool {
         window::exists(WindowId(id))
+    }
+    fn is_shown(&self, id: i64) -> bool {
+        window::is_shown_now(WindowId(id))
     }
     fn raise(&self, id: i64) -> Result<(), String> {
         window::raise(WindowId(id)).map_err(|e| e.to_string())
@@ -330,6 +338,25 @@ pub fn minimize_verdict(minimized: Option<bool>) -> (Status, &'static str) {
     }
 }
 
+/// A window that exists and is not drawn (hidden or cloaked): putting it in front shows nothing
+/// and its keys go nowhere the person sees (BUG-154).
+fn not_shown(id: i64) -> ActOutcome {
+    ActOutcome {
+        status: Status::Refused,
+        code: code::WINDOW_NOT_SHOWN,
+        detail: Some(not_shown_detail(id)),
+        window: None,
+    }
+}
+
+/// Why a hidden window is refused, the same words for every tool that refuses it.
+pub fn not_shown_detail(id: i64) -> String {
+    format!(
+        "window {id} exists but is not shown (hidden or cloaked): nothing was done. Choose a window \
+         from windows_list"
+    )
+}
+
 fn missing(id: i64) -> ActOutcome {
     ActOutcome {
         status: Status::Refused,
@@ -350,6 +377,9 @@ const ACTIVATE_WAIT_MS: u64 = 700;
 pub fn activate(sys: &dyn WindowSystem, id: i64) -> ActOutcome {
     if !sys.exists(id) {
         return missing(id);
+    }
+    if !sys.is_shown(id) {
+        return not_shown(id);
     }
     let mut raised = sys.raise(id);
     let mut foreground = sys.foreground();
@@ -1070,6 +1100,8 @@ mod tests {
         escapes: RefCell<u32>,
         /// Where the foreground is once Escape was pressed.
         front_after_escape: Option<i64>,
+        /// The window exists and is not drawn (BUG-154).
+        hidden: bool,
     }
 
     fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
@@ -1108,6 +1140,7 @@ mod tests {
                 mine: Some(MEDIUM),
                 front_kind: None,
                 escapes: RefCell::new(0),
+                hidden: false,
                 front_after_escape: None,
             }
         }
@@ -1134,6 +1167,9 @@ mod tests {
     }
 
     impl WindowSystem for Fake {
+        fn is_shown(&self, _: i64) -> bool {
+            !self.hidden
+        }
         fn exists(&self, _: i64) -> bool {
             self.calls.borrow_mut().push("exists");
             self.present && !*self.gone.borrow()
@@ -1300,6 +1336,36 @@ mod tests {
             ]
         );
         assert_eq!(sys.pauses.borrow().as_slice(), [700, 700, 700]);
+    }
+
+    /// BUG-154, planchet's aa14b06d: the hidden console that started Motus was activated ok. A
+    /// window that exists and is not shown is refused, and nothing is asked of Windows.
+    #[test]
+    fn a_window_that_is_not_shown_is_not_activated() {
+        let sys = Fake {
+            front_after: Some(262_310),
+            hidden: true,
+            ..Fake::new()
+        };
+        let out = activate(&sys, 262_310);
+        assert_eq!(
+            (out.status, out.code),
+            (Status::Refused, "window_not_shown")
+        );
+        assert!(
+            out.detail
+                .as_deref()
+                .is_some_and(|d| d.contains("not shown")),
+            "{:?}",
+            out.detail
+        );
+        assert!(!sys.calls.borrow().contains(&"raise"), "{:?}", sys.calls);
+        // A shown window is activated as before.
+        let shown = Fake {
+            front_after: Some(7),
+            ..Fake::new()
+        };
+        assert_eq!(activate(&shown, 7).code, "ok");
     }
 
     /// BUG-076: a notification held the front for a moment; the window comes to the front on a
