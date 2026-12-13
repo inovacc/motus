@@ -843,6 +843,8 @@ struct Run<'a, W> {
     keyed: bool,
     /// The last typing was read back and the field did not hold it, with no reading since (BUG-129).
     not_held: bool,
+    /// The window the typing not held went to, when its report named it (Codex).
+    not_held_in: Option<i64>,
     /// The windows the input of this objective went to: keys, the pointer, a control act (BUG-085).
     acted_in: Vec<i64>,
     /// At a `finish` that passed: the window in front and whether an input act went to it.
@@ -2685,6 +2687,7 @@ pub async fn run_as<M: Model, W: World>(
         origins: BTreeMap::new(),
         keyed: false,
         not_held: false,
+        not_held_in: None,
         acted_in: Vec::new(),
         front: None,
         listed: None,
@@ -3068,6 +3071,11 @@ pub async fn run_as<M: Model, W: World>(
                     // refused once, until the field is read (BUG-129).
                     "keyboard_press_keys"
                         if state.not_held
+                            // Only where the keys go to that window, or where Motus cannot tell
+                            // (Codex): an Enter in another window put in front since is not held back.
+                            && (state.not_held_in.is_none()
+                                || state.front.is_none()
+                                || state.front == state.not_held_in)
                             && call.arguments["keys"].as_str().is_some_and(presses_enter) =>
                     {
                         state.not_held = false;
@@ -3515,6 +3523,7 @@ pub async fn run_as<M: Model, W: World>(
                     step["field_kind"] = json!(kind);
                 }
                 state.not_held = report["verification"] == "mismatch";
+                state.not_held_in = report["window_id"].as_i64().or(state.front);
             } else if READS_A_WINDOW.contains(&call.name.as_str()) {
                 state.not_held = false;
             }
@@ -7667,6 +7676,53 @@ a" })]
         assert_eq!(steps[3]["code"], "ok", "{report}");
         assert!(!report.to_string().contains("hello"), "{report}");
         assert!(presses_enter("ctrl+Enter") && presses_enter("return") && !presses_enter("tab"));
+        assert!(!presses_enter("") && !presses_enter("+"));
+    }
+
+    /// BUG-129 (Codex): the mark is of the window the typing went to; Enter in another window put
+    /// in front since is not held back.
+    #[tokio::test]
+    async fn enter_in_another_window_after_a_typing_not_held_goes() {
+        struct Two;
+        impl World for Two {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "keyboard_type_text" => json!({ "status": "completed", "code": "ok",
+                        "window_id": 7, "verification": "mismatch", "field": { "kind": "edit" } }),
+                    "keyboard_press_keys" => {
+                        json!({ "status": "completed", "code": "ok", "window_id": 8 })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+                }
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("keyboard_type_text", json!({ "text": "x" }))]),
+            Ok(vec![("windows_activate", json!({ "window_id": 8 }))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "enter" }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "keyboard_type_text".into(),
+                    "windows_activate".into(),
+                    "keyboard_press_keys".into(),
+                ]),
+                ..Brief::default()
+            },
+            "send it",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Two,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let steps = report["steps"].as_array().unwrap();
+        assert_eq!(steps[1]["code"], "ok", "{report}");
+        assert_eq!(steps[2]["code"], "ok", "{report}");
     }
 
     /// M-36 (Codex): a later list replaces the programs of the earlier one, so a window it no longer
