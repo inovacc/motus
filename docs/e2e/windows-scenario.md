@@ -1,5 +1,5 @@
 # E2E-W: Motus and Planchet under stress, across Windows
-<!-- rev:003 (RFC 3339) 2026-12-13T21:51:11Z -->
+<!-- rev:004 (RFC 3339) 2026-12-13T21:52:41Z -->
 
 Status: wave 1 specified; the rest is a catalogue, not yet specified. Runs: Planchet, on its fleet host. Owner of
 the scenario and of every Motus finding: motus.
@@ -148,7 +148,7 @@ Then this message is sent:
 | Key | Command | Expected (T, A / H) |
 |---|---|---|
 | `9-<m>-values` | `$k=Get-ItemProperty HKCU:\Software\MotusE2E-<m>; "$($k.titulo)/$($k.cuenta)/$([bool]$k.nombre)/$([bool]$k.lista)"` | `motus/7/False/False` / `motus/9/False/False` |
-| `9-<m>-export` | `Select-String -Path C:\work\<m>\clave.reg -Pattern '"lista"' -Quiet` | `True` (exported before the delete) |
+| `9-<m>-export` | `(Select-String -Path C:\work\<m>\clave.reg -SimpleMatch -Pattern '"titulo"="motus"','"lista"','"nombre"').Count` | `2`: the export happened after the rename (`titulo`, no `nombre`) and before the delete (`lista`) |
 
 ## Stress cases
 
