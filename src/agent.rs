@@ -2332,11 +2332,21 @@ fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'sta
         (product.is_finite() && product >= i64::MIN as f64 && product < i64::MAX as f64)
             .then_some(product as i64)
     };
+    // A picture fitted with rounding can map its last pixel one past the area: the point is kept
+    // inside the area when its size is given (Codex).
+    let inside = |at: i64, side: &Value| match side.as_i64() {
+        Some(side) if side > 0 => at.min(side - 1),
+        _ => at,
+    };
     // Within the picture (checked above), so each half is in range; the offset of the area is
     // added checked (Codex).
     let point = (
-        scaled(left + (right - left) / 2).and_then(|dx| x.checked_add(dx)),
-        scaled(top + (bottom - top) / 2).and_then(|dy| y.checked_add(dy)),
+        scaled(left + (right - left) / 2)
+            .map(|dx| inside(dx, &capture["area"]["width"]))
+            .and_then(|dx| x.checked_add(dx)),
+        scaled(top + (bottom - top) / 2)
+            .map(|dy| inside(dy, &capture["area"]["height"]))
+            .and_then(|dy| y.checked_add(dy)),
     );
     match point {
         (Some(px), Some(py)) => Ok((px, py)),
@@ -6646,6 +6656,13 @@ a" })]
         }
         capture["scale"] = json!(1e300);
         assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
+        // A point the rounding puts past the area is kept on its last pixel (Codex).
+        capture["scale"] = json!(1.5);
+        capture["area"]["width"] = json!(50);
+        capture["area"]["height"] = json!(40);
+        assert_eq!(visual_label_point(&capture, "Serviços"), Ok((-451, 139)));
+        capture["area"].as_object_mut().unwrap().remove("width");
+        capture["area"].as_object_mut().unwrap().remove("height");
         capture["scale"] = json!(1);
         capture["image"]["width"] = json!(50);
         assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
