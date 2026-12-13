@@ -1910,7 +1910,10 @@ impl<W: World> Run<'_, W> {
                     ox.checked_add(side("right")?)?,
                     oy.checked_add(side("bottom")?)?,
                 );
-                let area = (place.2 - place.0).checked_mul(place.3 - place.1)?;
+                let area = place
+                    .2
+                    .checked_sub(place.0)?
+                    .checked_mul(place.3.checked_sub(place.1)?)?;
                 (area > 0 && point_in(point, place)).then_some((area, row))
             })
             .min_by_key(|(area, _)| *area)
