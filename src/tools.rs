@@ -756,6 +756,34 @@ pub(crate) const DIRECT_ANSWER: [&str; 2] = ["windows_inspect", "windows_control
 
 /// As [`note_ignored`], on the last text block that holds a JSON object (the report). A direct
 /// answer is left as it was read and the note is one more block (Codex review of BUG-055).
+/// The text rmcp answers, as an error result, for arguments that do not deserialize
+/// (rmcp 3.9.0, `handler/server/router/tool.rs`, `TOOL_ARGUMENT_DESERIALIZATION_ERROR_PREFIX`).
+const RMCP_ARGUMENTS_REFUSED: &str = "failed to deserialize parameters:";
+
+/// BUG-147: arguments of the wrong shape (keys as an array, a required field missing) were
+/// answered with rmcp's plain text, no `code`, so a harness could not tell a refusal from a done
+/// act. That answer becomes Motus's own refusal: `invalid`, with the parser's reason. Any other
+/// result is left as it is.
+pub(crate) fn refuse_unparsed_arguments(tool: &str, result: &mut rmcp::model::CallToolResult) {
+    if result.is_error != Some(true) || result.content.len() != 1 {
+        return;
+    }
+    let Some(why) = result.content[0]
+        .as_text()
+        .and_then(|text| text.text.strip_prefix(RMCP_ARGUMENTS_REFUSED))
+        .map(|why| why.trim().to_owned())
+    else {
+        return;
+    };
+    let report = code::refused(
+        tool,
+        format!("the arguments do not match the tool's schema: {why}"),
+    );
+    result.content = vec![rmcp::model::ContentBlock::text(
+        serde_json::to_string_pretty(&report).unwrap_or_default(),
+    )];
+}
+
 pub(crate) fn note_ignored_in(
     tool: &str,
     content: &mut Vec<rmcp::model::ContentBlock>,
@@ -6727,6 +6755,68 @@ pub(crate) async fn actions_status(
 /// The latest steps of the caller's scope.
 pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
     ToolOutcome::of(json!({ "steps": d.recent_steps(&caller.scope(), 25) }))
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use rmcp::model::{CallToolResult, ContentBlock};
+    use serde_json::Value;
+
+    fn answer(result: &CallToolResult) -> Value {
+        serde_json::from_str(&result.content[0].as_text().expect("text").text).expect("json")
+    }
+
+    /// BUG-147, planchet's raw answers on rc.16: rmcp's text for a wrong shape becomes `invalid`.
+    #[test]
+    fn arguments_that_do_not_parse_answer_motus_invalid_refusal() {
+        for (tool, said) in [
+            (
+                "keyboard_press_keys",
+                "failed to deserialize parameters: invalid type: sequence, expected a string",
+            ),
+            (
+                "wait_change",
+                "failed to deserialize parameters: missing field `timeout_ms`",
+            ),
+            (
+                "desktop_release",
+                "failed to deserialize parameters: missing field `lease_id`",
+            ),
+        ] {
+            let mut result = CallToolResult::error(vec![ContentBlock::text(said)]);
+            super::refuse_unparsed_arguments(tool, &mut result);
+            let report = answer(&result);
+            assert_eq!(report["action"], tool);
+            assert_eq!(report["status"], "refused");
+            assert_eq!(report["code"], "invalid");
+            let detail = report["detail"].as_str().unwrap();
+            assert!(
+                detail.starts_with("the arguments do not match the tool's schema: ")
+                    && !detail.contains("failed to deserialize"),
+                "{detail}"
+            );
+            assert_eq!(result.is_error, Some(true));
+        }
+    }
+
+    /// A tool's own error answer, and a success, are left as they are.
+    #[test]
+    fn other_answers_are_left_as_they_are() {
+        let mut own = CallToolResult::error(vec![ContentBlock::text("{\"code\":\"busy\"}")]);
+        super::refuse_unparsed_arguments("wait_change", &mut own);
+        assert_eq!(answer(&own)["code"], "busy");
+        let mut done = CallToolResult::success(vec![ContentBlock::text(
+            "failed to deserialize parameters: but not an error",
+        )]);
+        super::refuse_unparsed_arguments("wait_change", &mut done);
+        assert!(
+            done.content[0]
+                .as_text()
+                .unwrap()
+                .text
+                .starts_with("failed to deserialize")
+        );
+    }
 }
 
 #[cfg(test)]
