@@ -105,6 +105,12 @@ pub fn is_shown(window: WindowId) -> bool {
     .as_bool()
 }
 
+/// Whether Windows draws the window now: visible and not cloaked; false for a window that does not
+/// exist (BUG-154).
+pub fn is_shown_now(window: WindowId) -> bool {
+    is_shown(window) && !is_cloaked(window.hwnd())
+}
+
 /// Every visible, uncloaked top-level window with a title, or with none and an owner that has one
 /// (a dialog, BUG-120), and at least 32 pixels on a side (or minimized), in Z order (topmost
 /// first).

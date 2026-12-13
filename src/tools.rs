@@ -1020,6 +1020,23 @@ pub(crate) async fn windows_control_text(args: ControlTextArgs) -> ToolOutcome {
 /// The map of one window: the window and every control it has, in one answer.
 pub(crate) async fn windows_inspect(args: crate::mcp::InspectArgs) -> ToolOutcome {
     let window = args.window;
+    // BUG-154: a hidden window in front (the console that started Motus) was read ok, and the
+    // agent spent its steps on it. A window that exists and is not drawn is refused.
+    let hidden = tokio::task::spawn_blocking(move || {
+        let id = win32::window::WindowId(window);
+        win32::window::exists(id) && !win32::window::is_shown_now(id)
+    })
+    .await
+    .unwrap_or(false);
+    if hidden {
+        let mut report = code::refusal(
+            "windows_inspect",
+            code::WINDOW_NOT_SHOWN,
+            window_act::not_shown_detail(window),
+        );
+        report["window_id"] = json!(window);
+        return ToolOutcome::of(report);
+    }
     let result = tokio::task::spawn_blocking(move || {
         let id = win32::window::WindowId(window);
         let read = win32::autoitx::window_controls(id);
