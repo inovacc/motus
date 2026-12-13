@@ -2504,6 +2504,45 @@ const KEPT_AS_WRITTEN: [&str; 11] = [
     "reading_id",
 ];
 
+/// The parts of a selector that say where or what kind a control is, never what it shows.
+const SELECTOR_SHAPE: [&str; 9] = [
+    "ELEMENT", "CLASS", "INSTANCE", "N", "ID", "X", "Y", "W", "H",
+];
+
+/// A selector as a step keeps it (BUG-132): its kind, class, instance and place parts as written;
+/// any other part (a name, a text, a title) by the number of its characters, as `TEXT_CHARS:<n>`.
+/// A selector without brackets is all text. Applying it again changes nothing.
+fn recorded_selector(selector: &str) -> String {
+    let Some(inner) = selector
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    else {
+        return format!("[TEXT_CHARS:{}]", selector.chars().count());
+    };
+    let mut shape = Vec::new();
+    let mut text_chars = 0usize;
+    for part in inner.split(';') {
+        match part.split_once(':') {
+            Some((key, _))
+                if SELECTOR_SHAPE.contains(&key.trim().to_ascii_uppercase().as_str()) =>
+            {
+                shape.push(part.trim().to_owned());
+            }
+            Some((key, value)) if key.trim().eq_ignore_ascii_case("TEXT_CHARS") => {
+                text_chars = text_chars.saturating_add(value.trim().parse().unwrap_or(0));
+            }
+            Some((_, value)) => text_chars = text_chars.saturating_add(value.chars().count()),
+            // A name holding ';' leaves a piece with no key: it is text too.
+            None => text_chars = text_chars.saturating_add(part.chars().count()),
+        }
+    }
+    if text_chars > 0 || shape.is_empty() {
+        shape.push(format!("TEXT_CHARS:{text_chars}"));
+    }
+    format!("[{}]", shape.join("; "))
+}
+
 /// The arguments of a step as kept in the report and as printed from the store: numbers, booleans
 /// and the fields of [`KEPT_AS_WRITTEN`] as they are; any other text, at any depth, by its number
 /// of characters (`<key>_chars`), and a list of texts by its number of items (`<key>_items`); what
@@ -2529,6 +2568,11 @@ pub(crate) fn recorded(arguments: &Value) -> Value {
             continue;
         }
         match value {
+            // A selector keeps its shape; a control's name or text in it is screen content and is
+            // kept only by its length (BUG-132).
+            Value::String(text) if matches!(key.as_str(), "selector" | "to_selector") => {
+                kept.insert(key.clone(), json!(recorded_selector(text)));
+            }
             // A key combination is kept only when it is one: any other text there is the model's.
             Value::String(text)
                 if !KEPT_AS_WRITTEN.contains(&key.as_str())
@@ -4522,6 +4566,23 @@ mod tests {
         assert!(!pasted(&"é".repeat(PASTE_ABOVE_CHARS)));
         assert!(pasted("a\nb"));
         assert!(pasted("\n"));
+    }
+
+    /// BUG-132: a selector keeps its shape and loses the control's name; a second pass keeps it.
+    #[test]
+    fn a_step_keeps_a_selector_by_its_shape_not_its_name() {
+        let name = ["Ej.: ayer ", "trabajé"].concat();
+        let kept = recorded(&json!({
+            "selector": format!("[ELEMENT:text; NAME:{name}; N:2]"),
+            "to_selector": "[CLASS:Edit; INSTANCE:1]",
+        }));
+        assert_eq!(kept["selector"], "[ELEMENT:text; N:2; TEXT_CHARS:17]");
+        assert_eq!(kept["to_selector"], "[CLASS:Edit; INSTANCE:1]");
+        assert!(!kept.to_string().contains("trabaj"), "{kept}");
+        assert_eq!(recorded(&kept), kept);
+        assert_eq!(recorded_selector("a; b]"), "[TEXT_CHARS:5]");
+        assert_eq!(recorded_selector("[NAME:a; b]"), "[TEXT_CHARS:3]");
+        assert_eq!(recorded_selector("[]"), "[TEXT_CHARS:0]");
     }
 
     /// BUG-115: a step keeps no text the model wrote, at any depth; places and fixed words stay.
