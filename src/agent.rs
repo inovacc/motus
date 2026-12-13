@@ -2916,6 +2916,47 @@ fn recorded_selector(selector: &str) -> String {
     format!("[{}]", shape.join("; "))
 }
 
+/// The arguments of a finish as the step record keeps them (BUG-155): the summary and each
+/// check, by [`recorded`], and nothing else the model added; a check's field is kept only when it
+/// is one of the four kinds, so no text rides on it (Codex).
+fn recorded_finish(arguments: &Value) -> Value {
+    let checks: Vec<Value> = arguments["checks"]
+        .as_array()
+        .map(|checks| {
+            checks
+                .iter()
+                .map(|check| {
+                    let field = check["field"].as_str().unwrap_or("");
+                    let field = if matches!(field, "text" | "check" | "screen_text" | "window") {
+                        field
+                    } else {
+                        "other"
+                    };
+                    let mut kept = recorded(&json!({
+                        "window_id": check["window_id"],
+                        "selector": check["selector"],
+                        "equals": check["equals"],
+                        "absent": check["absent"],
+                    }));
+                    if let Some(kept) = kept.as_object_mut() {
+                        kept.retain(|_, v| !v.is_null());
+                        kept.insert("field".into(), json!(field));
+                    }
+                    kept
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut kept = recorded(&json!({ "summary": arguments["summary"] }));
+    if let Some(kept) = kept.as_object_mut() {
+        kept.retain(|_, v| !v.is_null());
+        if arguments.get("checks").is_some() {
+            kept.insert("checks".into(), json!(checks));
+        }
+    }
+    kept
+}
+
 /// The arguments of a step as kept in the report and as printed from the store: numbers, booleans
 /// and the fields of [`KEPT_AS_WRITTEN`] as they are; any other text, at any depth, by its number
 /// of characters (`<key>_chars`), and a list of texts by its number of items (`<key>_items`); what
@@ -3778,7 +3819,8 @@ pub async fn run_as<M: Model, W: World>(
                     "finish" if limits.acquisition => {
                         let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
                         state.note(
-                            json!({ "tool": "finish", "status": "completed", "code": "answered" }),
+                            json!({ "tool": "finish", "arguments": recorded_finish(&call.arguments),
+                        "status": "completed", "code": "answered" }),
                         );
                         break 'run ("completed", "answered".into(), summary, Vec::new());
                     }
@@ -3823,8 +3865,11 @@ pub async fn run_as<M: Model, W: World>(
                                         "acted_in": state.acted_in.contains(&front),
                                     }));
                                 }
-                                state.note(json!({ "tool": "finish", "status": "completed",
-                                "code": code }));
+                                // Its arguments as every step keeps them: a full finish
+                                // read as {} looked like an empty one (BUG-155).
+                                state.note(json!({ "tool": "finish",
+                                "arguments": recorded_finish(&call.arguments),
+                                "status": "completed", "code": code }));
                                 break 'run ("completed", code.into(), summary, held);
                             }
                             Ok(_) => lacks.refusal(),
@@ -5660,6 +5705,31 @@ mod tests {
             .collect();
         assert_eq!(codes, ["ok", "ok", "checks_missing", "done"]);
         assert_eq!(report["steps"][1]["arguments"], json!({ "text_chars": 12 }));
+        // BUG-155: the finish that ended it keeps its arguments, counts only (planchet 865cb817).
+        let ended = &report["steps"][3]["arguments"];
+        assert!(
+            ended["summary_chars"].as_u64().is_some_and(|n| n > 0),
+            "{report}"
+        );
+        assert_eq!(
+            ended["checks"].as_array().map(Vec::len),
+            Some(1),
+            "{report}"
+        );
+        assert!(!ended.to_string().contains("\"old\""), "{report}");
+        // Keys the model adds, and a field that is not one of the four kinds, carry no text.
+        let odd = recorded_finish(&json!({
+            "summary": "the list shows three rows",
+            "button": "words typed by the model",
+            "checks": [{ "window_id": 7, "field": "words read off the screen", "equals": "x" }],
+        }));
+        assert_eq!(
+            odd,
+            json!({
+                "summary_chars": 25,
+                "checks": [{ "window_id": 7, "field": "other", "equals_chars": 1 }],
+            })
+        );
         assert_eq!(report["verification"]["controls_acted_on"], 2);
         let sent: Vec<(&str, Value)> = desk
             .calls
