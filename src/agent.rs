@@ -3576,12 +3576,19 @@ pub async fn run_as<M: Model, W: World>(
                 // An act that went through changed what a picture of its window may show, below
                 // the share M-50 counts as a change (a hover, a highlight): the answers kept for
                 // that window are dropped; for an act whose window is not known, all (BUG-133).
-                if step["code"] == "ok" && name != "windows_move" {
+                // A drag may end in another window and a page load may change another browser
+                // window: those drop every answer (Codex). Only a report that answered ok counts.
+                if answered_ok(&report) && name != "windows_move" {
                     match window {
-                        Some(window) => state.asked.retain(|(w, _), _| *w != window),
-                        None => state.asked.clear(),
+                        Some(window) if !matches!(name, "control_drag" | "browser_go") => {
+                            state.asked.retain(|(w, _), _| *w != window);
+                        }
+                        _ => state.asked.clear(),
                     }
                 }
+            } else if name == "agent_run" {
+                // Another agent may have acted anywhere (Codex).
+                state.asked.clear();
             }
             // A reading of a window the list did not give (BUG-117).
             if not_listed {
