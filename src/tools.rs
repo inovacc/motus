@@ -4983,6 +4983,91 @@ pub(crate) fn holds_a_secret(text: &str) -> bool {
     named || prefixed || long_run
 }
 
+/// The text with each credential-shaped value replaced by `[withheld]`, and how many were: the
+/// same shapes [`holds_a_secret`] knows (a value after a credential's name and `:` or `=`, a
+/// well-known key prefix, a long run that mixes letters and digits), cut at the value only, so
+/// the words around it and any JSON shape stay (BUG-069). Ids and hashes of hexadecimal digits
+/// alone are kept.
+pub(crate) fn withhold_secrets(text: &str) -> (String, usize) {
+    const WITHHELD: &str = "[withheld]";
+    let in_run = |c: char| c.is_ascii_alphanumeric() || "-_+/".contains(c);
+    let prefixes = [
+        ["sk", "-"].concat(),
+        ["ghp", "_"].concat(),
+        ["gho", "_"].concat(),
+        ["xox", "b-"].concat(),
+        ["AK", "IA"].concat(),
+        ["ey", "J"].concat(),
+    ];
+    let shaped = |run: &str| {
+        let prefixed = prefixes
+            .iter()
+            .any(|prefix| run.starts_with(prefix.as_str()) && run.len() >= prefix.len() + 8);
+        let long = run.len() >= 24
+            && run.chars().any(|c| c.is_ascii_digit())
+            && run.chars().any(|c| c.is_ascii_alphabetic())
+            && !run.contains('/')
+            && !run.chars().all(|c| c.is_ascii_hexdigit());
+        prefixed || long
+    };
+    // Whether what comes before `at` ends with a credential's name and `:` or `=` (spaces and
+    // one quote allowed around them): the run at `at` is then its value.
+    let named = |before: &str| {
+        let lower = before.to_lowercase();
+        let rest = lower.trim_end().trim_end_matches(['"', '\'']).trim_end();
+        let Some(rest) = rest.strip_suffix([':', '=']) else {
+            return false;
+        };
+        let rest = rest.trim_end().trim_end_matches(['"', '\'']).trim_end();
+        SECRET_WORDS.iter().any(|word| rest.ends_with(word))
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0usize;
+    let mut rest = text;
+    let pem = ["-----", "BEGIN"].concat();
+    while let Some(start) = rest.find(in_run) {
+        // A PEM block is withheld whole, header to footer (or to the end when the footer is
+        // cut): its body lines hold `/`, which the long-run shape leaves out (Codex).
+        if rest[start..].starts_with(pem.as_str()) {
+            let block = &rest[start..];
+            let end = block
+                .find("-----END")
+                .and_then(|at| {
+                    let footer = &block[at + "-----END".len()..];
+                    footer
+                        .find("-----")
+                        .map(|close| at + "-----END".len() + close + "-----".len())
+                })
+                .map_or(rest.len(), |n| start + n);
+            out.push_str(&rest[..start]);
+            out.push_str(WITHHELD);
+            count += 1;
+            rest = &rest[end..];
+            continue;
+        }
+        let end = rest[start..]
+            .find(|c: char| !in_run(c))
+            .map_or(rest.len(), |n| start + n);
+        let run = &rest[start..end];
+        out.push_str(&rest[..start]);
+        // Only the end of what came before can name it: the longest name, its separator, quotes.
+        let tail = out
+            .char_indices()
+            .rev()
+            .nth(40)
+            .map_or(out.as_str(), |(at, _)| &out[at..]);
+        if shaped(run) || named(tail) {
+            out.push_str(WITHHELD);
+            count += 1;
+        } else {
+            out.push_str(run);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    (out, count)
+}
+
 /// A text that names a credential: knowledge about an application never holds one.
 fn looks_like_a_secret(text: &str) -> bool {
     if holds_a_secret(text) {
@@ -10120,5 +10205,54 @@ mod tests {
         assert_eq!(response["action"], "motus_mission_submit");
         assert_eq!(response["status"], "refused");
         assert_eq!(response["code"], "invalid");
+    }
+
+    #[test]
+    fn only_the_value_of_a_credential_is_withheld_and_the_rest_of_the_text_stays() {
+        use super::withhold_secrets;
+        // Made at run time: no credential-shaped literal stands in the source.
+        let key = format!("{}{}", ["sk", "-"].concat(), "a1".repeat(12));
+        let run = "Zx9".repeat(9);
+        // The mark is built here too, so that no tool on the way rewrites it in the source.
+        let w = ["[with", "held]"].concat();
+        let value = ["ab", "c"].concat();
+        let (text, n) = withhold_secrets(&format!("the page shows the key {key} under Keys."));
+        assert_eq!(
+            (text, n),
+            (format!("the page shows the key {w} under Keys."), 1)
+        );
+        let (text, n) = withhold_secrets(&format!("client secret: {run}, client id: 42"));
+        assert_eq!((text, n), (format!("client secret: {w}, client id: 42"), 1));
+        let (text, n) = withhold_secrets(&format!("Senha = {value}; rows = 3"));
+        assert_eq!((text, n), (format!("Senha = {w}; rows = 3"), 1));
+        // A PEM block goes whole, header to footer, and so does one whose footer was cut.
+        let dash = "-----";
+        let block = format!(
+            "{dash}{} PRIVATE KEY{dash}\nAbC/dEf+gh12\n{dash}END PRIVATE KEY{dash}",
+            "BEGIN"
+        );
+        let (text, n) = withhold_secrets(&format!("the file holds {block} and more"));
+        assert_eq!((text, n), (format!("the file holds {w} and more"), 1));
+        let cut = format!("{dash}{} PRIVATE KEY{dash}\nAbC/dEf+gh12", "BEGIN");
+        let (text, n) = withhold_secrets(&format!("the file holds {cut}"));
+        assert_eq!((text, n), (format!("the file holds {w}"), 1));
+        // A JSON answer keeps its shape.
+        let answer = json!({ "rows": 3, "password": value, "fields": 2 });
+        let (text, n) = withhold_secrets(&answer.to_string());
+        assert_eq!(n, 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({ "rows": 3, "password": w, "fields": 2 })
+        );
+        // What is not a credential's value is kept as written.
+        for plain in [
+            "The budget is counted in tokens per day.",
+            "The person types the password by hand; Motus never reads it.",
+            "password:",
+            "operation 7a3478f6df3987fbe5588ab3e8cabab4 moved the files",
+            "",
+        ] {
+            assert_eq!(withhold_secrets(plain), (plain.to_owned(), 0), "{plain}");
+        }
     }
 }
