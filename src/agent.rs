@@ -864,6 +864,9 @@ struct Run<'a, W> {
     last_click: Option<(i64, i64, i64)>,
     /// The keyboard or the pointer was used: what it changed is not known by control, so the end needs a check.
     keyed: bool,
+    /// A control was pressed through accessibility: what it changed is not known by control, so
+    /// the end needs a check, as after the keyboard or the pointer (BUG-139).
+    pressed: bool,
     /// The last typing was read back and the field did not hold it, and no Enter was refused for it
     /// yet. A reading does not clear it: on rc.13 the model read the field and still sent (BUG-129).
     not_held: bool,
@@ -1364,7 +1367,10 @@ impl<W: World> Run<'_, W> {
         let report = self.world.call("windows_control_act", call).await;
         if report["status"] == "completed" {
             self.acted += 1;
-            if action != "press" {
+            // A press changes something no control holds: finish then needs a check (BUG-139).
+            if action == "press" {
+                self.pressed = true;
+            } else {
                 let key = (window, selector.to_owned());
                 if !self.changed.contains(&key) {
                     self.changed.push(key);
@@ -1997,13 +2003,32 @@ impl<W: World> Run<'_, W> {
         let empty = Vec::new();
         let checks = arguments["checks"].as_array().unwrap_or(&empty);
         let mut asked: Vec<Check> = Vec::new();
-        for check in checks {
+        for (place, check) in checks.iter().enumerate() {
+            // Which check, and what it lacks: the model dropped a check it could have mended
+            // when told only the four names (BUG-139, rc.14).
+            let lacking = |names: &[&str]| {
+                let missing: Vec<&str> = names
+                    .iter()
+                    .copied()
+                    // Absent, or not of its kind (a number for window_id, words for the rest).
+                    .filter(|name| match *name {
+                        "window_id" => check[*name].as_i64().is_none(),
+                        _ => check[*name].as_str().is_none(),
+                    })
+                    .collect();
+                format!(
+                    "check {} of {} lacks {}; a check needs window_id, selector, field and \
+                     equals (a screen_text check takes selector screen; a window check names \
+                     the window alone)",
+                    place + 1,
+                    checks.len(),
+                    missing.join(", ")
+                )
+            };
             let (Some(window), Some(field)) =
                 (check["window_id"].as_i64(), check["field"].as_str())
             else {
-                return Err(Lacks::invalid(
-                    "a check needs window_id, selector, field and equals",
-                ));
+                return Err(Lacks::invalid(&lacking(&["window_id", "field"])));
             };
             if !matches!(field, "text" | "check" | "screen_text" | "window") {
                 return Err(Lacks::invalid(
@@ -2018,9 +2043,7 @@ impl<W: World> Run<'_, W> {
                 let (Some(selector), Some(equals)) =
                     (check["selector"].as_str(), check["equals"].as_str())
                 else {
-                    return Err(Lacks::invalid(
-                        "a check needs window_id, selector, field and equals",
-                    ));
+                    return Err(Lacks::invalid(&lacking(&["selector", "equals"])));
                 };
                 (selector.to_owned(), equals.to_owned())
             };
@@ -2067,10 +2090,10 @@ impl<W: World> Run<'_, W> {
                 ),
             );
         }
-        if self.keyed && asked.is_empty() {
+        if (self.keyed || self.pressed) && asked.is_empty() {
             lacks.add(
                 "checks_missing",
-                "the keyboard or the pointer was used: give at least one check that shows what it changed",
+                "the keyboard, the pointer or a press was used: give at least one check that shows what it changed",
             );
         }
         if !uncovered.is_empty() {
@@ -2943,6 +2966,7 @@ pub async fn run_as<M: Model, W: World>(
         pages: BTreeMap::new(),
         last_click: None,
         keyed: false,
+        pressed: false,
         not_held: false,
         not_held_in: None,
         not_in_front: false,
@@ -8947,6 +8971,60 @@ a" })]
         assert_eq!(step["evidence"]["after"], "a.png", "{report}");
         // The middle of the words, on the screen: x 100 + (10 + 60) / 2, y 50 + (20 + 34) / 2.
         assert_eq!(step["clicked_at"], json!({ "x": 135, "y": 77 }), "{report}");
+    }
+
+    /// BUG-139: a press through accessibility asks for a check at finish, like the keyboard or
+    /// the pointer; an invalid check is told which one and what it lacks (rc.14: the model, told
+    /// only the four names, dropped the check and finished with none).
+    #[tokio::test]
+    async fn a_press_asks_for_a_check_and_an_invalid_check_says_what_it_lacks() {
+        struct Panel;
+        impl World for Panel {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                        "controls": [{ "selector": "[CLASS:Button; INSTANCE:1]", "kind": "button", "actions": ["press"],
+                            "position": { "left": 0, "top": 0, "right": 80, "bottom": 30 } }] }),
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![(
+                "windows_control_act",
+                json!({ "window_id": 7, "selector": "[CLASS:Button; INSTANCE:1]", "action": "press" }),
+            )]),
+            Ok(vec![finish(
+                json!([{ "window_id": 7, "field": "screen_text", "equals": "open" }]),
+            )]),
+            Ok(vec![finish(json!([]))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["windows_inspect".into(), "windows_control_act".into()]),
+                ..Brief::default()
+            },
+            "open the panel",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Panel,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let steps = report["steps"].as_array().unwrap();
+        assert_eq!(steps[1]["code"], "ok", "{report}");
+        assert_eq!(steps[2]["code"], "invalid", "{report}");
+        let said = steps[2]["detail"].as_str().unwrap_or_default();
+        assert!(said.starts_with("check 1 of 1 lacks selector;"), "{said}");
+        assert!(said.contains("selector screen"), "{said}");
+        assert_eq!(steps[3]["code"], "checks_missing", "{report}");
+        let said = steps[3]["detail"].as_str().unwrap_or_default();
+        assert!(said.contains("a press was used"), "{said}");
+        assert_ne!(report["code"], "done", "{report}");
     }
 
     /// BUG-089: one refusal names every lack, so one more call is enough.
