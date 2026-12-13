@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_PORT: u16 = 47321;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     pub server: Server,
     pub activity: Activity,
@@ -32,7 +32,8 @@ pub struct Config {
     /// The debugger mode: what Motus keeps of its own model calls.
     pub debug: Debugger,
     /// What was set aside while reading the file: a cosmetic setting out of range is replaced by
-    /// its default and named here, so it never stops Motus (BUG-046). Never written.
+    /// its default and named here, so it never stops Motus (BUG-046); a key or section this Motus
+    /// does not know is left out and named here too (BUG-083). Never written.
     #[serde(skip)]
     pub warnings: Vec<String>,
 }
@@ -78,7 +79,7 @@ pub enum MarkRead {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Schedule {
     /// 0: one run of any job at a time. 1 to 8: that many runs of jobs that start a program at a
     /// time, beside the one run of a job with an objective (the desktop is one). More than 8 is 8.
@@ -87,7 +88,7 @@ pub struct Schedule {
 
 /// The provider tried first for each capability that Rust and AutoItX both provide.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Providers {
     /// Reading a control's text (`windows_control_text`).
     pub control_text: Order,
@@ -132,7 +133,7 @@ pub struct Ai {
 /// The price of one route, in millionths of the currency per million tokens (whole numbers, so
 /// no amount of money is ever a floating-point number): 3 of the currency per million is 3000000.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Price {
     pub input_micros_per_million: u64,
     pub output_micros_per_million: u64,
@@ -173,13 +174,13 @@ impl Default for Ai {
 /// taken. `debug` adds to each action's record the intention, the window in control and the
 /// window's controls as AutoItX lists them (control texts included).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Evidence {
     pub debug: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Server {
     /// TCP port on 127.0.0.1 where `/mcp` is served.
     pub port: u16,
@@ -235,7 +236,7 @@ impl Mode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Activity {
     /// Seconds without physical keyboard or mouse input before agent actions are accepted
     /// again after the person used the machine.
@@ -247,7 +248,7 @@ pub struct Activity {
 /// is idle; it moves it only for an action a caller asked for. A new `config.toml` does not
 /// write the section.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Idle {
     /// Ignored. The old idle period of the jiggle, in seconds; 0 was off.
     pub jiggle_after_seconds: u64,
@@ -258,7 +259,7 @@ pub struct Idle {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Indicator {
     /// Width of the glow drawn on the edge of the monitor while an action runs, in physical
     /// pixels: strongest at the edge, fading to nothing this far in (BACKLOG M-38); 0 turns it off.
@@ -312,7 +313,7 @@ impl Default for Indicator {
 
 /// The debugger mode (operator, 2026-12-10). Off unless the person turns it on.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Debugger {
     /// Keep every request Motus sends to its own model and every answer, for fine-tuning later:
     /// one file per call in `debug\prompts`, sealed for this Windows user (DPAPI), read back with
@@ -746,10 +747,26 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        let mut config: Self = toml::from_str(text).map_err(|e| ConfigError::Parse {
+        let refused = |e: toml::de::Error| ConfigError::Parse {
             path: PathBuf::new(),
-            message: e.to_string(),
-        })?;
+            // The program that refused, since a file may be written for a newer one (BUG-083).
+            message: format!("{e} (Motus {})", env!("CARGO_PKG_VERSION")),
+        };
+        // A key or section this Motus does not know is left out and named in `warnings`: a file
+        // written for a newer Motus still starts an older one (BUG-083). The sections that guard
+        // privacy and safety (`[policy]`, `[acquisition]`, `[ai]`, `[recording]`) still refuse one,
+        // since a mistyped key there would fall back to a looser default (Codex).
+        let mut unknown = Vec::new();
+        let read = toml::Deserializer::parse(text).map_err(refused)?;
+        let mut config: Self =
+            serde_ignored::deserialize(read, |path| unknown.push(path.to_string()))
+                .map_err(refused)?;
+        for key in unknown {
+            config.warnings.push(format!(
+                "{key} is not a setting Motus {} knows; it was left out",
+                env!("CARGO_PKG_VERSION")
+            ));
+        }
         config.settle_cosmetic();
         config.validate()?;
         Ok(config)
@@ -1033,10 +1050,25 @@ mod tests {
 
     #[test]
     fn rejects_unknown_and_invalid_values() {
-        assert!(matches!(
-            Config::parse("[server]\nprot = 1\n"),
-            Err(ConfigError::Parse { .. })
-        ));
+        // An unknown key of [policy] still refuses the file, naming this program's version.
+        match Config::parse("[policy]\nlevle = 0\n") {
+            Err(ConfigError::Parse { message, .. }) => {
+                assert!(message.contains("levle"), "{message}");
+                assert!(message.contains(env!("CARGO_PKG_VERSION")), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // So do the other sections where a mistyped key would leave a looser default (Codex).
+        for strict in [
+            "[acquisition]\nmark_reed = \"deny\"\n",
+            "[ai]\npictures_to_modle = false\n",
+            "[recording]\nenabeld = false\n",
+        ] {
+            assert!(
+                matches!(Config::parse(strict), Err(ConfigError::Parse { .. })),
+                "{strict}"
+            );
+        }
         assert!(matches!(
             Config::parse("[server]\nport = 0\n"),
             Err(ConfigError::Invalid(_))
@@ -1045,6 +1077,41 @@ mod tests {
             Config::parse("[activity]\nresume_after_seconds = 1\n"),
             Err(ConfigError::Invalid(_))
         ));
+    }
+
+    /// BUG-083: a key, a nested key or a section this Motus does not know is left out with a
+    /// warning naming it; the rest of the file is read as written.
+    #[test]
+    fn a_setting_this_motus_does_not_know_is_a_warning_not_a_refusal() {
+        let c = Config::parse(
+            "mode_v9 = \"x\"\n[server]\nprot = 1\nport = 5000\n[future]\nanything = true\n",
+        )
+        .expect("an unknown setting must not stop Motus");
+        assert_eq!(c.server.port, 5000);
+        let mut named: Vec<&str> = c
+            .warnings
+            .iter()
+            .map(|w| w.split(' ').next().unwrap_or_default())
+            .collect();
+        named.sort_unstable();
+        assert_eq!(
+            named,
+            ["future", "mode_v9", "server.prot"],
+            "{:?}",
+            c.warnings
+        );
+        assert!(
+            c.warnings
+                .iter()
+                .all(|w| w.contains(env!("CARGO_PKG_VERSION")))
+        );
+        // A known file warns of nothing.
+        assert!(
+            Config::parse("[server]\nport = 5000\n")
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
     }
 
     #[test]
