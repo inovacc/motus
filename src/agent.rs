@@ -3556,7 +3556,10 @@ pub async fn run_as<M: Model, W: World>(
             let name = call.name.as_str();
             if ACTS_ON_A_WINDOW.contains(&name)
                 || KEY_TOOLS.contains(&name)
-                || matches!(name, "windows_activate" | "windows_move" | "browser_go")
+                || matches!(
+                    name,
+                    "windows_activate" | "windows_move" | "browser_go" | "pointer_move"
+                )
             {
                 // Keys: the window their report says they went to; any other act: the one it named.
                 let named = call.arguments["window_id"]
@@ -3569,6 +3572,15 @@ pub async fn run_as<M: Model, W: World>(
                 };
                 if let Some(program) = window.and_then(|w| state.programs.get(&w)) {
                     step["program"] = json!(program);
+                }
+                // An act that went through changed what a picture of its window may show, below
+                // the share M-50 counts as a change (a hover, a highlight): the answers kept for
+                // that window are dropped; for an act whose window is not known, all (BUG-133).
+                if step["code"] == "ok" && name != "windows_move" {
+                    match window {
+                        Some(window) => state.asked.retain(|(w, _), _| *w != window),
+                        None => state.asked.clear(),
+                    }
                 }
             }
             // A reading of a window the list did not give (BUG-117).
@@ -5362,6 +5374,64 @@ mod tests {
             !crate::agents::DESKTOP_TOOLS.contains(&"agent_run")
                 && !crate::agents::DEFAULT_TOOLS.contains(&"agent_run")
         );
+    }
+
+    /// BUG-133: a pointer move between two equal questions sends the second to the model, even
+    /// though the picture changed less than the share M-50 counts (a hover).
+    #[tokio::test]
+    async fn a_question_after_a_pointer_move_is_not_answered_from_the_cache() {
+        struct Still(Mutex<u32>);
+        impl World for Still {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "screen_capture" if arguments["unless_same_as"] == "h1" => {
+                        json!({ "status": "completed", "code": "ok", "hash": "h1", "unchanged": true })
+                    }
+                    "screen_capture" => {
+                        *self.0.lock().unwrap() += 1;
+                        json!({ "status": "completed", "code": "ok", "hash": "h1", "answer": "a",
+                            "usage": { "input_tokens": 900, "output_tokens": 30 } })
+                    }
+                    "status" => json!({ "status": "completed", "code": "ok",
+                        "virtual_screen": { "x": 0, "y": 0, "width": 1000, "height": 800 } }),
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let ask = || {
+            (
+                "screen_ask",
+                json!({ "window": 7, "question": "is a card shown?" }),
+            )
+        };
+        let script = Script::of(vec![
+            Ok(vec![ask()]),
+            Ok(vec![ask()]),
+            Ok(vec![(
+                "pointer_move",
+                json!({ "x_per_thousand": 500, "y_per_thousand": 500 }),
+            )]),
+            Ok(vec![ask()]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let eyes = Still(Mutex::new(0));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["screen_ask".into(), "pointer_move".into()]),
+                ..Brief::default()
+            },
+            "see the card",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &eyes,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][2]["code"], "ok", "{report}");
+        assert_eq!(report["usage"]["model_calls_skipped"], 1, "{report}");
+        assert_eq!(*eyes.0.lock().unwrap(), 2, "{report}");
     }
 
     #[tokio::test]
