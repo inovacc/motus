@@ -686,7 +686,7 @@ fn offered_by_definition() -> Vec<Value> {
              windows_control_act when the map offers it. The keys go wherever the focus is: click \
              the field first unless you just did, and read `went_to` in the answer before judging \
              any field.",
-            json!({ "text": { "type": "string" } }),
+            json!({ "text": { "type": "string", "description": format!("What the caller should know. {ONLY_THE_OBJECTIVE}") } }),
             &["text"],
         ),
         tool(
@@ -718,8 +718,8 @@ fn offered_by_definition() -> Vec<Value> {
 /// whole carries side panels and notices; quoting one while calling it unrelated put text no one
 /// asked about into a report (BUG-123).
 const ONLY_THE_OBJECTIVE: &str = "Speak only of what the objective asked. Text read from a \
-window that you judge unrelated to it (a side panel, a notice, another page) is left out, not \
-quoted.";
+window that you judge unrelated to it (a side panel, another page) is left out, not quoted; \
+what stops the objective (a sign-in, a limit reached, an error) is part of it and is said.";
 
 pub fn offered() -> Vec<Value> {
     let window = json!({ "type": "integer", "description": "A window id." });
@@ -729,7 +729,7 @@ pub fn offered() -> Vec<Value> {
             "Say something to the caller who gave you this objective while you go on: an answer to \
              its message, or what it should know now. It is read with motus_operation; it does not \
              pause the run. Not for the final summary: that goes to finish.",
-            json!({ "text": { "type": "string" } }),
+            json!({ "text": { "type": "string", "description": format!("What the caller should know. {ONLY_THE_OBJECTIVE}") } }),
             &["text"],
         ),
         tool(
@@ -3681,11 +3681,17 @@ mod tests {
                 .unwrap_or_default()
                 .to_owned()
         };
-        for (tool, field) in [("finish", "summary"), ("give_up", "reason")] {
+        for (tool, field) in [
+            ("finish", "summary"),
+            ("give_up", "reason"),
+            ("message_caller", "text"),
+        ] {
             let said = said(tool, field);
             assert!(
                 said.contains("only of what the objective asked")
-                    && said.contains("left out, not quoted"),
+                    && said.contains("left out, not quoted")
+                    // What stops the objective is said, never dropped as unrelated (Codex).
+                    && said.contains("what stops the objective"),
                 "{tool}.{field}: {said:?}"
             );
         }
