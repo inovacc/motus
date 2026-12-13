@@ -852,12 +852,14 @@ pub fn offered() -> Vec<Value> {
         tool(
             "finish",
             "The objective is reached. checks lists what Motus must find when it reads the \
-             windows again.",
+             windows again. Each check needs window_id and field; a text or check check also \
+             needs the selector of a control from that window's map; a screen_text check needs \
+             selector screen; a window check has no selector.",
             json!({
                 "summary": { "type": "string", "description": format!("The answer to the objective. {ONLY_THE_OBJECTIVE}") },
                 "checks": { "type": "array", "items": { "type": "object", "properties": {
                     "window_id": window,
-                    "selector": { "type": "string" },
+                    "selector": { "type": "string", "description": "Required for field text and check: the selector of a control as the window's map gives it. For field screen_text: the word screen. For field window: leave it out." },
                     "field": { "type": "string", "description": "text, check, screen_text, or window. For screen_text use selector screen; it holds when one line read from the window contains equals, so give a short piece of one line. window names the window alone, with no selector and no equals." },
                     "equals": { "type": "string", "description":
                         "For text and check: the exact text, or checked or unchecked. For screen_text: a piece of one line." },
@@ -4578,6 +4580,32 @@ mod tests {
                 "{tool}.{field}: {said:?}"
             );
         }
+    }
+
+    /// planchet, rc.16: the first finish of a run came without a selector every time; the schema
+    /// now says, on the tool and on the field, which checks need one and what it holds.
+    #[test]
+    fn the_finish_schema_says_which_checks_need_a_selector() {
+        let finish = super::offered()
+            .into_iter()
+            .find(|t| t["function"]["name"] == "finish")
+            .expect("finish is offered");
+        let tool = finish["function"]["description"].as_str().unwrap();
+        assert!(
+            tool.contains("text or check check also needs the selector")
+                && tool.contains("screen_text check needs selector screen"),
+            "{tool}"
+        );
+        let selector = finish["function"]["parameters"]["properties"]["checks"]["items"]
+            ["properties"]["selector"]["description"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            selector.starts_with("Required for field text and check")
+                && selector.contains("the word screen")
+                && selector.contains("leave it out"),
+            "{selector:?}"
+        );
     }
 
     /// BUG-039: the model is told the Windows-key rule before it spends a step on win+r.
