@@ -1190,7 +1190,7 @@ impl<W: World> Run<'_, W> {
                     by_selector.insert(selector, element_as_control(element));
                 }
             }
-            report["map_counts"] = counts.json();
+            report["map_counts"] = map_counts(&report, &counts);
             for (selector, row) in &by_selector {
                 if let Some(text) = row["text"].as_str() {
                     self.seen.field(window, selector, text);
@@ -2470,6 +2470,31 @@ fn element_selector(
         .chain((2..=9).map(|n| format!("[ELEMENT:{kind}; NAME:{name}; N:{n}]")))
         .find(|selector| !taken.contains_key(selector))
         .ok_or("nine_alike")
+}
+
+/// The counts of a map with whether its reading was cut, and how deep the accessibility walk went:
+/// a control missing from a cut reading may be past the walk's limits (BUG-128, ST-059 on rc.12).
+fn map_counts(report: &Value, counts: &MapCounts) -> Value {
+    let mut told = counts.json();
+    told["controls_truncated"] = json!(report["truncated"] == true);
+    told["elements_truncated"] = json!(report["elements_truncated"] == true);
+    told["elements_code"] = match report["elements_code"].as_str() {
+        Some(code)
+            if code.len() <= 24 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+        {
+            json!(code)
+        }
+        _ => Value::Null,
+    };
+    told["deepest"] = json!(
+        report["elements"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["depth"].as_u64())
+            .max()
+    );
+    told
 }
 
 /// What a map held, by counts only (BUG-128): the controls, and per kind of accessibility element
@@ -4122,6 +4147,25 @@ mod tests {
             "{told}"
         );
         assert!(!told.to_string().contains("Welcome"), "{told}");
+    }
+
+    /// BUG-128: a map's counts say whether its reading was cut and how deep the walk went.
+    #[test]
+    fn a_map_says_whether_its_reading_was_cut() {
+        let report = json!({ "truncated": false, "elements_truncated": true, "elements_code": "ok",
+            "elements": [{ "depth": 3 }, { "depth": 12 }, { "depth": 7 }] });
+        let told = super::map_counts(&report, &MapCounts::default());
+        assert_eq!(told["elements_truncated"], true, "{told}");
+        assert_eq!(told["controls_truncated"], false, "{told}");
+        assert_eq!(told["deepest"], 12, "{told}");
+        assert_eq!(told["elements_code"], "ok", "{told}");
+        let bare = super::map_counts(
+            &json!({ "elements_code": "Some Page Text" }),
+            &MapCounts::default(),
+        );
+        assert_eq!(bare["elements_truncated"], false, "{bare}");
+        assert!(bare["deepest"].is_null(), "{bare}");
+        assert!(bare["elements_code"].is_null(), "{bare}");
     }
 
     /// BUG-123: the summary of finish and the reason of give_up are about the objective only; text
