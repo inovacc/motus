@@ -705,7 +705,7 @@ fn offered_by_definition() -> Vec<Value> {
             json!({
                 "window": { "type": "integer", "description": "A window id." },
                 "question": { "type": "string" },
-                "fresh": { "type": "boolean", "description": "true: read the picture again even if it looks the same." },
+                "fresh": { "type": "boolean", "description": "true: read the picture again even if it looks the same. Give it with window and question; given alone, it asks the last screen_ask again." },
             }),
             &["window", "question"],
         ),
@@ -758,6 +758,21 @@ fn offered_by_definition() -> Vec<Value> {
 const ONLY_THE_OBJECTIVE: &str = "Speak only of what the objective asked. Text read from a \
 window that you judge unrelated to it (a side panel, another page) is left out, not quoted; \
 what stops the objective (a sign-in, a limit reached, an error) is part of it and is said.";
+
+/// The window and question a `screen_ask` asks: its own, or, when it gives neither and only
+/// `fresh: true`, the last one of the run (the model sent fresh alone twice, BUG-135).
+fn ask_target(arguments: &Value, last: Option<&(i64, String)>) -> (Option<i64>, Option<String>) {
+    let fresh_alone = arguments["window"].is_null()
+        && arguments["question"].is_null()
+        && arguments["fresh"] == true;
+    match last {
+        Some((window, question)) if fresh_alone => (Some(*window), Some(question.clone())),
+        _ => (
+            arguments["window"].as_i64(),
+            arguments["question"].as_str().map(str::to_owned),
+        ),
+    }
+}
 
 /// The longest one `wait` of the agent (BUG-136).
 const MAX_WAIT_SECONDS: u64 = 30;
@@ -892,6 +907,11 @@ struct Run<'a, W> {
     before_acts: BTreeMap<i64, String>,
     /// The hash of the picture and the answer of each `screen_ask` (window, question) in this run.
     asked: BTreeMap<(i64, String), (String, String)>,
+    /// The window and question of the last `screen_ask` of this run: `fresh` alone asks it again
+    /// (BUG-135).
+    last_ask: Option<(i64, String)>,
+    /// The ask of the step running now, kept as `last_ask` once answered.
+    pending_ask: Option<(i64, String)>,
     /// The `screen_ask` readings answered again without the model (M-50).
     skipped: u32,
     /// Credential-shaped values left out of what the model told its caller (BUG-069).
@@ -2895,6 +2915,8 @@ pub async fn run_as<M: Model, W: World>(
         looks: BTreeMap::new(),
         before_acts: BTreeMap::new(),
         asked: BTreeMap::new(),
+        last_ask: None,
+        pending_ask: None,
         skipped: 0,
         secrets_withheld: 0,
         asked_for_reason: false,
@@ -3202,11 +3224,11 @@ pub async fn run_as<M: Model, W: World>(
                         state.wheel_or_drag("control_scroll", &call.arguments).await
                     }
                     "control_drag" => state.wheel_or_drag("control_drag", &call.arguments).await,
-                    "screen_ask" => match (
-                        call.arguments["window"].as_i64(),
-                        call.arguments["question"].as_str(),
-                    ) {
+                    "screen_ask" => match ask_target(&call.arguments, state.last_ask.as_ref()) {
                         (Some(window), Some(question)) if !question.trim().is_empty() => {
+                            let question = question.as_str();
+                            // Kept as the last ask only once it is answered (Codex).
+                            state.pending_ask = Some((window, question.trim().to_owned()));
                             // The same question about a picture that has not changed is answered again
                             // without the model (M-50): Motus compares the hash before it asks.
                             let key = (window, question.trim().to_owned());
@@ -3243,7 +3265,11 @@ pub async fn run_as<M: Model, W: World>(
                                 }
                             }
                         }
-                        _ => refused("invalid", "window and question are required"),
+                        _ => refused(
+                            "invalid",
+                            "window and question are required; fresh alone asks the last \
+                             screen_ask of this run again, and there is none yet",
+                        ),
                     },
                     "message_caller" => match call.arguments["text"].as_str() {
                         Some(text) => {
@@ -3770,6 +3796,17 @@ pub async fn run_as<M: Model, W: World>(
             // How long a wait waited, cut to the time left or by a cancel (BUG-136).
             if !report["waited_ms"].is_null() {
                 step["waited_ms"] = report["waited_ms"].clone();
+            }
+            // A screen_ask answered becomes the one fresh alone asks again; a step that asked it
+            // again says which window, and the length of the question (BUG-135, Codex).
+            if let Some(ask) = state.pending_ask.take() {
+                if call.arguments["question"].is_null() {
+                    step["asked_again"] =
+                        json!({ "window": ask.0, "question_chars": ask.1.chars().count() });
+                }
+                if answered_ok(&report) {
+                    state.last_ask = Some(ask);
+                }
             }
             // A typing read back: whether the field held it, and what kind of control had the focus
             // (never its text). A reading of a window clears the mark (BUG-129).
@@ -5794,6 +5831,72 @@ mod tests {
         );
         assert_eq!(report["steps"][0]["waited_ms"], 2000, "{report}");
         assert!(crate::agents::DESKTOP_TOOLS.contains(&"wait"));
+    }
+
+    /// BUG-135: screen_ask with fresh alone asks the last question again, read anew; with no
+    /// earlier one it is refused naming what it needs.
+    #[tokio::test]
+    async fn fresh_alone_asks_the_last_question_again() {
+        struct Eyes(Mutex<Vec<Value>>);
+        impl World for Eyes {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool == "screen_capture" {
+                    self.0.lock().unwrap().push(arguments.clone());
+                }
+                if arguments["window"] == 8 {
+                    return json!({ "status": "refused", "code": "pictures_not_allowed" });
+                }
+                json!({ "status": "completed", "code": "ok", "hash": "h1", "answer": "a" })
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("screen_ask", json!({ "fresh": true }))]),
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 7, "question": "is a card shown?" }),
+            )]),
+            Ok(vec![("screen_ask", json!({ "fresh": true }))]),
+            // A refused ask is not the one fresh alone asks again (Codex).
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 8, "question": "x" }),
+            )]),
+            Ok(vec![("screen_ask", json!({ "fresh": true }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let eyes = Eyes(Mutex::new(Vec::new()));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["screen_ask".into()]),
+                ..Brief::default()
+            },
+            "see the card",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &eyes,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][0]["code"], "invalid", "{report}");
+        assert_eq!(report["steps"][1]["code"], "ok", "{report}");
+        assert_eq!(report["steps"][2]["code"], "ok", "{report}");
+        assert_eq!(
+            report["steps"][2]["asked_again"],
+            json!({ "window": 7, "question_chars": 16 }),
+            "{report}"
+        );
+        assert!(report["steps"][1]["asked_again"].is_null(), "{report}");
+        let looks = eyes.0.lock().unwrap();
+        assert_eq!(looks.len(), 4, "{looks:?}");
+        assert_eq!(looks[3]["window"], 7, "{looks:?}");
+        assert_eq!(looks[1]["window"], 7);
+        assert_eq!(looks[1]["ask"], "is a card shown?");
+        assert!(
+            looks[1]["unless_same_as"].is_null(),
+            "fresh reads anew: {looks:?}"
+        );
     }
 
     /// BUG-133: a pointer move between two equal questions sends the second to the model, even
