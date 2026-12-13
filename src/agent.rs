@@ -257,10 +257,17 @@ const OPENING_TOOLS: [&str; 6] = [
     "browser_go",
 ];
 
+/// Whether a tool's answer is ok, read as a step reads it: no `status` is completed and no `code`
+/// is ok. The program's `windows_list` report carries neither (`window_act::list_report`).
+fn answered_ok(report: &Value) -> bool {
+    report["status"].as_str().unwrap_or("completed") == "completed"
+        && report["code"].as_str().unwrap_or("ok") == "ok"
+}
+
 /// Every window id of a list that answered ok, `None` for any other answer (Codex): a failed or
 /// malformed list is no baseline, and no window is new against it.
 fn all_listed(list: &Value) -> Option<Vec<i64>> {
-    if list["status"] != "completed" || list["code"] != "ok" {
+    if !answered_ok(list) {
         return None;
     }
     Some(
@@ -1834,7 +1841,7 @@ impl<W: World> Run<'_, W> {
             // A list with no array of windows read nothing: it cannot show a window is gone.
             list["windows"]
                 .as_array()
-                .filter(|_| list["status"] == "completed")
+                .filter(|_| answered_ok(&list))
                 .map(|all| all.iter().filter_map(|w| w["id"].as_i64()).collect())
         } else {
             None
@@ -3098,8 +3105,7 @@ pub async fn run_as<M: Model, W: World>(
             // A window listed now that was not before the act: named by id, class and program (BUG-066).
             // Only after an act that answered ok, against a list that answered ok (Codex).
             if opens
-                && report["status"] == "completed"
-                && report["code"] == "ok"
+                && answered_ok(&report)
                 && let Some(before) = state.listed.clone()
             {
                 let after = world.call("windows_list", json!({})).await;
@@ -4073,6 +4079,35 @@ mod tests {
         assert_eq!(report["summary"], "the window shows a form");
     }
 
+    /// The list the program answers (`list_report`, no status and no code) is a baseline for the
+    /// new-window compare (BUG-066); a failed list is not.
+    #[test]
+    fn the_list_the_program_answers_is_a_baseline_and_a_failed_one_is_not() {
+        let window = |id: i64| win32::window::WindowInfo {
+            id: win32::window::WindowId(id),
+            title: String::new(),
+            class: "Class".to_owned(),
+            pid: 1,
+            process: Some("app.exe".to_owned()),
+            bounds: win32::Rect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+            minimized: false,
+            maximized: false,
+            topmost: false,
+            foreground: false,
+        };
+        let list = crate::window_act::list_report(&[window(7), window(9)], None, None);
+        assert_eq!(all_listed(&list), Some(vec![7, 9]));
+        assert!(answered_ok(&list));
+        let failed = crate::code::failure("windows_list", "no desktop".to_owned());
+        assert_eq!(all_listed(&failed), None);
+        assert_eq!(all_listed(&json!({ "foreground_window_id": 7 })), None);
+    }
+
     /// BUG-105, BUG-108: the ids a list gave are kept with its step, and nothing else of the list
     /// is. The report is the one the program builds (`list_report`): it carries no `code`, and the
     /// step's code is "ok" when the report names none, as in the loop.
@@ -4474,7 +4509,7 @@ mod tests {
                         .filter(|(t, _)| t.starts_with("keyboard_"))
                         .count();
                     let front = if keyed < self.steal_after { 7 } else { 9 };
-                    json!({ "status": "completed", "code": "ok", "foreground_window_id": front, "windows": [
+                    json!({ "foreground_window_id": front, "windows": [
                         { "id": 7, "title": "a page", "process": self.process } ] })
                 }
                 _ => json!({ "status": "completed", "code": "ok" }),
@@ -6527,7 +6562,7 @@ a" })]
                 "windows_list" => {
                     let ids = next(&self.lists);
                     let windows: Vec<Value> = ids.iter().map(|id| json!({ "id": id })).collect();
-                    json!({ "status": "completed", "code": "ok", "windows": windows })
+                    json!({ "windows": windows })
                 }
                 "screen_capture" => {
                     let lines: Vec<Value> = next(&self.readings)
@@ -6610,7 +6645,7 @@ a" })]
                 "keyboard_type_text" => {
                     json!({ "status": "completed", "code": "ok", "window_id": 7 })
                 }
-                "windows_list" => json!({ "status": "completed", "code": "ok",
+                "windows_list" => json!({
                     "foreground_window_id": self.front, "windows": [{ "id": 7 }, { "id": 9 }] }),
                 _ => json!({ "status": "completed", "code": "ok" }),
             }
@@ -6828,7 +6863,7 @@ a" })]
                         }
                     }
                     "screen_capture" => json!({ "status": "completed", "code": "ok", "hash": "h" }),
-                    "windows_list" => json!({ "status": "completed", "code": "ok",
+                    "windows_list" => json!({
                         "foreground_window_id": 9, "windows": [] }),
                     _ => json!({ "status": "completed", "code": "ok" }),
                 }
@@ -6930,7 +6965,7 @@ a" })]
                         if *lists > 1 {
                             windows.push(json!({ "id": 66338, "title": "", "class": "#32770", "process": "app.exe" }));
                         }
-                        json!({ "status": "completed", "code": "ok", "foreground_window_id": 7, "windows": windows })
+                        json!({ "foreground_window_id": 7, "windows": windows })
                     }
                     "keyboard_press_keys" => {
                         json!({ "status": "completed", "code": "ok", "window_id": 7 })
