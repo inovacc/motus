@@ -945,9 +945,6 @@ const OLD_READING: &str = r#"{"status":"completed","code":"ok","note":"an older 
 /// What stands in the history for a reading that answered exactly what the last one of the same
 /// tool on the same window answered: that one stays, and this one costs a line (BUG-131).
 const SAME_READING: &str = r#"{"status":"completed","code":"ok","unchanged":true,"note":"the same as the last reading of this window by this tool, which is still in this conversation: nothing it shows changed. Reading it again gives nothing new; act, read another way, or finish"}"#;
-/// The line for a reading asked `fresh` that answered what the last one did: taken anew, not kept
-/// (BUG-133).
-const SAME_READING_FRESH: &str = r#"{"status":"completed","code":"ok","unchanged":true,"read_anew":true,"note":"read anew just now, not kept from before, and it answered what the last reading of this window by this tool answered, which is still in this conversation: for this question the window has not changed. Act, read another way, or finish"}"#;
 
 /// Whether `content`, the answer of an ok `tool` on `window`, is what the last reading of that
 /// window by that tool answered, still whole in `messages`.
@@ -3236,7 +3233,7 @@ pub async fn run_as<M: Model, W: World>(
                                 look["unchanged_up_to_per_thousand"] =
                                     json!(SAME_SCREEN_PER_THOUSAND);
                             }
-                            let report = world.call("screen_capture", look).await;
+                            let mut report = world.call("screen_capture", look).await;
                             match (report["unchanged"] == true && !fresh, state.asked.get(&key)) {
                                 (true, Some((hash, answer))) => {
                                     state.skipped += 1;
@@ -3251,6 +3248,16 @@ pub async fn run_as<M: Model, W: World>(
                                         report["usage"]["input_tokens"].as_u64().unwrap_or(0);
                                     output_tokens +=
                                         report["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                                    // Asked fresh, the answer says it was read anew, and whether
+                                    // it is what this question got last time: an equal answer
+                                    // was taken for a cached one (BUG-133, rc.13).
+                                    if fresh && answered_ok(&report) {
+                                        report["read_anew"] = json!(true);
+                                        if let Some((_, before)) = state.asked.get(&key) {
+                                            report["same_answer_as_before"] =
+                                                json!(report["answer"] == before.as_str());
+                                        }
+                                    }
                                     if let (Some(hash), Some(answer)) =
                                         (report["hash"].as_str(), report["answer"].as_str())
                                     {
@@ -3909,6 +3916,20 @@ pub async fn run_as<M: Model, W: World>(
             if same_reading {
                 step["same_as_last_reading"] = json!(true);
             }
+            // How a screen_ask was answered: kept without the model, or read anew (BUG-133).
+            if call.name == "screen_ask" {
+                for flag in [
+                    "unchanged",
+                    "model_call_skipped",
+                    "changed_per_thousand",
+                    "read_anew",
+                    "same_answer_as_before",
+                ] {
+                    if !report[flag].is_null() {
+                        step[flag] = report[flag].clone();
+                    }
+                }
+            }
             state.note(step);
             // An act that changed nothing is remembered until the window changes (M-50).
             if report["screen_unchanged"] == true && !unchanged_acts.contains(&unchanged_key) {
@@ -4015,13 +4036,8 @@ pub async fn run_as<M: Model, W: World>(
             if code == "ok" {
                 if same_reading {
                     // Nothing changed since the last reading of this kind: it stays, and this one
-                    // is a line (BUG-131). Asked fresh, the line says it was read anew: the model
-                    // took the other one for a cached answer (BUG-133, rc.13).
-                    content = if call.arguments["fresh"] == true {
-                        SAME_READING_FRESH.to_owned()
-                    } else {
-                        SAME_READING.to_owned()
-                    };
+                    // is a line (BUG-131).
+                    content = SAME_READING.to_owned();
                 } else {
                     dropped += drop_older_readings(
                         &mut messages,
@@ -5904,6 +5920,64 @@ mod tests {
             looks[1]["unless_same_as"].is_null(),
             "fresh reads anew: {looks:?}"
         );
+    }
+
+    /// BUG-133: a screen_ask step says how it was answered. Kept without the model, it carries
+    /// unchanged, model_call_skipped and changed_per_thousand. Asked fresh, it was read anew, and
+    /// says whether the answer is the one this question got before (rc.13: the model took an equal
+    /// answer for "a cached description"). A map equal to the last one is marked on its step.
+    #[tokio::test]
+    async fn a_screen_ask_step_says_how_it_was_answered() {
+        struct Same;
+        impl World for Same {
+            async fn call(&self, _tool: &'static str, arguments: Value) -> Value {
+                if arguments["unless_same_as"].is_string() {
+                    return json!({ "status": "completed", "code": "ok", "unchanged": true,
+                        "changed_per_thousand": 3 });
+                }
+                json!({ "status": "completed", "code": "ok", "hash": "h1", "answer": "a" })
+            }
+        }
+        let fresh = json!({ "window": 7, "question": "is a card shown?", "fresh": true });
+        let script = Script::of(vec![
+            Ok(vec![("screen_ask", fresh.clone())]),
+            Ok(vec![("screen_ask", fresh)]),
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 7, "question": "is a card shown?" }),
+            )]),
+            Ok(vec![("windows_inspect", json!({ "window": 7 }))]),
+            Ok(vec![("windows_inspect", json!({ "window": 7 }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["screen_ask".into(), "windows_inspect".into()]),
+                ..Brief::default()
+            },
+            "see the card",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Same,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let steps = report["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["read_anew"], true, "{report}");
+        assert!(steps[0]["same_answer_as_before"].is_null(), "{report}");
+        assert_eq!(steps[1]["read_anew"], true, "{report}");
+        assert_eq!(steps[1]["same_answer_as_before"], true, "{report}");
+        assert_eq!(steps[2]["model_call_skipped"], true, "{report}");
+        assert_eq!(steps[2]["unchanged"], true, "{report}");
+        assert_eq!(steps[2]["changed_per_thousand"], 3, "{report}");
+        assert!(steps[2]["read_anew"].is_null(), "{report}");
+        assert!(steps[3]["same_as_last_reading"].is_null(), "{report}");
+        assert_eq!(steps[4]["same_as_last_reading"], true, "{report}");
+        let seen = script.seen.lock().unwrap();
+        let told = seen[2].last().unwrap()["content"].as_str().unwrap();
+        assert!(told.contains("\"read_anew\":true"), "{told}");
     }
 
     /// BUG-133: a pointer move between two equal questions sends the second to the model, even
