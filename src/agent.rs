@@ -2605,6 +2605,28 @@ fn map_counts(report: &Value, counts: &MapCounts) -> Value {
             .filter_map(|e| e["depth"].as_u64())
             .max()
     );
+    // What each edit field holds, by counts only: a typing read back as not held may be a field
+    // whose value is its placeholder (BUG-140). Never the text; at most twenty fields.
+    told["edits"] = report["elements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["kind"] == "edit")
+        .take(20)
+        .map(|e| {
+            let name = e["name"].as_str().unwrap_or_default();
+            if e["value_withheld"] == true {
+                return json!({ "value_withheld": true, "name_chars": name.chars().count() });
+            }
+            let value = e["value"].as_str();
+            json!({
+                "value_chars": value.map(|v| v.chars().count()),
+                "name_chars": name.chars().count(),
+                "value_equals_name": value.is_some_and(|v| !v.is_empty() && v == name),
+            })
+        })
+        .collect::<Vec<_>>()
+        .into();
     told
 }
 
@@ -4383,6 +4405,39 @@ mod tests {
             "{told}"
         );
         assert!(!told.to_string().contains("Welcome"), "{told}");
+    }
+
+    /// BUG-140: a map's counts say what each edit field holds in characters, and whether its value
+    /// is its name, never the text itself.
+    #[test]
+    fn a_map_counts_what_each_edit_field_holds_without_its_text() {
+        let report = json!({ "elements": [
+            { "kind": "edit", "name": "Type a message", "value": "Type a message" },
+            { "kind": "edit", "name": "Draft", "value": "hello" },
+            { "kind": "edit", "name": "", "value": "" },
+            { "kind": "edit", "name": "Password", "value_withheld": true },
+            { "kind": "button", "name": "Send" },
+        ] });
+        let told = super::map_counts(&report, &MapCounts::default());
+        let edits = told["edits"].as_array().unwrap();
+        assert_eq!(edits.len(), 4, "{told}");
+        assert_eq!(edits[0]["value_chars"], 14, "{told}");
+        assert_eq!(edits[0]["value_equals_name"], true, "{told}");
+        assert_eq!(edits[1]["value_chars"], 5, "{told}");
+        assert_eq!(edits[1]["name_chars"], 5, "{told}");
+        assert_eq!(edits[1]["value_equals_name"], false, "{told}");
+        // Empty on both sides is not "the value is the name".
+        assert_eq!(edits[2]["value_equals_name"], false, "{told}");
+        assert_eq!(edits[3]["value_withheld"], true, "{told}");
+        assert!(edits[3].get("value_chars").is_none(), "{told}");
+        for word in ["Type a message", "hello", "Draft", "Send"] {
+            assert!(!told.to_string().contains(word), "{told}");
+        }
+        let many: Vec<Value> = (0..30)
+            .map(|_| json!({ "kind": "edit", "name": "x", "value": "" }))
+            .collect();
+        let told = super::map_counts(&json!({ "elements": many }), &MapCounts::default());
+        assert_eq!(told["edits"].as_array().unwrap().len(), 20, "{told}");
     }
 
     /// BUG-128: a map's counts say whether its reading was cut and how deep the walk went.
