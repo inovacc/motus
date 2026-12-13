@@ -1873,11 +1873,27 @@ impl<W: World> Run<'_, W> {
         if report["status"] == "completed" {
             if tool == "keyboard_type_text" {
                 report["went_to"] = json!(went_to(&report));
+                // Where the keys went, as two answers and no name, against the page area and the
+                // click of before the keys: inside the page or in the browser's frame, and on the
+                // control the last click hit or not (BUG-137). Read before the maps go (Codex).
+                let window = report["window_id"].as_i64().or(self.front);
+                if let Some(rect) = field_rect(&report["field"]["rect"]) {
+                    if let Some(area) = window.and_then(|w| self.pages.get(&w)) {
+                        report["focus_in_page"] = json!(point_in(centre(rect), *area));
+                    }
+                    if let Some((clicked_in, x, y)) = self.last_click
+                        && window.is_none_or(|w| w == clicked_in)
+                    {
+                        report["focus_at_click"] = json!(point_in((x, y), rect));
+                    }
+                }
             }
             self.acted += 1;
             self.keyed = true;
             // The maps are of before the keys: an act on a control needs a new one.
             self.maps.clear();
+            // The page areas go with the maps: a page that moved is mapped again (Codex).
+            self.pages.clear();
         }
         report
     }
@@ -1968,6 +1984,8 @@ impl<W: World> Run<'_, W> {
         self.acted += 1;
         self.keyed = true;
         self.maps.clear();
+        // The page areas go with the maps: a page that moved is mapped again (Codex).
+        self.pages.clear();
         report
     }
 
@@ -3855,17 +3873,10 @@ pub async fn run_as<M: Model, W: World>(
                 if let Some(kind) = report["field"]["kind"].as_str() {
                     step["field_kind"] = json!(kind);
                 }
-                // Where the keys went, as two answers and no name: inside the page or in the
-                // browser's frame, and on the control the last click hit or not (BUG-137).
-                let window = report["window_id"].as_i64().or(state.front);
-                if let Some(rect) = field_rect(&report["field"]["rect"]) {
-                    if let Some(area) = window.and_then(|w| state.pages.get(&w)) {
-                        step["focus_in_page"] = json!(point_in(centre(rect), *area));
-                    }
-                    if let Some((clicked_in, x, y)) = state.last_click
-                        && window.is_none_or(|w| w == clicked_in)
-                    {
-                        step["focus_at_click"] = json!(point_in((x, y), rect));
+                // Where the keys went, computed by the typing before the maps went (BUG-137).
+                for flag in ["focus_in_page", "focus_at_click"] {
+                    if !report[flag].is_null() {
+                        step[flag] = report[flag].clone();
                     }
                 }
                 state.not_held = report["verification"] == "mismatch";
@@ -6327,11 +6338,19 @@ mod tests {
                 json!({ "window_id": 7, "selector": "[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]" }),
             )]),
             Ok(vec![("keyboard_type_text", json!({ "text": "x" }))]),
+            // Read again: the typing let the maps and the page areas go (Codex).
+            Ok(vec![inspect()]),
             Ok(vec![("keyboard_type_text", json!({ "text": "y" }))]),
+            // No new map: the page area of before the last keys is not used.
+            Ok(vec![("keyboard_type_text", json!({ "text": "z" }))]),
             Ok(vec![finish(json!([]))]),
         ]);
         // The field the click hit, in the page; then the address bar, above the page.
-        let page = Page(Mutex::new(vec![[400, 450, 600, 550], [100, 100, 900, 140]]));
+        let page = Page(Mutex::new(vec![
+            [400, 450, 600, 550],
+            [100, 100, 900, 140],
+            [400, 450, 600, 550],
+        ]));
         let report = run_as(
             &Brief {
                 tools: Some(vec![
@@ -6353,8 +6372,10 @@ mod tests {
         let steps = report["steps"].as_array().unwrap();
         assert_eq!(steps[2]["focus_in_page"], true, "{report}");
         assert_eq!(steps[2]["focus_at_click"], true, "{report}");
-        assert_eq!(steps[3]["focus_in_page"], false, "{report}");
-        assert_eq!(steps[3]["focus_at_click"], false, "{report}");
+        assert_eq!(steps[4]["focus_in_page"], false, "{report}");
+        assert_eq!(steps[4]["focus_at_click"], false, "{report}");
+        assert!(steps[5]["focus_in_page"].is_null(), "{report}");
+        assert_eq!(steps[5]["focus_at_click"], true, "{report}");
         // The edges: left and top inside, right and bottom outside.
         assert!(super::point_in((400, 450), (400, 450, 600, 550)));
         assert!(!super::point_in((600, 500), (400, 450, 600, 550)));
