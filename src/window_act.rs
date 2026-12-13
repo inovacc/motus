@@ -149,6 +149,24 @@ pub trait WindowSystem {
     fn own_level(&self) -> Option<u32>;
     /// Waits `ms` milliseconds (the close poll); a test records it instead of sleeping.
     fn pause(&self, ms: u64);
+    /// The class and program of a window, titled or not; `None` when it no longer exists.
+    fn kind_of(&self, id: i64) -> Option<(String, Option<String>)>;
+    /// Presses Escape once (down and up): what dismisses a shell panel in front (BUG-084).
+    fn press_escape(&self) -> Result<(), String>;
+}
+
+/// The programs of Windows's own Search and Start panels: one Escape closes them, and while one is
+/// in front Windows refuses an activation (BUG-084). ShellExperienceHost is not among them: it
+/// hosts other surfaces too (Codex).
+const SHELL_PANELS: [&str; 3] = [
+    "SearchHost.exe",
+    "SearchApp.exe",
+    "StartMenuExperienceHost.exe",
+];
+
+/// Whether the program is one of Windows's own panels.
+fn is_shell_panel(process: Option<&str>) -> bool {
+    process.is_some_and(|p| SHELL_PANELS.iter().any(|s| s.eq_ignore_ascii_case(p)))
 }
 
 /// The desktop itself.
@@ -199,6 +217,16 @@ impl WindowSystem for Real {
     }
     fn pause(&self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    fn kind_of(&self, id: i64) -> Option<(String, Option<String>)> {
+        window::window_info_untitled(WindowId(id)).map(|w| (w.class, w.process))
+    }
+    fn press_escape(&self) -> Result<(), String> {
+        const VK_ESCAPE: u16 = 0x1B;
+        let down = win32::input::key(VK_ESCAPE, win32::input::Press::Down);
+        // Released whatever the press answered: a key is never left down.
+        let up = win32::input::key(VK_ESCAPE, win32::input::Press::Up);
+        down.and(up).map_err(|e| e.to_string())
     }
 }
 
@@ -325,11 +353,25 @@ pub fn activate(sys: &dyn WindowSystem, id: i64) -> ActOutcome {
     }
     let mut raised = sys.raise(id);
     let mut foreground = sys.foreground();
+    // A panel of Windows itself (Search, Start) in front refuses every activation while it is
+    // open: one Escape closes it, once per activation (BUG-084).
+    let mut escaped = false;
     // Another window can hold the front for a moment (a notification of Windows): it is asked
     // again a few times before the refusal is the answer (BUG-076).
     for _ in 1..ACTIVATE_TRIES {
         if foreground == Some(id) {
             break;
+        }
+        if !escaped
+            && let Some(front) = foreground
+            && is_shell_panel(sys.kind_of(front).and_then(|(_, p)| p).as_deref())
+        {
+            escaped = true;
+            // Pressing it is the only way: the panel takes no close message. The front is read
+            // again just before, so the key goes only while the panel is still there (Codex).
+            if sys.foreground() == Some(front) {
+                let _ = sys.press_escape();
+            }
         }
         sys.pause(ACTIVATE_WAIT_MS);
         raised = sys.raise(id);
@@ -343,10 +385,21 @@ pub fn activate(sys: &dyn WindowSystem, id: i64) -> ActOutcome {
              lock can refuse it"
         )),
         (_, Ok(())) => Some(match foreground {
-            Some(front) => format!(
-                "window {id} did not come to the front; window {front} is in front instead (an \
-                 elevated window or a foreground lock can refuse it)"
-            ),
+            // What is in front, by class and program, never its title (BUG-084).
+            Some(front) => {
+                let (class, process) = sys.kind_of(front).unwrap_or_default();
+                format!(
+                    "window {id} did not come to the front; window {front} (class {}, {}) is in \
+                     front instead{} (an elevated window or a foreground lock can refuse it)",
+                    if class.is_empty() { "unknown" } else { &class },
+                    process.as_deref().unwrap_or("unknown program"),
+                    if escaped {
+                        ", after one Escape to close a panel of Windows"
+                    } else {
+                        ""
+                    }
+                )
+            }
             None => format!("window {id} did not come to the front; no window is in front"),
         }),
     };
@@ -981,6 +1034,12 @@ mod tests {
         reads: RefCell<usize>,
         target: Option<u32>,
         mine: Option<u32>,
+        /// The class and program `kind_of` answers for any window.
+        front_kind: Option<(&'static str, &'static str)>,
+        /// How many times Escape was pressed.
+        escapes: RefCell<u32>,
+        /// Where the foreground is once Escape was pressed.
+        front_after_escape: Option<i64>,
     }
 
     fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
@@ -1017,6 +1076,9 @@ mod tests {
                 reads: RefCell::new(0),
                 target: Some(MEDIUM),
                 mine: Some(MEDIUM),
+                front_kind: None,
+                escapes: RefCell::new(0),
+                front_after_escape: None,
             }
         }
 
@@ -1127,8 +1189,21 @@ mod tests {
             self.calls.borrow_mut().push("minimize");
             Ok(())
         }
+        fn kind_of(&self, _: i64) -> Option<(String, Option<String>)> {
+            self.calls.borrow_mut().push("kind_of");
+            self.front_kind
+                .map(|(class, process)| (class.to_owned(), Some(process.to_owned())))
+        }
+        fn press_escape(&self) -> Result<(), String> {
+            self.calls.borrow_mut().push("press_escape");
+            *self.escapes.borrow_mut() += 1;
+            Ok(())
+        }
         fn foreground(&self) -> Option<i64> {
             self.calls.borrow_mut().push("foreground");
+            if let (Some(front), true) = (self.front_after_escape, *self.escapes.borrow() > 0) {
+                return Some(front);
+            }
             match self.front_after_pauses {
                 Some((pauses, front)) if self.pauses.borrow().len() >= pauses => Some(front),
                 _ => self.front_after,
@@ -1171,9 +1246,17 @@ mod tests {
             })
         );
         // The verdict came after a read of the foreground, not from what raise returned; it was
-        // asked four times, with a wait between, before the refusal was the answer.
+        // asked four times, with a wait between, before the refusal was the answer. What is in
+        // front is also read, to know whether it is a panel of Windows (BUG-084).
+        let asked: Vec<&str> = sys
+            .calls
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|c| *c != "kind_of")
+            .collect();
         assert_eq!(
-            sys.calls.borrow().as_slice(),
+            asked,
             [
                 "exists",
                 "raise",
@@ -1211,6 +1294,47 @@ mod tests {
             at_once.calls.borrow().as_slice(),
             ["exists", "raise", "foreground"]
         );
+    }
+
+    /// BUG-084: a panel of Windows in front is closed with one Escape and the activation goes on;
+    /// any other window in front gets no key, and a refusal names its class and program.
+    #[test]
+    fn a_shell_panel_in_front_is_closed_once_and_others_are_named() {
+        let panel = Fake {
+            front_after: Some(99),
+            front_kind: Some(("Windows.UI.Core.CoreWindow", "SearchHost.exe")),
+            front_after_escape: Some(7),
+            ..Fake::new()
+        };
+        let out = activate(&panel, 7);
+        assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+        assert_eq!(*panel.escapes.borrow(), 1);
+
+        // A panel that stays: one Escape only, and the refusal names it.
+        let stays = Fake {
+            front_after: Some(99),
+            front_kind: Some(("Windows.UI.Core.CoreWindow", "searchhost.exe")),
+            ..Fake::new()
+        };
+        let out = activate(&stays, 7);
+        assert_eq!(out.code, "foreground_refused");
+        assert_eq!(*stays.escapes.borrow(), 1);
+        let detail = out.detail.unwrap();
+        assert!(
+            detail.contains("class Windows.UI.Core.CoreWindow, searchhost.exe")
+                && detail.contains("after one Escape"),
+            "{detail}"
+        );
+
+        // A window of another program: no key is pressed.
+        let other = Fake {
+            front_after: Some(99),
+            front_kind: Some(("Notepad", "notepad.exe")),
+            ..Fake::new()
+        };
+        let out = activate(&other, 7);
+        assert_eq!(*other.escapes.borrow(), 0);
+        assert!(out.detail.unwrap().contains("class Notepad, notepad.exe"));
     }
 
     #[test]
