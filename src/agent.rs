@@ -845,6 +845,9 @@ struct Run<'a, W> {
     not_held: bool,
     /// The window the typing not held went to, when its report named it (Codex).
     not_held_in: Option<i64>,
+    /// An act was refused because its window was not in front, and no act has put one there since:
+    /// keys would land wherever the focus is (BUG-130).
+    not_in_front: bool,
     /// The windows the input of this objective went to: keys, the pointer, a control act (BUG-085).
     acted_in: Vec<i64>,
     /// At a `finish` that passed: the window in front and whether an input act went to it.
@@ -2688,6 +2691,7 @@ pub async fn run_as<M: Model, W: World>(
         keyed: false,
         not_held: false,
         not_held_in: None,
+        not_in_front: false,
         acted_in: Vec::new(),
         front: None,
         listed: None,
@@ -3067,6 +3071,15 @@ pub async fn run_as<M: Model, W: World>(
                         None => refused("invalid", "text is required"),
                     },
                     "browser_go" => state.browser_go(&call.arguments).await,
+                    // Keys after a refusal for a window not in front would land wherever the
+                    // focus is (the desktop in planchet's run): refused until a window is put in
+                    // front (BUG-130).
+                    "keyboard_press_keys" | "keyboard_type_text" if state.not_in_front => refused(
+                        "activate_first",
+                        "the last act was refused because its window was not in front, and nothing \
+                         has put a window in front since: keys now would go wherever the focus is. \
+                         Use windows_activate on the window you mean first",
+                    ),
                     // Enter right after a typing the field did not hold sends what is not there:
                     // refused once, until the field is read (BUG-129).
                     "keyboard_press_keys"
@@ -3500,6 +3513,15 @@ pub async fn run_as<M: Model, W: World>(
                 }
             }
             let code = report["code"].as_str().unwrap_or("ok").to_owned();
+            if code == "window_not_foreground" {
+                state.not_in_front = true;
+            } else if report["status"] == "completed"
+                && (call.name == "windows_activate"
+                    || (FRONTING_TOOLS.contains(&call.name.as_str())
+                        && !KEY_TOOLS.contains(&call.name.as_str())))
+            {
+                state.not_in_front = false;
+            }
             let mut step = json!({
                 "tool": call.name,
                 "arguments": recorded(&call.arguments),
@@ -7703,6 +7725,75 @@ a" })]
             "{report}"
         );
         assert!(!report.to_string().contains("Page"), "{report}");
+    }
+
+    /// BUG-130: after a refusal for a window not in front, keys are refused until windows_activate.
+    #[tokio::test]
+    async fn keys_after_a_not_in_front_refusal_wait_for_an_activate() {
+        struct Behind(Mutex<u32>);
+        impl World for Behind {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "keyboard_press_keys" | "keyboard_type_text" => {
+                        let mut presses = self.0.lock().unwrap();
+                        *presses += 1;
+                        if *presses == 1 {
+                            json!({ "status": "refused", "code": "window_not_foreground" })
+                        } else {
+                            json!({ "status": "completed", "code": "ok", "window_id": 7 })
+                        }
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+                }
+            }
+        }
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let script = Script::of(vec![
+            Ok(vec![key("enter")]),
+            Ok(vec![key("tab")]),
+            Ok(vec![("keyboard_type_text", json!({ "text": "x" }))]),
+            Ok(vec![("windows_activate", json!({ "window_id": 7 }))]),
+            Ok(vec![key("space")]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let world = Behind(Mutex::new(0));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "keyboard_press_keys".into(),
+                    "keyboard_type_text".into(),
+                    "windows_activate".into(),
+                ]),
+                ..Brief::default()
+            },
+            "send it",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            &codes[..5],
+            [
+                "window_not_foreground",
+                "activate_first",
+                "activate_first",
+                "ok",
+                "ok"
+            ],
+            "{report}"
+        );
+        // The refused keys never reached the desktop: one refused press and one after activate.
+        assert_eq!(*world.0.lock().unwrap(), 2, "{report}");
     }
 
     /// BUG-129: a typing the field did not hold is recorded as such, and Enter right after it is
