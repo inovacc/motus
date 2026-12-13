@@ -1004,11 +1004,44 @@ pub fn panel(lines: Lines, open: bool) -> Outcome {
 }
 
 #[cfg(feature = "server")]
+/// [`objective_with`] with no route of its own for pictures. Kept for callers written before
+/// 0.3.6; removed after 2027-01-31 (docs/BACKLOG.md M-55).
+#[deprecated(
+    since = "0.3.6",
+    note = "use objective_with, which takes vision_route; removed after 2027-01-31"
+)]
+pub fn objective(
+    lines: Lines,
+    text: String,
+    read_only: bool,
+    browse: bool,
+    clipboard_secret: bool,
+    agent: Option<String>,
+    paste: Option<std::path::PathBuf>,
+) -> Outcome {
+    objective_with(
+        lines,
+        text,
+        read_only,
+        browse,
+        clipboard_secret,
+        agent,
+        paste,
+        None,
+    )
+}
+
+#[cfg(feature = "server")]
 /// Gives Motus an objective typed by the person, with no harness: this starts `motus mcp stdio`
 /// (which joins the Motus that is running, or is its own engine) and calls `motus_execute` as a
 /// harness would, so the policy, the limits and the record are the same. Exit code 0 when the
-/// objective completed, 1 when it did not.
-pub fn objective(
+/// objective completed, 1 when it did not. `vision_route` reads that objective's pictures on
+/// another route (M-55).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one value per option of motus do; a struct would only rename them"
+)]
+pub fn objective_with(
     lines: Lines,
     text: String,
     read_only: bool,
@@ -1909,7 +1942,7 @@ mod tests {
             std::env::temp_dir().join(format!("motus-paste-test-{}.txt", std::process::id()));
         std::fs::write(&file, "x").unwrap();
         let lines: Lines = Arc::new(|_: &str| {});
-        let refused = super::objective(
+        let refused = super::objective_with(
             lines,
             format!("{fits}o"),
             false,

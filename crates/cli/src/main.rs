@@ -71,7 +71,7 @@ fn main() -> ExitCode {
             paste_file,
             agent,
             vision_route,
-        } => motus::objective(
+        } => motus::objective_with(
             out,
             objective,
             read_only,

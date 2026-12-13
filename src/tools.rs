@@ -3289,7 +3289,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         max_tokens: a.max_tokens,
         agent: Some(agent.to_owned()),
         resume_of: None,
-        vision_route: None,
+        vision_route: a.vision_route.clone(),
         input: own_input,
         then_agent: rest,
     })
@@ -6755,7 +6755,8 @@ mod episode_tests {
     fn each_hop_of_a_chain_is_given_its_own_objective_or_the_one_before_it() {
         let first: crate::mcp::ExecuteArgs = serde_json::from_value(
             json!({ "objective": "read the form", "then_agent": "filler, checker, closer",
-            "then_objectives": ["fill the form with the input", "  ", "close the window"] }),
+            "then_objectives": ["fill the form with the input", "  ", "close the window"],
+            "vision_route": "anthropic/smart" }),
         )
         .unwrap();
         let second = super::follow_of(&first).expect("a second run");
@@ -6769,6 +6770,8 @@ mod episode_tests {
             (third.objective.as_str(), third.agent.as_deref()),
             ("fill the form with the input", Some("checker"))
         );
+        // The route the caller chose for pictures goes along the chain (M-55, Codex).
+        assert_eq!(third.vision_route.as_deref(), Some("anthropic/smart"));
         let fourth = super::follow_of(&third).expect("a fourth run");
         assert_eq!(
             (
