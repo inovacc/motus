@@ -8,11 +8,12 @@
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS,
-    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MapVirtualKeyW,
-    SendInput, VIRTUAL_KEY, VK_BACK, VK_RETURN, VK_TAB,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC,
+    MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, MapVirtualKeyExW, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_BACK, VK_RETURN,
+    VK_TAB, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
@@ -231,6 +232,35 @@ fn send(inputs: &[INPUT]) -> Result<(), Error> {
 /// Presses and releases Backspace (a real key, so the target edits as it would for a person).
 pub fn backspace() -> Result<(), Error> {
     tap_vk(VK_BACK)
+}
+
+/// The virtual key that types `c` on the keyboard layout of the foreground window's thread, when
+/// that layout types it with no shift, ctrl or alt; `None` when it needs one of them or the
+/// layout has no key for it, or its key is a dead key there (it waits for the next key to
+/// compose, Codex).
+pub fn unshifted_vk_for_char(c: char) -> Option<u16> {
+    let unit = u16::try_from(u32::from(c)).ok()?;
+    // SAFETY: plain queries with no pointers kept; a null window yields thread 0, whose layout
+    // query returns the calling thread's layout.
+    let (scan, dead) = unsafe {
+        let hwnd = GetForegroundWindow();
+        let thread = if hwnd.is_invalid() {
+            0
+        } else {
+            GetWindowThreadProcessId(hwnd, None)
+        };
+        let hkl = GetKeyboardLayout(thread);
+        let scan = VkKeyScanExW(unit, hkl);
+        let [vk, _] = scan.to_le_bytes();
+        // The top bit of the character a key types marks a dead key.
+        let dead = MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_CHAR, Some(hkl)) & 0x8000_0000 != 0;
+        (scan, dead)
+    };
+    if scan == -1 || dead {
+        return None;
+    }
+    let [vk, shift] = scan.to_le_bytes();
+    (shift == 0 && vk != 0).then_some(u16::from(vk))
 }
 
 /// The language id (low word of the HKL) of the keyboard layout active in the foreground
