@@ -121,8 +121,8 @@ pub fn name_refusal(found: &Found, windows: &[WindowInfo]) -> Option<Value> {
 /// The Windows calls a window act makes. Tests replace it; only [`Real`] touches the desktop.
 pub trait WindowSystem {
     fn exists(&self, id: i64) -> bool;
-    /// Whether Windows draws the window now: visible and not cloaked (BUG-154). A test that does
-    /// not say so has every window shown.
+    /// Whether the window is visible (`WS_VISIBLE`, BUG-154); a cloaked one counts as shown, since
+    /// Windows may bring it forward. A test that does not say so has every window shown.
     fn is_shown(&self, _id: i64) -> bool {
         true
     }
@@ -181,8 +181,10 @@ impl WindowSystem for Real {
     fn exists(&self, id: i64) -> bool {
         window::exists(WindowId(id))
     }
+    // Visible only: a cloaked window (on another virtual desktop) may still be brought forward
+    // by Windows, so it is tried (Codex).
     fn is_shown(&self, id: i64) -> bool {
-        window::is_shown_now(WindowId(id))
+        window::is_shown(WindowId(id))
     }
     fn raise(&self, id: i64) -> Result<(), String> {
         window::raise(WindowId(id)).map_err(|e| e.to_string())
@@ -338,7 +340,7 @@ pub fn minimize_verdict(minimized: Option<bool>) -> (Status, &'static str) {
     }
 }
 
-/// A window that exists and is not drawn (hidden or cloaked): putting it in front shows nothing
+/// A window that exists and is hidden: putting it in front shows nothing
 /// and its keys go nowhere the person sees (BUG-154).
 fn not_shown(id: i64) -> ActOutcome {
     ActOutcome {
@@ -352,7 +354,7 @@ fn not_shown(id: i64) -> ActOutcome {
 /// Why a hidden window is refused, the same words for every tool that refuses it.
 pub fn not_shown_detail(id: i64) -> String {
     format!(
-        "window {id} exists but is not shown (hidden or cloaked): nothing was done. Choose a window \
+        "window {id} exists but is not shown (hidden): nothing was done. Choose a window \
          from windows_list"
     )
 }
