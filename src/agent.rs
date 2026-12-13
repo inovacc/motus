@@ -2330,7 +2330,7 @@ fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'sta
         let product = (at as f64 * scale).round();
         // `i64::MAX as f64` rounds up to 2^63, so the bound is exclusive.
         (product.is_finite() && product >= i64::MIN as f64 && product < i64::MAX as f64)
-            .then(|| product as i64)
+            .then_some(product as i64)
     };
     // Within the picture (checked above), so each half is in range; the offset of the area is
     // added checked (Codex).
