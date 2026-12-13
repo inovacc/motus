@@ -145,8 +145,9 @@ pub struct Elements {
     /// Whether the window was shown and not minimized. UI Automation lists nothing under a
     /// window that is not, so `false` means "not looked at", not "has none".
     pub window_visible: bool,
-    /// There were more than [`MAX_ELEMENTS`], they went deeper than [`MAX_DEPTH`], or the walk
-    /// took longer than [`WALK_BUDGET`].
+    /// There were more than [`MAX_ELEMENTS`], a branch went deeper than its limit ([`MAX_DEPTH`]
+    /// in the window, [`MAX_DEPTH`] more below each document), or the walk took longer than
+    /// [`WALK_BUDGET`].
     pub truncated: bool,
 }
 
@@ -353,7 +354,10 @@ pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, 
         );
         // A branch cut by depth does not end the reading: only the count or the time does
         // (BUG-128: one deep branch of the frame used to leave every page unread).
-        for (document, depth) in documents {
+        // A document inside a document waits its turn the same way and gets its own depth too
+        // (Codex).
+        let mut queue = std::collections::VecDeque::from(documents);
+        while let Some((document, depth)) = queue.pop_front() {
             if spent(out.elements.len(), std::time::Instant::now(), until) {
                 out.truncated = true;
                 break;
@@ -361,7 +365,17 @@ pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, 
             // A page's content is counted from its document: inside a browser's frame it
             // starts deep already (BUG-128, rc.13: every page walk ended at depth 12).
             let limit = depth.saturating_add(MAX_DEPTH);
-            walk(&walker, &document, depth + 1, limit, until, &mut out, None);
+            let mut nested = Vec::new();
+            walk(
+                &walker,
+                &document,
+                depth.saturating_add(1),
+                limit,
+                until,
+                &mut out,
+                Some(&mut nested),
+            );
+            queue.extend(nested);
         }
         Ok(out)
     }
@@ -436,7 +450,7 @@ unsafe fn walk(
                     walk(
                         walker,
                         &element,
-                        depth + 1,
+                        depth.saturating_add(1),
                         limit,
                         until,
                         out,
