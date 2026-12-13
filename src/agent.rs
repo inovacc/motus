@@ -2231,8 +2231,9 @@ impl Seen {
 }
 
 /// Resolve a whole OCR word sequence, never a model-provided point. `Err` is the refusal's code
-/// and reason, one per cause, with counts only (BUG-118): the reading was cut, the picture
-/// scaled, the label empty, found nowhere, found more than once, or placed outside the picture.
+/// and reason, one per cause, with counts only (BUG-118): the reading was cut, the label empty,
+/// found nowhere, found more than once, or placed outside the picture. A scaled picture maps to
+/// the screen by the capture's own `to_screen`: `area + image point * scale` (planchet, rc.10).
 fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'static str, String)> {
     let unknown = || {
         (
@@ -2248,14 +2249,10 @@ fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'sta
         ));
     }
     // No scale given: nothing says how a place in the picture maps to the screen (Codex).
-    let scale = capture["scale"].as_f64().ok_or_else(unknown)?;
-    if scale != 1.0 {
-        return Err((
-            "picture_scaled",
-            "the picture of the window was scaled, so a place in it is not a place on the screen"
-                .to_owned(),
-        ));
-    }
+    let scale = capture["scale"]
+        .as_f64()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .ok_or_else(unknown)?;
     let label: Vec<_> = label.split_whitespace().collect();
     if label.is_empty() {
         return Err(("invalid", "label is empty".to_owned()));
@@ -2323,11 +2320,23 @@ fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'sta
     if left < 0 || top < 0 || right <= left || bottom <= top || right > width || bottom > height {
         return Err(unknown());
     }
+    // A place in the picture, as screen pixels from the area's corner: unchanged at scale 1,
+    // otherwise multiplied and rounded; a product out of range is no place.
+    let scaled = |at: i64| -> Option<i64> {
+        if scale == 1.0 {
+            return Some(at);
+        }
+        // A place in a picture is far below 2^52, so the conversion to f64 is exact.
+        let product = (at as f64 * scale).round();
+        // `i64::MAX as f64` rounds up to 2^63, so the bound is exclusive.
+        (product.is_finite() && product >= i64::MIN as f64 && product < i64::MAX as f64)
+            .then(|| product as i64)
+    };
     // Within the picture (checked above), so each half is in range; the offset of the area is
     // added checked (Codex).
     let point = (
-        x.checked_add(left + (right - left) / 2),
-        y.checked_add(top + (bottom - top) / 2),
+        scaled(left + (right - left) / 2).and_then(|dx| x.checked_add(dx)),
+        scaled(top + (bottom - top) / 2).and_then(|dy| y.checked_add(dy)),
     );
     match point {
         (Some(px), Some(py)) => Ok((px, py)),
@@ -6625,8 +6634,18 @@ a" })]
         assert_eq!(twice.0, "label_not_unique");
         assert!(twice.1.contains("occurs 2 times"), "{}", twice.1);
         capture["text"]["lines"].as_array_mut().unwrap().pop();
+        // A scaled picture maps by the capture's to_screen: area + image point * scale
+        // (planchet, rc.10: a maximized window was refused picture_scaled).
+        capture["scale"] = json!(1.5);
+        assert_eq!(visual_label_point(&capture, "Serviços"), Ok((-440, 145)));
         capture["scale"] = json!(0.5);
-        assert_eq!(code(&capture, "Serviços"), Some("picture_scaled"));
+        assert_eq!(visual_label_point(&capture, "Serviços"), Ok((-480, 115)));
+        for bad in [json!(0), json!(-1.5), json!("2")] {
+            capture["scale"] = bad;
+            assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
+        }
+        capture["scale"] = json!(1e300);
+        assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
         capture["scale"] = json!(1);
         capture["image"]["width"] = json!(50);
         assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
