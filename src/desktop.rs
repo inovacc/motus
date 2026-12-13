@@ -106,6 +106,9 @@ pub enum Action {
         y: i32,
         button: Button,
         clicks: u8,
+        /// The top-level window the click is meant for: when another one is under the point at
+        /// the press, nothing is pressed (`window_covered`, BUG-114).
+        aim: Option<i64>,
     },
     Type {
         text: String,
@@ -298,8 +301,9 @@ impl Action {
                 y,
                 button,
                 clicks,
+                aim,
             } => {
-                serde_json::json!({"x": x, "y": y, "button": format!("{button:?}"), "clicks": clicks})
+                serde_json::json!({"x": x, "y": y, "button": format!("{button:?}"), "clicks": clicks, "aim": aim})
             }
             Self::Type { text } => {
                 serde_json::json!({"characters": text.chars().count(), "content_recorded": false})
@@ -1240,7 +1244,8 @@ impl Desktop {
                 y,
                 button,
                 clicks,
-            } => self.do_click(&guard, x, y, button, clicks),
+                aim,
+            } => self.do_click(&guard, x, y, button, clicks, aim),
             Action::Type { text } => return self.do_type(&guard, &operation_id, &text),
             Action::Scroll { x, y, dx, dy } => self.do_scroll(&guard, x, y, dx, dy),
             Action::Drag { from, to, button } => self.do_drag(&guard, from, to, button),
@@ -1349,6 +1354,7 @@ impl Desktop {
         y: i32,
         button: Button,
         clicks: u8,
+        aim: Option<i64>,
     ) -> Result<((i32, i32), Option<String>), Stop> {
         let at = self.do_move(guard, x, y)?;
         let mut rng = Rng::from_entropy();
@@ -1366,6 +1372,13 @@ impl Desktop {
                 });
             }
             guard.check(Some(at), n > 0)?;
+            // What is under the point, read just before each press: a click meant for one window
+            // never lands on another that came over it (BUG-114).
+            aimed(
+                aim,
+                |w| win32::window::point_belongs_to(at.0, at.1, win32::window::WindowId(w)),
+                n,
+            )?;
             input::button(button, Press::Down).map_err(Stop::os)?;
             // Held for a human-length press; the button is always released, even when
             // interrupted, because Motus pressed it.
@@ -1999,6 +2012,55 @@ enum Stop {
 impl Stop {
     fn os(e: win32::Error) -> Self {
         Self::Os(e.to_string())
+    }
+}
+
+/// Whether a press of a click meant for window `aim` may go, with `belongs` saying whether what
+/// is under the point belongs to a window: with no aim, always; with one, only when it does
+/// (BUG-114). `pressed` is how many presses of this click already went.
+fn aimed(aim: Option<i64>, belongs: impl FnOnce(i64) -> bool, pressed: u8) -> Result<(), Stop> {
+    match aim {
+        Some(window) if !belongs(window) => Err(Stop::Refused {
+            code: crate::code::WINDOW_COVERED,
+            detail: format!(
+                "another window is under the point meant for window {window}: {}; bring window \
+                 {window} in front, or close what covers it, and read it again",
+                if pressed == 0 {
+                    "nothing was clicked".to_owned()
+                } else {
+                    format!("{pressed} press went to window {window}, the next was not sent")
+                }
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod aim_tests {
+    use super::*;
+
+    /// BUG-114: a click meant for a window presses only when that window is under its point.
+    #[test]
+    fn a_click_meant_for_a_window_presses_only_on_it() {
+        let on = |w: i64| move |aim: i64| aim == w;
+        assert!(aimed(None, |_| false, 0).is_ok());
+        assert!(aimed(Some(7), on(7), 0).is_ok());
+        match aimed(Some(7), on(9), 0) {
+            Err(Stop::Refused { code, detail }) => {
+                assert_eq!(code, "window_covered");
+                assert!(detail.contains("nothing was clicked"), "{detail}");
+            }
+            _ => panic!("a click over another window must be refused"),
+        }
+        // The second press of a double click, once another window came over the point (Codex).
+        match aimed(Some(7), |_| false, 1) {
+            Err(Stop::Refused { detail, .. }) => {
+                assert!(detail.contains("1 press went"), "{detail}");
+                assert!(!detail.contains("nothing was clicked"), "{detail}");
+            }
+            _ => panic!("the second press must be refused"),
+        }
     }
 }
 

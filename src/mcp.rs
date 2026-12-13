@@ -213,6 +213,11 @@ pub struct ClickArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+    /// Optional: the window the click is meant for (an `id` from windows_list). When another
+    /// window is under the point at the moment of the press, nothing is clicked and the answer
+    /// is `window_covered`.
+    #[serde(default)]
+    pub window: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]

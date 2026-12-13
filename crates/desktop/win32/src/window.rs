@@ -409,6 +409,31 @@ pub fn work_area(id: WindowId) -> Option<Rect> {
     })
 }
 
+/// Whether what is under the screen point (`x`, `y`) belongs to window `aim`, read the moment it
+/// is asked: its top-level window is `aim`, or both are owned by the same window (a menu, a
+/// dropdown or a dialog the application opened). False when no window is there.
+pub fn point_belongs_to(x: i32, y: i32, aim: WindowId) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GA_ROOTOWNER, GetAncestor, WindowFromPoint,
+    };
+    // SAFETY: a point by value; the call returns a handle or null.
+    let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+    if hit.is_invalid() {
+        return false;
+    }
+    // SAFETY: window handles; GetAncestor walks the parent (GA_ROOT) or owner (GA_ROOTOWNER)
+    // chain and returns null for a handle that is gone.
+    let (root, hit_owner, aim_owner) = unsafe {
+        (
+            GetAncestor(hit, GA_ROOT),
+            GetAncestor(hit, GA_ROOTOWNER),
+            GetAncestor(aim.hwnd(), GA_ROOTOWNER),
+        )
+    };
+    root == aim.hwnd() || (!hit_owner.is_invalid() && hit_owner == aim_owner)
+}
+
 /// Whether each corner of `frame` lies inside the work area of some monitor: a window spread over
 /// two screens is inside; one whose corner sits behind a taskbar or on no screen is not (M-52).
 pub fn within_work_areas(frame: Rect) -> bool {
