@@ -296,6 +296,12 @@ fn opened_windows(before: &[i64], after: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// The readings that name a window by the id a list gave (BUG-117).
+const UNLISTED_READS: [&str; 3] = ["screen_text", "screen_ask", "windows_inspect"];
+
+/// The most listed ids a reading of an unlisted window names back (BUG-117).
+const LISTED_NAMED_MOST: usize = 8;
+
 /// The most window ids a `windows_list` step keeps.
 const LISTED_IDS_MOST: usize = 64;
 
@@ -3102,6 +3108,23 @@ pub async fn run_as<M: Model, W: World>(
                 }
             };
             let mut report = report;
+            // A reading of a window the last list did not give (the window in front was the shell
+            // or a window of no program): said, with the ids the list gave, so the model reads one
+            // of those instead of asking the same window again another way (BUG-117).
+            let not_listed = if UNLISTED_READS.contains(&call.name.as_str())
+                && answered_ok(&report)
+                && let Some(window) = call.arguments["window"].as_i64()
+                && let Some(listed) = state.listed.as_ref()
+                && !listed.contains(&window)
+            {
+                let ids: Vec<i64> = listed.iter().copied().take(LISTED_NAMED_MOST).collect();
+                report["window_not_listed"] = json!(format!(
+                    "window {window} is not one of the windows the last windows_list gave ({ids:?}): it may be the taskbar, the desktop or a window of no program. Read one of the listed windows, or list again"
+                ));
+                true
+            } else {
+                false
+            };
             // A window listed now that was not before the act: named by id, class and program (BUG-066).
             // Only after an act that answered ok, against a list that answered ok (Codex).
             if opens
@@ -3251,6 +3274,10 @@ pub async fn run_as<M: Model, W: World>(
                 step["window_ids"] = json!(ids);
                 // Every id, not the first 64 the step keeps: a window past them is not new (Codex).
                 state.listed = all_listed(&report).or(state.listed.take());
+            }
+            // A reading of a window the list did not give (BUG-117).
+            if not_listed {
+                step["window_not_listed"] = json!(true);
             }
             // The windows this act opened, by id, class and program (BUG-066).
             if !report["new_windows"].is_null() {
@@ -7005,6 +7032,56 @@ a" })]
             "{report}"
         );
         assert!(!report.to_string().contains("Page"), "{report}");
+    }
+
+    /// BUG-117: the first reading went to the id of the window in front, which the list did not
+    /// give; its answer says so and names the listed ids. A listed window gets no such note.
+    #[tokio::test]
+    async fn a_reading_of_a_window_the_list_did_not_give_says_so() {
+        struct Front;
+        impl World for Front {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    // The program's shape: no status, no code.
+                    "windows_list" => json!({ "foreground_window_id": 65696, "windows": [
+                        { "id": 7, "title": "Clock", "class": "Main", "process": "app.exe" }] }),
+                    // A reading with no line, as the window in front gave on the guest.
+                    _ => json!({ "status": "completed", "hash": "h",
+                        "text": { "lines": [], "truncated": false } }),
+                }
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![("screen_text", json!({ "window": 65696 }))]),
+            Ok(vec![("screen_text", json!({ "window": 7 }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["windows_list".into(), "screen_text".into()]),
+                ..Brief::default()
+            },
+            "read the clock",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Front,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let reads: Vec<Value> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["tool"] == "screen_text")
+            .cloned()
+            .collect();
+        assert_eq!(reads.len(), 2, "{report}");
+        assert_eq!(reads[0]["window_not_listed"], true, "{report}");
+        assert!(reads[1]["window_not_listed"].is_null(), "{report}");
+        assert!(!report.to_string().contains("Clock"), "{report}");
     }
 
     /// BUG-089: one refusal names every lack, so one more call is enough.
