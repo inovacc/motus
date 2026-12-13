@@ -140,6 +140,23 @@ const ACTS_ON_A_WINDOW: [&str; 5] = [
 const UNCHANGED_ACTS_MOST: usize = 4;
 /// The key tools: compared after, against the window their report says the keys went to (BUG-119).
 const KEY_TOOLS: [&str; 2] = ["keyboard_press_keys", "keyboard_type_text"];
+/// The tools that read a window; one after a typing not held clears that mark (BUG-129).
+const READS_A_WINDOW: [&str; 4] = [
+    "windows_inspect",
+    "screen_text",
+    "screen_ask",
+    "screen_capture",
+];
+
+/// Whether a key chord ends in Enter: `enter`, `return`, `ctrl+enter` (BUG-129).
+fn presses_enter(keys: &str) -> bool {
+    keys.rsplit('+').next().is_some_and(|last| {
+        matches!(
+            last.trim().to_ascii_lowercase().as_str(),
+            "enter" | "return"
+        )
+    })
+}
 /// How long the window is given to repaint before it is compared after an act.
 const AFTER_ACT_MS: u64 = 250;
 
@@ -824,6 +841,8 @@ struct Run<'a, W> {
     origins: BTreeMap<i64, (i64, i64)>,
     /// The keyboard or the pointer was used: what it changed is not known by control, so the end needs a check.
     keyed: bool,
+    /// The last typing was read back and the field did not hold it, with no reading since (BUG-129).
+    not_held: bool,
     /// The windows the input of this objective went to: keys, the pointer, a control act (BUG-085).
     acted_in: Vec<i64>,
     /// At a `finish` that passed: the window in front and whether an input act went to it.
@@ -2665,6 +2684,7 @@ pub async fn run_as<M: Model, W: World>(
         changed: Vec::new(),
         origins: BTreeMap::new(),
         keyed: false,
+        not_held: false,
         acted_in: Vec::new(),
         front: None,
         listed: None,
@@ -3044,6 +3064,20 @@ pub async fn run_as<M: Model, W: World>(
                         None => refused("invalid", "text is required"),
                     },
                     "browser_go" => state.browser_go(&call.arguments).await,
+                    // Enter right after a typing the field did not hold sends what is not there:
+                    // refused once, until the field is read (BUG-129).
+                    "keyboard_press_keys"
+                        if state.not_held
+                            && call.arguments["keys"].as_str().is_some_and(presses_enter) =>
+                    {
+                        state.not_held = false;
+                        refused(
+                            "text_not_held",
+                            "the last typing did not reach the field (its text does not hold what \
+                             was sent): read the window, click the field you mean and type again \
+                             before pressing Enter",
+                        )
+                    }
                     "keyboard_press_keys" => {
                         state
                             .keyboard("keyboard_press_keys", "keys", &call.arguments)
@@ -3470,6 +3504,19 @@ pub async fn run_as<M: Model, W: World>(
                 && let Some(why) = step_reason(&report)
             {
                 step["detail"] = json!(why);
+            }
+            // A typing read back: whether the field held it, and what kind of control had the focus
+            // (never its text). A reading of a window clears the mark (BUG-129).
+            if call.name == "keyboard_type_text" && step["code"] == "ok" {
+                if let Some(verification) = report["verification"].as_str() {
+                    step["verification"] = json!(verification);
+                }
+                if let Some(kind) = report["field"]["kind"].as_str() {
+                    step["field_kind"] = json!(kind);
+                }
+                state.not_held = report["verification"] == "mismatch";
+            } else if READS_A_WINDOW.contains(&call.name.as_str()) {
+                state.not_held = false;
             }
             // An act after which the window looked the same (M-50).
             if report["screen_unchanged"] == true {
@@ -7570,6 +7617,56 @@ a" })]
             "{report}"
         );
         assert!(!report.to_string().contains("Page"), "{report}");
+    }
+
+    /// BUG-129: a typing the field did not hold is recorded as such, and Enter right after it is
+    /// refused once; after a reading of the window, Enter goes.
+    #[tokio::test]
+    async fn enter_after_a_typing_not_held_is_refused_until_the_window_is_read() {
+        struct Field;
+        impl World for Field {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "keyboard_type_text" => json!({ "status": "completed", "code": "ok",
+                        "window_id": 7, "verification": "mismatch", "field": { "kind": "edit" } }),
+                    _ => {
+                        json!({ "status": "completed", "code": "ok", "window_id": 7, "hash": "h" })
+                    }
+                }
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("keyboard_type_text", json!({ "text": "hello" }))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "enter" }))]),
+            Ok(vec![("screen_text", json!({ "window": 7 }))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "Enter" }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "keyboard_type_text".into(),
+                    "keyboard_press_keys".into(),
+                    "screen_text".into(),
+                ]),
+                ..Brief::default()
+            },
+            "greet the person",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Field,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let steps = report["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["verification"], "mismatch", "{report}");
+        assert_eq!(steps[0]["field_kind"], "edit", "{report}");
+        assert_eq!(steps[1]["code"], "text_not_held", "{report}");
+        assert_eq!(steps[3]["code"], "ok", "{report}");
+        assert!(!report.to_string().contains("hello"), "{report}");
+        assert!(presses_enter("ctrl+Enter") && presses_enter("return") && !presses_enter("tab"));
     }
 
     /// M-36 (Codex): a later list replaces the programs of the earlier one, so a window it no longer
