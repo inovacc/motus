@@ -540,6 +540,7 @@ mod tests {
             then_inputs: None,
             agent: None,
             resume_of: None,
+            vision_route: None,
         };
         let caller = crate::Caller::local("real-objective-test", None);
         let report = runtime
@@ -1353,6 +1354,7 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
             then_inputs: None,
             agent: None,
             resume_of: None,
+            vision_route: None,
         };
         let caller = crate::Caller::local("real-objective-notepad-test", None);
         let report = runtime
@@ -1510,6 +1512,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             then_inputs: None,
             agent: None,
             resume_of: None,
+            vision_route: None,
         };
         let caller = crate::Caller::local("real-objective-form-test", None);
         let report = runtime
@@ -1730,6 +1733,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             then_inputs: None,
             agent: Some("lead".to_owned()),
             resume_of: None,
+            vision_route: None,
         };
         let caller = crate::Caller::local("chain-test", None);
         let report = runtime

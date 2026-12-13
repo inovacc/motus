@@ -1004,10 +1004,12 @@ pub fn panel(lines: Lines, open: bool) -> Outcome {
 }
 
 #[cfg(feature = "server")]
-/// Gives Motus an objective typed by the person, with no harness: this starts `motus mcp stdio`
-/// (which joins the Motus that is running, or is its own engine) and calls `motus_execute` as a
-/// harness would, so the policy, the limits and the record are the same. Exit code 0 when the
-/// objective completed, 1 when it did not.
+/// [`objective_with`] with no route of its own for pictures. Kept for callers written before
+/// 0.3.6; removed after 2027-01-31 (docs/BACKLOG.md M-55).
+#[deprecated(
+    since = "0.3.6",
+    note = "use objective_with, which takes vision_route; removed after 2027-01-31"
+)]
 pub fn objective(
     lines: Lines,
     text: String,
@@ -1016,6 +1018,38 @@ pub fn objective(
     clipboard_secret: bool,
     agent: Option<String>,
     paste: Option<std::path::PathBuf>,
+) -> Outcome {
+    objective_with(
+        lines,
+        text,
+        read_only,
+        browse,
+        clipboard_secret,
+        agent,
+        paste,
+        None,
+    )
+}
+
+#[cfg(feature = "server")]
+/// Gives Motus an objective typed by the person, with no harness: this starts `motus mcp stdio`
+/// (which joins the Motus that is running, or is its own engine) and calls `motus_execute` as a
+/// harness would, so the policy, the limits and the record are the same. Exit code 0 when the
+/// objective completed, 1 when it did not. `vision_route` reads that objective's pictures on
+/// another route (M-55).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one value per option of motus do; a struct would only rename them"
+)]
+pub fn objective_with(
+    lines: Lines,
+    text: String,
+    read_only: bool,
+    browse: bool,
+    clipboard_secret: bool,
+    agent: Option<String>,
+    paste: Option<std::path::PathBuf>,
+    vision_route: Option<String>,
 ) -> Outcome {
     // A payload longer than an objective may be goes on the clipboard, never into the objective's
     // text; the objective is told to paste it (BUG-071).
@@ -1056,7 +1090,7 @@ pub fn objective(
         None => None,
     };
     // `browse` reads only, besides the web addresses it may open (BACKLOG M-51).
-    let arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "clipboard_secret": clipboard_secret, "agent": agent });
+    let arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "clipboard_secret": clipboard_secret, "agent": agent, "vision_route": vision_route });
     let report = engine_call("motus-do", "motus_execute", &arguments);
     if let Some(pasted) = pasted.as_mut() {
         lines(&pasted.restore());
@@ -1908,7 +1942,7 @@ mod tests {
             std::env::temp_dir().join(format!("motus-paste-test-{}.txt", std::process::id()));
         std::fs::write(&file, "x").unwrap();
         let lines: Lines = Arc::new(|_: &str| {});
-        let refused = super::objective(
+        let refused = super::objective_with(
             lines,
             format!("{fits}o"),
             false,
@@ -1916,6 +1950,7 @@ mod tests {
             false,
             None,
             Some(file.clone()),
+            None,
         );
         let _ = std::fs::remove_file(&file);
         let refused = refused.unwrap_err().to_string();

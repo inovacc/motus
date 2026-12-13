@@ -19,6 +19,7 @@ Give Motus an objective, here, without any other program. It answers when the ob
 | `--browse` | Only read, but may open web addresses and go back and forward in a browser window |
 | `--clipboard-secret` | The clipboard holds a secret you put there (a password): a paste goes only into a password field |
 | `--paste-file` | A file whose text Motus puts on the clipboard for the objective to paste with ctrl+v, so a text longer than an objective may be is never typed into it; the text the clipboard held is put back after the run (an image or files on it are not) |
+| `--vision-route` | The route this objective's pictures of the screen are read by: anthropic/fast, medium, smart or max. Not given: [ai] vision_model, else [ai] model |
 | `--agent` | The agent to carry it out, by name. Not given: Motus picks one |
 
 ## `motus run`
