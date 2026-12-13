@@ -3258,17 +3258,35 @@ pub async fn run_as<M: Model, W: World>(
                         }
                         None => refused("invalid", "text is required"),
                     },
-                    // A pause, cut to the objective's time left (BUG-136).
+                    // A pause, cut to the objective's time left (BUG-136), waited a second at a
+                    // time so a cancel ends it within a second (Codex).
                     "wait" => match call.arguments["seconds"].as_u64() {
                         Some(seconds @ 1..=MAX_WAIT_SECONDS) => {
                             let left = limits.max_time.saturating_sub(started.elapsed());
-                            let ms = Duration::from_secs(seconds).min(left).as_millis();
-                            world
-                                .call(
-                                    "wait",
-                                    json!({ "ms": u64::try_from(ms).unwrap_or(u64::MAX) }),
-                                )
-                                .await
+                            let mut ms =
+                                u64::try_from(Duration::from_secs(seconds).min(left).as_millis())
+                                    .unwrap_or(u64::MAX);
+                            if ms == 0 {
+                                refused("time_limit", "the objective's time is used up")
+                            } else {
+                                let mut waited = 0;
+                                let mut last = json!({ "status": "completed", "code": "ok" });
+                                while ms > 0 && !cancel.load(Ordering::Relaxed) {
+                                    let chunk = ms.min(1000);
+                                    last = world.call("wait", json!({ "ms": chunk })).await;
+                                    if !answered_ok(&last) {
+                                        break;
+                                    }
+                                    waited += chunk;
+                                    ms -= chunk;
+                                }
+                                if answered_ok(&last) {
+                                    json!({ "action": "wait", "status": "completed",
+                                        "code": "ok", "waited_ms": waited })
+                                } else {
+                                    last
+                                }
+                            }
                         }
                         _ => refused(
                             "invalid",
@@ -3748,6 +3766,10 @@ pub async fn run_as<M: Model, W: World>(
             // that did not look for it (BUG-128).
             if !report["map_counts"].is_null() {
                 step["map_counts"] = report["map_counts"].clone();
+            }
+            // How long a wait waited, cut to the time left or by a cancel (BUG-136).
+            if !report["waited_ms"].is_null() {
+                step["waited_ms"] = report["waited_ms"].clone();
             }
             // A typing read back: whether the field held it, and what kind of control had the focus
             // (never its text). A reading of a window clears the mark (BUG-129).
@@ -5765,7 +5787,12 @@ mod tests {
         assert_eq!(report["steps"][0]["code"], "ok", "{report}");
         assert_eq!(report["steps"][1]["code"], "invalid", "{report}");
         assert_eq!(report["steps"][2]["code"], "invalid", "{report}");
-        assert_eq!(*clock.0.lock().unwrap(), vec![json!({ "ms": 2000 })]);
+        // A second at a time, so a cancel is seen within a second (Codex).
+        assert_eq!(
+            *clock.0.lock().unwrap(),
+            vec![json!({ "ms": 1000 }), json!({ "ms": 1000 })]
+        );
+        assert_eq!(report["steps"][0]["waited_ms"], 2000, "{report}");
         assert!(crate::agents::DESKTOP_TOOLS.contains(&"wait"));
     }
 
