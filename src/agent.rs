@@ -2459,6 +2459,16 @@ struct MapCounts {
 
 impl MapCounts {
     fn element(&mut self, kind: &str, selector: Result<(), &'static str>) {
+        // A kind is one of the reader's words; anything else, which could be page text and would
+        // grow the map without bound, counts as "other" (Codex).
+        let kind = if !kind.is_empty()
+            && kind.len() <= 24
+            && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        {
+            kind
+        } else {
+            "other"
+        };
         let row = self.kinds.entry(kind.to_owned()).or_default();
         row.0 += 1;
         match selector {
@@ -4067,6 +4077,14 @@ mod tests {
             "{told}"
         );
         assert!(!told.to_string().contains("Stop"), "{told}");
+        // A kind that is not one of the reader's words is counted as "other" (Codex).
+        counts.element("Welcome to the page", Err("nine_alike"));
+        let told = counts.json();
+        assert_eq!(
+            told["elements"]["other"]["without_selector"]["nine_alike"], 1,
+            "{told}"
+        );
+        assert!(!told.to_string().contains("Welcome"), "{told}");
     }
 
     /// BUG-123: the summary of finish and the reason of give_up are about the objective only; text
