@@ -155,13 +155,13 @@ pub trait WindowSystem {
     fn press_escape(&self) -> Result<(), String>;
 }
 
-/// The programs of Windows's own panels (Search, Start, the shell experience): one Escape closes
-/// them, and while one is in front Windows refuses an activation (BUG-084).
-const SHELL_PANELS: [&str; 4] = [
+/// The programs of Windows's own Search and Start panels: one Escape closes them, and while one is
+/// in front Windows refuses an activation (BUG-084). ShellExperienceHost is not among them: it
+/// hosts other surfaces too (Codex).
+const SHELL_PANELS: [&str; 3] = [
     "SearchHost.exe",
     "SearchApp.exe",
     "StartMenuExperienceHost.exe",
-    "ShellExperienceHost.exe",
 ];
 
 /// Whether the program is one of Windows's own panels.
@@ -367,8 +367,11 @@ pub fn activate(sys: &dyn WindowSystem, id: i64) -> ActOutcome {
             && is_shell_panel(sys.kind_of(front).and_then(|(_, p)| p).as_deref())
         {
             escaped = true;
-            // Pressing it is the only way: the panel takes no close message.
-            let _ = sys.press_escape();
+            // Pressing it is the only way: the panel takes no close message. The front is read
+            // again just before, so the key goes only while the panel is still there (Codex).
+            if sys.foreground() == Some(front) {
+                let _ = sys.press_escape();
+            }
         }
         sys.pause(ACTIVATE_WAIT_MS);
         raised = sys.raise(id);
