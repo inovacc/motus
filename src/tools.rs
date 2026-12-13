@@ -6458,6 +6458,7 @@ pub(crate) async fn mouse_click(
         y: p.y,
         button: button(p.button),
         clicks,
+        aim: p.window,
     };
     ToolOutcome::of(d.run(action, p.idempotency_key, caller.clone()).await)
 }

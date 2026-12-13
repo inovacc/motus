@@ -1669,7 +1669,8 @@ impl<W: World> Run<'_, W> {
             .world
             .call(
                 "mouse_click",
-                json!({"x": x, "y": y, "button": "left", "idempotency_key": self.key()}),
+                // Pressed only if this window is under the point at that moment (BUG-114).
+                json!({"x": x, "y": y, "button": "left", "window": window, "idempotency_key": self.key()}),
             )
             .await;
         // Where the click went, on the screen, kept with the step (BUG-114): a click on a label is
@@ -7465,7 +7466,7 @@ a" })]
     async fn a_click_on_a_label_keeps_its_evidence_and_its_point() {
         struct Page;
         impl World for Page {
-            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
                 match tool {
                     "windows_list" => json!({ "foreground_window_id": 7, "windows": [
                         { "id": 7, "title": "t", "class": "c", "process": "p.exe" }] }),
@@ -7478,8 +7479,11 @@ a" })]
                         "text": { "truncated": false, "lines": [ { "words": [
                             { "text": "Use", "place": [10, 20, 40, 34] },
                             { "text": "it", "place": [44, 20, 60, 34] } ] } ] } }),
-                    "mouse_click" => json!({ "status": "completed", "code": "ok",
-                        "evidence": { "before": "b.png", "after": "a.png" } }),
+                    // The click names the window it is meant for (BUG-114).
+                    "mouse_click" if arguments["window"] == 7 => {
+                        json!({ "status": "completed", "code": "ok",
+                        "evidence": { "before": "b.png", "after": "a.png" } })
+                    }
                     _ => json!({ "status": "completed", "code": "ok" }),
                 }
             }
