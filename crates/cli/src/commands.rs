@@ -5,7 +5,8 @@ use std::ffi::OsString;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
 
-/// Windows desktop automation for AI agents, with the person's own input always first.
+/// Windows desktop automation for AI agents, with the person's own input always first. Start with
+/// `motus do "<objective>"`: Motus's own agent carries it out, and no MCP connection is needed.
 #[derive(Debug, Parser)]
 #[command(name = "motus", version, disable_help_subcommand = true)]
 pub struct Cli {
@@ -16,6 +17,26 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Give Motus an objective, here, without any other program. It answers when the objective ended.
+    Do {
+        /// What you want done, in your words
+        objective: String,
+        /// Motus may look and answer but changes nothing.
+        #[arg(long)]
+        read_only: bool,
+        /// Only read, but may open web addresses and go back and forward in a browser window.
+        #[arg(long)]
+        browse: bool,
+        /// The clipboard holds a secret you put there (a password): a paste goes only into a password field.
+        #[arg(long)]
+        clipboard_secret: bool,
+        /// A file whose text Motus puts on the clipboard for the objective to paste with ctrl+v, so a text longer than an objective may be is never typed into it; the text the clipboard held is put back after the run (an image or files on it are not).
+        #[arg(long, value_name = "PATH")]
+        paste_file: Option<std::path::PathBuf>,
+        /// The agent to carry it out, by name. Not given: Motus picks one.
+        #[arg(long)]
+        agent: Option<String>,
+    },
     /// Serve the MCP tools on 127.0.0.1 until Ctrl+C or Quit in the tray menu.
     // `serve` was its name before 0.1.0; kept until 2027-01-31 for a tray or a Run key that
     // still starts `motus serve` (docs/BACKLOG.md).
@@ -74,26 +95,6 @@ pub enum Command {
     Skills {
         #[command(subcommand)]
         action: Option<SkillAction>,
-    },
-    /// Give Motus an objective, here, without any other program. It answers when the objective ended.
-    Do {
-        /// What you want done, in your words
-        objective: String,
-        /// Motus may look and answer but changes nothing.
-        #[arg(long)]
-        read_only: bool,
-        /// Only read, but may open web addresses and go back and forward in a browser window.
-        #[arg(long)]
-        browse: bool,
-        /// The clipboard holds a secret you put there (a password): a paste goes only into a password field.
-        #[arg(long)]
-        clipboard_secret: bool,
-        /// A file whose text Motus puts on the clipboard for the objective to paste with ctrl+v, so a text longer than an objective may be is never typed into it; the text the clipboard held is put back after the run (an image or files on it are not).
-        #[arg(long, value_name = "PATH")]
-        paste_file: Option<std::path::PathBuf>,
-        /// The agent to carry it out, by name. Not given: Motus picks one.
-        #[arg(long)]
-        agent: Option<String>,
     },
     /// Call one MCP tool of the running Motus, with the same gate and desktop turn as an MCP client. Without a name: the tools. Prints the report as JSON; exit code 0 answered, 1 refused or failed, 2 arguments that cannot be read.
     Tool {
