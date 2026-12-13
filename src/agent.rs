@@ -3778,7 +3778,8 @@ pub async fn run_as<M: Model, W: World>(
                     "finish" if limits.acquisition => {
                         let summary = call.arguments["summary"].as_str().unwrap_or("").to_owned();
                         state.note(
-                            json!({ "tool": "finish", "status": "completed", "code": "answered" }),
+                            json!({ "tool": "finish", "arguments": recorded(&call.arguments),
+                        "status": "completed", "code": "answered" }),
                         );
                         break 'run ("completed", "answered".into(), summary, Vec::new());
                     }
@@ -3823,8 +3824,11 @@ pub async fn run_as<M: Model, W: World>(
                                         "acted_in": state.acted_in.contains(&front),
                                     }));
                                 }
-                                state.note(json!({ "tool": "finish", "status": "completed",
-                                "code": code }));
+                                // Its arguments as every step keeps them: a full finish
+                                // read as {} looked like an empty one (BUG-155).
+                                state.note(json!({ "tool": "finish",
+                                "arguments": recorded(&call.arguments),
+                                "status": "completed", "code": code }));
                                 break 'run ("completed", code.into(), summary, held);
                             }
                             Ok(_) => lacks.refusal(),
@@ -5660,6 +5664,18 @@ mod tests {
             .collect();
         assert_eq!(codes, ["ok", "ok", "checks_missing", "done"]);
         assert_eq!(report["steps"][1]["arguments"], json!({ "text_chars": 12 }));
+        // BUG-155: the finish that ended it keeps its arguments, counts only (planchet 865cb817).
+        let ended = &report["steps"][3]["arguments"];
+        assert!(
+            ended["summary_chars"].as_u64().is_some_and(|n| n > 0),
+            "{report}"
+        );
+        assert_eq!(
+            ended["checks"].as_array().map(Vec::len),
+            Some(1),
+            "{report}"
+        );
+        assert!(!ended.to_string().contains("\"old\""), "{report}");
         assert_eq!(report["verification"]["controls_acted_on"], 2);
         let sent: Vec<(&str, Value)> = desk
             .calls
