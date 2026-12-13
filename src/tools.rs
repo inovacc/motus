@@ -1669,6 +1669,10 @@ fn started_run_report(id: &str, report: &Value) -> Value {
 }
 
 impl crate::agent::World for LiveTools {
+    fn machine(&self) -> Option<String> {
+        Some(crate::machine::line())
+    }
+
     fn messages(&self) -> Vec<String> {
         if self.operation_id.is_empty() {
             return Vec::new();

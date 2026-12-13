@@ -163,6 +163,8 @@ pub enum Command {
     /// Motus's own model calls on the InovaCC Platform: its key and a check.
     #[command(subcommand)]
     Ai(AiAction),
+    /// Which Windows this is, in the one line Motus gives its own agent: Windows 10 or 11, version, build, architecture, interface language, and whether it is a virtual machine. Read from Windows, no network.
+    System,
     /// Print this program's commands as the Markdown of docs/COMMANDS.md.
     Commands,
 }

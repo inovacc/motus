@@ -1195,6 +1195,10 @@ impl<W> Acquiring<'_, W> {
 }
 
 impl<W: crate::agent::World + Sync> crate::agent::World for Acquiring<'_, W> {
+    fn machine(&self) -> Option<String> {
+        self.inner.machine()
+    }
+
     async fn call(&self, tool: &'static str, arguments: Value) -> Value {
         let refused = |fault: Fault| json!({ "status": "refused", "code": fault.code, "detail": fault.message });
         let keep =

@@ -74,6 +74,12 @@ pub trait World {
     /// Runs one tool and returns its report.
     fn call(&self, tool: &'static str, arguments: Value) -> impl Future<Output = Value> + Send;
 
+    /// Which Windows the run's desktop is, in one line, for the model to plan by (M-56); `None`
+    /// where it is not read (tests).
+    fn machine(&self) -> Option<String> {
+        None
+    }
+
     /// What the caller sent this run while it works (the hybrid mode), oldest first; each
     /// message is given once. None where no caller can write to the run.
     fn messages(&self) -> Vec<String> {
@@ -2538,8 +2544,13 @@ pub async fn run_as<M: Model, W: World>(
         checkpoint,
         operation,
     };
+    // The system the agent plans for: which Windows this is (M-56).
+    let system = match world.machine() {
+        Some(machine) => format!("{}\n\n{machine}", brief.system()),
+        None => brief.system(),
+    };
     let mut messages = vec![
-        json!({ "role": "system", "content": brief.system() }),
+        json!({ "role": "system", "content": system }),
         json!({ "role": "user", "content": objective }),
     ];
     let (mut calls, mut input_tokens, mut output_tokens) = (0u32, 0u64, 0u64);
@@ -3831,6 +3842,47 @@ mod tests {
 
     fn inspect() -> (&'static str, Value) {
         ("windows_inspect", json!({ "window": 7 }))
+    }
+
+    /// M-56: the line of the machine closes the system message the model gets; a world that
+    /// reads none adds nothing.
+    #[tokio::test]
+    async fn the_model_is_told_which_windows_it_runs_on() {
+        struct Machine;
+        impl World for Machine {
+            fn machine(&self) -> Option<String> {
+                Some("This machine: Windows 11 Pro, build 26100.1, x86_64.".into())
+            }
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                json!({ "status": "completed", "code": "ok" })
+            }
+        }
+        let system_of = |script: &Script| {
+            script.seen.lock().unwrap()[0][0]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let script = Script::of(vec![Ok(vec![finish(json!([]))])]);
+        let _ = run_as(
+            &Brief::default(),
+            "open the settings",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Machine,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let system = system_of(&script);
+        assert!(
+            system.ends_with("\n\nThis machine: Windows 11 Pro, build 26100.1, x86_64."),
+            "{system}"
+        );
+        let plain = Script::of(vec![Ok(vec![finish(json!([]))])]);
+        let _ = go(&plain, &Desk::new(), limits()).await;
+        assert!(!system_of(&plain).contains("This machine"));
     }
 
     /// BUG-122: a read-only objective without browse, refused an activation and a key, is told
