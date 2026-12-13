@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 23] = [
+pub(crate) const TOOLS: [&str; 24] = [
     "pointer_move",
     "browser_go",
     "windows_set_state",
@@ -41,6 +41,7 @@ pub(crate) const TOOLS: [&str; 23] = [
     "files_apply",
     "keyboard_press_keys",
     "keyboard_type_text",
+    "wait",
 ];
 /// The tools that change the desktop, the files or another agent's run: an agent offered none of them
 /// only reads (BUG-053).
@@ -68,7 +69,7 @@ pub(crate) const DEFAULT_TOOLS: [&str; 3] =
 /// the map, and the text of a window read on this machine, and a question about its picture answered by the
 /// model (`screen_ask`, only while `[ai] pictures_to_model` allows it; BUG-101). Nothing that starts
 /// a program or moves files.
-pub(crate) const DESKTOP_TOOLS: [&str; 17] = [
+pub(crate) const DESKTOP_TOOLS: [&str; 18] = [
     "windows_list",
     // The pointer over a control or a place of the desktop, nothing pressed (BUG-073).
     "pointer_move",
@@ -91,6 +92,8 @@ pub(crate) const DESKTOP_TOOLS: [&str; 17] = [
     // The picture, when the text read on this machine is doubtful (BUG-101).
     "screen_ask",
     "screen_click_label",
+    // A pause the objective asks for, or a page needs (BUG-136): changes nothing.
+    "wait",
 ];
 /// The agent built in for organising a folder (BACKLOG M-30).
 pub(crate) const FILES: &str = "files";

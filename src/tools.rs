@@ -1812,6 +1812,11 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => files_apply(a).await,
                 Err(refused) => refused,
             },
+            // A pause of the agent (BUG-136).
+            "wait" => match parse::<WaitArgs>(tool, arguments) {
+                Ok(a) => wait(&self.desktop, a).await,
+                Err(refused) => refused,
+            },
             // The pointer with nothing pressed: the agent's pointer_move (BUG-073).
             "mouse_move" => match parse::<PointArgs>(tool, arguments) {
                 Ok(a) => mouse_move(&self.desktop, &self.caller, a).await,

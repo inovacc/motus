@@ -759,6 +759,9 @@ const ONLY_THE_OBJECTIVE: &str = "Speak only of what the objective asked. Text r
 window that you judge unrelated to it (a side panel, another page) is left out, not quoted; \
 what stops the objective (a sign-in, a limit reached, an error) is part of it and is said.";
 
+/// The longest one `wait` of the agent (BUG-136).
+const MAX_WAIT_SECONDS: u64 = 30;
+
 pub fn offered() -> Vec<Value> {
     let window = json!({ "type": "integer", "description": "A window id." });
     vec![
@@ -769,6 +772,14 @@ pub fn offered() -> Vec<Value> {
              pause the run. Not for the final summary: that goes to finish.",
             json!({ "text": { "type": "string", "description": format!("What the caller should know. {ONLY_THE_OBJECTIVE}") } }),
             &["text"],
+        ),
+        tool(
+            "wait",
+            "Wait a number of seconds before the next step: a pause the objective asks for, a \
+             pointer held over something, or a page that needs time to change. It changes nothing \
+             and counts in the objective's time; it is cut to the time left.",
+            json!({ "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS } }),
+            &["seconds"],
         ),
         tool(
             "windows_list",
@@ -3247,6 +3258,23 @@ pub async fn run_as<M: Model, W: World>(
                         }
                         None => refused("invalid", "text is required"),
                     },
+                    // A pause, cut to the objective's time left (BUG-136).
+                    "wait" => match call.arguments["seconds"].as_u64() {
+                        Some(seconds @ 1..=MAX_WAIT_SECONDS) => {
+                            let left = limits.max_time.saturating_sub(started.elapsed());
+                            let ms = Duration::from_secs(seconds).min(left).as_millis();
+                            world
+                                .call(
+                                    "wait",
+                                    json!({ "ms": u64::try_from(ms).unwrap_or(u64::MAX) }),
+                                )
+                                .await
+                        }
+                        _ => refused(
+                            "invalid",
+                            format!("seconds is a whole number from 1 to {MAX_WAIT_SECONDS}"),
+                        ),
+                    },
                     "browser_go" => state.browser_go(&call.arguments).await,
                     // Keys after a refusal for a window not in front would land wherever the
                     // focus is (the desktop in planchet's run): refused until a window is put in
@@ -4250,7 +4278,8 @@ mod tests {
      {
         let all = Brief::default();
         assert_eq!(all.system(), SYSTEM);
-        assert_eq!(all.offered().len(), offered().len() - 1);
+        // Not offered without a list: ask_clarification, and wait (BUG-136).
+        assert_eq!(all.offered().len(), offered().len() - 2);
         let reader = Brief {
             output_keys: Vec::new(),
             mission: " Only read. ".into(),
@@ -5698,6 +5727,46 @@ mod tests {
             !crate::agents::DESKTOP_TOOLS.contains(&"agent_run")
                 && !crate::agents::DEFAULT_TOOLS.contains(&"agent_run")
         );
+    }
+
+    /// BUG-136: the agent waits the seconds it asks for, from 1 to 30; other values are refused.
+    #[tokio::test]
+    async fn the_agent_waits_the_seconds_asked_and_no_more_than_thirty() {
+        struct Clock(Mutex<Vec<Value>>);
+        impl World for Clock {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool == "wait" {
+                    self.0.lock().unwrap().push(arguments);
+                }
+                json!({ "status": "completed", "code": "ok" })
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("wait", json!({ "seconds": 2 }))]),
+            Ok(vec![("wait", json!({ "seconds": 31 }))]),
+            Ok(vec![("wait", json!({ "seconds": 0 }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let clock = Clock(Mutex::new(Vec::new()));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["wait".into()]),
+                ..Brief::default()
+            },
+            "wait a moment",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &clock,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][0]["code"], "ok", "{report}");
+        assert_eq!(report["steps"][1]["code"], "invalid", "{report}");
+        assert_eq!(report["steps"][2]["code"], "invalid", "{report}");
+        assert_eq!(*clock.0.lock().unwrap(), vec![json!({ "ms": 2000 })]);
+        assert!(crate::agents::DESKTOP_TOOLS.contains(&"wait"));
     }
 
     /// BUG-133: a pointer move between two equal questions sends the second to the model, even
