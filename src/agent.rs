@@ -2977,16 +2977,16 @@ pub async fn run_as<M: Model, W: World>(
                         _ => refused("invalid", "window and question are required"),
                     },
                     "message_caller" => match call.arguments["text"].as_str() {
-                        Some(text) => match {
+                        Some(text) => {
                             let (text, withheld) = crate::tools::withhold_secrets(text);
                             state.secrets_withheld += withheld;
-                            world.tell_caller(&text)
-                        } {
-                            Ok(()) => {
-                                json!({ "action": "message_caller", "status": "completed", "code": "ok" })
+                            match world.tell_caller(&text) {
+                                Ok(()) => {
+                                    json!({ "action": "message_caller", "status": "completed", "code": "ok" })
+                                }
+                                Err(why) => refused("not_available", why),
                             }
-                            Err(why) => refused("not_available", why),
-                        },
+                        }
                         None => refused("invalid", "text is required"),
                     },
                     "browser_go" => state.browser_go(&call.arguments).await,
@@ -3025,6 +3025,10 @@ pub async fn run_as<M: Model, W: World>(
                             if !agent.is_empty() && !objective.is_empty() =>
                         {
                             state.started += 1;
+                            // The objective the model wrote for another run is kept in that run's
+                            // record and report: a credential in it is not (BUG-069, Codex).
+                            let (objective, withheld) = crate::tools::withhold_secrets(objective);
+                            state.secrets_withheld += withheld;
                             // The run it starts changes the desktop only if this objective may.
                             world.call("agent_run", json!({ "agent": agent, "objective": objective, "allow_mutations": limits.allow_mutations, "browse": limits.browse })).await
                         }
@@ -3141,6 +3145,16 @@ pub async fn run_as<M: Model, W: World>(
                                 Some(questions)
                             });
                         if let Some(questions) = questions {
+                            // The questions reach the caller as written: a credential in them does not (BUG-069).
+                            let questions: Vec<String> = questions
+                                .iter()
+                                .map(|question| {
+                                    let (question, withheld) =
+                                        crate::tools::withhold_secrets(question);
+                                    state.secrets_withheld += withheld;
+                                    question
+                                })
+                                .collect();
                             let summary = questions
                                 .iter()
                                 .enumerate()
@@ -6375,13 +6389,18 @@ mod tests {
         assert_eq!(report["steps"][2]["code"], "invalid", "{report}");
     }
 
-    /// BUG-069: a credential's value read off the screen does not reach the caller, in a message
-    /// or in the summary; the rest of what the model said does, and the report counts what left.
+    /// BUG-069: a credential's value read off the screen does not reach the caller, in a message,
+    /// the summary, a clarification question or the objective of another run; the rest of what
+    /// the model said does, and the report counts what left.
     #[tokio::test]
     async fn a_value_shaped_like_a_credential_is_withheld_from_the_caller() {
         struct Told(Mutex<Vec<String>>);
         impl World for Told {
-            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool == "agent_run" {
+                    let objective = arguments["objective"].as_str().unwrap_or_default();
+                    self.0.lock().unwrap().push(format!("run: {objective}"));
+                }
                 json!({ "status": "completed", "code": "ok", "windows": [] })
             }
             fn tell_caller(&self, text: &str) -> Result<(), String> {
@@ -6420,6 +6439,45 @@ mod tests {
         assert_eq!(
             report["summary"],
             format!("user ana, senha = {w}"),
+            "{report}"
+        );
+        assert_eq!(report["secrets_withheld"], 2, "{report}");
+
+        // The objective of another run and a clarification question (Codex).
+        let told = Told(Mutex::new(Vec::new()));
+        let script = Script::of(vec![
+            Ok(vec![(
+                "agent_run",
+                json!({ "agent": "filler", "objective": "sign in with password: hunter-two" }),
+            )]),
+            Ok(vec![(
+                "ask_clarification",
+                json!({ "questions": ["Is senha = abc the one to use?"] }),
+            )]),
+        ]);
+        let brief = Brief {
+            tools: Some(vec!["agent_run".into()]),
+            allow_clarification: true,
+            ..Brief::default()
+        };
+        let report = run_as(
+            &brief,
+            "sign in",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &told,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            *told.0.lock().unwrap(),
+            [format!("run: sign in with password: {w}")]
+        );
+        assert_eq!(
+            report["clarification_questions"],
+            json!([format!("Is senha = {w} the one to use?")]),
             "{report}"
         );
         assert_eq!(report["secrets_withheld"], 2, "{report}");

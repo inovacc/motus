@@ -5024,7 +5024,27 @@ pub(crate) fn withhold_secrets(text: &str) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
     let mut count = 0usize;
     let mut rest = text;
+    let pem = ["-----", "BEGIN"].concat();
     while let Some(start) = rest.find(in_run) {
+        // A PEM block is withheld whole, header to footer (or to the end when the footer is
+        // cut): its body lines hold `/`, which the long-run shape leaves out (Codex).
+        if rest[start..].starts_with(pem.as_str()) {
+            let block = &rest[start..];
+            let end = block
+                .find("-----END")
+                .and_then(|at| {
+                    let footer = &block[at + "-----END".len()..];
+                    footer
+                        .find("-----")
+                        .map(|close| at + "-----END".len() + close + "-----".len())
+                })
+                .map_or(rest.len(), |n| start + n);
+            out.push_str(&rest[..start]);
+            out.push_str(WITHHELD);
+            count += 1;
+            rest = &rest[end..];
+            continue;
+        }
         let end = rest[start..]
             .find(|c: char| !in_run(c))
             .map_or(rest.len(), |n| start + n);
@@ -10205,6 +10225,17 @@ mod tests {
         assert_eq!((text, n), (format!("client secret: {w}, client id: 42"), 1));
         let (text, n) = withhold_secrets(&format!("Senha = {value}; rows = 3"));
         assert_eq!((text, n), (format!("Senha = {w}; rows = 3"), 1));
+        // A PEM block goes whole, header to footer, and so does one whose footer was cut.
+        let dash = "-----";
+        let block = format!(
+            "{dash}{} PRIVATE KEY{dash}\nAbC/dEf+gh12\n{dash}END PRIVATE KEY{dash}",
+            "BEGIN"
+        );
+        let (text, n) = withhold_secrets(&format!("the file holds {block} and more"));
+        assert_eq!((text, n), (format!("the file holds {w} and more"), 1));
+        let cut = format!("{dash}{} PRIVATE KEY{dash}\nAbC/dEf+gh12", "BEGIN");
+        let (text, n) = withhold_secrets(&format!("the file holds {cut}"));
+        assert_eq!((text, n), (format!("the file holds {w}"), 1));
         // A JSON answer keeps its shape.
         let answer = json!({ "rows": 3, "password": value, "fields": 2 });
         let (text, n) = withhold_secrets(&answer.to_string());
