@@ -2524,6 +2524,13 @@ fn recorded_selector(selector: &str) -> String {
     let mut text_chars = 0usize;
     for part in inner.split(';') {
         match part.split_once(':') {
+            // An ID is a control's number; one holding anything else may be page text (Codex).
+            Some((key, value))
+                if key.trim().eq_ignore_ascii_case("ID")
+                    && !value.trim().chars().all(|c| c.is_ascii_digit()) =>
+            {
+                text_chars = text_chars.saturating_add(value.chars().count());
+            }
             Some((key, _))
                 if SELECTOR_SHAPE.contains(&key.trim().to_ascii_uppercase().as_str()) =>
             {
@@ -4583,6 +4590,14 @@ mod tests {
         assert_eq!(recorded_selector("a; b]"), "[TEXT_CHARS:5]");
         assert_eq!(recorded_selector("[NAME:a; b]"), "[TEXT_CHARS:3]");
         assert_eq!(recorded_selector("[]"), "[TEXT_CHARS:0]");
+        assert_eq!(
+            recorded_selector("[CLASS:Static; ID:12]"),
+            "[CLASS:Static; ID:12]"
+        );
+        assert_eq!(
+            recorded_selector("[CLASS:Static; ID:ab 1]"),
+            "[CLASS:Static; TEXT_CHARS:4]"
+        );
     }
 
     /// BUG-115: a step keeps no text the model wrote, at any depth; places and fixed words stay.
