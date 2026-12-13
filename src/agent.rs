@@ -1143,10 +1143,19 @@ impl<W: World> Run<'_, W> {
             // Where a browser draws its page, on the screen: an element inside it is the page's,
             // one outside (the address bar, the tabs) the browser's own.
             let page = page_area(&report);
+            let mut counts = MapCounts {
+                controls: by_selector.len(),
+                ..MapCounts::default()
+            };
             // The elements accessibility shows (a page's fields and buttons) enter the map under a
             // selector of their own, and the model is told it in the same row.
             for element in report["elements"].as_array_mut().into_iter().flatten() {
-                if let Some(selector) = element_selector(element, &by_selector) {
+                let selector = element_selector(element, &by_selector);
+                counts.element(
+                    element["kind"].as_str().unwrap_or("other"),
+                    selector.as_ref().map(|_| ()).map_err(|why| *why),
+                );
+                if let Ok(selector) = selector {
                     element["in_page"] = json!(page.is_some_and(|area| centre_in(element, area)));
                     element["selector"] = json!(selector);
                     element["actions"] =
@@ -1157,6 +1166,7 @@ impl<W: World> Run<'_, W> {
                     by_selector.insert(selector, element_as_control(element));
                 }
             }
+            report["map_counts"] = counts.json();
             for (selector, row) in &by_selector {
                 if let Some(text) = row["text"].as_str() {
                     self.seen.field(window, selector, text);
@@ -2403,24 +2413,81 @@ fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'sta
     }
 }
 
-/// The selector an accessibility element is given in the map: its kind and its name. None for an
-/// element nobody could point at (no name, off the screen, no place) or when nine others already
+/// The selector an accessibility element is given in the map: its kind and its name. For an
+/// element nobody could point at, why not (BUG-128): `no_name`, `long_name` (over 80 characters),
+/// `bracket` (a `]` in the name), `unplaced`, `offscreen`, or `nine_alike` when nine others already
 /// have that kind and name.
-fn element_selector(element: &Value, taken: &BTreeMap<String, Value>) -> Option<String> {
+fn element_selector(
+    element: &Value,
+    taken: &BTreeMap<String, Value>,
+) -> Result<String, &'static str> {
     let name = element["name"]
         .as_str()
         .map(str::trim)
-        .filter(|name| !name.is_empty() && name.chars().count() <= 80 && !name.contains(']'))?;
+        .filter(|name| !name.is_empty())
+        .ok_or("no_name")?;
+    if name.chars().count() > 80 {
+        return Err("long_name");
+    }
+    if name.contains(']') {
+        return Err("bracket");
+    }
     let kind = element["kind"].as_str().unwrap_or("other");
     let side = |name: &str| element["position"][name].as_i64();
     let placed = matches!((side("left"), side("top"), side("right"), side("bottom")), (Some(l), Some(t), Some(r), Some(b)) if r > l && b > t);
-    if !placed || element["offscreen"] == true {
-        return None;
+    if !placed {
+        return Err("unplaced");
+    }
+    if element["offscreen"] == true {
+        return Err("offscreen");
     }
     let first = format!("[ELEMENT:{kind}; NAME:{name}]");
     std::iter::once(first)
         .chain((2..=9).map(|n| format!("[ELEMENT:{kind}; NAME:{name}; N:{n}]")))
         .find(|selector| !taken.contains_key(selector))
+        .ok_or("nine_alike")
+}
+
+/// What a map held, by counts only (BUG-128): the controls, and per kind of accessibility element
+/// how many there were, how many got a selector, and why the others did not. Never a name.
+#[derive(Default)]
+struct MapCounts {
+    controls: usize,
+    kinds: BTreeMap<String, (usize, usize)>,
+    without: BTreeMap<String, BTreeMap<&'static str, usize>>,
+}
+
+impl MapCounts {
+    fn element(&mut self, kind: &str, selector: Result<(), &'static str>) {
+        let row = self.kinds.entry(kind.to_owned()).or_default();
+        row.0 += 1;
+        match selector {
+            Ok(()) => row.1 += 1,
+            Err(why) => {
+                *self
+                    .without
+                    .entry(kind.to_owned())
+                    .or_default()
+                    .entry(why)
+                    .or_default() += 1;
+            }
+        }
+    }
+
+    fn json(&self) -> Value {
+        let kinds: serde_json::Map<String, Value> = self
+            .kinds
+            .iter()
+            .map(|(kind, (all, selected))| {
+                let mut row = json!({ "elements": all, "with_selector": selected });
+                if let Some(why) = self.without.get(kind) {
+                    row["without_selector"] = json!(why);
+                }
+                (kind.clone(), row)
+            })
+            .collect();
+        json!({ "controls": self.controls, "elements": kinds })
+    }
 }
 
 /// What the loop can do to an accessibility element of this kind with the pointer and the keyboard.
@@ -3590,6 +3657,11 @@ pub async fn run_as<M: Model, W: World>(
             {
                 step["detail"] = json!(why);
             }
+            // What a map held, by counts only, so a missing control can be told from a reading
+            // that did not look for it (BUG-128).
+            if !report["map_counts"].is_null() {
+                step["map_counts"] = report["map_counts"].clone();
+            }
             // A typing read back: whether the field held it, and what kind of control had the focus
             // (never its text). A reading of a window clears the mark (BUG-129).
             if call.name == "keyboard_type_text" && step["code"] == "ok" {
@@ -3951,6 +4023,50 @@ mod tests {
         let other = json!({ "status": "completed", "code": "ok", "text": "x", "position": 3 });
         assert_eq!(super::told(&other), other);
         assert!(super::for_model(&report).len() < report.to_string().len() / 2);
+    }
+
+    /// BUG-128: an element left out of the map says why, and the map's counts name no element.
+    #[test]
+    fn an_element_without_a_selector_is_counted_with_its_reason() {
+        let placed = json!({ "left": 1, "top": 2, "right": 30, "bottom": 40 });
+        let taken = BTreeMap::new();
+        let element = |name: &str, position: &Value, offscreen: bool| json!({ "kind": "button", "name": name, "position": position, "offscreen": offscreen });
+        let long = "x".repeat(81);
+        let cases = [
+            (element("", &placed, false), Err("no_name")),
+            (element(&long, &placed, false), Err("long_name")),
+            (element("a]", &placed, false), Err("bracket")),
+            (element("Go", &Value::Null, false), Err("unplaced")),
+            (element("Go", &placed, true), Err("offscreen")),
+        ];
+        let mut counts = MapCounts::default();
+        for (row, why) in &cases {
+            let got = element_selector(row, &taken);
+            assert_eq!(got.as_ref().map(|_| ()).map_err(|why| *why), *why, "{row}");
+            counts.element("button", got.map(|_| ()));
+        }
+        let named = element("Stop", &placed, false);
+        let got = element_selector(&named, &taken);
+        assert_eq!(got.as_deref(), Ok("[ELEMENT:button; NAME:Stop]"));
+        counts.element("button", got.map(|_| ()));
+        let full: BTreeMap<String, Value> =
+            std::iter::once("[ELEMENT:button; NAME:Stop]".to_owned())
+                .chain((2..=9).map(|n| format!("[ELEMENT:button; NAME:Stop; N:{n}]")))
+                .map(|s| (s, Value::Null))
+                .collect();
+        assert_eq!(element_selector(&named, &full), Err("nine_alike"));
+        let told = counts.json();
+        assert_eq!(told["elements"]["button"]["elements"], 6, "{told}");
+        assert_eq!(told["elements"]["button"]["with_selector"], 1, "{told}");
+        assert_eq!(
+            told["elements"]["button"]["without_selector"]["no_name"], 1,
+            "{told}"
+        );
+        assert_eq!(
+            told["elements"]["button"]["without_selector"]["offscreen"], 1,
+            "{told}"
+        );
+        assert!(!told.to_string().contains("Stop"), "{told}");
     }
 
     /// BUG-123: the summary of finish and the reason of give_up are about the objective only; text
