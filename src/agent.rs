@@ -152,6 +152,9 @@ const READS_REPEAT: &str = "this reading answered the same thing several times i
      call finish or give_up now and say what was done and what the window shows; if the text read is doubtful, ask screen_ask about the window; if you are waiting for it to change, \
      use screen_changed";
 
+/// What the first refusal of a request says about asking it again (BUG-126).
+const ASKED_AGAIN: &str = "the same request again ends the objective for the person (needs_operator): take another way; for a label that is not read, windows_inspect the window and act on the control by its selector";
+
 /// Why a repeat of an act that changed nothing is not run (BUG-070).
 const REPEATS_UNCHANGED: &str = "this same request changed nothing on the screen a moment ago and the \
      window has not changed since: it is not run again. The state it was for may already be on \
@@ -231,7 +234,8 @@ fn gave_up_unsaid(steps: &[Value]) -> String {
         let (Some(tool), Some(code)) = (step["tool"].as_str(), step["code"].as_str()) else {
             continue;
         };
-        if code == "ok" {
+        // The give_up asked for its reason (BUG-127) is the ending itself, not what the run met.
+        if code == "ok" || (tool == "give_up" && code == "reason_missing") {
             continue;
         }
         match met.iter_mut().find(|(t, c, _)| t == tool && c == code) {
@@ -838,6 +842,8 @@ struct Run<'a, W> {
     skipped: u32,
     /// Credential-shaped values left out of what the model told its caller (BUG-069).
     secrets_withheld: usize,
+    /// A `give_up` with no reason was refused once already (BUG-127).
+    asked_for_reason: bool,
     /// The runs of other agents this objective started.
     started: u32,
     steps: Vec<Value>,
@@ -2656,6 +2662,7 @@ pub async fn run_as<M: Model, W: World>(
         asked: BTreeMap::new(),
         skipped: 0,
         secrets_withheld: 0,
+        asked_for_reason: false,
         started: 0,
         steps: Vec::new(),
         clarification_questions: None,
@@ -2672,6 +2679,8 @@ pub async fn run_as<M: Model, W: World>(
         json!({ "role": "user", "content": objective }),
     ];
     let (mut calls, mut input_tokens, mut output_tokens) = (0u32, 0u64, 0u64);
+    // The tokens of the last request to the model: the next one is judged by it (BUG-125).
+    let mut last_request_tokens = 0u64;
     let mut served_by: Option<String> = None;
     let mut model_ms = 0u128;
     // (tool, arguments, code) of every step that was not ok: the same one twice ends the run.
@@ -2740,13 +2749,17 @@ pub async fn run_as<M: Model, W: World>(
                 Vec::new(),
             );
         }
-        if input_tokens + output_tokens >= limits.max_tokens {
+        // The next request is about as large as the last one, or larger (the history grows): one
+        // that would cross the budget is not made (BUG-125: 416658 of 400000).
+        let used = input_tokens + output_tokens;
+        if used >= limits.max_tokens || used.saturating_add(last_request_tokens) > limits.max_tokens
+        {
             break (
                 "failed",
                 "token_limit".into(),
                 format!(
-                    "not finished after {} tokens (the budget is {}){}",
-                    input_tokens + output_tokens,
+                    "not finished after {used} tokens: the next request, about {last_request_tokens} \
+                     like the last, would pass the budget of {}{}",
                     limits.max_tokens,
                     not_checked(&offered)
                 ),
@@ -2781,6 +2794,7 @@ pub async fn run_as<M: Model, W: World>(
         };
         input_tokens += answer.input_tokens;
         output_tokens += answer.output_tokens;
+        last_request_tokens = answer.input_tokens + answer.output_tokens;
         if answer.model.is_some() {
             served_by.clone_from(&answer.model);
         }
@@ -3261,6 +3275,21 @@ pub async fn run_as<M: Model, W: World>(
                             }
                         }
                     }
+                    // A give_up with no reason is asked once for its blocker, like a finish with no
+                    // summary (BUG-127).
+                    "give_up"
+                        if !state.asked_for_reason
+                            && call.arguments["reason"]
+                                .as_str()
+                                .is_none_or(|r| r.trim().is_empty()) =>
+                    {
+                        state.asked_for_reason = true;
+                        refused(
+                            "reason_missing",
+                            "give_up needs its reason: the precise blocker that stops the objective \
+                             and what remains; or take another way",
+                        )
+                    }
                     "give_up" => {
                         let reason = call.arguments["reason"].as_str().unwrap_or("").trim();
                         // No reason from the model: the person still learns why, from what the run met (BUG-121).
@@ -3553,6 +3582,8 @@ pub async fn run_as<M: Model, W: World>(
                     );
                 }
                 refusals.push(seen);
+                // The model is told what a repeat does, so it takes another way (BUG-126).
+                report["if_asked_again"] = json!(ASKED_AGAIN);
             }
             // A window brought to the front on purpose: answers that named no window start again, and
             // they no longer count against the window that answered last.
@@ -7378,7 +7409,9 @@ a" })]
             Ok(vec![missing()]),
             // A different request each time: two identical refusals would end the run by themselves.
             Ok(vec![("windows_inspect", json!({ "window": "seven" }))]),
+            // BUG-127: the first give_up with no reason is asked for it; the second ends the run.
             Ok(vec![("give_up", json!({ "reason": "  " }))]),
+            Ok(vec![("give_up", json!({ "reason": "" }))]),
         ]);
         let report = go(&script, &Desk::new(), limits()).await;
         assert_eq!(report["code"], "needs_operator", "{report}");
@@ -7387,13 +7420,25 @@ a" })]
             "the agent gave up without saying why; not ok on the way: windows_inspect invalid (2 times)",
             "{report}"
         );
-        let script = Script::of(vec![Ok(vec![("give_up", json!({}))])]);
+        assert_eq!(report["usage"]["model_calls"], 4, "{report}");
+        let script = Script::of(vec![
+            Ok(vec![("give_up", json!({}))]),
+            Ok(vec![("give_up", json!({}))]),
+        ]);
         let report = go(&script, &Desk::new(), limits()).await;
         assert_eq!(
             report["summary"],
             "the agent gave up without saying why; every call of this run answered ok",
             "{report}"
         );
+        // The refusal asked for the blocker, and a reason given after it is kept.
+        let script = Script::of(vec![
+            Ok(vec![("give_up", json!({}))]),
+            Ok(vec![("give_up", json!({ "reason": "no such window" }))]),
+        ]);
+        let report = go(&script, &Desk::new(), limits()).await;
+        assert_eq!(report["summary"], "no such window", "{report}");
+        assert_eq!(report["steps"][0]["code"], "reason_missing", "{report}");
         // A reason given is kept as it is.
         let script = Script::of(vec![Ok(vec![(
             "give_up",
@@ -8134,13 +8179,19 @@ a" })]
             "{summary}"
         );
         // The same request refused twice ends the run for the person: it says the answer too.
-        let report = go(
-            &Script::of(vec![refused(1), refused(1)]),
-            &Desk::new(),
-            limits(),
-        )
-        .await;
+        let script = Script::of(vec![refused(1), refused(1)]);
+        let report = go(&script, &Desk::new(), limits()).await;
         assert_eq!(report["code"], "needs_operator", "{report}");
+        // BUG-126: the first refusal told the model that asking it again ends the objective.
+        let seen = script.seen.lock().unwrap();
+        let warned = seen[1].iter().any(|m| {
+            m["role"] == "tool"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("if_asked_again") && c.contains("needs_operator"))
+        });
+        assert!(warned, "{:?}", seen[1]);
+        drop(seen);
         let summary = report["summary"].as_str().unwrap_or_default();
         assert!(
             summary.ends_with("; not checked: window 7 is in front"),
@@ -8158,6 +8209,25 @@ a" })]
         assert_eq!(report["code"], "token_limit", "{report}");
         assert_eq!(report["status"], "failed");
         assert_eq!(report["usage"]["model_calls"], 1);
+
+        // BUG-125: a request that the last one's size says would cross the budget is not made.
+        // 110 tokens used, 110 more would make 220: a budget of 219 stops before the second
+        // request, a budget of 220 lets it be made.
+        for (budget, calls) in [(219, 1), (220, 2)] {
+            let script = Script::of(vec![
+                Ok(vec![inspect()]),
+                Ok(vec![inspect()]),
+                Ok(vec![inspect()]),
+            ]);
+            let mut small = limits();
+            small.max_tokens = budget;
+            let report = go(&script, &Desk::new(), small).await;
+            assert_eq!(report["code"], "token_limit", "{budget}: {report}");
+            assert_eq!(report["usage"]["model_calls"], calls, "{budget}: {report}");
+            let used = report["usage"]["input_tokens"].as_u64().unwrap()
+                + report["usage"]["output_tokens"].as_u64().unwrap();
+            assert!(used <= budget, "{budget}: {used}");
+        }
     }
 
     #[tokio::test]
