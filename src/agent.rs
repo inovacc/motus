@@ -3074,12 +3074,16 @@ pub async fn run_as<M: Model, W: World>(
                     // Keys after a refusal for a window not in front would land wherever the
                     // focus is (the desktop in planchet's run): refused until a window is put in
                     // front (BUG-130).
-                    "keyboard_press_keys" | "keyboard_type_text" if state.not_in_front => refused(
-                        "activate_first",
-                        "the last act was refused because its window was not in front, and nothing \
+                    "keyboard_press_keys" | "keyboard_type_text"
+                        if state.not_in_front && brief.offers("windows_activate") =>
+                    {
+                        refused(
+                            "activate_first",
+                            "the last act was refused because its window was not in front, and nothing \
                          has put a window in front since: keys now would go wherever the focus is. \
                          Use windows_activate on the window you mean first",
-                    ),
+                        )
+                    }
                     // Enter right after a typing the field did not hold sends what is not there:
                     // refused once, until the field is read (BUG-129).
                     "keyboard_press_keys"
@@ -3515,7 +3519,7 @@ pub async fn run_as<M: Model, W: World>(
             let code = report["code"].as_str().unwrap_or("ok").to_owned();
             if code == "window_not_foreground" {
                 state.not_in_front = true;
-            } else if report["status"] == "completed"
+            } else if answered_ok(&report)
                 && (call.name == "windows_activate"
                     || (FRONTING_TOOLS.contains(&call.name.as_str())
                         && !KEY_TOOLS.contains(&call.name.as_str())))
@@ -7794,6 +7798,29 @@ a" })]
         );
         // The refused keys never reached the desktop: one refused press and one after activate.
         assert_eq!(*world.0.lock().unwrap(), 2, "{report}");
+
+        // An objective offered only keys has no way to put a window in front: not held back (Codex).
+        let script = Script::of(vec![
+            Ok(vec![key("enter")]),
+            Ok(vec![key("tab")]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let world = Behind(Mutex::new(0));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["keyboard_press_keys".into()]),
+                ..Brief::default()
+            },
+            "send it",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][1]["code"], "ok", "{report}");
     }
 
     /// BUG-129: a typing the field did not hold is recorded as such, and Enter right after it is
