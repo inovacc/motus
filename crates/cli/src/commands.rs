@@ -88,6 +88,9 @@ pub enum Command {
         /// The clipboard holds a secret you put there (a password): a paste goes only into a password field.
         #[arg(long)]
         clipboard_secret: bool,
+        /// A file whose text Motus puts on the clipboard for the objective to paste with ctrl+v, so a text longer than an objective may be is never typed into it; the text the clipboard held is put back after the run (an image or files on it are not).
+        #[arg(long, value_name = "PATH")]
+        paste_file: Option<std::path::PathBuf>,
         /// The agent to carry it out, by name. Not given: Motus picks one.
         #[arg(long)]
         agent: Option<String>,

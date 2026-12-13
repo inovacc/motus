@@ -1006,14 +1006,130 @@ pub fn objective(
     browse: bool,
     clipboard_secret: bool,
     agent: Option<String>,
+    paste: Option<std::path::PathBuf>,
 ) -> Outcome {
+    // A payload longer than an objective may be goes on the clipboard, never into the objective's
+    // text; the objective is told to paste it (BUG-071).
+    let (text, payload) = match paste {
+        None => (text, None),
+        Some(_) if clipboard_secret => {
+            return Err("--paste-file puts your file on the clipboard, and --clipboard-secret says the clipboard holds a secret: use one of them".into());
+        }
+        Some(path) => {
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("--paste-file {}: {e}", path.display()))?;
+            let payload = paste_payload(bytes)
+                .map_err(|e| format!("--paste-file {}: {e}", path.display()))?;
+            let text = with_paste(&text, payload.chars().count());
+            // Checked before the clipboard is touched: the engine refuses a longer one (Codex).
+            let chars = text.chars().count();
+            if chars > OBJECTIVE_MOST {
+                return Err(format!(
+                    "with --paste-file the objective gets one more sentence and is {chars} characters; the most is {OBJECTIVE_MOST}: shorten the objective"
+                )
+                .into());
+            }
+            (text, Some(payload))
+        }
+    };
+    let mut pasted = match payload {
+        Some(payload) => {
+            // The person's text on the clipboard, put back after the run.
+            let before = win32::clipboard::read_text().ok().flatten();
+            win32::clipboard::write_text(&payload)
+                .map_err(|e| format!("the clipboard could not take the file: {e}"))?;
+            Some(Pasted {
+                payload,
+                before,
+                restored: false,
+            })
+        }
+        None => None,
+    };
     // `browse` reads only, besides the web addresses it may open (BACKLOG M-51).
     let arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "clipboard_secret": clipboard_secret, "agent": agent });
-    let report = engine_call("motus-do", "motus_execute", &arguments)?;
+    let report = engine_call("motus-do", "motus_execute", &arguments);
+    if let Some(pasted) = pasted.as_mut() {
+        lines(&pasted.restore());
+    }
+    let report = report?;
     for line in objective_lines(&report) {
         lines(&line);
     }
     Ok(u8::from(report["status"] != "completed"))
+}
+
+#[cfg(feature = "server")]
+/// The most characters an objective may have, as `motus_execute` takes it.
+const OBJECTIVE_MOST: usize = 4000;
+
+#[cfg(feature = "server")]
+/// The file a `--paste-file` put on the clipboard, and the text the clipboard held before. Put back
+/// at the end, and on a panic too (dropped); a process ended by Ctrl+C leaves the file there.
+struct Pasted {
+    payload: String,
+    before: Option<String>,
+    restored: bool,
+}
+
+#[cfg(feature = "server")]
+impl Pasted {
+    /// Puts the earlier text back, only while the clipboard still holds the file: what the person
+    /// copied during the run stays. Only text is kept: an image or files that were on the
+    /// clipboard are not put back (Codex). The line says which.
+    fn restore(&mut self) -> String {
+        self.restored = true;
+        let still = win32::clipboard::read_text().ok().flatten();
+        match (
+            still.as_deref() == Some(self.payload.as_str()),
+            &self.before,
+        ) {
+            (true, Some(before)) => match win32::clipboard::write_text(before) {
+                Ok(()) => "the clipboard holds again the text it held before".to_owned(),
+                Err(e) => format!("the clipboard still holds the file: {e}"),
+            },
+            (true, None) => {
+                "the clipboard still holds the file (it held no text before)".to_owned()
+            }
+            (false, _) => "the clipboard changed during the run and was left as it is".to_owned(),
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl Drop for Pasted {
+    fn drop(&mut self) {
+        if !self.restored {
+            let _ = self.restore();
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+/// The text of a `--paste-file`: UTF-8, not empty, and small enough for the clipboard (BUG-071).
+fn paste_payload(bytes: Vec<u8>) -> Result<String, String> {
+    let text = String::from_utf8(bytes).map_err(|_| "the file is not UTF-8 text".to_owned())?;
+    if text.is_empty() {
+        return Err("the file is empty".into());
+    }
+    // UTF-16 units and the closing NUL, as the clipboard stores them.
+    let units = text.encode_utf16().count().checked_add(1);
+    match units.and_then(|u| u.checked_mul(2)) {
+        Some(bytes) if bytes <= win32::clipboard::MAX_CLIPBOARD_BYTES => Ok(text),
+        _ => Err(format!(
+            "the file is longer than the clipboard takes ({} bytes)",
+            win32::clipboard::MAX_CLIPBOARD_BYTES
+        )),
+    }
+}
+
+#[cfg(feature = "server")]
+/// The objective with the sentence that tells it the clipboard holds the caller's text: its size
+/// only, never the text (BUG-071).
+fn with_paste(objective: &str, chars: usize) -> String {
+    format!(
+        "{objective}\n\nThe clipboard holds the text the caller gave for this objective ({chars} characters). Where the objective puts it, paste it with ctrl+v; do not type it and do not read it back."
+    )
 }
 
 #[cfg(feature = "server")]
@@ -1758,6 +1874,44 @@ mod operation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-071: the file is taken as UTF-8 text up to what the clipboard holds, the edge and one
+    /// past it; the objective names its size and never its text.
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_paste_file_is_checked_and_only_its_size_reaches_the_objective() {
+        assert!(paste_payload(Vec::new()).is_err());
+        assert!(paste_payload(vec![0xff, 0xfe]).is_err());
+        assert_eq!(paste_payload(b"a|b".to_vec()).as_deref(), Ok("a|b"));
+        // The clipboard keeps UTF-16 units and a closing NUL.
+        let most = win32::clipboard::MAX_CLIPBOARD_BYTES / 2 - 1;
+        assert!(paste_payload("x".repeat(most).into_bytes()).is_ok());
+        assert!(paste_payload("x".repeat(most + 1).into_bytes()).is_err());
+        let objective = with_paste("paste the line into the console", 2100);
+        assert!(objective.starts_with("paste the line into the console\n\n"));
+        assert!(objective.contains("(2100 characters)") && objective.contains("ctrl+v"));
+        // The objective with its sentence is checked against what motus_execute takes, before the
+        // clipboard is touched (the refusal comes first, so this test writes no clipboard).
+        let sentence = with_paste("", 1).chars().count();
+        let fits = "o".repeat(OBJECTIVE_MOST - sentence);
+        assert_eq!(with_paste(&fits, 1).chars().count(), OBJECTIVE_MOST);
+        let file =
+            std::env::temp_dir().join(format!("motus-paste-test-{}.txt", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        let lines: Lines = Arc::new(|_: &str| {});
+        let refused = super::objective(
+            lines,
+            format!("{fits}o"),
+            false,
+            false,
+            false,
+            None,
+            Some(file.clone()),
+        );
+        let _ = std::fs::remove_file(&file);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("shorten the objective"), "{refused}");
+    }
 
     #[cfg(feature = "server")]
     #[test]
