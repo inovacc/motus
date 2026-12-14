@@ -154,6 +154,10 @@ pub struct Layer {
     /// For a popup menu, the window owning it, as its thread says (`hwndMenuOwner`): that window's
     /// top level and root owner. `None` for any other window, or when it cannot be read (BUG-178).
     pub menu_owner: Option<(WindowId, WindowId)>,
+    /// The process that made it; 0 when Windows would not say. A popup menu of mmc is owned by a
+    /// window of its own, a new one per menu (planchet rc.28): only the process ties it to the
+    /// window that opened it (BUG-178).
+    pub process: u32,
 }
 
 /// Every shown top-level window, topmost first, but the taskbar and click-through overlays (a
@@ -214,7 +218,8 @@ fn layer(hwnd: HWND, keep: Option<WindowId>) -> Option<Layer> {
                 _ => break,
             }
         }
-        let thread = GetWindowThreadProcessId(hwnd, None);
+        let mut process = 0u32;
+        let thread = GetWindowThreadProcessId(hwnd, Some(&mut process));
         Some(Layer {
             id: WindowId(hwnd.0 as isize as i64),
             bounds,
@@ -226,6 +231,7 @@ fn layer(hwnd: HWND, keep: Option<WindowId>) -> Option<Layer> {
                 .then(|| menu_owner_of(hwnd))
                 .flatten()
                 .map(|(root, owner)| (WindowId(root), WindowId(owner))),
+            process,
         })
     }
 }
@@ -467,9 +473,41 @@ pub fn point_belongs_to(x: i32, y: i32, aim: WindowId) -> bool {
     // the target, or owned with it. Only read on the way to a refusal.
     // SAFETY: reads the class of a window handle; a gone handle gives an empty class.
     let class = unsafe { read_text(|b| GetClassNameW(root, b)) };
-    let (menu_root, menu_owner) = menu_owner_of(root).unwrap_or((0, 0));
+    let owned = menu_owner_of(root);
+    let (menu_root, menu_owner) = owned.unwrap_or((0, 0));
     let aim_root_owner = aim_owner.0 as isize as i64;
-    menu_of_the_aim(&class, menu_root, menu_owner, aim.0, aim_root_owner)
+    if menu_of_the_aim(&class, menu_root, menu_owner, aim.0, aim_root_owner) {
+        return true;
+    }
+    // mmc owns each menu by a window of its own, never the target's (planchet rc.28): a menu
+    // its thread is showing, of the target's own process, with the target in front, is its.
+    let mut menu_process = 0u32;
+    let mut aim_process = 0u32;
+    // SAFETY: window handles and out-pointers to locals; a gone handle leaves 0.
+    let in_front = unsafe {
+        GetWindowThreadProcessId(root, Some(&mut menu_process));
+        GetWindowThreadProcessId(aim.hwnd(), Some(&mut aim_process));
+        GetForegroundWindow() == aim.hwnd()
+    };
+    menu_of_the_app(
+        class == "#32768",
+        owned.is_some(),
+        menu_process,
+        aim_process,
+        in_front,
+    )
+}
+
+/// Whether a popup menu (`menu`) whose thread is in a menu now (`showing`) is the target's own
+/// app's: made by the target's process (both known) while the target is in front (BUG-178).
+pub fn menu_of_the_app(
+    menu: bool,
+    showing: bool,
+    menu_process: u32,
+    aim_process: u32,
+    aim_in_front: bool,
+) -> bool {
+    menu && showing && aim_in_front && menu_process != 0 && menu_process == aim_process
 }
 
 /// What the thread of a popup menu says about the menu it shows (BUG-178): whether it is in a menu
@@ -974,6 +1012,14 @@ mod tests {
         assert!(!menu_of_the_aim("#32768", 9, 9, 7, 7));
         assert!(!menu_of_the_aim("#32770", 7, 7, 7, 7));
         assert!(!menu_of_the_aim("#32768", 0, 0, 7, 0));
+        // BUG-178 on rc.28: mmc's menu, owned by a window of its own, of the target's process
+        // with the target in front, is the target's; any one condition missing, it is not.
+        assert!(menu_of_the_app(true, true, 4064, 4064, true));
+        assert!(!menu_of_the_app(false, true, 4064, 4064, true));
+        assert!(!menu_of_the_app(true, false, 4064, 4064, true));
+        assert!(!menu_of_the_app(true, true, 4064, 5000, true));
+        assert!(!menu_of_the_app(true, true, 4064, 4064, false));
+        assert!(!menu_of_the_app(true, true, 0, 0, true));
     }
 
     fn rect(width: i32, height: i32) -> Rect {
