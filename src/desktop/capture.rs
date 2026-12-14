@@ -190,13 +190,26 @@ impl From<String> for NotTaken {
 /// picture) and a popup menu it showed: of its own thread, or whose owning window is it or is
 /// owned with it (BUG-178: mmc's menu runs on another thread). `None` when
 /// `target` is not in the stack: not shown on this desktop.
+#[cfg(test)]
 pub(super) fn covering(
     stack: &[win32::window::Layer],
     target: i64,
     bounds: win32::Rect,
 ) -> Option<usize> {
+    covering_with(stack, target, bounds, false)
+}
+
+/// [`covering`], also leaving out a menu its target's own process is showing while the target is
+/// in front (`in_front`): mmc owns each menu by a window of its own (BUG-178, planchet rc.28).
+pub(super) fn covering_with(
+    stack: &[win32::window::Layer],
+    target: i64,
+    bounds: win32::Rect,
+    in_front: bool,
+) -> Option<usize> {
     let at = stack.iter().position(|layer| layer.id.0 == target)?;
     let thread = stack[at].thread;
+    let process = stack[at].process;
     // The window at the root of the target's owner chain: itself when nothing owns it.
     let root_owner = stack[at].owners.last().map_or(target, |owner| owner.0);
     Some(
@@ -212,6 +225,13 @@ pub(super) fn covering(
                         && layer.menu_owner.is_some_and(|(top, owner)| {
                             top.0 == target || owner.0 == root_owner
                         }))
+                    && !win32::window::menu_of_the_app(
+                        layer.menu,
+                        layer.menu_owner.is_some(),
+                        layer.process,
+                        process,
+                        in_front,
+                    )
                     && intersect(layer.bounds, bounds).is_some()
             })
             .count(),
@@ -232,7 +252,8 @@ fn covered_detail(id: i64, over: usize) -> String {
 fn covered(id: i64, area: win32::Rect) -> Result<(), NotTaken> {
     let stack =
         win32::window::z_stack_with(win32::window::WindowId(id)).map_err(|e| e.to_string())?;
-    match covering(&stack, id, area) {
+    let in_front = win32::window::foreground().is_some_and(|front| front.id.0 == id);
+    match covering_with(&stack, id, area, in_front) {
         Some(0) => Ok(()),
         Some(over) => Err(NotTaken::Refused(
             code::WINDOW_COVERED,
@@ -544,6 +565,7 @@ mod tests {
             thread: 40,
             menu: false,
             menu_owner: None,
+            process: 0,
         };
         let target = r(100, 100, 400, 300);
         let stack = [
@@ -611,6 +633,26 @@ mod tests {
             layer(3, target, false, &[]),
         ];
         assert_eq!(covering(&sibling, 3, target), Some(1));
+        // BUG-178 on rc.28: mmc's menu is owned by a window of its own. Showing, of the
+        // target's process, with the target in front, it is the target's; not in front, or of
+        // another process, or with its thread out of menu mode, it covers.
+        let app_menu = |process| Layer {
+            menu: true,
+            menu_owner: Some((WindowId(70), WindowId(70))),
+            thread: 41,
+            process,
+            ..layer(71, r(150, 150, 100, 100), false, &[])
+        };
+        let mut aim = layer(3, target, false, &[]);
+        aim.process = 4064;
+        let ours = [app_menu(4064), aim.clone()];
+        assert_eq!(covering_with(&ours, 3, target, true), Some(0));
+        assert_eq!(covering_with(&ours, 3, target, false), Some(1));
+        let theirs = [app_menu(5000), aim.clone()];
+        assert_eq!(covering_with(&theirs, 3, target, true), Some(1));
+        let mut closed = app_menu(4064);
+        closed.menu_owner = None;
+        assert_eq!(covering_with(&[closed, aim], 3, target, true), Some(1));
     }
 
     #[test]
