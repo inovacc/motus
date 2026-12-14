@@ -76,7 +76,8 @@ jobs:
           Set-Content -Path dist/motus.exe.sha256 -Value "$hash  motus.exe" -NoNewline
           Copy-Item vendor/autoitx/LICENSE-AutoIt.txt, THIRD-PARTY-NOTICES.md dist/
           Write-Host "motus.exe SHA-256 $hash"
-          $tests = "motus-tests-$env:GITHUB_REF_NAME.zip"
+          # A rehearsal from a branch has a slash in its name (fix/x): not a file name.
+          $tests = "motus-tests-$($env:GITHUB_REF_NAME -replace '/', '-').zip"
           Compress-Archive -Path target/vm-tests/* -DestinationPath "dist/$tests"
           $thash = (Get-FileHash "dist/$tests" -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -Path "dist/$tests.sha256" -Value "$thash  $tests" -NoNewline
