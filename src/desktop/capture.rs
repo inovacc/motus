@@ -179,20 +179,24 @@ impl From<String> for NotTaken {
 }
 
 /// How many windows above `target` in the Z order (`stack`, topmost first) cover part of `bounds`,
-/// leaving out minimized ones and those `target` owns (its menus, dropdowns and dialogs belong in
-/// its picture). `None` when `target` is not in the stack: not shown on this desktop.
+/// leaving out minimized ones, those `target` owns (its dropdowns and dialogs belong in its
+/// picture) and a popup menu of its own thread (a menu has no owner window). `None` when
+/// `target` is not in the stack: not shown on this desktop.
 pub(super) fn covering(
     stack: &[win32::window::Layer],
     target: i64,
     bounds: win32::Rect,
 ) -> Option<usize> {
     let at = stack.iter().position(|layer| layer.id.0 == target)?;
+    let thread = stack[at].thread;
     Some(
         stack[..at]
             .iter()
             .filter(|layer| {
                 !layer.minimized
                     && !layer.owners.iter().any(|owner| owner.0 == target)
+                    // Its own open menu has no owner window; its thread says whose it is.
+                    && !(layer.menu && thread != 0 && layer.thread == thread)
                     && intersect(layer.bounds, bounds).is_some()
             })
             .count(),
@@ -512,6 +516,8 @@ mod tests {
             bounds,
             minimized,
             owners: owners.iter().map(|o| WindowId(*o)).collect(),
+            thread: 40,
+            menu: false,
         };
         let target = r(100, 100, 400, 300);
         let stack = [
@@ -543,6 +549,23 @@ mod tests {
         // The topmost window; and one not shown on this desktop, which is refused.
         assert_eq!(covering(&stack, 1, r(0, 0, 50, 50)), Some(0));
         assert_eq!(covering(&stack, 9, target), None);
+        // Planchet, area 6 on rc.19: lusrmgr's Action menu is a #32768 popup with no owner. A menu
+        // of the window's own thread does not cover it; one of another thread (another window of
+        // the same program, or another program) does.
+        let mut menu = layer(7, r(150, 150, 100, 100), false, &[]);
+        menu.menu = true;
+        let with_menu = [menu.clone(), layer(3, target, false, &[])];
+        assert_eq!(covering(&with_menu, 3, target), Some(0));
+        let mut foreign = menu;
+        foreign.thread = 41;
+        let with_foreign = [foreign, layer(3, target, false, &[])];
+        assert_eq!(covering(&with_foreign, 3, target), Some(1));
+        // A window of the same thread that is not a menu still covers.
+        let sibling = [
+            layer(8, r(150, 150, 100, 100), false, &[]),
+            layer(3, target, false, &[]),
+        ];
+        assert_eq!(covering(&sibling, 3, target), Some(1));
     }
 
     #[test]

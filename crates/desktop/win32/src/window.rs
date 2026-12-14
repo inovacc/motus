@@ -145,6 +145,12 @@ pub struct Layer {
     /// Its owner, the owner's owner and so on (a menu, a dropdown or a dialog of a window is owned
     /// by it), at most eight.
     pub owners: Vec<WindowId>,
+    /// The thread that made it; 0 when Windows would not say. A popup menu belongs to the thread
+    /// that opened it: another window of the same program has its own thread (Codex).
+    pub thread: u32,
+    /// A popup menu (class `#32768`): it has no owner window, so only its thread ties it to the
+    /// window whose menu it is (planchet, area 6 on rc.19).
+    pub menu: bool,
 }
 
 /// Every shown top-level window, topmost first, but the taskbar and click-through overlays (a
@@ -205,11 +211,14 @@ fn layer(hwnd: HWND, keep: Option<WindowId>) -> Option<Layer> {
                 _ => break,
             }
         }
+        let thread = GetWindowThreadProcessId(hwnd, None);
         Some(Layer {
             id: WindowId(hwnd.0 as isize as i64),
             bounds,
             minimized,
             owners,
+            thread,
+            menu: class == "#32768",
         })
     }
 }
