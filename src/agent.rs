@@ -1079,6 +1079,13 @@ pub fn step_key(operation: &str, n: usize) -> String {
 
 /// The refusal of an activation or a key to an objective that may only read and was not given
 /// browse: what the caller can give, so that a give_up says it (BUG-122).
+/// What a browse objective is told when an act is refused for it (BUG-182).
+const BROWSE_CANNOT_CHANGE: &str = "this objective was given browse: it may read, open a web \
+     address and go back or forward; it cannot click, type, set a value on a page or open a local \
+     file (file:///). If the objective needs any of these, call give_up now and say the caller \
+     must run it again without browse and with changes allowed (motus do without --browse or --read-only; \
+     allow_mutations true and no browse in motus_execute)";
+
 const NOT_BROWSING: &str = "this objective may only read, and was not given browse: it cannot \
      bring a window to the front, open a tab or type an address. If what must be read is not in \
      front, call give_up and say that the caller can run it again with browse (motus do --browse, \
@@ -4124,6 +4131,12 @@ pub async fn run_as<M: Model, W: World>(
                 }
             };
             let mut report = report;
+            // A browse objective reads and moves between addresses only: the model is told at the
+            // first act refused for it, and what the caller does instead, so it gives up at once
+            // rather than spending its tokens on the page (BUG-182: casement's router form).
+            if limits.browse && report["code"] == "mutation_not_allowed" {
+                report["browse_note"] = json!(BROWSE_CANNOT_CHANGE);
+            }
             // A reading of a window the last list did not give (the window in front was the shell
             // or a window of no program): said, with the ids the list gave, so the model reads one
             // of those instead of asking the same window again another way (BUG-117).
@@ -6422,6 +6435,64 @@ mod tests {
         .await;
         let calls = desk.calls.lock().unwrap().clone();
         (report, calls)
+    }
+
+    /// BUG-182: casement's browse run spent its tokens on a router form it could never change.
+    /// The first act refused in a browse objective tells the model why and what the caller does
+    /// instead; a read-only objective without browse is told nothing about browse.
+    #[tokio::test]
+    async fn a_browse_objective_is_told_at_its_first_refused_act_that_it_cannot_change_the_page() {
+        for (limits, told) in [
+            (browse_limits(), true),
+            (
+                Limits {
+                    allow_mutations: false,
+                    ..limits()
+                },
+                false,
+            ),
+        ] {
+            let script = Script::of(vec![
+                Ok(vec![(
+                    "control_click",
+                    json!({ "window": 7, "selector": "[CLASS:A]" }),
+                )]),
+                Ok(vec![(
+                    "give_up",
+                    json!({ "reason": "browse cannot fill it" }),
+                )]),
+            ]);
+            let desk = Browser {
+                process: "msedge.exe",
+                calls: Mutex::new(Vec::new()),
+                steal_after: usize::MAX,
+            };
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["control_click".into()]),
+                    ..Brief::default()
+                },
+                "fill the router form",
+                limits,
+                "motus-exec-test",
+                &script,
+                &desk,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(
+                report["steps"][0]["code"], "mutation_not_allowed",
+                "{report}"
+            );
+            let seen = script.seen.lock().unwrap();
+            let answer = seen[1].last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert_eq!(answer.contains("without browse"), told, "{answer}");
+            assert_eq!(answer.contains("give_up now"), told, "{answer}");
+        }
     }
 
     /// Codex review of M-51: a window that comes to the front after the activation gets no key.
