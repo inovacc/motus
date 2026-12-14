@@ -1443,6 +1443,10 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
         if let Some(recording) = body["recording"].as_str() {
             out.push(format!("      recording: {recording}"));
         }
+        // Why it has none, when recording was on (BUG-179).
+        if let Some(why) = body["recording_error"].as_str() {
+            out.push(format!("      not recorded: {why}"));
+        }
     }
     out
 }
@@ -1957,6 +1961,8 @@ mod operation_tests {
                 { "n": 2, "step": { "tool": "finish", "code": "answered" } },
                 { "n": 3, "step": { "tool": "control_click", "code": "ok", "screen_unchanged": true,
                     "evidence": { "before": "a.png" }, "recording": "C:\\M\\recordings\\ab.mp4" } },
+                { "n": 4, "step": { "tool": "control_click", "code": "ok",
+                    "recording_error": "start FFmpeg (install it or add it to PATH): program not found" } },
             ],
             "report": { "summary": "Two windows.", "agent": { "name": "reader" }, "elapsed_ms": 900,
                 "usage": { "model_calls": 2, "input_tokens": 10, "output_tokens": 3 },
@@ -1986,6 +1992,12 @@ mod operation_tests {
         );
         // BUG-167: the act's video is named under its step.
         assert_eq!(lines[10], "      recording: C:\\M\\recordings\\ab.mp4");
+        // BUG-179: an act with no video says why.
+        assert_eq!(lines[11], "   4  control_click          ok");
+        assert_eq!(
+            lines[12],
+            "      not recorded: start FFmpeg (install it or add it to PATH): program not found"
+        );
         let unfinished = serde_json::json!({ "operation_id": "op2", "objective": "x", "state": "running", "code": null, "steps": [], "report": null });
         assert_eq!(
             super::operation_lines(&unfinished),
