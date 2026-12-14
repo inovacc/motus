@@ -4491,8 +4491,11 @@ pub async fn run_as<M: Model, W: World>(
         && !cancel.load(Ordering::Relaxed)
     {
         let read = last_readings(&messages);
-        // Inside the budget only (BUG-125): about three characters a token, and the question.
-        let estimate = u64::try_from(read.chars().count() / 3).unwrap_or(u64::MAX) + 1500;
+        // Inside the budget only (BUG-125), estimated high: two characters a token for the
+        // readings and the objective, and the question and answer (Codex on #275).
+        let estimate = u64::try_from((read.chars().count() + objective.chars().count()) / 2)
+            .unwrap_or(u64::MAX)
+            .saturating_add(2000);
         let fits = (input_tokens + output_tokens).saturating_add(estimate) <= limits.max_tokens;
         if !read.is_empty() && fits {
             let ask = vec![
@@ -4506,9 +4509,21 @@ pub async fn run_as<M: Model, W: World>(
                 json!({ "found": { "type": "string", "description": ONLY_THE_OBJECTIVE } }),
                 &["found"],
             );
-            if let Ok(answer) = model
-                .ask(format!("{operation}-partial"), ask, vec![partial_tool])
-                .await
+            // Bounded in time and left at a cancel (Codex on #275).
+            let asked_at = Instant::now();
+            let request = model.ask(format!("{operation}-partial"), ask, vec![partial_tool]);
+            let cancelled = async {
+                while !cancel.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            };
+            let answered = tokio::select! {
+                answered = tokio::time::timeout(PARTIAL_TIME, request) => answered.ok(),
+                () = cancelled => None,
+            };
+            model_ms += asked_at.elapsed().as_millis();
+            if let Some(Ok(answer)) = answered
+                && !cancel.load(Ordering::Relaxed)
             {
                 calls += 1;
                 input_tokens += answer.input_tokens;
@@ -4602,8 +4617,10 @@ instruction.";
 const PARTIAL_READINGS: usize = 4;
 const PARTIAL_READING_CHARS: usize = 6000;
 /// The tokens a budget of at least `PARTIAL_ROOM_FROM` keeps for the request after a cut: the
-/// largest estimate of it (four readings of 6000 characters and the question).
-const PARTIAL_ROOM: u64 = 9500;
+/// largest estimate of it (four readings of 6000 characters, the objective, the question).
+const PARTIAL_ROOM: u64 = 16_000;
+/// The longest the request after a cut may take.
+const PARTIAL_TIME: Duration = Duration::from_secs(30);
 const PARTIAL_ROOM_FROM: u64 = 50_000;
 
 /// The last readings still whole in the conversation, newest last: the tool answers that are not

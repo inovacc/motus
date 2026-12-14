@@ -3163,7 +3163,14 @@ fn at_level(operation: &Value, level: &str) -> Value {
     if let Some(approval_id) = report["approval_id"].as_str() {
         out["approval_id"] = json!(approval_id);
     }
-    for key in ["usage", "numbers", "elapsed_ms", "resumes", "agent"] {
+    for key in [
+        "usage",
+        "numbers",
+        "elapsed_ms",
+        "resumes",
+        "agent",
+        "partial",
+    ] {
         if !report[key].is_null() {
             out[key] = report[key].clone();
         }
@@ -3443,6 +3450,10 @@ fn compact_execute_report(report: &Value) -> Value {
     // Where the person's next keys will land, and whether this objective put input there (BUG-085).
     if !report["in_front_at_end"].is_null() {
         compact["in_front_at_end"] = report["in_front_at_end"].clone();
+    }
+    // What a run cut at a limit had read (BUG-161) is its answer: never left out.
+    if !report["partial"].is_null() {
+        compact["partial"] = report["partial"].clone();
     }
     if report["record"]["stored"] == false {
         compact["record"] = report["record"].clone();
