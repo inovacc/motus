@@ -1639,6 +1639,8 @@ struct OpTurn {
     releases: bool,
     /// How long a call waits in line for the turn.
     wait_ms: u64,
+    /// How long the operation waits in line before its agent starts (M-63).
+    queue_ms: u64,
 }
 
 impl OpTurn {
@@ -1656,7 +1658,16 @@ impl OpTurn {
             lease: Arc::new(Mutex::new(None)),
             releases: true,
             wait_ms: coordination::WAIT_LIMIT_MS,
+            queue_ms: QUEUE_MS,
         }
+    }
+
+    /// The caller's deadline for the wait in line, at most [`QUEUE_MS`] (M-63).
+    fn with_queue(mut self, ms: Option<u64>) -> Self {
+        if let Some(ms) = ms {
+            self.queue_ms = ms.min(QUEUE_MS);
+        }
+        self
     }
 
     /// The parent's turn, for a run the parent's agent started.
@@ -1668,6 +1679,7 @@ impl OpTurn {
             lease: Arc::clone(&self.lease),
             releases: false,
             wait_ms: self.wait_ms,
+            queue_ms: self.queue_ms,
         }
     }
 
@@ -1692,7 +1704,7 @@ impl OpTurn {
         caller: &Caller,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<(), String> {
-        self.take(caller, QUEUE_MS, Some(cancel)).await
+        self.take(caller, self.queue_ms, Some(cancel)).await
     }
 
     /// The turn for `caller`'s operation: the caller's own turn, renewed, when it holds one;
@@ -1851,6 +1863,7 @@ impl LiveTools {
                 );
             };
             let asked = crate::mcp::ExecuteArgs {
+                queue_ms: None,
                 clipboard_secret: Some(self.clipboard_secret),
                 acquisition: None,
                 objective: objective.to_owned(),
@@ -2317,6 +2330,7 @@ fn prepare_with_budget(
     let refuse =
         |code: &'static str, detail: String| ToolOutcome::of(code::refusal(action, code, detail));
     let mut objective = a.objective.trim().to_owned();
+    let queue_ms = a.queue_ms;
     if (objective.is_empty() && a.resume_of.is_none()) || objective.chars().count() > 4000 {
         return Err(refuse(
             code::INVALID,
@@ -2536,7 +2550,7 @@ fn prepare_with_budget(
         objective,
         model,
         world: LiveTools {
-            turn: OpTurn::of(d.turns(), &id),
+            turn: OpTurn::of(d.turns(), &id).with_queue(queue_ms),
             clipboard_secret: limits.clipboard_secret,
             desktop: Arc::clone(d),
             caller: caller.clone(),
@@ -3546,6 +3560,8 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         _ => (None, None),
     };
     Some(crate::mcp::ExecuteArgs {
+        // Each hop waits in line no longer than the caller asked (Codex on #297).
+        queue_ms: a.queue_ms,
         clipboard_secret: a.clipboard_secret,
         acquisition: None,
         objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
@@ -3954,6 +3970,7 @@ pub(crate) async fn motus_mission_submit(
         d,
         caller,
         crate::mcp::ExecuteArgs {
+            queue_ms: None,
             clipboard_secret: None,
             objective: a.objective,
             allow_mutations: Some(a.allow_mutations),
@@ -4122,6 +4139,7 @@ fn acquisition_submit(
         ("then_agent", a.then_agent.is_some()),
         ("then_objectives", a.then_objectives.is_some()),
         ("then_inputs", a.then_inputs.is_some()),
+        ("queue_ms", a.queue_ms.is_some()),
     ];
     if let Some((name, _)) = others.iter().find(|(_, given)| *given) {
         return reject(
@@ -7135,6 +7153,7 @@ mod episode_tests {
             .build()
             .expect("a runtime");
         let follow = || crate::mcp::ExecuteArgs {
+            queue_ms: None,
             clipboard_secret: None,
             acquisition: None,
             objective: "fill the form".into(),
@@ -9135,6 +9154,27 @@ mod tests {
         let r = local("turn-r");
         let (left, ()) = tokio::join!(late.queue(&r, &stop), cancels);
         assert!(left.is_err(), "a cancelled wait ends without the turn");
+        // M-63: a caller's deadline ends the wait in line with the holder named, well before the
+        // 16 minutes; a deadline past them is held to them.
+        let hurried = OpTurn::of(&line, "hhhhhhhh8888").with_queue(Some(200));
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        // Bounded, so a deadline that is not kept fails here instead of waiting 16 minutes.
+        let given_up = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            hurried.queue(&local("turn-h"), &never),
+        )
+        .await
+        .expect("the deadline ends the wait");
+        assert_eq!(given_up, Err("motus operation ffffffff".to_owned()));
+        // The 200 ms deadline is kept, not rounded up to the second the loop used to sleep.
+        assert!(started.elapsed() < std::time::Duration::from_millis(900));
+        assert_eq!(
+            OpTurn::of(&line, "iiiiiiii9999")
+                .with_queue(Some(u64::MAX))
+                .queue_ms,
+            QUEUE_MS
+        );
         drop(queued);
         assert!(line.holder(coordination::Now::real()).is_none());
 

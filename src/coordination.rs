@@ -497,7 +497,13 @@ pub async fn acquire(
         }
         tokio::select! {
             () = &mut notified => {}
-            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            // Never past the deadline: a short limit ends on time, not up to a second late
+            // (Codex on #297).
+            () = tokio::time::sleep(Duration::from_millis(
+                limit_ms
+                    .saturating_sub(now.tick_ms.saturating_sub(started))
+                    .clamp(1, 1000),
+            )) => {}
         }
     }
 }
