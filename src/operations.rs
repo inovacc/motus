@@ -37,6 +37,8 @@ pub const RUNNING: &str = "running";
 pub const COMPLETED: &str = "completed";
 pub const FAILED: &str = "failed";
 pub const INTERRUPTED: &str = "interrupted";
+/// The code of a running operation waiting in line for the desktop (BUG-169).
+pub const WAITING_FOR_DESKTOP: &str = "waiting_for_desktop";
 pub const CANCELLED: &str = "cancelled";
 /// A job whose deadline passed with runs left.
 pub const EXPIRED: &str = "expired";
@@ -640,6 +642,18 @@ impl Store {
         db.execute(
             "UPDATE operations SET state = ?2, code = ?3, report = ?4, updated_ms = ?5 WHERE id = ?1",
             params![id, to, code, report.to_string(), now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Marks a running operation as waiting in line for the desktop, or clears the mark once it
+    /// holds the turn (BUG-169): its code reads `waiting_for_desktop` meanwhile. An operation
+    /// that has ended is not touched.
+    pub fn waiting(&self, id: &str, waiting: bool) -> Result<(), StoreError> {
+        self.db().execute(
+            "UPDATE operations SET code = CASE WHEN ?2 THEN ?3 ELSE NULL END, updated_ms = ?4
+             WHERE id = ?1 AND state = ?5",
+            params![id, waiting, WAITING_FOR_DESKTOP, now_ms(), RUNNING],
         )?;
         Ok(())
     }
@@ -1750,6 +1764,23 @@ mod tests {
 
     /// M-55: the person's verdict on how an objective's pictures were read is kept with its
     /// route, and counted per route; only an ended operation that read a picture is judged.
+    /// BUG-169: an operation in line for the desktop reads waiting_for_desktop, then plain running;
+    /// an ended one keeps its code.
+    #[test]
+    fn an_operation_in_line_for_the_desktop_says_so() {
+        let store = Store::in_memory();
+        store.begin("a", "local", "act").unwrap();
+        store.waiting("a", true).unwrap();
+        let read = store.get("local", "a").unwrap();
+        assert_eq!(read["state"], RUNNING, "{read}");
+        assert_eq!(read["code"], WAITING_FOR_DESKTOP, "{read}");
+        store.waiting("a", false).unwrap();
+        assert!(store.get("local", "a").unwrap()["code"].is_null());
+        store.finish("a", COMPLETED, "ok", &json!({})).unwrap();
+        store.waiting("a", true).unwrap();
+        assert_eq!(store.get("local", "a").unwrap()["code"], "ok");
+    }
+
     #[test]
     fn a_verdict_on_the_pictures_is_kept_and_counted_per_route() {
         let store = Store::in_memory();

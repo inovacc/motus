@@ -2613,10 +2613,21 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     // BUG-159: an objective that may act on the desktop waits for the turn before its agent
     // starts, so two objectives (of two sessions, or one caller's two) never act at once. A run
     // an agent started uses its parent's turn.
-    if world.depth == 0
-        && on_desktop
-        && let Err(holder) = world.turn.queue(&world.caller, &cancel).await
-    {
+    // While in line the operation reads `running (waiting_for_desktop)`, not running with no
+    // steps (BUG-169); the mark clears once it holds the turn.
+    let queued = world.depth == 0 && on_desktop;
+    if queued && let Ok(store) = &store {
+        let _ = store.waiting(&id, true);
+    }
+    let in_line = if queued {
+        world.turn.queue(&world.caller, &cancel).await
+    } else {
+        Ok(())
+    };
+    if queued && let Ok(store) = &store {
+        let _ = store.waiting(&id, false);
+    }
+    if let Err(holder) = in_line {
         let (status, code, detail) = if cancel.load(std::sync::atomic::Ordering::Acquire) {
             (
                 "cancelled",
