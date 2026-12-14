@@ -2434,7 +2434,7 @@ mod tests {
             Ok(Acted {
                 window_open: true,
                 change_seen: true,
-                second_way: false
+                second_way: false,
                 password: false,
             })
         );
