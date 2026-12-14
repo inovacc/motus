@@ -122,6 +122,10 @@ pub fn wheel(delta: i32, horizontal: bool) -> Result<(), Error> {
     send_mouse(0, 0, delta as u32, flags)
 }
 
+/// What every input Motus puts in carries in `dwExtraInfo`, so its own keys are told from another
+/// program's (the keys on screen, BACKLOG M-62; Codex on #269): "MOTU".
+pub const MOTUS_INPUT: usize = 0x4D4F_5455;
+
 fn send_mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> Result<(), Error> {
     let input = INPUT {
         r#type: INPUT_MOUSE,
@@ -132,7 +136,7 @@ fn send_mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> Result<(
                 mouseData: data,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: MOTUS_INPUT,
             },
         },
     };
@@ -204,7 +208,7 @@ fn key_input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
                 wScan: scan,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: MOTUS_INPUT,
             },
         },
     }

@@ -66,6 +66,30 @@ Do not start Motus when you sign in
 
 Say whether it starts, and which program
 
+## `motus keycast`
+
+The keys pressed, shown near the bottom of the screen (on unless hidden here). Without an action, the state
+
+## `motus keycast show`
+
+Show the keys pressed (the default)
+
+## `motus keycast hide`
+
+Hide them until `motus keycast show`
+
+## `motus keycast capture`
+
+Whether they appear in screen captures and recordings (off by default)
+
+| Option | What it does |
+|---|---|
+| `<state>` |  |
+
+## `motus keycast status`
+
+Say whether they are shown and whether captures hold them
+
 ## `motus config`
 
 Show the configuration in effect and where it lives

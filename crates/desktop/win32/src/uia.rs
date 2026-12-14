@@ -59,6 +59,25 @@ fn automation() -> Result<IUIAutomation, Error> {
         .map_err(|e| Error::os("CoCreateInstance(CUIAutomation)", &e))
 }
 
+/// Whether the control with keyboard focus now is a password field. Reads that one property and
+/// nothing else, so it can be asked on every key (the keys on screen, BACKLOG M-62). When UIA
+/// cannot say, yes: a key that might be a secret is not shown.
+pub fn password_focused() -> bool {
+    thread_local! {
+        // One client per thread that asks, made once: the keys on screen ask on every key.
+        static CLIENT: Option<IUIAutomation> = automation().ok();
+    }
+    let Some(uia) = CLIENT.with(Clone::clone) else {
+        return true;
+    };
+    // SAFETY: reads one property of a live UIA element through COM.
+    unsafe {
+        uia.GetFocusedElement()
+            .and_then(|e| e.CurrentIsPassword())
+            .map_or(true, |b| b.as_bool())
+    }
+}
+
 /// The control with keyboard focus now.
 pub fn focused() -> Result<Focused, Error> {
     let uia = automation()?;

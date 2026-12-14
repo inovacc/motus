@@ -66,6 +66,11 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<AutostartAction>,
     },
+    /// The keys pressed, shown near the bottom of the screen (on unless hidden here). Without an action, the state.
+    Keycast {
+        #[command(subcommand)]
+        action: Option<KeycastCommand>,
+    },
     /// Show the configuration in effect and where it lives.
     Config,
     /// The debugger mode: whether Motus records its model calls (debug.record_prompts), where, and how many records there are.
@@ -308,6 +313,21 @@ pub struct BuildArgs {
     /// The Cargo arguments. A first word that is not a flag is the Cargo command (test, check, clippy); a flag first, or nothing, means the command is build (--release runs cargo build --release). The words target and doctor first are the governor's own commands, so a Cargo command with either name cannot be given here.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub cargo_args: Vec<OsString>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KeycastCommand {
+    /// Show the keys pressed (the default).
+    Show,
+    /// Hide them until `motus keycast show`.
+    Hide,
+    /// Whether they appear in screen captures and recordings (off by default).
+    Capture {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// Say whether they are shown and whether captures hold them.
+    Status,
 }
 
 #[derive(Debug, Subcommand)]
@@ -610,6 +630,24 @@ mod tests {
         assert!(matches!(
             cli.command,
             Some(super::Command::Run { no_tray: true })
+        ));
+        // M-62: the keys on screen are hidden, shown and put in captures by name only.
+        let cli =
+            super::Cli::try_parse_from(["motus", "keycast", "capture", "on"]).expect("parses");
+        assert!(matches!(
+            cli.command,
+            Some(super::Command::Keycast {
+                action: Some(super::KeycastCommand::Capture { ref state })
+            }) if state == "on"
+        ));
+        assert!(super::Cli::try_parse_from(["motus", "keycast", "capture", "yes"]).is_err());
+        assert!(matches!(
+            super::Cli::try_parse_from(["motus", "keycast", "hide"])
+                .expect("parses")
+                .command,
+            Some(super::Command::Keycast {
+                action: Some(super::KeycastCommand::Hide)
+            })
         ));
         let cli = super::Cli::try_parse_from(["motus", "autostart", "on"]).expect("parses");
         assert!(matches!(

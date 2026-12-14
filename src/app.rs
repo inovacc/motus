@@ -32,7 +32,13 @@ pub(crate) fn run(
                 config.server.port
             )
         })?;
-        for line in banner(&paths, &config, &desktop, border_error.as_deref()) {
+        for line in banner(
+            &paths,
+            &config,
+            &desktop,
+            border_error.as_deref(),
+            options.tray,
+        ) {
             lines(&line);
         }
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
@@ -49,6 +55,16 @@ pub(crate) fn run(
         } else {
             None
         };
+        // The keys on screen belong to the person's desktop, as the icon does (BACKLOG M-62).
+        if options.tray {
+            follow_keycast(
+                paths.config.clone(),
+                config.indicator.keycast,
+                config.indicator.keycast_in_capture,
+                Arc::clone(&lines),
+                stop.clone(),
+            );
+        }
         // One `Tools` for the HTTP server and the handle, so a caller's rate limit is the same
         // whichever way it comes in.
         let tools = Arc::new(
@@ -163,6 +179,73 @@ fn ai_key_told(stored: &Outcome) -> (String, bool) {
         Ok(0) => ("La credencial quedó guardada, sellada para este usuario de Windows. Vale desde el próximo objetivo.".to_owned(), false),
         Ok(_) => ("Eso no tiene la forma de la clave (aik_ y 64 caracteres hexadecimales). No se guardó nada.".to_owned(), true),
         Err(error) => (format!("La credencial no se pudo guardar: {error}"), true),
+    }
+}
+
+/// The status line of the keys on screen (BACKLOG M-62).
+pub(crate) fn keycast_line(on: bool, in_capture: bool) -> String {
+    match (on, in_capture) {
+        (false, _) => "  keycast        hidden (motus keycast show)".into(),
+        (true, false) => {
+            "  keycast        the keys pressed, near the bottom of the screen; not in captures (motus keycast hide, motus keycast capture on)".into()
+        }
+        (true, true) => {
+            "  keycast        the keys pressed, near the bottom of the screen; in captures and recordings (motus keycast hide, motus keycast capture off)".into()
+        }
+    }
+}
+
+/// Keeps the keys on screen as `indicator.keycast` and `indicator.keycast_in_capture` say, for
+/// the life of this process: the file is looked at once a second, so `motus keycast hide` from
+/// another console takes effect here without a restart. A file that does not parse changes
+/// nothing.
+fn follow_keycast(
+    config: std::path::PathBuf,
+    on: bool,
+    in_capture: bool,
+    lines: Lines,
+    stop: Stop,
+) {
+    let told = Arc::clone(&lines);
+    let started = std::thread::Builder::new()
+        .name("motus-keycast-follow".into())
+        .spawn(move || {
+            let lines = told;
+            let mut running: Option<win32::keycast::Keycast> = None;
+            let mut seen = None;
+            let mut want = (on, in_capture);
+            // Ends with the server (Codex on #269): the band goes with the Keycast it drops.
+            while !stop.is_stopped() {
+                match (want.0, running.as_ref()) {
+                    (true, None) => {
+                        match win32::keycast::Keycast::start(want.1, win32::uia::password_focused) {
+                            Ok(k) => running = Some(k),
+                            Err(e) => {
+                                lines(&format!("keycast unavailable: {e}"));
+                                return;
+                            }
+                        }
+                    }
+                    (true, Some(k)) => k.set_in_capture(want.1),
+                    (false, Some(_)) => running = None,
+                    (false, None) => {}
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let stamp = std::fs::metadata(&config).and_then(|m| m.modified()).ok();
+                if stamp == seen {
+                    continue;
+                }
+                seen = stamp;
+                if let Ok(c) = std::fs::read_to_string(&config)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| crate::config::Config::parse(&t).map_err(|e| e.to_string()))
+                {
+                    want = (c.indicator.keycast, c.indicator.keycast_in_capture);
+                }
+            }
+        });
+    if let Err(e) = started {
+        lines(&format!("keycast unavailable: {e}"));
     }
 }
 
@@ -555,6 +638,7 @@ fn banner(
     config: &Config,
     desktop: &Desktop,
     border_error: Option<&str>,
+    tray: bool,
 ) -> Vec<String> {
     let screen = win32::virtual_screen();
     let mut out = vec![
@@ -603,6 +687,15 @@ fn banner(
             .into()
     } else {
         "  act notice     off (set indicator.announce_acts = true to enable)".into()
+    });
+    // The keys on screen come with the icon: a run without it shows none (Codex on #269).
+    out.push(if tray {
+        keycast_line(
+            config.indicator.keycast,
+            config.indicator.keycast_in_capture,
+        )
+    } else {
+        "  keycast        off in a run without the tray icon".into()
     });
     if config.recording.enabled {
         out.push(format!(

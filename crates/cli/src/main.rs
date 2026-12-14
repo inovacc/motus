@@ -42,6 +42,17 @@ fn main() -> ExitCode {
         Command::Restart => restart(out),
         Command::Update { check } => motus::update(out, check),
         Command::Config => motus::show_config(out),
+        Command::Keycast { action } => motus::keycast(
+            out,
+            match action.unwrap_or(commands::KeycastCommand::Status) {
+                commands::KeycastCommand::Show => motus::KeycastAction::Show,
+                commands::KeycastCommand::Hide => motus::KeycastAction::Hide,
+                commands::KeycastCommand::Capture { state } => {
+                    motus::KeycastAction::Capture(state == "on")
+                }
+                commands::KeycastCommand::Status => motus::KeycastAction::Status,
+            },
+        ),
         Command::Debug { export, sizes } => motus::debug(out, export, sizes),
         Command::Approvals { action } => match action {
             Some(commands::ApprovalAction::Show { id }) => motus::approval_preview(out, id),

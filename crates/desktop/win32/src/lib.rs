@@ -24,6 +24,7 @@ pub mod dpapi;
 mod error;
 pub mod handle;
 pub mod input;
+pub mod keycast;
 pub mod ocr;
 pub mod person;
 pub mod pipe;
