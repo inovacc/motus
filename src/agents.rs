@@ -386,7 +386,7 @@ pub(crate) fn pick_for<'a>(
         agent
             .keywords
             .iter()
-            .filter(|k| objective.contains(&k.trim().to_lowercase()))
+            .filter(|k| has_words(&objective, &k.trim().to_lowercase()))
             .count()
     };
     let best = agents
@@ -397,6 +397,28 @@ pub(crate) fn pick_for<'a>(
         .filter(|(score, _)| *score > 0)
         .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.name.cmp(&a.1.name)));
     Ok(best.map_or(&agents[0], |(_, agent)| agent))
+}
+
+/// Whether `text` holds `words` as whole words: not inside a longer word (BUG-162: the files
+/// agent's "ordena" matched "coordenadas" and took a window objective). Both are lowercase.
+fn has_words(text: &str, words: &str) -> bool {
+    if words.is_empty() {
+        return false;
+    }
+    let starts_word = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+    };
+    let ends_word = |at: usize| {
+        text[at..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric())
+    };
+    text.match_indices(words)
+        .any(|(at, found)| starts_word(at) && ends_word(at + found.len()))
 }
 
 /// What an agent is offered once the person's denied tools are taken out: the list, and the ones
@@ -618,6 +640,32 @@ mod tests {
                 .unwrap_err()
                 .contains("desktop, forms, reader")
         );
+    }
+
+    /// BUG-162: a keyword matches whole words only; the objective of op 3c9c6b7d was given to the
+    /// files agent by "ordena" inside "coordenadas".
+    #[test]
+    fn a_keyword_matches_whole_words_only() {
+        assert!(!super::has_words(
+            "haz clic con coordenadas en la fila",
+            "ordena"
+        ));
+        assert!(super::has_words("ordena la carpeta descargas", "ordena"));
+        assert!(super::has_words(
+            "tidy: sort the files, then stop",
+            "sort the files"
+        ));
+        assert!(!super::has_words("the plans", "the plan"));
+        assert!(super::has_words("ordena", "ordena"));
+        assert!(!super::has_words("", "ordena"));
+        assert!(!super::has_words("ordena", ""));
+        assert!(super::has_words("ñandú ordena", "ordena"));
+        let agents = [
+            agent("desktop", &[]),
+            agent("files", &["ordena", "el plan"]),
+        ];
+        let picked = pick(&agents, None, "haz clic con coordenadas en la fila", true).unwrap();
+        assert_eq!(picked.name, "desktop");
     }
 
     /// BUG-053: an objective that may act is not given, by keywords, an agent that can only read.
