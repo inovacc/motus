@@ -1062,7 +1062,41 @@ fn mode_line(asked: &str, up: bool, running: Option<&str>) -> String {
     }
 }
 
+/// The version line of `motus status` (BUG-168): this program's version and file, and the running
+/// Motus's version when it said one. A session can run an old `motus` from another folder without
+/// knowing it; when the two differ the line says which is older and what to do.
+fn version_line(ours: &str, program: &str, up: bool, running: Option<&str>) -> String {
+    match running {
+        Some(running) if running != ours => {
+            let what = if crate::older_than(running, ours) {
+                "the running Motus is older: run `motus restart`".to_owned()
+            } else if crate::older_than(ours, running) {
+                format!(
+                    "this program is older than the running Motus: {program} is not the installed one"
+                )
+            } else {
+                "they differ".to_owned()
+            };
+            format!("version   {ours} ({program}); running {running}: {what}")
+        }
+        Some(_) => format!("version   {ours} ({program}), the same as the running Motus"),
+        // A Motus that listens but did not say its version is older than this line (Codex on #279).
+        None if up => format!(
+            "version   {ours} ({program}); the running Motus did not say its version: run `motus restart` if it is older"
+        ),
+        None => format!("version   {ours} ({program})"),
+    }
+}
+
 pub(crate) fn status(lines: &Lines, running: Option<&str>) -> Outcome {
+    status_full(lines, running, None)
+}
+
+pub(crate) fn status_full(
+    lines: &Lines,
+    running: Option<&str>,
+    running_version: Option<&str>,
+) -> Outcome {
     let (paths, config) = load()?;
     let up = std::net::TcpStream::connect_timeout(
         &([127, 0, 0, 1], config.server.port).into(),
@@ -1078,6 +1112,15 @@ pub(crate) fn status(lines: &Lines, running: Option<&str>) -> Outcome {
     // `running` is the mode the Motus that is up says it loaded: its gate goes by that, not by
     // the file. The caller asked it; this function starts nothing.
     lines(&mode_line(asked, up, running));
+    let program = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "this program".to_owned());
+    lines(&version_line(
+        env!("CARGO_PKG_VERSION"),
+        &program,
+        up,
+        running_version,
+    ));
     lines(&format!("folder    {}", paths.dir.display()));
     // The folder of Motus 0.2 and earlier, still on disk: no longer read (BACKLOG M-40).
     if let Some(old) = crate::config::old_home() {
@@ -1228,6 +1271,29 @@ pub(crate) fn setup(lines: &Lines) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    /// BUG-168: the version line names this program and the running Motus, and which is older.
+    #[test]
+    fn the_version_line_says_which_motus_is_older() {
+        let line = |r| super::version_line("0.3.6", "C:\\m\\motus.exe", true, r);
+        assert!(line(Some("0.3.6")).ends_with("the same as the running Motus"));
+        let old = line(Some("0.3.5"));
+        assert!(
+            old.contains("running 0.3.5") && old.ends_with("run `motus restart`"),
+            "{old}"
+        );
+        let ahead = line(Some("0.4.0"));
+        assert!(
+            ahead.contains("C:\\m\\motus.exe is not the installed one"),
+            "{ahead}"
+        );
+        assert!(line(Some("0.3.6-rc.24")).ends_with("they differ"));
+        assert!(line(None).contains("did not say its version"));
+        assert_eq!(
+            super::version_line("0.3.6", "m.exe", false, None),
+            "version   0.3.6 (m.exe)"
+        );
+    }
+
     /// BUG-092: the mode line is the running Motus's; the configuration is named when it differs.
     #[test]
     fn the_mode_line_is_the_running_one_and_names_a_differing_configuration() {

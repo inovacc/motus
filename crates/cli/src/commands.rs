@@ -49,7 +49,7 @@ pub enum Command {
         #[arg(long)]
         no_tray: bool,
     },
-    /// Say whether a Motus server listens on the configured port; exit code 0 yes, 1 no.
+    /// Say whether a Motus server listens on the configured port, its mode, and this program's version and file beside the running Motus's; exit code 0 yes, 1 no.
     Status,
     /// Check what Motus needs from this Windows session.
     Doctor,
