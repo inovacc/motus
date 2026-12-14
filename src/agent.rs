@@ -2187,7 +2187,7 @@ impl<W: World> Run<'_, W> {
         }
         let mut lacks = Lacks::default();
         // A check of absence covers no changed control: the change itself is what is checked.
-        let uncovered: Vec<&str> = self
+        let mut uncovered: Vec<(i64, String)> = self
             .changed
             .iter()
             .filter(|(window, selector)| {
@@ -2198,8 +2198,20 @@ impl<W: World> Run<'_, W> {
                         && !c.absent
                 })
             })
-            .map(|(_, selector)| selector.as_str())
+            .map(|(window, selector)| (*window, selector.clone()))
             .collect();
+        // A control whose window has closed (a browser's prompt() dialog, answered with OK) can
+        // never be checked: its effect is checked where it landed. Planchet's area 4 A refused
+        // eight finishes for one and ended token_limit with the work done (BUG-158). Only a list
+        // that was read can say a window is gone.
+        if !uncovered.is_empty() {
+            let list = self.world.call("windows_list", json!({})).await;
+            if let Some(open) = list["windows"].as_array().filter(|_| answered_ok(&list)) {
+                let open: Vec<i64> = open.iter().filter_map(|w| w["id"].as_i64()).collect();
+                uncovered.retain(|(window, _)| open.contains(window));
+            }
+        }
+        let uncovered: Vec<&str> = uncovered.iter().map(|(_, s)| s.as_str()).collect();
         if (asked.len() as u64) < u64::from(self.limits.min_checks) {
             lacks.add(
                 "checks_missing",
@@ -4883,6 +4895,8 @@ mod tests {
         calls: Mutex<Vec<(&'static str, Value)>>,
         act_code: &'static str,
         inspect_code: &'static str,
+        /// The window ids windows_list answers; `None`, a list with no windows array.
+        listed: Option<Vec<i64>>,
     }
 
     impl Desk {
@@ -4893,6 +4907,7 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 act_code: "ok",
                 inspect_code: "ok",
+                listed: None,
             }
         }
         fn acts(&self) -> usize {
@@ -4911,6 +4926,11 @@ mod tests {
                 .expect("calls")
                 .push((tool, arguments.clone()));
             match tool {
+                "windows_list" if self.listed.is_some() => {
+                    let ids = self.listed.clone().unwrap_or_default();
+                    let windows: Vec<Value> = ids.iter().map(|id| json!({ "id": id })).collect();
+                    json!({ "status": "completed", "code": "ok", "windows": windows })
+                }
                 "windows_inspect" if self.inspect_code != "ok" => {
                     json!({ "status": "refused", "code": self.inspect_code })
                 }
@@ -9712,6 +9732,56 @@ a" })]
         assert_eq!(report["steps"][2]["code"], "checks_failed");
         // A changed control with no check that covers it is refused too.
         assert_eq!(report["steps"][3]["code"], "checks_missing");
+    }
+
+    /// BUG-158, planchet's area 4 A 2b5d07b0: the text went into a browser's prompt() dialog,
+    /// which OK closed; eight finishes were refused for that control and the run ended
+    /// token_limit with the work done. A changed control whose window is no longer listed is not
+    /// demanded; while its window is listed, it still is.
+    #[tokio::test]
+    async fn a_changed_control_whose_window_closed_is_not_demanded_at_finish() {
+        let checked = json!([{ "window_id": 7, "field": "window" }]);
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![write("Motus")]),
+            Ok(vec![finish(checked.clone())]),
+        ]);
+        let closed = Desk {
+            listed: Some(vec![9]),
+            ..Desk::new()
+        };
+        let report = go(&script, &closed, limits()).await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["tool"] == "finish")
+            .map(|s| s["code"].as_str().unwrap_or_default())
+            .collect();
+        assert!(
+            !codes.contains(&"checks_missing"),
+            "a closed window's control was demanded: {report}"
+        );
+        // The same finish while the window is still listed is refused for the control.
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![write("Motus")]),
+            Ok(vec![finish(checked)]),
+            Ok(vec![("give_up", json!({ "reason": "stop" }))]),
+        ]);
+        let open = Desk {
+            listed: Some(vec![7]),
+            ..Desk::new()
+        };
+        let report = go(&script, &open, limits()).await;
+        let refused = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tool"] == "finish")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(refused["code"], "checks_missing", "{report}");
     }
 
     /// BUG-054 and its Codex review: an act on a window with no map reads it first, except in an
