@@ -96,6 +96,12 @@ pub struct Cast {
 }
 
 impl Cast {
+    /// Forgets the typed run, keeping the modifiers held.
+    pub fn drop_run(&mut self) {
+        self.typed.clear();
+        self.typed_who = None;
+    }
+
     /// Takes one key event at `now_ms`; answers the line to show and whose keys it holds, or
     /// `None` when the line does not change (a modifier alone, a key let go). `name` gives the
     /// name of a key as this keyboard writes it.
@@ -366,7 +372,12 @@ fn band_thread(
                 // SAFETY: no preconditions.
                 let tick = unsafe { GetTickCount() };
                 if tick.wrapping_sub(key.at_ms) > FRESH_MS {
-                    cast = Cast::default();
+                    // A modifier still counts, so a held Ctrl is not lost (Codex on #269).
+                    if modifier(key.vk).is_some() {
+                        let _ = cast.key(key, 0, key_name);
+                    } else {
+                        cast.drop_run();
+                    }
                     continue;
                 }
                 let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -769,6 +780,16 @@ mod tests {
         let at = place(m, 400, 60);
         assert_eq!(at.x, -1920 + 760);
         assert_eq!(at.y + at.height, 1080 - 54);
+    }
+
+    /// Codex on #269: a late key forgets the run, not the modifiers held.
+    #[test]
+    fn dropping_a_run_keeps_the_modifiers_held() {
+        let mut cast = Cast::default();
+        assert_eq!(press(&mut cast, 0x41, 0).unwrap().0, "a");
+        hold(&mut cast, 0xA2, true);
+        cast.drop_run();
+        assert_eq!(press(&mut cast, 0x43, 10).unwrap().0, "Ctrl + K43");
     }
 
     #[test]
