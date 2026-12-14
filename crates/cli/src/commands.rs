@@ -317,7 +317,7 @@ pub struct BuildArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum KeycastCommand {
-    /// Show the keys pressed (the default).
+    /// Show what Motus types and does on controls, not the person's keys (the default).
     Show,
     /// Hide them until `motus keycast show`.
     Hide,

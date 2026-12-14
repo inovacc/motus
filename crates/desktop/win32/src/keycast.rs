@@ -255,6 +255,20 @@ pub const FRESH_MS: u32 = 150;
 const LINGER: Duration = Duration::from_millis(2000);
 
 static SINK: Mutex<Option<mpsc::SyncSender<Key>>> = Mutex::new(None);
+/// Where an act Motus does on a control (a text it sets, a button it presses) goes, as the line
+/// to show: those put in no key, and are shown as Motus's keys are.
+static ACTS: Mutex<Option<mpsc::SyncSender<String>>> = Mutex::new(None);
+
+/// Shows `line` as something Motus did on a control, on the running keycast if any, without
+/// waiting; the caller never passes what a password field took. Not shown while the focus is in
+/// a password field.
+pub fn announce(line: String) {
+    if let Ok(sink) = ACTS.try_lock()
+        && let Some(sink) = sink.as_ref()
+    {
+        let _ = sink.try_send(line);
+    }
+}
 
 /// Called by the keyboard hook for every key event: handed to the running keycast, if any,
 /// without waiting. A key the band cannot take now is dropped.
@@ -278,18 +292,30 @@ impl Keycast {
     /// `password_focused` answers whether the focused control is a password field.
     pub fn start(in_capture: bool, password_focused: fn() -> bool) -> Result<Self, Error> {
         let (tx, rx) = mpsc::sync_channel::<Key>(256);
+        let (acts_tx, acts_rx) = mpsc::sync_channel::<String>(16);
         let in_capture = Arc::new(AtomicBool::new(in_capture));
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), Error>>(1);
         let (capture, ends) = (Arc::clone(&in_capture), Arc::clone(&stop));
         let thread = std::thread::Builder::new()
             .name("motus-keycast".into())
-            .spawn(move || band_thread(&rx, &capture, &ends, password_focused, &ready_tx))
+            .spawn(move || {
+                band_thread(
+                    (&rx, &acts_rx),
+                    &capture,
+                    &ends,
+                    password_focused,
+                    &ready_tx,
+                )
+            })
             .map_err(|e| Error::new("spawn keycast thread", e.to_string()))?;
         match ready_rx.recv() {
             Ok(Ok(())) => {
                 if let Ok(mut sink) = SINK.lock() {
                     *sink = Some(tx);
+                }
+                if let Ok(mut acts) = ACTS.lock() {
+                    *acts = Some(acts_tx);
                 }
                 Ok(Self {
                     thread: Some(thread),
@@ -323,6 +349,9 @@ impl Keycast {
 
 impl Drop for Keycast {
     fn drop(&mut self) {
+        if let Ok(mut acts) = ACTS.lock() {
+            *acts = None;
+        }
         if let Ok(mut sink) = SINK.lock() {
             *sink = None;
         }
@@ -344,7 +373,7 @@ unsafe extern "system" fn band_proc(
 }
 
 fn band_thread(
-    keys: &mpsc::Receiver<Key>,
+    (keys, acts): (&mpsc::Receiver<Key>, &mpsc::Receiver<String>),
     in_capture: &AtomicBool,
     stop: &AtomicBool,
     password_focused: fn() -> bool,
@@ -364,8 +393,24 @@ fn band_thread(
     let mut affinity: Option<bool> = None;
     while !stop.load(Ordering::Acquire) {
         pump();
+        // What Motus did on a control: shown as its keys are, never in a password field.
+        while let Ok(line) = acts.try_recv() {
+            cast.drop_run();
+            if password_focused() {
+                continue;
+            }
+            set_affinity(hwnd, in_capture.load(Ordering::Acquire), &mut affinity);
+            if show(hwnd, &format!("Motus \u{00B7} {line}"), INK_MOTUS).is_ok() {
+                shown_until = Some(Instant::now() + LINGER);
+            }
+        }
         match keys.recv_timeout(Duration::from_millis(50)) {
             Ok(key) => {
+                // Only what Motus does is shown: the person's own keys are theirs to see (the
+                // operator, 2026-12-14).
+                if key.who != Who::Motus {
+                    continue;
+                }
                 // A key is shown only while the focus it is checked against is the one it was
                 // typed into: one that waited longer than FRESH_MS is dropped with the run it
                 // would join, and a password field drops everything queued (Codex on #269).
@@ -392,17 +437,7 @@ fn band_thread(
                     shown_until = None;
                     continue;
                 }
-                let capture = in_capture.load(Ordering::Acquire);
-                if affinity != Some(capture) {
-                    let mode = if capture {
-                        WDA_NONE
-                    } else {
-                        WDA_EXCLUDEFROMCAPTURE
-                    };
-                    // SAFETY: a window of this thread.
-                    let _ = unsafe { SetWindowDisplayAffinity(hwnd, mode) };
-                    affinity = Some(capture);
-                }
+                set_affinity(hwnd, in_capture.load(Ordering::Acquire), &mut affinity);
                 let ink = if who == Who::Motus {
                     INK_MOTUS
                 } else {
@@ -428,6 +463,20 @@ fn band_thread(
     }
     // SAFETY: the window was created on this thread and is destroyed once.
     let _ = unsafe { DestroyWindow(hwnd) };
+}
+
+/// Puts the band in captures or keeps it out of them, as `capture` says, when that changed.
+fn set_affinity(hwnd: HWND, capture: bool, affinity: &mut Option<bool>) {
+    if *affinity != Some(capture) {
+        let mode = if capture {
+            WDA_NONE
+        } else {
+            WDA_EXCLUDEFROMCAPTURE
+        };
+        // SAFETY: a window of this thread.
+        let _ = unsafe { SetWindowDisplayAffinity(hwnd, mode) };
+        *affinity = Some(capture);
+    }
 }
 
 /// Hands this thread's window messages on, so the band never looks hung to Windows.

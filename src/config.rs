@@ -324,7 +324,7 @@ pub struct Indicator {
     /// Whether what needs the person (a request to approve, an agent that stopped for them) is
     /// also shown as a notification. Off by default; the tray menu counts it either way.
     pub announce_notices: bool,
-    /// Whether the keys pressed are shown on screen, in a band near the bottom of the monitor in
+    /// Whether what Motus types and does on controls (not the person's keys) is shown on screen, in a band near the bottom of the monitor in
     /// front (BACKLOG M-62). On by default: only `motus keycast hide` takes it away (operator,
     /// 2026-12-14). Nothing is shown while the focused control is a password field.
     pub keycast: bool,

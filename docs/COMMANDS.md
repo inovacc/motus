@@ -72,7 +72,7 @@ The keys pressed, shown near the bottom of the screen (on unless hidden here). W
 
 ## `motus keycast show`
 
-Show the keys pressed (the default)
+Show what Motus types and does on controls, not the person's keys (the default)
 
 ## `motus keycast hide`
 

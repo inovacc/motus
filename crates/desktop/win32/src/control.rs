@@ -502,6 +502,7 @@ pub fn control_act(
             window_open: false,
             change_seen: true,
             second_way: false,
+            password: state.kind == Kind::Password,
         }));
     }
     let reached = match act {
@@ -522,6 +523,7 @@ pub fn control_act(
             window_open: true,
             change_seen: true,
             second_way: false,
+            password: state.kind == Kind::Password,
         })
     } else {
         Err(ActError::NotReached)
