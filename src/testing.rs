@@ -23,7 +23,7 @@ struct Fixture {
 fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("motus-fixture-{}", std::process::id()));
+        let dir = scratch(&format!("motus-fixture-{}", std::process::id()));
         let desktop = Arc::new(Desktop::new(EngineParts {
             activity: win32::activity::ActivityMonitor::start()
                 .expect("the input hooks (only one monitor per process)"),
@@ -46,6 +46,18 @@ fn fixture() -> &'static Fixture {
     })
 }
 
+/// A folder for files a test cannot remove before the process ends (the shared engine's
+/// history, a database the process-wide store keeps open): beside the test binary, in the build
+/// folder, so it goes with it and never stays in %TEMP% (the operator, 2026-12-14). %TEMP% only
+/// when the binary's place cannot be read.
+pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("motus-test")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join(name)
+}
+
 pub(crate) fn desktop() -> Arc<Desktop> {
     Arc::clone(&fixture().desktop)
 }
@@ -64,4 +76,21 @@ pub(crate) fn handle() -> EngineHandle {
 pub(crate) async fn state_lock() -> tokio::sync::MutexGuard<'static, ()> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     LOCK.lock().await
+}
+
+/// The operator found the shared engine's folder and the approval test's database left in
+/// %TEMP% after each run (2026-12-14): they go beside the test binary instead.
+#[test]
+fn files_a_test_cannot_remove_stay_in_the_build_folder_not_in_temp() {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        .expect("the test binary's folder");
+    let place = scratch("motus-fixture-1");
+    assert!(place.starts_with(&exe_dir), "{}", place.display());
+    assert!(
+        !place.starts_with(std::env::temp_dir()),
+        "{}",
+        place.display()
+    );
 }
