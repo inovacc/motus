@@ -1996,6 +1996,13 @@ impl crate::agent::World for LiveTools {
             return busy;
         }
         let outcome = match tool {
+            // The text goes back to the agent, which gives it to the model only (BUG-184).
+            "clipboard_read" if self.clipboard_secret => ToolOutcome::of(code::refusal(
+                tool,
+                "clipboard_secret",
+                "the clipboard holds a secret the caller put there for a password field: it is not read".into(),
+            )),
+            "clipboard_read" => clipboard_read(&self.desktop, &self.caller).await,
             "windows_list" => match parse::<WindowsListArgs>(tool, arguments) {
                 Ok(a) => windows_list(a).await,
                 Err(refused) => refused,

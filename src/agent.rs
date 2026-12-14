@@ -931,6 +931,13 @@ pub fn offered() -> Vec<Value> {
             &[],
         ),
         tool(
+            "clipboard_read",
+            "The text on the clipboard now: what a copy put there, or what the objective asks to \
+             read from it. Changes nothing. Text only; an image or files on it answer no text.",
+            json!({}),
+            &[],
+        ),
+        tool(
             "windows_inspect",
             "The map of one window: its controls with selector, kind, text, check state, role \
              and the actions each takes.",
@@ -3610,6 +3617,13 @@ pub async fn run_as<M: Model, W: World>(
                 } else {
                     ""
                 } {
+                    // A secret the caller put there is pasted into a password field, never read
+                    // to the model (BUG-184).
+                    "clipboard_read" if limits.clipboard_secret => refused(
+                        "clipboard_secret",
+                        "the clipboard holds a secret the caller put there for a password field: it is not read",
+                    ),
+                    "clipboard_read" => world.call("clipboard_read", json!({})).await,
                     "windows_list" => world.call("windows_list", json!({})).await,
                     "windows_activate" => match call.arguments["window_id"].as_i64() {
                         // Browsing may bring a window to the front (BUG-060): a covered window cannot be read.
@@ -5110,8 +5124,8 @@ mod tests {
      {
         let all = Brief::default();
         assert_eq!(all.system(), SYSTEM);
-        // Not offered without a list: ask_clarification, and wait (BUG-136).
-        assert_eq!(all.offered().len(), offered().len() - 2);
+        // Not offered without a list: ask_clarification, wait (BUG-136) and clipboard_read (BUG-184).
+        assert_eq!(all.offered().len(), offered().len() - 3);
         let reader = Brief {
             output_keys: Vec::new(),
             mission: " Only read. ".into(),
@@ -6898,6 +6912,65 @@ mod tests {
         let seen = script.seen.lock().unwrap();
         let told = seen[2].last().unwrap()["content"].as_str().unwrap();
         assert!(told.contains("\"read_anew\":true"), "{told}");
+    }
+
+    /// BUG-184: the agent reads the clipboard; the text goes to the model and never into the step,
+    /// and a clipboard the caller filled with a secret is not read.
+    #[tokio::test]
+    async fn the_clipboard_is_read_to_the_model_and_not_into_the_step_unless_it_holds_a_secret() {
+        struct Board(Mutex<u32>);
+        impl World for Board {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                if tool == "clipboard_read" {
+                    *self.0.lock().unwrap() += 1;
+                    return json!({ "status": "completed", "code": "ok",
+                        "entry": { "text": "clip-word-8812", "chars": 14 } });
+                }
+                json!({ "status": "completed", "code": "ok" })
+            }
+        }
+        for secret in [false, true] {
+            let script = Script::of(vec![
+                Ok(vec![("clipboard_read", json!({}))]),
+                Ok(vec![finish(json!([]))]),
+            ]);
+            let board = Board(Mutex::new(0));
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["clipboard_read".into()]),
+                    ..Brief::default()
+                },
+                "read what I copied",
+                Limits {
+                    clipboard_secret: secret,
+                    ..limits()
+                },
+                "motus-exec-test",
+                &script,
+                &board,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let step = &report["steps"][0];
+            assert!(!step.to_string().contains("clip-word-8812"), "{report}");
+            let seen = script.seen.lock().unwrap();
+            let told = seen[1].last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            if secret {
+                assert_eq!(step["code"], "clipboard_secret", "{report}");
+                assert_eq!(*board.0.lock().unwrap(), 0, "{report}");
+                assert!(!told.contains("clip-word-8812"), "{told}");
+            } else {
+                assert_eq!(step["code"], "ok", "{report}");
+                assert_eq!(*board.0.lock().unwrap(), 1, "{report}");
+                assert!(told.contains("clip-word-8812"), "{told}");
+            }
+        }
+        // The built-in desktop agent is offered it.
+        assert!(crate::agents::DESKTOP_TOOLS.contains(&"clipboard_read"));
     }
 
     /// BUG-133: a pointer move between two equal questions sends the second to the model, even
