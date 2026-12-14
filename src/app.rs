@@ -1065,7 +1065,7 @@ fn mode_line(asked: &str, up: bool, running: Option<&str>) -> String {
 /// The version line of `motus status` (BUG-168): this program's version and file, and the running
 /// Motus's version when it said one. A session can run an old `motus` from another folder without
 /// knowing it; when the two differ the line says which is older and what to do.
-fn version_line(ours: &str, program: &str, running: Option<&str>) -> String {
+fn version_line(ours: &str, program: &str, up: bool, running: Option<&str>) -> String {
     match running {
         Some(running) if running != ours => {
             let what = if crate::older_than(running, ours) {
@@ -1080,6 +1080,10 @@ fn version_line(ours: &str, program: &str, running: Option<&str>) -> String {
             format!("version   {ours} ({program}); running {running}: {what}")
         }
         Some(_) => format!("version   {ours} ({program}), the same as the running Motus"),
+        // A Motus that listens but did not say its version is older than this line (Codex on #279).
+        None if up => format!(
+            "version   {ours} ({program}); the running Motus did not say its version: run `motus restart` if it is older"
+        ),
         None => format!("version   {ours} ({program})"),
     }
 }
@@ -1114,6 +1118,7 @@ pub(crate) fn status_full(
     lines(&version_line(
         env!("CARGO_PKG_VERSION"),
         &program,
+        up,
         running_version,
     ));
     lines(&format!("folder    {}", paths.dir.display()));
@@ -1269,8 +1274,7 @@ mod tests {
     /// BUG-168: the version line names this program and the running Motus, and which is older.
     #[test]
     fn the_version_line_says_which_motus_is_older() {
-        let line = |r| super::version_line("0.3.6", "C:\\m\\motus.exe", r);
-        assert_eq!(line(None), "version   0.3.6 (C:\\m\\motus.exe)");
+        let line = |r| super::version_line("0.3.6", "C:\\m\\motus.exe", true, r);
         assert!(line(Some("0.3.6")).ends_with("the same as the running Motus"));
         let old = line(Some("0.3.5"));
         assert!(
@@ -1283,6 +1287,11 @@ mod tests {
             "{ahead}"
         );
         assert!(line(Some("0.3.6-rc.24")).ends_with("they differ"));
+        assert!(line(None).contains("did not say its version"));
+        assert_eq!(
+            super::version_line("0.3.6", "m.exe", false, None),
+            "version   0.3.6 (m.exe)"
+        );
     }
 
     /// BUG-092: the mode line is the running Motus's; the configuration is named when it differs.

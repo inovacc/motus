@@ -32,7 +32,7 @@ Serve the MCP tools on 127.0.0.1 until Ctrl+C or Quit in the tray menu
 
 ## `motus status`
 
-Say whether a Motus server listens on the configured port; exit code 0 yes, 1 no
+Say whether a Motus server listens on the configured port, its mode, and this program's version and file beside the running Motus's; exit code 0 yes, 1 no
 
 ## `motus doctor`
 
