@@ -2203,10 +2203,14 @@ impl<W: World> Run<'_, W> {
         // A control whose window has closed (a browser's prompt() dialog, answered with OK) can
         // never be checked: its effect is checked where it landed. Planchet's area 4 A refused
         // eight finishes for one and ended token_limit with the work done (BUG-158). Only a list
-        // that was read can say a window is gone.
+        // that was read, and holds windows, can say a window is gone: an empty list is a desktop
+        // that could not be read, not one where every window closed.
         if !uncovered.is_empty() {
             let list = self.world.call("windows_list", json!({})).await;
-            if let Some(open) = list["windows"].as_array().filter(|_| answered_ok(&list)) {
+            if let Some(open) = list["windows"]
+                .as_array()
+                .filter(|w| answered_ok(&list) && !w.is_empty())
+            {
                 let open: Vec<i64> = open.iter().filter_map(|w| w["id"].as_i64()).collect();
                 uncovered.retain(|(window, _)| open.contains(window));
             }
