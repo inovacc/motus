@@ -1533,11 +1533,14 @@ impl crate::agent::Model for LiveModel {
         let reservation = self
             .mission_budget
             .as_ref()
-            .map(|budget| budget.begin_request(1024, MissionAiModality::Text))
+            .map(|budget| {
+                budget.begin_request(crate::agent::ANSWER_TOKENS, MissionAiModality::Text)
+            })
             .transpose()?;
-        let max_output_tokens = reservation
-            .as_ref()
-            .map_or(1024, MissionAiReservation::output_allowance);
+        let max_output_tokens = reservation.as_ref().map_or(
+            crate::agent::ANSWER_TOKENS,
+            MissionAiReservation::output_allowance,
+        );
         #[cfg(test)]
         let answer = if let Some(stand_in) = stand_in_model().clone() {
             Ok(stand_in(&operation_id, &messages))
