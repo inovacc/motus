@@ -2062,8 +2062,21 @@ impl Stop {
 /// A window under a point, as a refusal names it (BUG-164): its id, class, program and how long its
 /// title is; never the title, which is screen content.
 fn covering_brief(id: win32::window::WindowId) -> Option<String> {
-    let info = win32::window::window_info_untitled(id)?;
-    Some(format!(
+    win32::window::window_info_untitled(id).map(|info| brief_of(&info))
+}
+
+/// As [`covering_brief`], of a window already read.
+fn brief_of(info: &win32::window::WindowInfo) -> String {
+    // A window where Windows asks a secret is never described, not even by id (Codex on #278).
+    let secret = info.process.as_deref().is_some_and(|program| {
+        win32::window::SECRET_HOSTS
+            .iter()
+            .any(|host| host.eq_ignore_ascii_case(program))
+    }) || info.class == "Credential Dialog Xaml Host";
+    if secret {
+        return "a Windows security window".to_owned();
+    }
+    format!(
         "window {} (class {}, {}, a title of {} characters)",
         info.id.0,
         info.class,
@@ -2071,7 +2084,7 @@ fn covering_brief(id: win32::window::WindowId) -> Option<String> {
             .as_deref()
             .unwrap_or("a program Motus cannot open"),
         info.title.chars().count()
-    ))
+    )
 }
 
 /// Whether a press of a click meant for window `aim` may go, with `belongs` saying whether what
@@ -2105,6 +2118,40 @@ fn aimed(
 #[cfg(test)]
 mod aim_tests {
     use super::*;
+
+    /// BUG-164: a covering window is named by id, class, program and title length, never by its
+    /// title; a window that asks a secret is not described at all (Codex on #278).
+    #[test]
+    fn a_covering_window_is_named_without_its_title() {
+        let mut info = win32::window::WindowInfo {
+            id: win32::window::WindowId(9),
+            title: "Nuevo usuario".into(),
+            class: "#32770".into(),
+            pid: 1,
+            process: Some("mmc.exe".into()),
+            bounds: win32::Rect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+            minimized: false,
+            maximized: false,
+            topmost: false,
+            foreground: true,
+        };
+        let told = brief_of(&info);
+        assert_eq!(
+            told,
+            "window 9 (class #32770, mmc.exe, a title of 13 characters)"
+        );
+        assert!(!told.contains("Nuevo"));
+        info.process = Some("credentialuibroker.exe".into());
+        assert_eq!(brief_of(&info), "a Windows security window");
+        info.process = None;
+        info.class = "Credential Dialog Xaml Host".into();
+        assert_eq!(brief_of(&info), "a Windows security window");
+    }
 
     /// BUG-114: a click meant for a window presses only when that window is under its point.
     #[test]
