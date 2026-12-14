@@ -1880,9 +1880,6 @@ impl crate::agent::World for LiveTools {
         if tool == "agent_run" {
             return self.start_agent(arguments).await;
         }
-        if let Err(busy) = self.turn.hold(tool, &self.caller).await {
-            return busy;
-        }
         let now = crate::coordination::Now::real().unix_ms;
         let window = arguments["window"].as_i64();
         if let Err(denied) = self
@@ -1924,6 +1921,10 @@ impl crate::agent::World for LiveTools {
                 refused["approval_id"] = json!(approval_id);
                 return refused;
             }
+        }
+        // The turn is taken only for an act the policy lets through (Codex on #263).
+        if let Err(busy) = self.turn.hold(tool, &self.caller).await {
+            return busy;
         }
         let outcome = match tool {
             "windows_list" => match parse::<WindowsListArgs>(tool, arguments) {
