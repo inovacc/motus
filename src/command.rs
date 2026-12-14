@@ -21,6 +21,11 @@ pub(crate) const NOT_STARTED: &str = "command_not_started";
 pub(crate) const TIMEOUT: &str = "command_timeout";
 pub(crate) const SHELL: &str = "shell_not_allowed";
 pub(crate) const NOT_ALLOWED: &str = "program_not_allowed";
+/// A program that restarts, shuts down, signs out or disconnects the session: only the person
+/// ends it (BUG-156).
+pub(crate) const ENDS_SESSION: &str = "program_ends_session";
+/// Those programs, by file stem.
+const SESSION_ENDERS: [&str; 3] = ["shutdown", "logoff", "tsdiscon"];
 
 const INTERPRETERS: [&str; 9] = [
     "cmd",
@@ -96,6 +101,21 @@ pub(crate) fn invalid(request: &Request) -> Option<(&'static str, String)> {
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
+    // rundll32 with user32's LockWorkStation locks the screen in front of the person (Codex).
+    let locks = name == "rundll32"
+        && request
+            .args
+            .iter()
+            .any(|a| a.to_ascii_lowercase().contains("lockworkstation"));
+    if SESSION_ENDERS.contains(&name.as_str()) || locks {
+        return Some((
+            ENDS_SESSION,
+            format!(
+                "{name} restarts, shuts down, signs out, locks or disconnects the session; only the person \
+                 does that, and nothing was started"
+            ),
+        ));
+    }
     if INTERPRETERS.contains(&name.as_str()) {
         return Some((
             SHELL,
@@ -414,6 +434,28 @@ mod tests {
             "what it wrote before is kept: {report}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BUG-156: the session is the person's. Checked on the request alone: this test never
+    /// starts a process, so a broken rule cannot restart the machine running it.
+    #[test]
+    fn a_program_that_ends_the_session_is_refused_before_anything_starts() {
+        for ender in [
+            "shutdown",
+            "C:\\Windows\\System32\\SHUTDOWN.EXE",
+            "logoff.exe",
+            "tsdiscon",
+        ] {
+            let refused = invalid(&request(ender, &["/r", "/t", "0"]));
+            assert_eq!(refused.map(|(code, _)| code), Some(ENDS_SESSION), "{ender}");
+        }
+        let locks = invalid(&request("rundll32.exe", &["user32.dll,LockWorkStation"]));
+        assert_eq!(locks.map(|(code, _)| code), Some(ENDS_SESSION));
+        assert_eq!(
+            invalid(&request("rundll32.exe", &["shell32.dll,Control_RunDLL"])),
+            None
+        );
+        assert_eq!(invalid(&request("whoami.exe", &[])), None);
     }
 
     #[test]
