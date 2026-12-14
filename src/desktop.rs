@@ -188,22 +188,19 @@ pub enum Action {
     },
 }
 
-/// What the keys band shows for an act Motus did on a control: the text it set (its last
-/// [`win32::keycast::TYPED_MOST`] characters), the option it chose, or the act by name. `None`
-/// for a text set in a password field: what it took is never shown.
+/// What the keys band shows for an act Motus did on a control: how many characters it set (never
+/// the text: a field not known as a password can still take a secret, Codex on #288), the option
+/// it chose, or the act by name. `None` for a text set in a password field.
 fn band_line(act: win32::autoitx::Act, value: Option<&str>, password: bool) -> Option<String> {
     use win32::autoitx::Act;
     let value = value.unwrap_or_default();
     match act {
         Act::SetText if password => None,
         Act::SetText if value.is_empty() => Some("borra el texto".into()),
-        Act::SetText => {
-            let extra = value
-                .chars()
-                .count()
-                .saturating_sub(win32::keycast::TYPED_MOST);
-            Some(value.chars().skip(extra).collect())
-        }
+        Act::SetText => Some(match value.chars().count() {
+            1 => "escribe 1 carácter".to_owned(),
+            n => format!("escribe {n} caracteres"),
+        }),
         Act::Select => Some(format!("elige {value}")),
         Act::Press => Some("pulsa".into()),
         Act::Check => Some("marca".into()),
@@ -2513,17 +2510,17 @@ mod tests {
         use win32::autoitx::Act;
         assert_eq!(
             band_line(Act::SetText, Some("Ana"), false).as_deref(),
-            Some("Ana")
+            Some("escribe 3 caracteres")
+        );
+        assert_eq!(
+            band_line(Act::SetText, Some("ñ"), false).as_deref(),
+            Some("escribe 1 carácter")
         );
         assert_eq!(band_line(Act::SetText, Some("secret"), true), None);
         assert_eq!(
             band_line(Act::SetText, Some(""), false).as_deref(),
             Some("borra el texto")
         );
-        let long = "x".repeat(win32::keycast::TYPED_MOST) + "yz";
-        let shown = band_line(Act::SetText, Some(&long), false).unwrap_or_default();
-        assert_eq!(shown.chars().count(), win32::keycast::TYPED_MOST);
-        assert!(shown.ends_with("yz"), "{shown}");
         assert_eq!(
             band_line(Act::Select, Some("Rojo"), false).as_deref(),
             Some("elige Rojo")
