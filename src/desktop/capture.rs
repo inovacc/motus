@@ -180,7 +180,8 @@ impl From<String> for NotTaken {
 
 /// How many windows above `target` in the Z order (`stack`, topmost first) cover part of `bounds`,
 /// leaving out minimized ones, those `target` owns (its dropdowns and dialogs belong in its
-/// picture) and a popup menu of its own thread (a menu has no owner window). `None` when
+/// picture) and a popup menu it showed: of its own thread, or whose owning window is it or is
+/// owned with it (BUG-178: mmc's menu runs on another thread). `None` when
 /// `target` is not in the stack: not shown on this desktop.
 pub(super) fn covering(
     stack: &[win32::window::Layer],
@@ -189,6 +190,8 @@ pub(super) fn covering(
 ) -> Option<usize> {
     let at = stack.iter().position(|layer| layer.id.0 == target)?;
     let thread = stack[at].thread;
+    // The window at the root of the target's owner chain: itself when nothing owns it.
+    let root_owner = stack[at].owners.last().map_or(target, |owner| owner.0);
     Some(
         stack[..at]
             .iter()
@@ -197,6 +200,11 @@ pub(super) fn covering(
                     && !layer.owners.iter().any(|owner| owner.0 == target)
                     // Its own open menu has no owner window; its thread says whose it is.
                     && !(layer.menu && thread != 0 && layer.thread == thread)
+                    // Or another thread's menu its window owns: the thread names the menu's owner.
+                    && !(layer.menu
+                        && layer.menu_owner.is_some_and(|(top, owner)| {
+                            top.0 == target || owner.0 == root_owner
+                        }))
                     && intersect(layer.bounds, bounds).is_some()
             })
             .count(),
@@ -525,6 +533,7 @@ mod tests {
             owners: owners.iter().map(|o| WindowId(*o)).collect(),
             thread: 40,
             menu: false,
+            menu_owner: None,
         };
         let target = r(100, 100, 400, 300);
         let stack = [
@@ -565,8 +574,27 @@ mod tests {
         assert_eq!(covering(&with_menu, 3, target), Some(0));
         let mut foreign = menu;
         foreign.thread = 41;
-        let with_foreign = [foreign, layer(3, target, false, &[])];
+        let with_foreign = [foreign.clone(), layer(3, target, false, &[])];
         assert_eq!(covering(&with_foreign, 3, target), Some(1));
+        // Planchet, area 6 on rc.26: mmc's menu runs on another thread, and its thread names the
+        // window owning it. Owned by the target, or by a window with the target's root owner, it
+        // does not cover; owned by another window, it does.
+        let owned_by = |top: i64, owner: i64| {
+            let mut menu = foreign.clone();
+            menu.menu_owner = Some((WindowId(top), WindowId(owner)));
+            menu
+        };
+        let by_target = [owned_by(3, 3), layer(3, target, false, &[])];
+        assert_eq!(covering(&by_target, 3, target), Some(0));
+        let by_sibling = [owned_by(12, 10), layer(3, target, false, &[11, 10])];
+        assert_eq!(covering(&by_sibling, 3, target), Some(0));
+        let by_other = [owned_by(12, 12), layer(3, target, false, &[])];
+        assert_eq!(covering(&by_other, 3, target), Some(1));
+        // A window that is not a menu is never let through by a menu owner.
+        let mut not_menu = owned_by(3, 3);
+        not_menu.menu = false;
+        let by_not_menu = [not_menu, layer(3, target, false, &[])];
+        assert_eq!(covering(&by_not_menu, 3, target), Some(1));
         // A window of the same thread that is not a menu still covers.
         let sibling = [
             layer(8, r(150, 150, 100, 100), false, &[]),

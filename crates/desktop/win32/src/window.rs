@@ -151,6 +151,9 @@ pub struct Layer {
     /// A popup menu (class `#32768`): it has no owner window, so only its thread ties it to the
     /// window whose menu it is (planchet, area 6 on rc.19).
     pub menu: bool,
+    /// For a popup menu, the window owning it, as its thread says (`hwndMenuOwner`): that window's
+    /// top level and root owner. `None` for any other window, or when it cannot be read (BUG-178).
+    pub menu_owner: Option<(WindowId, WindowId)>,
 }
 
 /// Every shown top-level window, topmost first, but the taskbar and click-through overlays (a
@@ -219,6 +222,10 @@ fn layer(hwnd: HWND, keep: Option<WindowId>) -> Option<Layer> {
             owners,
             thread,
             menu: class == "#32768",
+            menu_owner: (class == "#32768")
+                .then(|| menu_owner_of(hwnd))
+                .flatten()
+                .map(|(root, owner)| (WindowId(root), WindowId(owner))),
         })
     }
 }
@@ -452,31 +459,42 @@ pub fn point_belongs_to(x: i32, y: i32, aim: WindowId) -> bool {
     // A popup menu has no owner chain back to the window that opened it (BUG-178). Its thread
     // says which window owns the menu it is showing: that window, read to its top level, must be
     // the target, or owned with it. Only read on the way to a refusal.
-    use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
+    // SAFETY: reads the class of a window handle; a gone handle gives an empty class.
+    let class = unsafe { read_text(|b| GetClassNameW(root, b)) };
+    let (menu_root, menu_owner) = menu_owner_of(root).unwrap_or((0, 0));
+    let aim_root_owner = aim_owner.0 as isize as i64;
+    menu_of_the_aim(&class, menu_root, menu_owner, aim.0, aim_root_owner)
+}
+
+/// The window owning the popup menu `menu`'s thread is showing, from that thread's GUI state
+/// (`hwndMenuOwner`): its top-level window and its root owner, as ids. `None` when the thread shows
+/// no menu or cannot be read. A popup menu has no owner chain back to the window that opened it
+/// (BUG-178), and may run on another thread than that window's (mmc, planchet rc.26).
+fn menu_owner_of(menu: HWND) -> Option<(i64, i64)> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GA_ROOTOWNER, GUI_INMENUMODE, GUITHREADINFO, GetAncestor, GetGUIThreadInfo,
+    };
     let mut info = GUITHREADINFO {
         cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(u32::MAX),
         ..Default::default()
     };
-    // SAFETY: a window handle, and out-pointers to locals that outlive the calls; a gone handle
-    // gives thread 0 (refused by GetGUIThreadInfo) and an empty class.
-    let (class, menu_root, menu_owner) = unsafe {
-        let class = read_text(|b| GetClassNameW(root, b));
-        let thread = GetWindowThreadProcessId(root, None);
+    // SAFETY: a window handle and an out-pointer to a local that outlives the calls; a gone
+    // handle gives thread 0, which is not asked.
+    unsafe {
+        let thread = GetWindowThreadProcessId(menu, None);
         if thread == 0
             || GetGUIThreadInfo(thread, &mut info).is_err()
+            // The thread must be in a menu now: its owner is then the shown menu's (Codex on #290).
+            || info.flags.0 & GUI_INMENUMODE.0 == 0
             || info.hwndMenuOwner.is_invalid()
         {
-            (class, 0, 0)
-        } else {
-            (
-                class,
-                GetAncestor(info.hwndMenuOwner, GA_ROOT).0 as isize as i64,
-                GetAncestor(info.hwndMenuOwner, GA_ROOTOWNER).0 as isize as i64,
-            )
+            return None;
         }
-    };
-    let aim_root_owner = aim_owner.0 as isize as i64;
-    menu_of_the_aim(&class, menu_root, menu_owner, aim.0, aim_root_owner)
+        Some((
+            GetAncestor(info.hwndMenuOwner, GA_ROOT).0 as isize as i64,
+            GetAncestor(info.hwndMenuOwner, GA_ROOTOWNER).0 as isize as i64,
+        ))
+    }
 }
 
 /// Whether a window of class `class` is a popup menu the target showed (BUG-178): the window
