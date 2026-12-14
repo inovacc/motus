@@ -189,8 +189,8 @@ pub enum Action {
 }
 
 /// What the keys band shows for an act Motus did on a control: how many characters it set (never
-/// the text: a field not known as a password can still take a secret, Codex on #288), the option
-/// it chose, or the act by name. `None` for a text set in a password field.
+/// the text: a field not known as a password can still take a secret, Codex on #288), that it chose
+/// an option (never which), or the act by name. `None` for a text set in a password field.
 fn band_line(act: win32::autoitx::Act, value: Option<&str>, password: bool) -> Option<String> {
     use win32::autoitx::Act;
     let value = value.unwrap_or_default();
@@ -201,7 +201,7 @@ fn band_line(act: win32::autoitx::Act, value: Option<&str>, password: bool) -> O
             1 => "escribe 1 carácter".to_owned(),
             n => format!("escribe {n} caracteres"),
         }),
-        Act::Select => Some(format!("elige {value}")),
+        Act::Select => Some("elige una opción".into()),
         Act::Press => Some("pulsa".into()),
         Act::Check => Some("marca".into()),
         Act::Uncheck => Some("desmarca".into()),
@@ -2523,7 +2523,7 @@ mod tests {
         );
         assert_eq!(
             band_line(Act::Select, Some("Rojo"), false).as_deref(),
-            Some("elige Rojo")
+            Some("elige una opción")
         );
         assert_eq!(band_line(Act::Press, None, false).as_deref(), Some("pulsa"));
         assert_eq!(band_line(Act::Check, None, true).as_deref(), Some("marca"));
