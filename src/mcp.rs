@@ -472,6 +472,11 @@ pub struct ExecuteArgs {
     /// it (a key given here wins).
     #[serde(default)]
     pub then_inputs: Option<Vec<serde_json::Value>>,
+    /// The most milliseconds this objective waits in line for the desktop before its agent starts,
+    /// 0 to 960000. Default 960000 (16 minutes). Still in line after it: refused desktop_busy,
+    /// naming the holder; nothing was run (BACKLOG M-63).
+    #[serde(default)]
+    pub queue_ms: Option<u64>,
 }
 
 /// Versioned high-level mission contract. This adapts to the existing bounded objective runner;
