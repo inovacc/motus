@@ -3560,7 +3560,8 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         _ => (None, None),
     };
     Some(crate::mcp::ExecuteArgs {
-        queue_ms: None,
+        // Each hop waits in line no longer than the caller asked (Codex on #297).
+        queue_ms: a.queue_ms,
         clipboard_secret: a.clipboard_secret,
         acquisition: None,
         objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
@@ -4138,6 +4139,7 @@ fn acquisition_submit(
         ("then_agent", a.then_agent.is_some()),
         ("then_objectives", a.then_objectives.is_some()),
         ("then_inputs", a.then_inputs.is_some()),
+        ("queue_ms", a.queue_ms.is_some()),
     ];
     if let Some((name, _)) = others.iter().find(|(_, given)| *given) {
         return reject(
@@ -9165,7 +9167,8 @@ mod tests {
         .await
         .expect("the deadline ends the wait");
         assert_eq!(given_up, Err("motus operation ffffffff".to_owned()));
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // The 200 ms deadline is kept, not rounded up to the second the loop used to sleep.
+        assert!(started.elapsed() < std::time::Duration::from_millis(900));
         assert_eq!(
             OpTurn::of(&line, "iiiiiiii9999")
                 .with_queue(Some(u64::MAX))
