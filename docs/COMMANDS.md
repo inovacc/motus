@@ -21,6 +21,7 @@ Give Motus an objective, here, without any other program. It answers when the ob
 | `--paste-file` | A file whose text Motus puts on the clipboard for the objective to paste with ctrl+v, so a text longer than an objective may be is never typed into it; the text the clipboard held is put back after the run (an image or files on it are not) |
 | `--vision-route` | The route this objective's pictures of the screen are read by: anthropic/fast, medium, smart or max. Not given: [ai] vision_model, else [ai] model |
 | `--agent` | The agent to carry it out, by name. Not given: Motus picks one |
+| `--queue-ms` | How long, in milliseconds, the objective waits for the desktop when another program is using it (0 to 960000). Not given: 16 minutes |
 
 ## `motus run`
 

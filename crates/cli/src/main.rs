@@ -82,7 +82,8 @@ fn main() -> ExitCode {
             paste_file,
             agent,
             vision_route,
-        } => motus::objective_with(
+            queue_ms,
+        } => motus::objective_queued(
             out,
             objective,
             read_only,
@@ -91,6 +92,7 @@ fn main() -> ExitCode {
             agent,
             paste_file,
             vision_route,
+            queue_ms,
         ),
         Command::Tool {
             name,
