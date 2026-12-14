@@ -1741,6 +1741,26 @@ impl OpTurn {
     }
 }
 
+/// The mark of an operation waiting in line for the desktop (BUG-169): set on creation, cleared
+/// on drop.
+struct InLine<'a> {
+    store: &'a crate::operations::Store,
+    id: &'a str,
+}
+
+impl<'a> InLine<'a> {
+    fn mark(store: &'a crate::operations::Store, id: &'a str) -> Self {
+        let _ = store.waiting(id, true);
+        Self { store, id }
+    }
+}
+
+impl Drop for InLine<'_> {
+    fn drop(&mut self) {
+        let _ = self.store.waiting(self.id, false);
+    }
+}
+
 /// The longest an operation waits in line for the desktop before its agent starts: an
 /// operation runs at most ten minutes, so this covers the holder's whole run and its lapse.
 const QUEUE_MS: u64 = 16 * 60 * 1000;
@@ -2613,10 +2633,17 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     // BUG-159: an objective that may act on the desktop waits for the turn before its agent
     // starts, so two objectives (of two sessions, or one caller's two) never act at once. A run
     // an agent started uses its parent's turn.
-    if world.depth == 0
-        && on_desktop
-        && let Err(holder) = world.turn.queue(&world.caller, &cancel).await
-    {
+    // While in line the operation reads `running (waiting_for_desktop)`, not running with no
+    // steps (BUG-169); the mark clears once it holds the turn.
+    let queued = world.depth == 0 && on_desktop;
+    let in_line = if queued {
+        // Cleared when the wait ends however it ends, an unwind too (Codex on #274).
+        let _mark = store.as_ref().ok().map(|store| InLine::mark(store, &id));
+        world.turn.queue(&world.caller, &cancel).await
+    } else {
+        Ok(())
+    };
+    if let Err(holder) = in_line {
         let (status, code, detail) = if cancel.load(std::sync::atomic::Ordering::Acquire) {
             (
                 "cancelled",
