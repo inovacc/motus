@@ -4541,6 +4541,46 @@ pub async fn run_as<M: Model, W: World>(
         }
     };
     let (status, code, mut summary, checks) = ending;
+    // A menu the run left open is closed before the person gets the desktop back (BUG-113 b): only
+    // where the run may act and its input went somewhere, never after a cancel (the person may be
+    // at the desktop), and only a menu owned by a window the run's input went to. One Escape, aimed
+    // at that window; the summary says whether it closed.
+    if limits.allow_mutations
+        && !limits.acquisition
+        && !limits.browse
+        && brief.offers("keyboard_press_keys")
+        && !state.acted_in.is_empty()
+        && !cancel.load(Ordering::Relaxed)
+    {
+        let list = world.call("windows_list", json!({})).await;
+        if let Some(owner) = list["foreground_menu_owner_id"]
+            .as_i64()
+            .filter(|owner| state.acted_in.contains(owner))
+        {
+            let closed = world
+                .call(
+                    "keyboard_press_keys",
+                    json!({ "keys": "esc", "window": owner, "idempotency_key": state.key() }),
+                )
+                .await;
+            // Closed when the menu is gone from the front afterwards, not when the key was accepted
+            // (Codex on #293).
+            let ok = answered_ok(&closed) && {
+                let after = world.call("windows_list", json!({})).await;
+                after["foreground_menu_owner_id"].as_i64() != Some(owner)
+            };
+            state.note(json!({ "tool": "keyboard_press_keys",
+                "arguments": { "keys": "esc", "window": owner },
+                "status": closed["status"].as_str().unwrap_or("completed"),
+                "code": closed["code"].as_str().unwrap_or(""),
+                "detail": "a menu the run left open" }));
+            summary.push_str(if ok {
+                "; a menu it left open was closed"
+            } else {
+                "; a menu it left open is still open"
+            });
+        }
+    }
     // A run cut at a limit still says what it had read (BUG-161, BUG-171): one short request with
     // the objective and its last readings, no desktop tool, its answer marked incomplete.
     let mut partial: Option<String> = None;
@@ -9098,6 +9138,103 @@ a" })]
                 json!({ "window_id": front, "acted_in": acted_in }),
                 "{report}"
             );
+        }
+    }
+
+    /// A desk where the keys go to window 7, window 7 is in front, and a menu owned by `owner` is
+    /// open in front; the keys pressed are kept.
+    struct MenuLeft {
+        owner: std::sync::Mutex<Option<i64>>,
+        /// Whether an Escape closes the menu.
+        closes: bool,
+        pressed: std::sync::Mutex<Vec<Value>>,
+    }
+
+    impl World for MenuLeft {
+        async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+            match tool {
+                "keyboard_type_text" => {
+                    json!({ "status": "completed", "code": "ok", "window_id": 7 })
+                }
+                "keyboard_press_keys" => {
+                    if self.closes && arguments["keys"] == "esc" {
+                        *self.owner.lock().expect("not poisoned") = None;
+                    }
+                    self.pressed
+                        .lock()
+                        .expect("not poisoned")
+                        .push(arguments.clone());
+                    json!({ "status": "completed", "code": "ok", "window_id": 7 })
+                }
+                "windows_list" => json!({ "foreground_window_id": 7,
+                    "foreground_menu_owner_id": *self.owner.lock().expect("not poisoned"), "windows": [{ "id": 7 }, { "id": 9 }] }),
+                _ => json!({ "status": "completed", "code": "ok" }),
+            }
+        }
+    }
+
+    /// BUG-113 b: a menu left open, owned by a window the run's input went to, is closed with one
+    /// Escape aimed at that window; one owned by another window, none at all, or any menu after a
+    /// cancel or in a run that only reads, is left alone.
+    #[tokio::test]
+    async fn a_menu_the_run_left_open_is_closed_and_no_other() {
+        let brief = Brief {
+            tools: Some(vec![
+                "keyboard_type_text".into(),
+                "keyboard_press_keys".into(),
+            ]),
+            ..Brief::default()
+        };
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        // (owner, limits, cancelled, the Escape closes it, an Escape is pressed)
+        for (owner, limits, cancelled, shuts, closes) in [
+            (Some(7), limits(), false, true, true),
+            (Some(7), limits(), false, false, true),
+            (Some(9), limits(), false, true, false),
+            (None, limits(), false, true, false),
+            (Some(7), limits(), true, true, false),
+            (Some(7), reading, false, true, false),
+        ] {
+            let script = Script::of(vec![
+                Ok(vec![("keyboard_type_text", json!({ "text": "delta" }))]),
+                Ok(vec![finish(json!([{ "window_id": 7, "field": "window" }]))]),
+            ]);
+            let world = MenuLeft {
+                owner: std::sync::Mutex::new(owner),
+                closes: shuts,
+                pressed: std::sync::Mutex::new(Vec::new()),
+            };
+            let cancel = AtomicBool::new(cancelled);
+            let report = run_as(
+                &brief,
+                "type delta",
+                limits,
+                "motus-exec-test",
+                &script,
+                &world,
+                &|_, _| {},
+                &cancel,
+            )
+            .await;
+            let pressed = world.pressed.lock().expect("not poisoned").clone();
+            let escapes: Vec<&Value> = pressed.iter().filter(|k| k["keys"] == "esc").collect();
+            let summary = report["summary"].as_str().unwrap_or("");
+            if closes {
+                assert_eq!(escapes.len(), 1, "{owner:?}: {report}");
+                assert_eq!(escapes[0]["window"], 7, "{report}");
+                let said = if shuts {
+                    "a menu it left open was closed"
+                } else {
+                    "a menu it left open is still open"
+                };
+                assert!(summary.contains(said), "{report}");
+            } else {
+                assert!(escapes.is_empty(), "{owner:?} {cancelled}: {report}");
+                assert!(!summary.contains("a menu it left open"), "{report}");
+            }
         }
     }
 

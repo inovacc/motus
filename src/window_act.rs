@@ -939,6 +939,10 @@ pub fn list_report(
     if front_id.is_some_and(|id| !windows.iter().any(|w| w.id.0 == id)) {
         report["foreground_note"] = json!(FRONT_NOT_LISTED);
     }
+    // A menu open in front, by the window owning it (BUG-113 b).
+    if let Some(owner) = front.and_then(|f| f.menu_owner) {
+        report["foreground_menu_owner_id"] = json!(owner.0);
+    }
     report
 }
 
@@ -1551,6 +1555,7 @@ mod tests {
             id: WindowId(2),
             pid: 10,
             process: Some("tool.exe".into()),
+            menu_owner: None,
         };
         let filtered = list_report(&windows, Some("report"), Some(&front));
         assert_eq!(filtered["windows"].as_array().map(Vec::len), Some(1));
@@ -1562,6 +1567,16 @@ mod tests {
         assert_eq!(matching["foreground_matched_filter"], true);
         let unfiltered = list_report(&windows, None, Some(&front));
         assert_eq!(unfiltered["foreground_matched_filter"], true);
+        assert_eq!(unfiltered["foreground_menu_owner_id"], Value::Null);
+        // BUG-113 b: a menu open in front is named by the window owning it.
+        let in_menu = Foreground {
+            menu_owner: Some(WindowId(2)),
+            ..front
+        };
+        assert_eq!(
+            list_report(&windows, None, Some(&in_menu))["foreground_menu_owner_id"],
+            2
+        );
     }
 
     #[test]
@@ -1571,6 +1586,7 @@ mod tests {
             id: WindowId(50),
             pid: 10,
             process: None,
+            menu_owner: None,
         };
         let r = list_report(&windows, None, Some(&front));
         assert_eq!(r["foreground_window_id"], 50);
@@ -1581,6 +1597,7 @@ mod tests {
             id: WindowId(1),
             pid: 10,
             process: None,
+            menu_owner: None,
         };
         let left_out = list_report(&windows, Some("nothing"), Some(&front_listed));
         assert_eq!(left_out["foreground_note"], Value::Null);

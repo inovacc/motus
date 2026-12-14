@@ -1245,7 +1245,7 @@ impl MotusMcp {
         description = "Visible top-level windows, topmost first: id, title, class, process, \
         bounds in screen coordinates, minimized, maximized, topmost, foreground. Also always names the window in \
         front (foreground_window_id, foreground_process, foreground_matched_filter), whatever \
-        title_contains says."
+        title_contains says, and the window owning a menu open in front (foreground_menu_owner_id)."
     )]
     async fn windows_list(&self, Parameters(args): Parameters<WindowsListArgs>) -> String {
         self.tools
