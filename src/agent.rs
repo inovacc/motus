@@ -1080,10 +1080,10 @@ pub fn step_key(operation: &str, n: usize) -> String {
 /// The refusal of an activation or a key to an objective that may only read and was not given
 /// browse: what the caller can give, so that a give_up says it (BUG-122).
 /// What a browse objective is told when an act is refused for it (BUG-182).
-const BROWSE_CANNOT_CHANGE: &str = "this objective was given browse: it may read, open an \
-     address and go back or forward, and cannot click, type or set a value on a page. If the \
-     objective needs a value put in a page, call give_up now and say the caller must run it again \
-     without browse and with changes allowed (motus do without --browse or --read-only; \
+const BROWSE_CANNOT_CHANGE: &str = "this objective was given browse: it may read, open a web \
+     address and go back or forward; it cannot click, type, set a value on a page or open a local \
+     file (file:///). If the objective needs any of these, call give_up now and say the caller \
+     must run it again without browse and with changes allowed (motus do without --browse or --read-only; \
      allow_mutations true and no browse in motus_execute)";
 
 const NOT_BROWSING: &str = "this objective may only read, and was not given browse: it cannot \
