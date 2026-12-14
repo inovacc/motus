@@ -93,6 +93,47 @@ pub trait World {
     }
 }
 
+/// A world whose every tool answers by `until`, the end of the objective's time. A tool held
+/// past it (a UI Automation provider that never answers, BUG-166: op 64baba0f stayed `running`
+/// over an hour after its tenth step) is answered `time_limit`, and the loop ends the run.
+struct Bounded<'a, W> {
+    inner: &'a W,
+    /// None when the time asked is too large to add to now: no bound.
+    until: Option<Instant>,
+}
+
+impl<W: World> World for Bounded<'_, W> {
+    fn call(&self, tool: &'static str, arguments: Value) -> impl Future<Output = Value> + Send {
+        let left = self
+            .until
+            .map(|until| until.saturating_duration_since(Instant::now()));
+        let answer = self.inner.call(tool, arguments);
+        async move {
+            match left {
+                None => answer.await,
+                Some(left) => tokio::time::timeout(left, answer)
+                    .await
+                    .unwrap_or_else(|_| {
+                        json!({ "action": tool, "status": "failed", "code": "time_limit",
+                        "detail": "the tool did not answer within the objective's time" })
+                    }),
+            }
+        }
+    }
+
+    fn machine(&self) -> Option<String> {
+        self.inner.machine()
+    }
+
+    fn messages(&self) -> Vec<String> {
+        self.inner.messages()
+    }
+
+    fn tell_caller(&self, text: &str) -> Result<(), String> {
+        self.inner.tell_caller(text)
+    }
+}
+
 /// What the caller allows.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -3189,6 +3230,12 @@ pub async fn run_as<M: Model, W: World>(
     cancel: &AtomicBool,
 ) -> Value {
     let started = Instant::now();
+    // No tool outlives the objective: one that never answers ends it at its time (BUG-166).
+    let bounded = Bounded {
+        inner: world,
+        until: started.checked_add(limits.max_time),
+    };
+    let world = &bounded;
     let mut state = Run {
         world,
         limits,
@@ -6701,6 +6748,47 @@ mod tests {
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
+    }
+
+    /// BUG-166: a tool that never answers ends the objective at its time, `time_limit`, instead
+    /// of leaving it `running`.
+    #[tokio::test]
+    async fn a_tool_that_never_answers_ends_the_objective_at_its_time() {
+        struct Stuck;
+        impl World for Stuck {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                std::future::pending::<Value>().await
+            }
+        }
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["windows_list".into()]),
+            allow_clarification: false,
+        };
+        let script = Script::of(vec![
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let short = Limits {
+            max_time: Duration::from_millis(300),
+            ..limits()
+        };
+        let began = Instant::now();
+        let report = run_as(
+            &brief,
+            "list the windows",
+            short,
+            "motus-exec-test",
+            &script,
+            &Stuck,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert!(began.elapsed() < Duration::from_secs(5), "{report}");
+        assert_eq!(report["code"], "time_limit", "{report}");
+        assert_eq!(report["steps"][0]["code"], "time_limit", "{report}");
     }
 
     /// BUG-175: screen true asks about the whole desktop: the capture names no window, and an
