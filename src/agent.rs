@@ -4563,7 +4563,12 @@ pub async fn run_as<M: Model, W: World>(
                     json!({ "keys": "esc", "window": owner, "idempotency_key": state.key() }),
                 )
                 .await;
-            let ok = answered_ok(&closed);
+            // Closed when the menu is gone from the front afterwards, not when the key was accepted
+            // (Codex on #293).
+            let ok = answered_ok(&closed) && {
+                let after = world.call("windows_list", json!({})).await;
+                after["foreground_menu_owner_id"].as_i64() != Some(owner)
+            };
             state.note(json!({ "tool": "keyboard_press_keys",
                 "arguments": { "keys": "esc", "window": owner },
                 "status": closed["status"].as_str().unwrap_or("completed"),
@@ -9139,7 +9144,9 @@ a" })]
     /// A desk where the keys go to window 7, window 7 is in front, and a menu owned by `owner` is
     /// open in front; the keys pressed are kept.
     struct MenuLeft {
-        owner: Option<i64>,
+        owner: std::sync::Mutex<Option<i64>>,
+        /// Whether an Escape closes the menu.
+        closes: bool,
         pressed: std::sync::Mutex<Vec<Value>>,
     }
 
@@ -9150,6 +9157,9 @@ a" })]
                     json!({ "status": "completed", "code": "ok", "window_id": 7 })
                 }
                 "keyboard_press_keys" => {
+                    if self.closes && arguments["keys"] == "esc" {
+                        *self.owner.lock().expect("not poisoned") = None;
+                    }
                     self.pressed
                         .lock()
                         .expect("not poisoned")
@@ -9157,7 +9167,7 @@ a" })]
                     json!({ "status": "completed", "code": "ok", "window_id": 7 })
                 }
                 "windows_list" => json!({ "foreground_window_id": 7,
-                    "foreground_menu_owner_id": self.owner, "windows": [{ "id": 7 }, { "id": 9 }] }),
+                    "foreground_menu_owner_id": *self.owner.lock().expect("not poisoned"), "windows": [{ "id": 7 }, { "id": 9 }] }),
                 _ => json!({ "status": "completed", "code": "ok" }),
             }
         }
@@ -9179,19 +9189,22 @@ a" })]
             allow_mutations: false,
             ..limits()
         };
-        for (owner, limits, cancelled, closes) in [
-            (Some(7), limits(), false, true),
-            (Some(9), limits(), false, false),
-            (None, limits(), false, false),
-            (Some(7), limits(), true, false),
-            (Some(7), reading, false, false),
+        // (owner, limits, cancelled, the Escape closes it, an Escape is pressed)
+        for (owner, limits, cancelled, shuts, closes) in [
+            (Some(7), limits(), false, true, true),
+            (Some(7), limits(), false, false, true),
+            (Some(9), limits(), false, true, false),
+            (None, limits(), false, true, false),
+            (Some(7), limits(), true, true, false),
+            (Some(7), reading, false, true, false),
         ] {
             let script = Script::of(vec![
                 Ok(vec![("keyboard_type_text", json!({ "text": "delta" }))]),
                 Ok(vec![finish(json!([{ "window_id": 7, "field": "window" }]))]),
             ]);
             let world = MenuLeft {
-                owner,
+                owner: std::sync::Mutex::new(owner),
+                closes: shuts,
                 pressed: std::sync::Mutex::new(Vec::new()),
             };
             let cancel = AtomicBool::new(cancelled);
@@ -9212,10 +9225,12 @@ a" })]
             if closes {
                 assert_eq!(escapes.len(), 1, "{owner:?}: {report}");
                 assert_eq!(escapes[0]["window"], 7, "{report}");
-                assert!(
-                    summary.contains("a menu it left open was closed"),
-                    "{report}"
-                );
+                let said = if shuts {
+                    "a menu it left open was closed"
+                } else {
+                    "a menu it left open is still open"
+                };
+                assert!(summary.contains(said), "{report}");
             } else {
                 assert!(escapes.is_empty(), "{owner:?} {cancelled}: {report}");
                 assert!(!summary.contains("a menu it left open"), "{report}");
