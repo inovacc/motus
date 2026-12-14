@@ -2202,17 +2202,19 @@ impl<W: World> Run<'_, W> {
             .collect();
         // A control whose window has closed (a browser's prompt() dialog, answered with OK) can
         // never be checked: its effect is checked where it landed. Planchet's area 4 A refused
-        // eight finishes for one and ended token_limit with the work done (BUG-158). Only a list
-        // that was read, and holds windows, can say a window is gone: an empty list is a desktop
-        // that could not be read, not one where every window closed.
-        if !uncovered.is_empty() {
-            let list = self.world.call("windows_list", json!({})).await;
-            if let Some(open) = list["windows"]
-                .as_array()
-                .filter(|w| answered_ok(&list) && !w.is_empty())
-            {
-                let open: Vec<i64> = open.iter().filter_map(|w| w["id"].as_i64()).collect();
-                uncovered.retain(|(window, _)| open.contains(window));
+        // eight finishes for one and ended token_limit with the work done (BUG-158). Each such
+        // window is asked for by id, and only one that answers window_gone is let go: a list
+        // leaves out untitled windows that are still on screen (Codex on #261).
+        let mut windows: Vec<i64> = uncovered.iter().map(|(window, _)| *window).collect();
+        windows.sort_unstable();
+        windows.dedup();
+        for window in windows {
+            let read = self
+                .world
+                .call("windows_inspect", json!({ "window": window }))
+                .await;
+            if read["code"] == "window_gone" {
+                uncovered.retain(|(w, _)| *w != window);
             }
         }
         let uncovered: Vec<&str> = uncovered.iter().map(|(_, s)| s.as_str()).collect();
@@ -2260,6 +2262,7 @@ impl<W: World> Run<'_, W> {
             .filter(|c| matches!(c.field.as_str(), "text" | "check"))
             .map(|c| c.window)
             .collect();
+        windows.sort_unstable();
         windows.sort_unstable();
         windows.dedup();
         for window in windows {
@@ -4899,8 +4902,8 @@ mod tests {
         calls: Mutex<Vec<(&'static str, Value)>>,
         act_code: &'static str,
         inspect_code: &'static str,
-        /// The window ids windows_list answers; `None`, a list with no windows array.
-        listed: Option<Vec<i64>>,
+        /// The inspected window is gone once an act has been made (a dialog OK closed).
+        closes: bool,
     }
 
     impl Desk {
@@ -4911,7 +4914,7 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 act_code: "ok",
                 inspect_code: "ok",
-                listed: None,
+                closes: false,
             }
         }
         fn acts(&self) -> usize {
@@ -4930,10 +4933,8 @@ mod tests {
                 .expect("calls")
                 .push((tool, arguments.clone()));
             match tool {
-                "windows_list" if self.listed.is_some() => {
-                    let ids = self.listed.clone().unwrap_or_default();
-                    let windows: Vec<Value> = ids.iter().map(|id| json!({ "id": id })).collect();
-                    json!({ "status": "completed", "code": "ok", "windows": windows })
+                "windows_inspect" if self.closes && self.acts() > 0 => {
+                    json!({ "status": "refused", "code": "window_gone" })
                 }
                 "windows_inspect" if self.inspect_code != "ok" => {
                     json!({ "status": "refused", "code": self.inspect_code })
@@ -9751,7 +9752,7 @@ a" })]
             Ok(vec![finish(checked.clone())]),
         ]);
         let closed = Desk {
-            listed: Some(vec![9]),
+            closes: true,
             ..Desk::new()
         };
         let report = go(&script, &closed, limits()).await;
@@ -9773,10 +9774,7 @@ a" })]
             Ok(vec![finish(checked)]),
             Ok(vec![("give_up", json!({ "reason": "stop" }))]),
         ]);
-        let open = Desk {
-            listed: Some(vec![7]),
-            ..Desk::new()
-        };
+        let open = Desk::new();
         let report = go(&script, &open, limits()).await;
         let refused = report["steps"]
             .as_array()
