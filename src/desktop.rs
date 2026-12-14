@@ -2514,6 +2514,7 @@ mod tests {
     /// BUG-150, planchet's area 9 T: a capture under the UAC prompt answered "BitBlt failed:
     /// Access is denied". A failed read under a prompt or a lock is said by its state.
     #[test]
+    #[cfg(any(feature = "capture", feature = "server"))]
     fn a_read_that_fails_under_a_prompt_or_a_lock_is_said_by_its_state() {
         let prompt = State::SecureDesktop {
             desktop: "Winlogon".into(),

@@ -317,9 +317,14 @@ impl Desktop {
                 })
             }
             Err(why) => {
-                // BUG-150: a UAC prompt or a lock, not a failure of the watch.
+                // BUG-150: a UAC prompt or a lock, not a failure of the watch; the step keeps the
+                // time it waited (Codex).
                 if let Some((code, detail)) = super::read_held_by(&self.state()) {
-                    return refuse(code, detail);
+                    let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    step("refused", code, None, waited);
+                    let mut value = code::refusal("wait_change", code, detail);
+                    value["operation_id"] = json!(operation_id);
+                    return value;
                 }
                 step(
                     "failed",
