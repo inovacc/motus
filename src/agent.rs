@@ -155,7 +155,8 @@ pub struct Limits {
     /// When false, nothing that changes the desktop is run.
     pub allow_mutations: bool,
     /// With `allow_mutations` false, the agent may still open an http(s) address, go back and go
-    /// forward in a browser window (`browser_go`, BACKLOG M-51); nothing else that changes the desktop.
+    /// forward in a browser window (`browser_go`, BACKLOG M-51); not a file of this machine (BUG-174);
+    /// nothing else that changes the desktop.
     pub browse: bool,
     /// Requests to the model.
     pub max_model_calls: u32,
