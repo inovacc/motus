@@ -115,7 +115,10 @@ const READING: [&str; 8] = [
 
 /// Whether the tool touches the desktop (an action, a capture, `wait_change`, a window act).
 pub fn touches_desktop(tool: &str) -> bool {
-    !READING.contains(&tool)
+    // The motus_* tools act on Motus, not on the desktop: an objective they start waits in
+    // line for the turn itself before its agent acts (BUG-159). Refused at the door, a second
+    // objective failed desktop_busy at once instead of waiting (rc.22, 2026-12-14).
+    !READING.contains(&tool) && !tool.starts_with("motus_")
 }
 
 /// What the gate says about one call.
@@ -784,6 +787,22 @@ mod tests {
     fn a_tool_nobody_listed_as_reading_is_held_back_by_default() {
         assert!(touches_desktop("some_future_tool"));
         assert!(!touches_desktop("windows_list"));
+    }
+
+    /// BUG-159 on rc.22: an objective given while another operation held the turn was refused
+    /// desktop_busy at the door instead of waiting in line inside.
+    #[test]
+    fn an_objective_passes_the_door_and_waits_inside() {
+        let h = holder("operation:a", "motus operation a");
+        for tool in [
+            "motus_execute",
+            "motus_submit",
+            "motus_cancel",
+            "motus_operation",
+        ] {
+            assert_eq!(gate(tool, "b", Some(&h)), Verdict::Allow, "{tool}");
+        }
+        assert_ne!(gate("mouse_click", "b", Some(&h)), Verdict::Allow);
     }
 
     #[test]
