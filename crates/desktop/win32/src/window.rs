@@ -472,7 +472,7 @@ pub fn point_belongs_to(x: i32, y: i32, aim: WindowId) -> bool {
 /// (BUG-178), and may run on another thread than that window's (mmc, planchet rc.26).
 fn menu_owner_of(menu: HWND) -> Option<(i64, i64)> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GA_ROOT, GA_ROOTOWNER, GUITHREADINFO, GetAncestor, GetGUIThreadInfo,
+        GA_ROOT, GA_ROOTOWNER, GUI_INMENUMODE, GUITHREADINFO, GetAncestor, GetGUIThreadInfo,
     };
     let mut info = GUITHREADINFO {
         cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(u32::MAX),
@@ -484,6 +484,8 @@ fn menu_owner_of(menu: HWND) -> Option<(i64, i64)> {
         let thread = GetWindowThreadProcessId(menu, None);
         if thread == 0
             || GetGUIThreadInfo(thread, &mut info).is_err()
+            // The thread must be in a menu now: its owner is then the shown menu's (Codex on #290).
+            || info.flags.0 & GUI_INMENUMODE.0 == 0
             || info.hwndMenuOwner.is_invalid()
         {
             return None;
