@@ -1319,7 +1319,11 @@ impl MotusMcp {
 
     #[tool(
         description = "Move to screen (x, y) and click. The click is not sent if the person \
-        moves the mouse or types first; the result's status says what was delivered."
+        moves the mouse or types first; the result's status says what was delivered. A click on a \
+        check box, radio button or toggle flips it, so the same click sent again (a batch run \
+        twice) undoes it. For a state that must hold, use windows_control_act check or \
+        uncheck: on a control already in that state it changes nothing and is refused \
+        (action_not_available, already_checked)."
     )]
     async fn mouse_click(&self, Parameters(p): Parameters<ClickArgs>) -> String {
         let policy_args = serde_json::to_value(&p).expect("tool arguments are JSON values");
@@ -2197,6 +2201,21 @@ impl ServerHandler for MotusMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-183: a batch run twice undid a click on a toggle. mouse_click says a click flips it and
+    /// names the act that holds a state.
+    #[test]
+    fn a_click_says_it_flips_a_toggle_and_names_the_act_that_holds_a_state() {
+        let tools = MotusMcp::tool_router().list_all();
+        let click = tools
+            .iter()
+            .find(|tool| tool.name == "mouse_click")
+            .and_then(|tool| tool.description.as_deref())
+            .unwrap_or_default();
+        assert!(click.contains("flips it"), "{click}");
+        assert!(click.contains("windows_control_act check or"), "{click}");
+        assert!(click.contains("action_not_available"), "{click}");
+    }
 
     /// BUG-098: a window is named `window` by some tools and `window_id` by others; each takes both.
     #[test]
