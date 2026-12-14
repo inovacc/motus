@@ -542,6 +542,8 @@ pub struct Acted {
     /// Whether a press was made the second way too (button messages posted to the control),
     /// because the first way left a dialog as it was.
     pub second_way: bool,
+    /// Whether the control is a password field: what was set there is never shown or read.
+    pub password: bool,
 }
 
 /// What Motus compares before and after a press: whether the window is enabled, its title, its
@@ -768,6 +770,7 @@ fn act_on(
                 window_open: false,
                 change_seen: true,
                 second_way: false,
+                password: false,
             });
         }
         if let Some(before) = before {
@@ -776,6 +779,7 @@ fn act_on(
                     window_open: true,
                     change_seen: true,
                     second_way: false,
+                    password: false,
                 });
             }
             // A dialog that is as it was: its button did not take the click. The second way.
@@ -786,6 +790,7 @@ fn act_on(
                     window_open: true,
                     change_seen: false,
                     second_way: false,
+                    password: false,
                 });
             }
             press_with_button_messages(control);
@@ -796,6 +801,7 @@ fn act_on(
                 window_open,
                 change_seen,
                 second_way: true,
+                password: false,
             });
         }
         // Read the control back: what was asked for is what it now holds.
@@ -828,6 +834,7 @@ fn act_on(
             window_open: true,
             change_seen: true,
             second_way: false,
+            password: state.kind == Kind::Password,
         })
     }
 }
@@ -2427,7 +2434,8 @@ mod tests {
             Ok(Acted {
                 window_open: true,
                 change_seen: true,
-                second_way: false
+                second_way: false,
+                password: false,
             })
         );
         assert_eq!(
@@ -2447,6 +2455,7 @@ mod tests {
             window_open: true,
             change_seen: true,
             second_way: false,
+            password: false,
         });
         let check_box = "[CLASS:Button; INSTANCE:1]";
         let check_of = || {
@@ -2486,7 +2495,10 @@ mod tests {
         // A password field takes the text; it is not read back.
         assert_eq!(
             control_act_with(window, "[CLASS:Edit; INSTANCE:2]", Act::SetText, Some("x")),
-            done
+            done.clone().map(|acted| Acted {
+                password: true,
+                ..acted
+            })
         );
 
         let list = "[CLASS:ComboBox; INSTANCE:1]";

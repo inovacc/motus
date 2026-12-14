@@ -502,6 +502,7 @@ pub fn control_act(
             window_open: false,
             change_seen: true,
             second_way: false,
+            password: state.kind == Kind::Password,
         }));
     }
     let reached = match act {
@@ -522,6 +523,7 @@ pub fn control_act(
             window_open: true,
             change_seen: true,
             second_way: false,
+            password: state.kind == Kind::Password,
         })
     } else {
         Err(ActError::NotReached)
@@ -1093,6 +1095,7 @@ mod tests {
             window_open: true,
             change_seen: true,
             second_way: false,
+            password: false,
         });
         let mark = || window_controls(window).unwrap().0[1].state.unwrap().check;
         assert_eq!(
@@ -1131,7 +1134,8 @@ mod tests {
             Some(Ok(Acted {
                 window_open: true,
                 change_seen: true,
-                second_way: false
+                second_way: false,
+                password: false,
             }))
         );
         assert_eq!(

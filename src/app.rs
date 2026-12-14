@@ -187,10 +187,10 @@ pub(crate) fn keycast_line(on: bool, in_capture: bool) -> String {
     match (on, in_capture) {
         (false, _) => "  keycast        hidden (motus keycast show)".into(),
         (true, false) => {
-            "  keycast        the keys pressed, near the bottom of the screen; not in captures (motus keycast hide, motus keycast capture on)".into()
+            "  keycast        what Motus types and does on controls (not your keys), near the bottom of the screen; not in captures (motus keycast hide, motus keycast capture on)".into()
         }
         (true, true) => {
-            "  keycast        the keys pressed, near the bottom of the screen; in captures and recordings (motus keycast hide, motus keycast capture off)".into()
+            "  keycast        what Motus types and does on controls (not your keys), near the bottom of the screen; in captures and recordings (motus keycast hide, motus keycast capture off)".into()
         }
     }
 }
