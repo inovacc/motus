@@ -4198,6 +4198,10 @@ pub async fn run_as<M: Model, W: World>(
             if !report["map_counts"].is_null() {
                 step["map_counts"] = report["map_counts"].clone();
             }
+            // The video the act left, so the operation names its recordings (BUG-167).
+            if let Some(recording) = report["recording"].as_str() {
+                step["recording"] = json!(recording);
+            }
             // How long a wait waited, cut to the time left or by a cancel (BUG-136).
             if !report["waited_ms"].is_null() {
                 step["waited_ms"] = report["waited_ms"].clone();
@@ -5180,7 +5184,7 @@ mod tests {
                         Some("check") => *self.check.lock().expect("check") = "checked",
                         _ => {}
                     }
-                    json!({ "status": "completed", "code": "ok" })
+                    json!({ "status": "completed", "code": "ok", "recording": "C:\\M\\recordings\\act.mp4" })
                 }
                 _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
             }
@@ -5512,6 +5516,12 @@ mod tests {
         .await;
         assert_eq!(report["status"], "completed", "{report}");
         assert_eq!(report["usage"]["model_calls"], 4);
+        // BUG-167: the act's step names its video; a reading's does not.
+        assert_eq!(
+            report["steps"][1]["recording"], "C:\\M\\recordings\\act.mp4",
+            "{report}"
+        );
+        assert!(report["steps"][0]["recording"].is_null(), "{report}");
         assert_eq!(
             report["verification"]["checks_held"]
                 .as_array()
