@@ -22,6 +22,7 @@ use windows::Win32::Graphics::Gdi::{
     SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyNameTextW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_TOPMOST, MSG, PM_REMOVE,
@@ -50,6 +51,8 @@ pub struct Key {
     pub extended: bool,
     pub down: bool,
     pub who: Who,
+    /// When the hook saw it, on the clock of `GetTickCount` (milliseconds, wrapping).
+    pub at_ms: u32,
 }
 
 const VK_PACKET: u32 = 0xE7;
@@ -240,6 +243,8 @@ pub fn place(monitor: Rect, width: i32, height: i32) -> Rect {
 /// The colour of the person's keys and of Motus's own.
 const INK_PERSON: [u8; 3] = [0xF5, 0xF5, 0xF5];
 const INK_MOTUS: [u8; 3] = [0x56, 0xB4, 0xE9];
+/// The longest a key may wait between the hook and the band before it is dropped, unseen.
+pub const FRESH_MS: u32 = 150;
 /// How long the band stays after the last key.
 const LINGER: Duration = Duration::from_millis(2000);
 
@@ -316,9 +321,9 @@ impl Drop for Keycast {
             *sink = None;
         }
         self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        // Not joined: the thread may be inside a UIA call a stalled program never answers (Codex
+        // on #269). It sees the closed channel or `stop` within 50 ms and ends by itself.
+        drop(self.thread.take());
     }
 }
 
@@ -355,6 +360,15 @@ fn band_thread(
         pump();
         match keys.recv_timeout(Duration::from_millis(50)) {
             Ok(key) => {
+                // A key is shown only while the focus it is checked against is the one it was
+                // typed into: one that waited longer than FRESH_MS is dropped with the run it
+                // would join, and a password field drops everything queued (Codex on #269).
+                // SAFETY: no preconditions.
+                let tick = unsafe { GetTickCount() };
+                if tick.wrapping_sub(key.at_ms) > FRESH_MS {
+                    cast = Cast::default();
+                    continue;
+                }
                 let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let Some((line, who)) = cast.key(key, now, key_name) else {
                     continue;
@@ -362,6 +376,7 @@ fn band_thread(
                 // What is typed into a password field is never shown, not even by name.
                 if password_focused() {
                     cast = Cast::default();
+                    while keys.try_recv().is_ok() {}
                     hide(hwnd);
                     shown_until = None;
                     continue;
@@ -630,6 +645,7 @@ mod tests {
             extended: false,
             down,
             who: Who::Person,
+            at_ms: 0,
         };
         let line = cast.key(key(true), at, named);
         let _ = cast.key(key(false), at, named);
@@ -643,6 +659,7 @@ mod tests {
             extended: false,
             down,
             who: Who::Person,
+            at_ms: 0,
         };
         assert_eq!(
             cast.key(key, 0, named),
@@ -713,6 +730,7 @@ mod tests {
             extended: false,
             down: true,
             who: Who::Motus,
+            at_ms: 0,
         };
         assert_eq!(
             cast.key(typed('ñ'), 31, named),
@@ -768,6 +786,7 @@ mod tests {
             extended: false,
             down: true,
             who: Who::Person,
+            at_ms: 0,
         };
         assert!(!key_name(&space).starts_with('#'), "{}", key_name(&space));
     }

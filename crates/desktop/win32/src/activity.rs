@@ -217,6 +217,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             scan: info.scanCode,
             extended: info.flags.0 & 1 != 0,
             down: message == 0x0100 || message == 0x0104,
+            at_ms: info.time,
             who: if info.flags & LLKHF_INJECTED == KBDLLHOOKSTRUCT_FLAGS_NONE {
                 crate::keycast::Who::Person
             } else {

@@ -56,6 +56,7 @@ pub(crate) fn run(
                 config.indicator.keycast,
                 config.indicator.keycast_in_capture,
                 Arc::clone(&lines),
+                stop.clone(),
             );
         }
         // One `Tools` for the HTTP server and the handle, so a caller's rate limit is the same
@@ -192,7 +193,13 @@ pub(crate) fn keycast_line(on: bool, in_capture: bool) -> String {
 /// the life of this process: the file is looked at once a second, so `motus keycast hide` from
 /// another console takes effect here without a restart. A file that does not parse changes
 /// nothing.
-fn follow_keycast(config: std::path::PathBuf, on: bool, in_capture: bool, lines: Lines) {
+fn follow_keycast(
+    config: std::path::PathBuf,
+    on: bool,
+    in_capture: bool,
+    lines: Lines,
+    stop: Stop,
+) {
     let told = Arc::clone(&lines);
     let started = std::thread::Builder::new()
         .name("motus-keycast-follow".into())
@@ -201,7 +208,8 @@ fn follow_keycast(config: std::path::PathBuf, on: bool, in_capture: bool, lines:
             let mut running: Option<win32::keycast::Keycast> = None;
             let mut seen = None;
             let mut want = (on, in_capture);
-            loop {
+            // Ends with the server (Codex on #269): the band goes with the Keycast it drops.
+            while !stop.is_stopped() {
                 match (want.0, running.as_ref()) {
                     (true, None) => {
                         match win32::keycast::Keycast::start(want.1, win32::uia::password_focused) {
