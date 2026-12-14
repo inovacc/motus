@@ -671,13 +671,16 @@ mod tests {
     #[test]
     fn dialing_nowhere_says_unreachable_and_exits_1() {
         let tmp = tempfile::tempdir().unwrap();
+        // A port freed here can be handed at once to another test's listener on 127.0.0.1, which
+        // would answer this dial (BUG-176). The pair tests only listen on 127.0.0.1, so 127.0.0.2,
+        // another loopback address, answers nobody on that port.
         let port = {
             let s = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             s.local_addr().unwrap().port()
         };
         let mut out = Vec::new();
         let code = dial_session(
-            "127.0.0.1",
+            "127.0.0.2",
             port,
             "alice",
             false,
