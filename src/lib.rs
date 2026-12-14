@@ -1690,6 +1690,46 @@ fn size_lines(calls: &[prompts::Sizes]) -> Vec<String> {
     out
 }
 
+/// What `motus keycast` does with the keys on screen (BACKLOG M-62).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeycastAction {
+    /// Show them (the default).
+    Show,
+    /// Hide them until `Show`.
+    Hide,
+    /// Put them in screen captures and recordings, or keep them out.
+    Capture(bool),
+    /// Say how they are.
+    Status,
+}
+
+#[cfg(all(windows, feature = "server"))]
+/// The keys on screen: shown, hidden, in captures or not. Written to `config.toml`
+/// (`indicator.keycast`, `indicator.keycast_in_capture`); a running Motus takes it within a second.
+pub fn keycast(lines: Lines, action: KeycastAction) -> Outcome {
+    let (paths, config) = engine::load()?;
+    let (key, value) = match action {
+        KeycastAction::Show => (Some("keycast"), true),
+        KeycastAction::Hide => (Some("keycast"), false),
+        KeycastAction::Capture(on) => (Some("keycast_in_capture"), on),
+        KeycastAction::Status => (None, false),
+    };
+    let (mut on, mut in_capture) = (
+        config.indicator.keycast,
+        config.indicator.keycast_in_capture,
+    );
+    if let Some(key) = key {
+        config::set_indicator(&paths.config, key, value)?;
+        match key {
+            "keycast" => on = value,
+            _ => in_capture = value,
+        }
+    }
+    lines(app::keycast_line(on, in_capture).trim_start());
+    lines(&format!("in {}", paths.config.display()));
+    Ok(0)
+}
+
 #[cfg(feature = "server")]
 /// The debugger mode: whether model calls are recorded, where, and how many records there are.
 /// With `export`, every record is written there (a file, or `-` for this output) as JSON lines,

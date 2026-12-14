@@ -324,6 +324,13 @@ pub struct Indicator {
     /// Whether what needs the person (a request to approve, an agent that stopped for them) is
     /// also shown as a notification. Off by default; the tray menu counts it either way.
     pub announce_notices: bool,
+    /// Whether the keys pressed are shown on screen, in a band near the bottom of the monitor in
+    /// front (BACKLOG M-62). On by default: only `motus keycast hide` takes it away (operator,
+    /// 2026-12-14). Nothing is shown while the focused control is a password field.
+    pub keycast: bool,
+    /// Whether that band appears in screen captures and recordings, for a demonstration video.
+    /// Off by default: `motus keycast capture on`.
+    pub keycast_in_capture: bool,
 }
 
 impl Default for Indicator {
@@ -338,6 +345,8 @@ impl Default for Indicator {
             announce_callers: false,
             announce_acts: false,
             announce_notices: false,
+            keycast: true,
+            keycast_in_capture: false,
         }
     }
 }

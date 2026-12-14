@@ -209,6 +209,20 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     if code == HC_ACTION as i32 {
         // SAFETY: for WH_KEYBOARD_LL with HC_ACTION, lparam points to a valid KBDLLHOOKSTRUCT.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        // Every key, the person's and the put-in ones, is offered to the keys on screen
+        // (BACKLOG M-62); the offer never waits.
+        let message = u32::try_from(wparam.0).unwrap_or(0);
+        crate::keycast::offer(crate::keycast::Key {
+            vk: info.vkCode,
+            scan: info.scanCode,
+            extended: info.flags.0 & 1 != 0,
+            down: message == 0x0100 || message == 0x0104,
+            who: if info.flags & LLKHF_INJECTED == KBDLLHOOKSTRUCT_FLAGS_NONE {
+                crate::keycast::Who::Person
+            } else {
+                crate::keycast::Who::Motus
+            },
+        });
         if info.flags & LLKHF_INJECTED == KBDLLHOOKSTRUCT_FLAGS_NONE {
             record(
                 Device::Keyboard,
