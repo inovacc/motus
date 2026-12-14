@@ -1631,7 +1631,8 @@ struct OpTurn {
     turns: Arc<coordination::Turns>,
     id: String,
     label: String,
-    lease: Mutex<Option<String>>,
+    /// Shared with a child run, so a turn the child took is released when the parent ends.
+    lease: Arc<Mutex<Option<String>>>,
     releases: bool,
     /// How long a call waits in line for the turn.
     wait_ms: u64,
@@ -1649,7 +1650,7 @@ impl OpTurn {
             turns: Arc::clone(turns),
             id: format!("operation:{operation}"),
             label: format!("motus operation {short}"),
-            lease: Mutex::new(None),
+            lease: Arc::new(Mutex::new(None)),
             releases: true,
             wait_ms: coordination::WAIT_LIMIT_MS,
         }
@@ -1661,7 +1662,7 @@ impl OpTurn {
             turns: Arc::clone(&self.turns),
             id: self.id.clone(),
             label: self.label.clone(),
-            lease: Mutex::new(None),
+            lease: Arc::clone(&self.lease),
             releases: false,
             wait_ms: self.wait_ms,
         }
@@ -8938,6 +8939,17 @@ mod tests {
         assert!(child.hold("mouse_click", &caller).await.is_ok());
         drop(child);
         assert!(turns.holder(coordination::Now::real()).is_some());
+
+        // Codex on #263: a parent whose first desktop act is its child's still releases the
+        // turn the child took, when the parent ends.
+        let quiet = coordination::Turns::new();
+        let parent = OpTurn::of(&quiet, "dddddddd4444");
+        let child = parent.borrowed();
+        assert!(child.hold("mouse_click", &caller).await.is_ok());
+        drop(child);
+        assert!(quiet.holder(coordination::Now::real()).is_some());
+        drop(parent);
+        assert!(quiet.holder(coordination::Now::real()).is_none());
 
         let mut second = OpTurn::of(&turns, "bbbbbbbb2222");
         second.wait_ms = 0;
