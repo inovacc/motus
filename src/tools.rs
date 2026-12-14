@@ -6729,14 +6729,7 @@ async fn screen_capture_for_operation(
         )
         .await
         {
-            Ok(answer) => {
-                meta["answer"] = json!(answer.text.unwrap_or_default());
-                meta["usage"] = json!({
-                    "input_tokens": answer.input_tokens,
-                    "output_tokens": answer.output_tokens,
-                    "served_by": answer.model,
-                });
-            }
+            Ok(answer) => asked(&mut meta, answer),
             Err(error) => {
                 meta["status"] = json!("failed");
                 meta["code"] = json!(error.code());
@@ -6750,6 +6743,37 @@ async fn screen_capture_for_operation(
         png: return_image.then_some(png),
         response_text: None,
         is_error,
+    }
+}
+
+/// The model's answer about a picture, put into the capture's report. An answer with no text is
+/// a failure that names who gave it, never `ok` with an empty answer: on Trazo's window six
+/// empty answers in a row read as six readings and the run ended on its token budget (BUG-173,
+/// rc.23, 2026-12-14).
+fn asked(meta: &mut Value, answer: crate::ai::Answer) {
+    meta["usage"] = json!({
+        "input_tokens": answer.input_tokens,
+        "output_tokens": answer.output_tokens,
+        "served_by": answer.model,
+    });
+    match answer.text.filter(|t| !t.trim().is_empty()) {
+        Some(text) => meta["answer"] = json!(text),
+        None => {
+            meta["status"] = json!("failed");
+            meta["code"] = json!("empty_answer");
+            meta["detail"] = json!(format!(
+                "the model ({}) answered nothing about this picture (finish {}, {} tokens out); \
+                 asking it again the same way is unlikely to help: read the window's controls or \
+                 its text instead",
+                answer.model.as_deref().unwrap_or("unnamed"),
+                if answer.finish_reason.is_empty() {
+                    "not given"
+                } else {
+                    &answer.finish_reason
+                },
+                answer.output_tokens,
+            ));
+        }
     }
 }
 
@@ -8983,6 +9007,40 @@ mod tests {
 
     fn local(session: &str) -> Caller {
         Caller::local(session, None)
+    }
+
+    /// BUG-173: an answer with no text (none, empty or blank) is a failure naming the model and
+    /// the finish reason, its tokens still counted; an answer with text is kept as it came.
+    #[test]
+    fn an_empty_answer_about_a_picture_is_not_ok() {
+        let answer = |text: Option<&str>| crate::ai::Answer {
+            text: text.map(str::to_owned),
+            tool_calls: Vec::new(),
+            finish_reason: "stop".to_owned(),
+            input_tokens: 1200,
+            output_tokens: 0,
+            model: Some("vision-x".to_owned()),
+            route: None,
+            message: json!({}),
+        };
+        for text in [None, Some(""), Some("  \n")] {
+            let mut meta =
+                json!({ "action": "screen_capture", "status": "completed", "code": "ok" });
+            asked(&mut meta, answer(text));
+            assert_eq!(meta["status"], "failed", "{text:?}");
+            assert_eq!(meta["code"], "empty_answer", "{text:?}");
+            let detail = meta["detail"].as_str().unwrap_or_default();
+            assert!(
+                detail.contains("vision-x") && detail.contains("stop"),
+                "{detail}"
+            );
+            assert_eq!(meta["usage"]["input_tokens"], 1200);
+            assert!(meta.get("answer").is_none());
+        }
+        let mut meta = json!({ "action": "screen_capture", "status": "completed", "code": "ok" });
+        asked(&mut meta, answer(Some("a canvas with two shapes")));
+        assert_eq!(meta["code"], "ok");
+        assert_eq!(meta["answer"], "a canvas with two shapes");
     }
 
     /// BUG-159: two operations of two sessions drove one desktop at once. An operation holds
