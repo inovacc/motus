@@ -264,21 +264,22 @@ const REPEATS_UNCHANGED: &str = "this same request changed nothing on the screen
 /// A file address must name a drive (`file:///C:/...`): a host (`file://server/`) or a share
 /// (`file:////server/`, `file:///\\server`) would send this machine's credentials to that server.
 fn openable(address: &str) -> bool {
-    if address.starts_with("http://") || address.starts_with("https://") {
-        return true;
-    }
-    let Some(path) = address
+    address.starts_with("http://")
+        || address.starts_with("https://")
+        || local_drive(address).is_some()
+}
+
+/// The drive letter of a `file:///X:/...` address, `None` for any other address.
+fn local_drive(address: &str) -> Option<char> {
+    let path = address
         .get(..8)
         .filter(|scheme| scheme.eq_ignore_ascii_case("file:///"))
-        .map(|_| &address[8..])
-    else {
-        return false;
-    };
+        .map(|_| &address[8..])?;
     let mut chars = path.chars();
-    matches!(
-        (chars.next(), chars.next(), chars.next()),
-        (Some(drive), Some(':'), Some('/' | '\\')) if drive.is_ascii_alphabetic()
-    )
+    match (chars.next(), chars.next(), chars.next()) {
+        (Some(drive), Some(':'), Some('/' | '\\')) if drive.is_ascii_alphabetic() => Some(drive),
+        _ => None,
+    }
 }
 
 /// The longest address `browser_go` types.
@@ -665,8 +666,8 @@ fn offered_by_definition() -> Vec<Value> {
             "browser_go",
             "In a browser window (a window whose process is a browser, as windows_list shows), open \
              an address in its address bar, or go back or forward. `to` is an http:// or https:// \
-             address, a file on this machine as file:///C:/path (spaces as %20), or exactly back or \
-             forward. Read the window again afterwards.",
+             address, a file on a fixed disk of this machine as file:///C:/path (spaces as %20; only \
+             when the objective may change things), or exactly back or forward. Read the window again afterwards.",
             json!({ "window_id": { "type": "integer" }, "to": { "type": "string" } }),
             &["window_id", "to"],
         ),
@@ -2165,6 +2166,23 @@ impl<W: World> Run<'_, W> {
                         "invalid",
                         "to is back, forward, an http:// or https:// address, or a local file:/// address (spaces as %20), of at most 2048 characters with no spaces",
                     );
+                }
+                if let Some(drive) = local_drive(address) {
+                    // A file of this machine is read only by an objective that may change things,
+                    // never by one that may only browse (Codex on #287); and only from a fixed
+                    // disk: a network drive would send this machine's credentials to its server.
+                    if !self.limits.allow_mutations {
+                        return refused(
+                            "mutation_not_allowed",
+                            "a file of this machine is opened only by an objective that may change things",
+                        );
+                    }
+                    if !win32::system::drive_is_fixed(drive) {
+                        return refused(
+                            "invalid",
+                            "a file address is taken only on a fixed disk of this machine, not a network, removable or unmounted drive",
+                        );
+                    }
                 }
                 ""
             }
@@ -6435,11 +6453,27 @@ mod tests {
         assert_eq!(report["steps"][0]["code"], "ok", "{report}");
         assert_eq!(desk_calls(&calls).len(), 4, "{report}");
         // A file on this machine opens (BUG-174).
-        for local in ["file:///C:/Users/x/page.html", "FILE:///d:\\x%20y.html"] {
-            let (report, calls) = browsing("msedge.exe", browse_limits(), go_to(local)).await;
+        // only by an objective that may change things, and only on a fixed disk.
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let lower = system.to_ascii_lowercase();
+        for local in [
+            format!("file:///{system}/Users/x/page.html"),
+            format!("FILE:///{lower}\\x%20y.html"),
+        ] {
+            let (report, calls) = browsing("msedge.exe", limits(), go_to(&local)).await;
             assert_eq!(report["steps"][0]["code"], "ok", "{local:?} {report}");
             assert_eq!(desk_calls(&calls).len(), 4, "{local:?} {report}");
+            let (report, calls) = browsing("msedge.exe", browse_limits(), go_to(&local)).await;
+            assert_eq!(
+                report["steps"][0]["code"], "mutation_not_allowed",
+                "{local:?} {report}"
+            );
+            assert!(calls.is_empty(), "{local:?} {report}");
         }
+        // A drive that is not a letter is refused; a network or unmounted drive is refused by
+        // win32::system::drive_is_fixed, tested there (a test cannot mount a network drive).
+        let (report, _) = browsing("msedge.exe", limits(), go_to("file:///1:/x.html")).await;
+        assert_eq!(report["steps"][0]["code"], "invalid", "{report}");
         // Another program is not a browser, and nothing is pressed in it.
         let (report, calls) =
             browsing("notepad.exe", browse_limits(), go_to("https://example.com")).await;

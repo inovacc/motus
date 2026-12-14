@@ -6,7 +6,7 @@ use std::path::Path;
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
 };
@@ -163,9 +163,37 @@ pub fn free_disk_space(path: &Path) -> Option<u64> {
     Some(available)
 }
 
+/// Whether drive `letter` is a fixed disk of this machine (GetDriveTypeW DRIVE_FIXED, 3): not a
+/// network drive, a removable one, an optical one, or a letter nothing is mounted on (BUG-174).
+/// A drive substituted for a local folder answers as that folder's drive.
+pub fn drive_is_fixed(letter: char) -> bool {
+    const DRIVE_FIXED: u32 = 3;
+    if !letter.is_ascii_alphabetic() {
+        return false;
+    }
+    let root: Vec<u16> = format!("{letter}:\\")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `root` is NUL-terminated and lives through the call, which only reads it.
+    let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+    kind == DRIVE_FIXED
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-174: the system drive is fixed; a letter that is not one, and a drive letter no volume
+    /// is likely mounted on, are not.
+    #[test]
+    fn the_system_drive_is_fixed() {
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let letter = system.chars().next().expect("letter");
+        assert!(drive_is_fixed(letter), "{system}");
+        assert!(!drive_is_fixed('1'));
+        assert!(!drive_is_fixed(':'));
+    }
 
     /// The keys every Windows keeps: a product name and a build. What they hold is not asserted
     /// (it is this machine's), only that they were read.
