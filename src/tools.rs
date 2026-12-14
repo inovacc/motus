@@ -1674,43 +1674,76 @@ impl OpTurn {
         if !coordination::touches_desktop(tool) {
             return Ok(());
         }
+        self.take(caller, self.wait_ms, None)
+            .await
+            .map_err(|label| {
+                code::refusal(tool, code::DESKTOP_BUSY, coordination::busy_detail(&label))
+            })
+    }
+
+    /// Waits for the turn before the operation's agent starts, so the wait spends none of its
+    /// time or steps: by default until the holder's run ends (planchet's S3: a second objective
+    /// of one caller runs after the first, not beside it). A cancel leaves the line.
+    async fn queue(
+        &self,
+        caller: &Caller,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        self.take(caller, QUEUE_MS, Some(cancel)).await
+    }
+
+    /// The turn for `caller`'s operation: the caller's own turn, renewed, when it holds one;
+    /// else this operation's, waited for in line up to `wait_ms`. `Err` names the holder.
+    async fn take(
+        &self,
+        caller: &Caller,
+        wait_ms: u64,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<(), String> {
         let now = coordination::Now::real();
-        if self
-            .turns
-            .holder(now)
-            .is_some_and(|h| h.id == caller.rate_key())
-        {
+        let key = caller.rate_key();
+        if self.turns.holder(now).is_some_and(|h| h.id == key) {
+            // The caller's own turn is renewed by each act, or it lapses mid-run (Codex on #263).
+            let _ = self.turns.check("screen_capture", &key, now);
             return Ok(());
         }
-        match coordination::acquire(
+        let wait = coordination::acquire(
             &self.turns,
             &self.id,
             &self.label,
-            self.wait_ms,
+            wait_ms,
             coordination::Now::real,
-        )
-        .await
-        {
-            coordination::Acquired::Granted(grant) => {
+        );
+        let cancelled = async {
+            loop {
+                if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        };
+        let acquired = tokio::select! {
+            acquired = wait => Some(acquired),
+            () = cancelled => None,
+        };
+        match acquired {
+            Some(coordination::Acquired::Granted(grant)) => {
                 if let Ok(mut lease) = self.lease.lock() {
                     *lease = Some(grant.lease_id);
                 }
                 Ok(())
             }
-            coordination::Acquired::TimedOut => {
-                let label = self
-                    .turns
-                    .holder(coordination::Now::real())
-                    .map_or_else(|| "another caller".to_owned(), |h| h.label);
-                Err(code::refusal(
-                    tool,
-                    code::DESKTOP_BUSY,
-                    coordination::busy_detail(&label),
-                ))
-            }
+            Some(coordination::Acquired::TimedOut) | None => Err(self
+                .turns
+                .holder(coordination::Now::real())
+                .map_or_else(|| "another caller".to_owned(), |h| h.label)),
         }
     }
 }
+
+/// The longest an operation waits in line for the desktop before its agent starts: an
+/// operation runs at most ten minutes, so this covers the holder's whole run and its lapse.
+const QUEUE_MS: u64 = 16 * 60 * 1000;
 
 impl Drop for OpTurn {
     fn drop(&mut self) {
@@ -2559,6 +2592,10 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         .map(|(_, config)| config.ai.objective_tools_denied)
         .unwrap_or_default();
     let (tools, taken) = crate::agents::within(agent.own_tools().as_deref(), &denied);
+    let on_desktop = tools.as_deref().is_none_or(|t| {
+        t.iter()
+            .any(|n| coordination::touches_desktop(n) && !n.starts_with("files_"))
+    });
     let brief = crate::agent::Brief {
         mission: format!(
             "{}{}{}{}{}",
@@ -2572,6 +2609,35 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         for (name, _) in &skills.0 {
             let _ = store.skill_used(name);
         }
+    }
+    // BUG-159: an objective that may act on the desktop waits for the turn before its agent
+    // starts, so two objectives (of two sessions, or one caller's two) never act at once. A run
+    // an agent started uses its parent's turn.
+    if world.depth == 0
+        && on_desktop
+        && let Err(holder) = world.turn.queue(&world.caller, &cancel).await
+    {
+        let (status, code, detail) = if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            (
+                "cancelled",
+                "cancelled",
+                "cancelled while waiting for the desktop".to_owned(),
+            )
+        } else {
+            (
+                "refused",
+                code::DESKTOP_BUSY,
+                coordination::busy_detail(&holder),
+            )
+        };
+        return json!({
+            "action": "motus_execute",
+            "status": status,
+            "code": code,
+            "detail": detail,
+            "operation_id": id,
+            "steps": [],
+        });
     }
     // One border from the first act of the objective to its end, not one flash per act.
     let held = world.desktop.hold_border();
@@ -8940,6 +9006,38 @@ mod tests {
         assert!(child.hold("mouse_click", &caller).await.is_ok());
         drop(child);
         assert!(turns.holder(coordination::Now::real()).is_some());
+
+        // Planchet's S3: a second objective waits in line until the first one's turn ends, and
+        // a cancel while waiting leaves the line.
+        let line = coordination::Turns::new();
+        let running = OpTurn::of(&line, "eeeeeeee5555");
+        assert!(running.hold("screen_text", &caller).await.is_ok());
+        let queued = OpTurn::of(&line, "ffffffff6666");
+        let stay = std::sync::atomic::AtomicBool::new(false);
+        let ends = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(running);
+        };
+        let q = local("turn-q");
+        let (waited, ()) = tokio::join!(queued.queue(&q, &stay), ends);
+        assert!(waited.is_ok(), "{waited:?}");
+        assert_eq!(
+            line.holder(coordination::Now::real())
+                .map(|h| h.id)
+                .as_deref(),
+            Some("operation:ffffffff6666")
+        );
+        let late = OpTurn::of(&line, "gggggggg7777");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let cancels = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            stop.store(true, std::sync::atomic::Ordering::Release);
+        };
+        let r = local("turn-r");
+        let (left, ()) = tokio::join!(late.queue(&r, &stop), cancels);
+        assert!(left.is_err(), "a cancelled wait ends without the turn");
+        drop(queued);
+        assert!(line.holder(coordination::Now::real()).is_none());
 
         // Codex on #263: a parent whose first desktop act is its child's still releases the
         // turn the child took, when the parent ends.
