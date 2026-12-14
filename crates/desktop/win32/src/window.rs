@@ -472,11 +472,23 @@ pub fn point_belongs_to(x: i32, y: i32, aim: WindowId) -> bool {
     menu_of_the_aim(&class, menu_root, menu_owner, aim.0, aim_root_owner)
 }
 
-/// The window owning the popup menu `menu`'s thread is showing, from that thread's GUI state
-/// (`hwndMenuOwner`): its top-level window and its root owner, as ids. `None` when the thread shows
-/// no menu or cannot be read. A popup menu has no owner chain back to the window that opened it
-/// (BUG-178), and may run on another thread than that window's (mmc, planchet rc.26).
-fn menu_owner_of(menu: HWND) -> Option<(i64, i64)> {
+/// What the thread of a popup menu says about the menu it shows (BUG-178): whether it is in a menu
+/// now, and the window owning that menu (`hwndMenuOwner`) with its top-level window and root owner,
+/// as ids (0 for none). `None` when the thread cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuReading {
+    pub in_menu: bool,
+    pub owner: i64,
+    pub root: i64,
+    pub root_owner: i64,
+}
+
+/// Reads [`MenuReading`] from the GUI state of the thread of `menu`.
+pub fn menu_reading(menu: WindowId) -> Option<MenuReading> {
+    read_menu(menu.hwnd())
+}
+
+fn read_menu(menu: HWND) -> Option<MenuReading> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GA_ROOT, GA_ROOTOWNER, GUI_INMENUMODE, GUITHREADINFO, GetAncestor, GetGUIThreadInfo,
     };
@@ -485,22 +497,40 @@ fn menu_owner_of(menu: HWND) -> Option<(i64, i64)> {
         ..Default::default()
     };
     // SAFETY: a window handle and an out-pointer to a local that outlives the calls; a gone
-    // handle gives thread 0, which is not asked.
+    // handle gives thread 0, which is not asked; GetAncestor of a null handle returns null.
     unsafe {
         let thread = GetWindowThreadProcessId(menu, None);
-        if thread == 0
-            || GetGUIThreadInfo(thread, &mut info).is_err()
-            // The thread must be in a menu now: its owner is then the shown menu's (Codex on #290).
-            || info.flags.0 & GUI_INMENUMODE.0 == 0
-            || info.hwndMenuOwner.is_invalid()
-        {
+        if thread == 0 || GetGUIThreadInfo(thread, &mut info).is_err() {
             return None;
         }
-        Some((
-            GetAncestor(info.hwndMenuOwner, GA_ROOT).0 as isize as i64,
-            GetAncestor(info.hwndMenuOwner, GA_ROOTOWNER).0 as isize as i64,
-        ))
+        let owner = info.hwndMenuOwner;
+        let id = |hwnd: HWND| hwnd.0 as isize as i64;
+        Some(MenuReading {
+            in_menu: info.flags.0 & GUI_INMENUMODE.0 != 0,
+            owner: id(owner),
+            root: if owner.is_invalid() {
+                0
+            } else {
+                id(GetAncestor(owner, GA_ROOT))
+            },
+            root_owner: if owner.is_invalid() {
+                0
+            } else {
+                id(GetAncestor(owner, GA_ROOTOWNER))
+            },
+        })
     }
+}
+
+/// The window owning the popup menu `menu`'s thread is showing: its top-level window and its root
+/// owner, as ids. `None` when the thread shows no menu now or cannot be read. A popup menu has no
+/// owner chain back to the window that opened it (BUG-178), and may run on another thread than
+/// that window's (mmc, planchet rc.26). The thread must be in a menu now: its owner is then the
+/// shown menu's (Codex on #290).
+fn menu_owner_of(menu: HWND) -> Option<(i64, i64)> {
+    read_menu(menu)
+        .filter(|m| m.in_menu && m.owner != 0)
+        .map(|m| (m.root, m.root_owner))
 }
 
 /// Whether a window of class `class` is a popup menu the target showed (BUG-178): the window

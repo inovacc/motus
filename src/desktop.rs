@@ -2125,7 +2125,7 @@ fn brief_of(info: &win32::window::WindowInfo) -> String {
     if secret {
         return "a Windows security window".to_owned();
     }
-    format!(
+    let named = format!(
         "window {} (class {}, {}, a title of {} characters)",
         info.id.0,
         info.class,
@@ -2133,7 +2133,27 @@ fn brief_of(info: &win32::window::WindowInfo) -> String {
             .as_deref()
             .unwrap_or("a program Motus cannot open"),
         info.title.chars().count()
-    )
+    );
+    // A popup menu: what its thread says of it, so a refusal shows why it was not taken for the
+    // target's own (BUG-178). Ids only.
+    if info.class == "#32768" {
+        return format!("{named}{}", menu_said(win32::window::menu_reading(info.id)));
+    }
+    named
+}
+
+/// A menu's reading as a refusal says it (BUG-178).
+fn menu_said(reading: Option<win32::window::MenuReading>) -> String {
+    match reading {
+        None => ", its thread could not be read".to_owned(),
+        Some(m) => format!(
+            ", its thread {} a menu, the menu owned by window {} (top level {}, root owner {})",
+            if m.in_menu { "in" } else { "not in" },
+            m.owner,
+            m.root,
+            m.root_owner
+        ),
+    }
 }
 
 /// Whether a press of a click meant for window `aim` may go, with `belongs` saying whether what
@@ -2169,6 +2189,28 @@ mod aim_tests {
     use super::*;
 
     /// BUG-164: a covering window is named by id, class, program and title length, never by its
+    /// BUG-178: a covering menu says whether its thread was in a menu and which window owns it, by
+    /// ids; a thread that cannot be read says so.
+    #[test]
+    fn a_covering_menu_names_its_thread_state_and_owner_by_id() {
+        let read = win32::window::MenuReading {
+            in_menu: false,
+            owner: 11,
+            root: 22,
+            root_owner: 33,
+        };
+        assert_eq!(
+            menu_said(Some(read)),
+            ", its thread not in a menu, the menu owned by window 11 (top level 22, root owner 33)"
+        );
+        let in_menu = win32::window::MenuReading {
+            in_menu: true,
+            ..read
+        };
+        assert!(menu_said(Some(in_menu)).starts_with(", its thread in a menu,"));
+        assert_eq!(menu_said(None), ", its thread could not be read");
+    }
+
     /// title; a window that asks a secret is not described at all (Codex on #278).
     #[test]
     fn a_covering_window_is_named_without_its_title() {
