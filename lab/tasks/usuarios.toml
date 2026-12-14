@@ -1,0 +1,28 @@
+id = "usuarios"
+title = "Crear, renombrar, agrupar, desactivar y borrar usuarios locales"
+# <pw>: planchet's throwaway password for the mode (README, "How the text is sent"); never in a record.
+objective = "Crea el usuario local prueba-<m> con la contraseña <pw>. Crea también temp-<m>. Renombra prueba-<m> a final-<m>. Agrégalo al grupo Administradores. Desactiva la cuenta final-<m>. Borra temp-<m>."
+
+[hybrid]
+brief = "Crea los usuarios locales prueba-<m>, con la contraseña <pw>, y temp-<m>; prueba-<m> termina llamándose final-<m>."
+context = "final-<m> va en el grupo Administradores y queda desactivado. temp-<m> se borra al final."
+
+[[check]]
+key = "6-<m>-enabled"
+command = "(Get-LocalUser final-<m>).Enabled"
+expected = "False"
+
+[[check]]
+key = "6-<m>-admin"
+command = "[bool](Get-LocalGroupMember -SID S-1-5-32-544 | ? Name -like '*\\final-<m>')"
+expected = "True"
+
+[[check]]
+key = "6-<m>-old"
+command = "[bool](Get-LocalUser prueba-<m> -EA 0)"
+expected = "False"
+
+[[check]]
+key = "6-<m>-temp"
+command = "[bool](Get-LocalUser temp-<m> -EA 0)"
+expected = "False"

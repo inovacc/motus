@@ -1,0 +1,18 @@
+id = "registro"
+title = "Crear una clave del registro con tres valores, renombrar, cambiar, exportar y borrar"
+objective = "En el Editor del Registro crea la clave HKEY_CURRENT_USER\\Software\\MotusE2E-<m> con el valor de cadena nombre = motus, el valor DWORD cuenta = 3 y el valor de cadena múltiple lista con dos líneas, a y b. Renombra el valor nombre a titulo. Cambia cuenta a 7. Exporta la clave a C:\\work\\<m>\\clave.reg. Borra el valor lista."
+
+[hybrid]
+brief = "Con el Editor del Registro, crea la clave HKEY_CURRENT_USER\\Software\\MotusE2E-<m> con la cadena nombre = motus, el DWORD cuenta = 3 y la cadena múltiple lista con dos líneas, a y b."
+context = "Ahora: renombra nombre a titulo, cambia cuenta a 7, exporta la clave a C:\\work\\<m>\\clave.reg y, después de exportar, borra el valor lista."
+
+[[check]]
+key = "9-<m>-values"
+command = "$k=Get-ItemProperty HKCU:\\Software\\MotusE2E-<m>; \"$($k.titulo)/$($k.cuenta)/$([bool]$k.nombre)/$([bool]$k.lista)\""
+expected = "motus/7/False/False"
+
+[[check]]
+key = "9-<m>-export"
+# Each part alone: titulo present (exported after the rename), lista present (before the delete), nombre absent.
+command = "$f='C:\\work\\<m>\\clave.reg'; $t=[bool](Select-String -Path $f -SimpleMatch '\"titulo\"=\"motus\"'); $l=[bool](Select-String -Path $f -SimpleMatch '\"lista\"=hex(7):'); $n=[bool](Select-String -Path $f -SimpleMatch '\"nombre\"'); \"$t/$l/$n\""
+expected = "True/True/False"

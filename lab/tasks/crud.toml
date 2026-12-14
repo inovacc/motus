@@ -1,0 +1,13 @@
+id = "crud"
+title = "Agregar, editar y borrar ítems en una página local de Edge, recargar y exportar"
+objective = "Abre file:///C:/work/<m>/crud.html?m=<m> en Edge. Agrega los ítems uno, dos, tres, cuatro y cinco. Cambia dos por dos-editado. Borra cuatro. Recarga la página y pulsa Exportar."
+
+[hybrid]
+brief = "En Edge, en la página file:///C:/work/<m>/crud.html?m=<m>, arma la lista uno, dos, tres, cuatro, cinco y expórtala."
+context = "Antes de exportar: cambia dos por dos-editado, borra cuatro y recarga la página."
+
+[[check]]
+key = "4-<m>-list"
+# The newest export, so a second click on Exportar (crud-<m> (1).json) is the one read.
+command = "(Get-ChildItem \"$env:USERPROFILE\\Downloads\\crud-<m>*.json\" | Sort LastWriteTime | Select -Last 1 | Get-Content | ConvertFrom-Json) -join ','"
+expected = "uno,dos-editado,tres,cinco"
