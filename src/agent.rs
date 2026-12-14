@@ -260,6 +260,27 @@ const REPEATS_UNCHANGED: &str = "this same request changed nothing on the screen
      window has not changed since: it is not run again. The state it was for may already be on \
      screen: read the window (screen_text) and go on from it, or reach the element another way: \
      screen_click_label on its visible text, or another control";
+/// Whether `browser_go` may open `address`: a web address, or a file on this machine (BUG-174).
+/// A file address must name a drive (`file:///C:/...`): a host (`file://server/`) or a share
+/// (`file:////server/`, `file:///\\server`) would send this machine's credentials to that server.
+fn openable(address: &str) -> bool {
+    if address.starts_with("http://") || address.starts_with("https://") {
+        return true;
+    }
+    let Some(path) = address
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("file:///"))
+        .map(|_| &address[8..])
+    else {
+        return false;
+    };
+    let mut chars = path.chars();
+    matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(drive), Some(':'), Some('/' | '\\')) if drive.is_ascii_alphabetic()
+    )
+}
+
 /// The longest address `browser_go` types.
 const BROWSER_ADDRESS_CHARS: usize = 2048;
 /// The programs `browser_go` drives: the file name `windows_list` gives as `process`.
@@ -644,7 +665,8 @@ fn offered_by_definition() -> Vec<Value> {
             "browser_go",
             "In a browser window (a window whose process is a browser, as windows_list shows), open \
              an address in its address bar, or go back or forward. `to` is an http:// or https:// \
-             address, or exactly back or forward. Read the window again afterwards.",
+             address, a file on this machine as file:///C:/path (spaces as %20), or exactly back or \
+             forward. Read the window again afterwards.",
             json!({ "window_id": { "type": "integer" }, "to": { "type": "string" } }),
             &["window_id", "to"],
         ),
@@ -2135,14 +2157,13 @@ impl<W: World> Run<'_, W> {
             "back" => "alt+left",
             "forward" => "alt+right",
             address => {
-                let web = address.starts_with("http://") || address.starts_with("https://");
-                if !web
+                if !openable(address)
                     || address.chars().count() > BROWSER_ADDRESS_CHARS
                     || address.chars().any(|c| c.is_whitespace() || c.is_control())
                 {
                     return refused(
                         "invalid",
-                        "to is back, forward, or an http:// or https:// address of at most 2048 characters with no spaces",
+                        "to is back, forward, an http:// or https:// address, or a local file:/// address (spaces as %20), of at most 2048 characters with no spaces",
                     );
                 }
                 ""
@@ -6388,13 +6409,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn browser_go_takes_only_http_addresses_back_and_forward_in_a_browser() {
+    async fn browser_go_takes_web_and_local_file_addresses_back_and_forward_in_a_browser() {
         let longest = format!("https://a.example/{}", "x".repeat(2048 - 18));
         assert_eq!(longest.chars().count(), 2048);
         let too_long = format!("{longest}x");
         for bad in [
             "javascript:alert(1)",
-            "file:///c:/x",
+            "file://server/share/x.html",
+            "file:////server/share/x.html",
+            "file:///\\\\server\\x.html",
+            "file:///c:x",
+            "file:///",
             "https://a b",
             "https://a\tb",
             "https://a\u{7}b",
@@ -6409,6 +6434,12 @@ mod tests {
         let (report, calls) = browsing("msedge.exe", browse_limits(), go_to(&longest)).await;
         assert_eq!(report["steps"][0]["code"], "ok", "{report}");
         assert_eq!(desk_calls(&calls).len(), 4, "{report}");
+        // A file on this machine opens (BUG-174).
+        for local in ["file:///C:/Users/x/page.html", "FILE:///d:\\x%20y.html"] {
+            let (report, calls) = browsing("msedge.exe", browse_limits(), go_to(local)).await;
+            assert_eq!(report["steps"][0]["code"], "ok", "{local:?} {report}");
+            assert_eq!(desk_calls(&calls).len(), 4, "{local:?} {report}");
+        }
         // Another program is not a browser, and nothing is pressed in it.
         let (report, calls) =
             browsing("notepad.exe", browse_limits(), go_to("https://example.com")).await;
