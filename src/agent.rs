@@ -1025,7 +1025,8 @@ fn same_as_last_reading(
 
 /// Called before the report of an ok `tool` on `window` is added to `messages`: the earlier
 /// readings of that window by that tool become one line, so each model call carries the newest
-/// reading only. Tools that read no window are left alone.
+/// reading only; a later `windows_list` replaces the earlier one, and only the newest
+/// [`READINGS_KEPT`] readings stay whole (BUG-165). Other tools are left alone.
 /// Answers how many characters left the history.
 fn drop_older_readings(
     messages: &mut [Value],
@@ -1033,25 +1034,42 @@ fn drop_older_readings(
     tool: &str,
     window: &Value,
 ) -> usize {
-    if !["windows_inspect", "screen_text"].contains(&tool) || window.is_null() {
-        return 0;
-    }
-    let window = window.to_string();
+    // A list of windows reads no window: a later list replaces the earlier one (BUG-165).
+    let window = match tool {
+        "windows_list" => "*".to_owned(),
+        "windows_inspect" | "screen_text" if !window.is_null() => window.to_string(),
+        _ => return 0,
+    };
     let mut gone = 0;
+    let next = messages.len();
+    let mut replace = |at: usize, line: &str| {
+        gone += messages[at]["content"]
+            .as_str()
+            .map_or(0, str::len)
+            .saturating_sub(line.len());
+        messages[at]["content"] = json!(line);
+    };
     for (_, _, at) in readings
         .iter()
         .filter(|(t, w, _)| t == tool && *w == window)
     {
-        gone += messages[*at]["content"]
-            .as_str()
-            .map_or(0, str::len)
-            .saturating_sub(OLD_READING.len());
-        messages[*at]["content"] = json!(OLD_READING);
+        replace(*at, OLD_READING);
     }
     readings.retain(|(t, w, _)| !(t == tool && *w == window));
-    readings.push((tool.to_owned(), window, messages.len()));
+    readings.push((tool.to_owned(), window, next));
+    // The history keeps the newest readings whole: late in a run every call carried them all,
+    // 30 to 35 thousand tokens a call, and runs ended on their budget (BUG-165, rc.21).
+    while readings.len() > READINGS_KEPT {
+        let (_, _, at) = readings.remove(0);
+        replace(at, OUT_OF_SIGHT_READING);
+    }
     gone
 }
+
+/// How many readings (`windows_inspect`, `screen_text`, `windows_list`) the history carries whole.
+const READINGS_KEPT: usize = 4;
+/// What stands for a reading older than the newest [`READINGS_KEPT`].
+const OUT_OF_SIGHT_READING: &str = r#"{"status":"completed","code":"ok","note":"an older reading, dropped to keep the conversation short; read the window again if it is needed"}"#;
 
 /// What a row of a window's map carries only for Motus: who read it, how AutoItX names it and
 /// where it is. The model acts by `selector`; Motus keeps the whole row to aim (BUG-077).
@@ -6666,6 +6684,39 @@ mod tests {
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
+    }
+
+    /// BUG-165: only the newest four readings stay whole, whatever their windows; a later list
+    /// of windows replaces the earlier one; an act's answer is never dropped.
+    #[test]
+    fn the_history_keeps_the_newest_four_readings_whole() {
+        let long = |n: usize| format!("{n}{}", "x".repeat(400));
+        let mut messages = vec![json!({ "role": "user", "content": "objective" })];
+        let mut readings = Vec::new();
+        let mut gone = 0;
+        let mut read = |messages: &mut Vec<Value>, name: &str, window: Value, text: String| {
+            gone += super::drop_older_readings(messages, &mut readings, name, &window);
+            messages.push(json!({ "role": "tool", "content": text }));
+        };
+        read(&mut messages, "windows_list", Value::Null, long(1));
+        for w in 2..=6 {
+            read(&mut messages, "windows_inspect", json!(w), long(w));
+        }
+        read(&mut messages, "keyboard_press_keys", Value::Null, long(7));
+        read(&mut messages, "windows_list", Value::Null, long(8));
+        let now: Vec<&str> = messages
+            .iter()
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(now[1], super::OUT_OF_SIGHT_READING, "the first list");
+        assert_eq!(now[2], super::OUT_OF_SIGHT_READING, "the map of 2");
+        assert_eq!(now[3], super::OUT_OF_SIGHT_READING, "the map of 3");
+        assert_eq!(&now[4..=6], [long(4), long(5), long(6)]);
+        assert_eq!(now[7], long(7), "an act's answer stays");
+        assert_eq!(now[8], long(8));
+        let whole = now.iter().filter(|c| c.len() > 400).count();
+        assert_eq!(whole, 5, "four readings and the act");
+        assert!(gone > 3 * 200, "{gone}");
     }
 
     #[test]
