@@ -1085,6 +1085,37 @@ pub fn objective_with(
     paste: Option<std::path::PathBuf>,
     vision_route: Option<String>,
 ) -> Outcome {
+    objective_queued(
+        lines,
+        text,
+        read_only,
+        browse,
+        clipboard_secret,
+        agent,
+        paste,
+        vision_route,
+        None,
+    )
+}
+
+#[cfg(feature = "server")]
+/// [`objective_with`], waiting at most `queue_ms` milliseconds for the desktop turn when another
+/// program holds it (`motus do --queue-ms`, M-63). Not given: the engine's own wait.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one value per option of motus do; a struct would only rename them"
+)]
+pub fn objective_queued(
+    lines: Lines,
+    text: String,
+    read_only: bool,
+    browse: bool,
+    clipboard_secret: bool,
+    agent: Option<String>,
+    paste: Option<std::path::PathBuf>,
+    vision_route: Option<String>,
+    queue_ms: Option<u64>,
+) -> Outcome {
     // A payload longer than an objective may be goes on the clipboard, never into the objective's
     // text; the objective is told to paste it (BUG-071).
     let (text, payload) = match paste {
@@ -1123,8 +1154,15 @@ pub fn objective_with(
         }
         None => None,
     };
-    // `browse` reads only, besides the web addresses it may open (BACKLOG M-51).
-    let arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "clipboard_secret": clipboard_secret, "agent": agent, "vision_route": vision_route });
+    let arguments = do_arguments(
+        &text,
+        read_only,
+        browse,
+        clipboard_secret,
+        agent,
+        vision_route,
+        queue_ms,
+    );
     let report = engine_call("motus-do", "motus_execute", &arguments);
     if let Some(pasted) = pasted.as_mut() {
         lines(&pasted.restore());
@@ -1134,6 +1172,26 @@ pub fn objective_with(
         lines(&line);
     }
     Ok(u8::from(report["status"] != "completed"))
+}
+
+#[cfg(feature = "server")]
+/// What `motus do` sends to `motus_execute`. `browse` reads only, besides the web addresses it
+/// may open (BACKLOG M-51); `queue_ms` is left out when not given, so the engine waits its own
+/// time (M-63).
+fn do_arguments(
+    text: &str,
+    read_only: bool,
+    browse: bool,
+    clipboard_secret: bool,
+    agent: Option<String>,
+    vision_route: Option<String>,
+    queue_ms: Option<u64>,
+) -> serde_json::Value {
+    let mut arguments = serde_json::json!({ "objective": text, "allow_mutations": !(read_only || browse), "browse": browse, "clipboard_secret": clipboard_secret, "agent": agent, "vision_route": vision_route });
+    if let Some(ms) = queue_ms {
+        arguments["queue_ms"] = serde_json::json!(ms);
+    }
+    arguments
 }
 
 #[cfg(feature = "server")]
@@ -2009,6 +2067,34 @@ mod operation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M-63: `motus do --queue-ms` reaches motus_execute as queue_ms; not given, the key is left
+    /// out so the engine waits its own time. browse and read-only still change nothing.
+    #[cfg(feature = "server")]
+    #[test]
+    fn motus_do_sends_its_queue_wait_only_when_given() {
+        let given = do_arguments("x", false, false, false, None, None, Some(0));
+        assert_eq!(given["queue_ms"], 0);
+        assert_eq!(given["allow_mutations"], true);
+        let given = do_arguments("x", false, true, false, None, None, Some(960_000));
+        assert_eq!(given["queue_ms"], 960_000);
+        assert_eq!(given["allow_mutations"], false);
+        let not = do_arguments("x", true, false, false, None, None, None);
+        assert!(not.get("queue_ms").is_none(), "{not}");
+        assert_eq!(not["allow_mutations"], false);
+        // What motus_execute takes: the same key, read as a number of milliseconds.
+        let args: crate::mcp::ExecuteArgs = serde_json::from_value(do_arguments(
+            "x",
+            false,
+            false,
+            false,
+            None,
+            None,
+            Some(200),
+        ))
+        .unwrap();
+        assert_eq!(args.queue_ms, Some(200));
+    }
 
     /// BUG-071: the file is taken as UTF-8 text up to what the clipboard holds, the edge and one
     /// past it; the objective names its size and never its text.

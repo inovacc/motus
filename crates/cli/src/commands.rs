@@ -39,6 +39,9 @@ pub enum Command {
         /// The agent to carry it out, by name. Not given: Motus picks one.
         #[arg(long)]
         agent: Option<String>,
+        /// How long, in milliseconds, the objective waits for the desktop when another program is using it (0 to 960000). Not given: 16 minutes.
+        #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(0..=960_000))]
+        queue_ms: Option<u64>,
     },
     /// Serve the MCP tools on 127.0.0.1 until Ctrl+C or Quit in the tray menu.
     // `serve` was its name before 0.1.0; kept until 2027-01-31 for a tray or a Run key that
@@ -622,6 +625,31 @@ fn section(page: &mut String, command: &clap::Command, path: &str) {
 
 #[cfg(test)]
 mod tests {
+    /// M-63: --queue-ms takes 0 to 960000 milliseconds, the engine's most; one past it, a sign
+    /// or nothing is refused before any objective starts.
+    #[test]
+    fn motus_do_takes_a_queue_wait_up_to_sixteen_minutes() {
+        use clap::Parser as _;
+        let queue = |value: &str| {
+            super::Cli::try_parse_from(["motus", "do", "x", "--queue-ms", value]).map(|cli| {
+                match cli.command {
+                    Some(super::Command::Do { queue_ms, .. }) => queue_ms,
+                    _ => panic!("not do"),
+                }
+            })
+        };
+        assert_eq!(queue("0").unwrap(), Some(0));
+        assert_eq!(queue("960000").unwrap(), Some(960_000));
+        for wrong in ["960001", "-1", "", "+", "1.5"] {
+            assert!(queue(wrong).is_err(), "{wrong}");
+        }
+        let none = super::Cli::try_parse_from(["motus", "do", "x"]).expect("parses");
+        assert!(matches!(
+            none.command,
+            Some(super::Command::Do { queue_ms: None, .. })
+        ));
+    }
+
     #[test]
     fn serve_still_starts_the_server_as_run_does() {
         use clap::Parser as _;
