@@ -2752,9 +2752,11 @@ fn element_selector(
     element: &Value,
     taken: &BTreeMap<String, Value>,
 ) -> Result<String, &'static str> {
+    // A menu item's accelerator follows a tab ("New Design\tCtrl+N"): left out, so the model can
+    // write the selector back (BUG-160: it sent the name with the tab and missed twice).
     let name = element["name"]
         .as_str()
-        .map(str::trim)
+        .map(|name| name.split('\t').next().unwrap_or(name).trim())
         .filter(|name| !name.is_empty())
         .ok_or("no_name")?;
     if name.chars().count() > 80 {
@@ -4780,6 +4782,15 @@ mod tests {
                 .map(|s| (s, Value::Null))
                 .collect();
         assert_eq!(element_selector(&named, &full), Err("nine_alike"));
+        // BUG-160: a menu item's accelerator, after a tab, is not part of its selector; a name
+        // that is only an accelerator has none.
+        let menu = json!({ "kind": "menu_item", "name": "New Design\tCtrl+N", "position": placed });
+        assert_eq!(
+            element_selector(&menu, &taken).as_deref(),
+            Ok("[ELEMENT:menu_item; NAME:New Design]")
+        );
+        let bare = json!({ "kind": "menu_item", "name": "\tCtrl+N", "position": placed });
+        assert_eq!(element_selector(&bare, &taken), Err("no_name"));
         let told = counts.json();
         assert_eq!(told["elements"]["button"]["elements"], 6, "{told}");
         assert_eq!(told["elements"]["button"]["with_selector"], 1, "{told}");
