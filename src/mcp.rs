@@ -426,7 +426,7 @@ pub struct ExecuteArgs {
     /// field, and refuses it anywhere else (`not_a_password_field`). Default false.
     #[serde(default)]
     pub clipboard_secret: Option<bool>,
-    /// With allow_mutations false, still lets the agent open an http(s) address, go back and forward in a browser window (browser_go); nothing else that changes the desktop. Default false.
+    /// With allow_mutations false, still lets the agent open an http(s) address, go back and forward in a browser window (browser_go); not a file of this machine (file:/// needs allow_mutations); nothing else that changes the desktop. Default false.
     pub browse: Option<bool>,
     /// The most requests Motus makes to its model (1-40). Default 12.
     pub max_steps: Option<u32>,
