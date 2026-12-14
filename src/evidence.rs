@@ -68,16 +68,23 @@ impl Evidence {
     }
 
     /// Takes the picture before the action. Blocking: call it from a blocking thread.
-    pub fn before(&self, stem: &str, area: Rect) -> Result<PathBuf, String> {
-        self.shoot(stem, BEFORE, area)
+    pub fn before(&self, stem: &str, area: Rect, mark: Option<Rect>) -> Result<PathBuf, String> {
+        self.shoot(stem, BEFORE, area, mark)
     }
 
     /// Takes the picture after the action. Blocking: call it from a blocking thread.
-    pub fn after(&self, stem: &str, area: Rect) -> Result<PathBuf, String> {
-        self.shoot(stem, AFTER, area)
+    pub fn after(&self, stem: &str, area: Rect, mark: Option<Rect>) -> Result<PathBuf, String> {
+        self.shoot(stem, AFTER, area, mark)
     }
 
-    fn shoot(&self, stem: &str, phase: &str, area: Rect) -> Result<PathBuf, String> {
+    /// `mark`, when given, is the control an act is on, in screen coordinates: outlined in the picture.
+    fn shoot(
+        &self,
+        stem: &str,
+        phase: &str,
+        area: Rect,
+        mark: Option<Rect>,
+    ) -> Result<PathBuf, String> {
         // A window that asks a secret is never in a picture (BUG-106): asked before the pixels are
         // read and again after, for one that came meanwhile. Not knowing counts as one being there.
         let secret = || win32::window::secret_window_on(area).unwrap_or(true);
@@ -88,8 +95,11 @@ impl Evidence {
         if secret() {
             return Err(refused());
         }
-        let frame =
+        let mut frame =
             win32::capture::capture(area).map_err(|e| format!("capture the screen: {e}"))?;
+        if let Some(mark) = mark {
+            outline(&mut frame.pixels, area, mark);
+        }
         if secret() {
             return Err(refused());
         }
@@ -371,8 +381,103 @@ pub fn window_debug(window: Option<WindowId>) -> Value {
     told
 }
 
+/// How wide the outline of a control is, in pixels of the screen.
+const OUTLINE: i32 = 3;
+/// Its colour, as the picture holds it (blue, green, red, alpha): a strong red.
+const OUTLINE_BGRA: [u8; 4] = [0x30, 0x30, 0xE0, 0xFF];
+
+/// Draws a frame [`OUTLINE`] pixels wide just inside `mark` (screen coordinates) on `pixels`, a
+/// picture of `area` in BGRA rows top down (the operator, 2026-12-14: the pictures of a control
+/// act show the control). What of the frame falls outside the picture is not drawn.
+fn outline(pixels: &mut [u8], area: Rect, mark: Rect) {
+    let (width, height) = (area.width.max(0), area.height.max(0));
+    let x0 = mark.x.saturating_sub(area.x);
+    let y0 = mark.y.saturating_sub(area.y);
+    let x1 = x0.saturating_add(mark.width.max(0));
+    let y1 = y0.saturating_add(mark.height.max(0));
+    let mut paint = |from: i32, to: i32, y: i32| {
+        for x in from.max(0)..to.min(width) {
+            let at =
+                usize::try_from(y.saturating_mul(width).saturating_add(x)).unwrap_or(usize::MAX);
+            if let Some(pixel) = at.checked_mul(4).and_then(|i| pixels.get_mut(i..i + 4)) {
+                pixel.copy_from_slice(&OUTLINE_BGRA);
+            }
+        }
+    };
+    for y in y0.max(0)..y1.min(height) {
+        if y < y0.saturating_add(OUTLINE) || y >= y1.saturating_sub(OUTLINE) {
+            paint(x0, x1, y);
+        } else {
+            paint(x0, x0.saturating_add(OUTLINE), y);
+            paint(x1.saturating_sub(OUTLINE), x1, y);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// The outline of a control act: a frame just inside the control, clipped to the picture,
+    /// the inside and the outside left as they were.
+    #[test]
+    fn a_control_is_outlined_inside_its_rectangle_and_clipped() {
+        let area = Rect {
+            x: 100,
+            y: 50,
+            width: 20,
+            height: 10,
+        };
+        let at = |pixels: &[u8], x: usize, y: usize| {
+            pixels[(y * 20 + x) * 4..(y * 20 + x) * 4 + 4].to_vec()
+        };
+        let mut pixels = vec![0u8; 20 * 10 * 4];
+        outline(
+            &mut pixels,
+            area,
+            Rect {
+                x: 102,
+                y: 51,
+                width: 10,
+                height: 8,
+            },
+        );
+        assert_eq!(at(&pixels, 2, 1), OUTLINE_BGRA);
+        assert_eq!(at(&pixels, 11, 8), OUTLINE_BGRA);
+        assert_eq!(at(&pixels, 4, 4), OUTLINE_BGRA, "the left side");
+        assert_eq!(at(&pixels, 6, 4), vec![0; 4], "the inside");
+        assert_eq!(at(&pixels, 1, 1), vec![0; 4], "left of the control");
+        assert_eq!(at(&pixels, 12, 4), vec![0; 4], "right of the control");
+        // A control partly off the picture is drawn where it shows, and nothing panics.
+        let mut pixels = vec![0u8; 20 * 10 * 4];
+        outline(
+            &mut pixels,
+            area,
+            Rect {
+                x: 90,
+                y: 40,
+                width: 15,
+                height: 15,
+            },
+        );
+        assert_eq!(at(&pixels, 4, 4), OUTLINE_BGRA);
+        assert_eq!(
+            at(&pixels, 0, 0),
+            vec![0; 4],
+            "inside, at the corner of the picture"
+        );
+        let mut pixels = vec![0u8; 20 * 10 * 4];
+        outline(
+            &mut pixels,
+            area,
+            Rect {
+                x: i32::MAX - 1,
+                y: i32::MIN,
+                width: i32::MAX,
+                height: 5,
+            },
+        );
+        assert!(pixels.iter().all(|b| *b == 0));
+    }
     use super::*;
     use std::path::Path;
 
@@ -503,7 +608,7 @@ mod tests {
         let dir = folder("live");
         let evidence = Evidence::new(dir.clone(), true);
         let path = evidence
-            .before(&Evidence::stem(1, "live"), win32::virtual_screen())
+            .before(&Evidence::stem(1, "live"), win32::virtual_screen(), None)
             .expect("a picture of the screen");
         let bytes = std::fs::read(&path).expect("read the picture");
         assert_eq!(
@@ -520,7 +625,11 @@ mod tests {
         let dir = folder("live-text");
         let evidence = Evidence::new(dir.clone(), true);
         let path = evidence
-            .before(&Evidence::stem(1, "live-text"), win32::virtual_screen())
+            .before(
+                &Evidence::stem(1, "live-text"),
+                win32::virtual_screen(),
+                None,
+            )
             .expect("a picture of the screen");
         let read = crate::tools::text_of_picture(&std::fs::read(&path).expect("read the picture"));
         let _ = std::fs::remove_dir_all(&dir);

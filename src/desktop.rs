@@ -1093,16 +1093,28 @@ impl Desktop {
                 // Where the input of a pointer or keyboard act went, for its report (BUG-085).
                 let input_window = action.sends_input().then_some(target).flatten();
                 let stem = crate::evidence::Evidence::stem(requested_at_ms, &operation_id);
+                // A control act's pictures outline the control it is on (the operator, 2026-12-14);
+                // every other act's pictures are as they were.
+                let marked = match &action {
+                    Action::ControlAct {
+                        window, selector, ..
+                    } => Some((*window, selector.clone())),
+                    _ => None,
+                };
                 let joined = tokio::task::spawn_blocking(move || {
+                    // Read before the act: a press may close the control's window.
+                    let mark = marked.and_then(|(window, selector)| {
+                        win32::control::screen_rect(win32::window::WindowId(window), &selector)
+                    });
                     // Read before the act: a window it closes is gone afterwards.
                     let window = crate::evidence::window_brief(target);
                     let debug = me
                         .evidence
                         .debug()
                         .then(|| crate::evidence::window_debug(target));
-                    let before = me.evidence.before(&stem, area);
+                    let before = me.evidence.before(&stem, area, mark);
                     let report = me.execute(id, action, generation, epoch);
-                    let after = me.evidence.after(&stem, area);
+                    let after = me.evidence.after(&stem, area, mark);
                     let shots = crate::evidence::Shots {
                         stem,
                         before,
