@@ -362,7 +362,6 @@ impl Turns {
     }
 
     /// Who holds the turn now.
-    #[cfg(test)]
     pub fn holder(&self, now: Now) -> Option<Holder> {
         let mut state = self.lock();
         let expired = state.expire(now, self.idle_ms, &*self.gone);
