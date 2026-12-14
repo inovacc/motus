@@ -32,7 +32,13 @@ pub(crate) fn run(
                 config.server.port
             )
         })?;
-        for line in banner(&paths, &config, &desktop, border_error.as_deref()) {
+        for line in banner(
+            &paths,
+            &config,
+            &desktop,
+            border_error.as_deref(),
+            options.tray,
+        ) {
             lines(&line);
         }
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
@@ -632,6 +638,7 @@ fn banner(
     config: &Config,
     desktop: &Desktop,
     border_error: Option<&str>,
+    tray: bool,
 ) -> Vec<String> {
     let screen = win32::virtual_screen();
     let mut out = vec![
@@ -681,10 +688,15 @@ fn banner(
     } else {
         "  act notice     off (set indicator.announce_acts = true to enable)".into()
     });
-    out.push(keycast_line(
-        config.indicator.keycast,
-        config.indicator.keycast_in_capture,
-    ));
+    // The keys on screen come with the icon: a run without it shows none (Codex on #269).
+    out.push(if tray {
+        keycast_line(
+            config.indicator.keycast,
+            config.indicator.keycast_in_capture,
+        )
+    } else {
+        "  keycast        off in a run without the tray icon".into()
+    });
     if config.recording.enabled {
         out.push(format!(
             "  screen video   local MP4 during actions at {} fps; step history: {}",
