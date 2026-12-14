@@ -343,6 +343,25 @@ pub fn status_with(lines: Lines, running_mode: Option<String>) -> Outcome {
     }
 }
 
+/// As [`status_with`], also with the version the running Motus answered (BUG-168): the status then
+/// names this program's version and file beside it and says which is older.
+#[cfg(feature = "server")]
+pub fn status_running(
+    lines: Lines,
+    running_mode: Option<String>,
+    running_version: Option<String>,
+) -> Outcome {
+    #[cfg(windows)]
+    {
+        app::status_full(&lines, running_mode.as_deref(), running_version.as_deref())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (lines, running_mode, running_version);
+        Err(not_windows())
+    }
+}
+
 /// The non-secret readiness state consumed by the Lumi panel. A configured route means that
 /// Motus has a valid API URL and model configured; it does not claim that the remote service is
 /// reachable. The credential is loaded and validated without returning or logging its value.

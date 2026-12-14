@@ -353,13 +353,24 @@ fn mcp_stdio(err: motus::Lines, own_engine: bool, port: Option<&str>) -> motus::
 
 /// `motus status`: the library's lines, with the mode the Motus that is running says it is in.
 fn status(out: motus::Lines) -> motus::Outcome {
-    motus::status_with(out, running_mode())
+    let (mode, version) = running_status();
+    motus::status_running(out, mode, version)
 }
 
 /// The mode the running Motus answers to its `status` tool (BUG-092). Only a control pipe that
 /// already exists and is this user's is asked, for at most two seconds: `motus status` starts no
-/// Motus and never waits on one. `None` when none is up, it is older, or it did not answer.
-fn running_mode() -> Option<String> {
+/// Motus and never waits on one. With the mode, its version (BUG-168). `None` when none is up, it
+/// is older, or it did not answer.
+fn running_status() -> (Option<String>, Option<String>) {
+    let Some(report) = running_report() else {
+        return (None, None);
+    };
+    let said = |key: &str| report[key].as_str().map(str::to_owned);
+    (said("mode"), said("version"))
+}
+
+/// The report of the running Motus's `status` tool, as [`running_status`] asks it.
+fn running_report() -> Option<serde_json::Value> {
     use motus::Forward as _;
     let name = motus::control_pipe_name().ok()?;
     if !matches!(control::probe(&name), control::Probe::Ours) {
@@ -384,5 +395,5 @@ fn running_mode() -> Option<String> {
         })
         .ok()?
         .ok()?;
-    answer.report["mode"].as_str().map(str::to_owned)
+    Some(answer.report)
 }
