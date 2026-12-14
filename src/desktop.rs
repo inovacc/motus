@@ -460,6 +460,10 @@ pub struct Report {
     /// operation names its recordings by it (BUG-167).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recording: Option<String>,
+    /// Why the act has no video when recording is on: the recorder did not start or its clip was
+    /// not kept (BUG-179). It names the cause, never screen content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording_error: Option<String>,
     /// The gesture the action opened with, `zigzag` or `loops`, when the desktop was at rest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_gesture: Option<&'static str>,
@@ -1193,6 +1197,7 @@ impl Desktop {
         }
         let clip = clip_path.as_ref().map(|p| p.to_string_lossy().into_owned());
         report.recording.clone_from(&clip);
+        report.recording_error.clone_from(&recording_error);
         self.steps.append(&serde_json::json!({
             "operation_id": report.operation_id,
             "at_unix_ms": requested_at_ms,
@@ -2436,6 +2441,7 @@ fn blank(
         idempotency_key: None,
         evidence: None,
         recording: None,
+        recording_error: None,
         start_gesture: None,
         elapsed_ms: 0,
     }
