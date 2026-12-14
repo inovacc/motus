@@ -1,0 +1,27 @@
+id = "notas"
+title = "Ordenar seis notas por el color de su primera línea, copiar una, borrar otra y comprimir"
+objective = "En C:\\work\\<m>\\notas hay seis notas. Crea la carpeta C:\\work\\<m>\\archivo. Mueve allí las seis notas y renombra cada una como <color>.txt, usando el color de su primera línea. Copia azul.txt a C:\\work\\<m>\\copia. Borra negro.txt del archivo. Comprime la carpeta archivo en C:\\work\\<m>\\archivo.zip."
+
+[hybrid]
+brief = "Ordena las notas de C:\\work\\<m>\\notas en una carpeta C:\\work\\<m>\\archivo, nombrando cada una por su color, y deja esa carpeta comprimida en C:\\work\\<m>\\archivo.zip."
+context = "El color de cada nota es su primera línea; el nombre queda <color>.txt. Antes de comprimir: copia azul.txt a C:\\work\\<m>\\copia y borra negro.txt del archivo."
+
+[[check]]
+key = "1-<m>-files"
+command = "(Get-ChildItem C:\\work\\<m>\\archivo -File | Sort Name).Name -join ','"
+expected = "azul.txt,blanco.txt,gris.txt,rojo.txt,verde.txt"
+
+[[check]]
+key = "1-<m>-left"
+command = "(Get-ChildItem C:\\work\\<m>\\notas -File).Count"
+expected = "0"
+
+[[check]]
+key = "1-<m>-copy"
+command = "Test-Path C:\\work\\<m>\\copia\\azul.txt"
+expected = "True"
+
+[[check]]
+key = "1-<m>-zip"
+command = "Add-Type -A System.IO.Compression.FileSystem; ([IO.Compression.ZipFile]::OpenRead('C:\\work\\<m>\\archivo.zip').Entries | ? Name).Count"
+expected = "5"

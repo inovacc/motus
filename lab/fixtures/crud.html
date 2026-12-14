@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Items: 0</title>
+<style>
+  body { font: 16px Segoe UI, sans-serif; margin: 2em; }
+  li { margin: .3em 0; }
+  li button { margin-left: .5em; }
+</style>
+</head>
+<body>
+<!-- Motus lab fixture, task crud: a local page, no network. The list lives in localStorage under crud-<m>,
+     <m> taken from ?m=<m>, so the three modes never mix. Exportar downloads crud-<m>.json, the list as a JSON
+     array of strings. -->
+<h1>Lista</h1>
+<label for="item">Ítem</label>
+<input id="item" autocomplete="off">
+<button id="add">Agregar</button>
+<button id="export">Exportar</button>
+<p>Total: <span id="count">0</span></p>
+<ul id="list"></ul>
+<script>
+  const m = new URLSearchParams(location.search).get("m") || "x";
+  const key = "crud-" + m;
+  const load = () => JSON.parse(localStorage.getItem(key) || "[]");
+  const save = (items) => { localStorage.setItem(key, JSON.stringify(items)); draw(); };
+  function draw() {
+    const items = load();
+    const list = document.getElementById("list");
+    list.replaceChildren(...items.map((text, i) => {
+      const li = document.createElement("li");
+      const span = document.createElement("span");
+      span.textContent = text;
+      const edit = document.createElement("button");
+      edit.textContent = "Editar";
+      edit.onclick = () => {
+        const next = prompt("Nuevo texto", text);
+        if (next !== null && next.trim() !== "") { const all = load(); all[i] = next.trim(); save(all); }
+      };
+      const del = document.createElement("button");
+      del.textContent = "Borrar";
+      del.onclick = () => { const all = load(); all.splice(i, 1); save(all); };
+      li.append(span, edit, del);
+      return li;
+    }));
+    document.getElementById("count").textContent = items.length;
+    document.title = "Items: " + items.length;
+  }
+  function add() {
+    const input = document.getElementById("item");
+    const text = input.value.trim();
+    if (text !== "") { save([...load(), text]); }
+    input.value = "";
+    input.focus();
+  }
+  document.getElementById("add").onclick = add;
+  document.getElementById("item").addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
+  document.getElementById("export").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(load())], { type: "application/json" }));
+    a.download = key + ".json";
+    a.click();
+  };
+  draw();
+</script>
+</body>
+</html>

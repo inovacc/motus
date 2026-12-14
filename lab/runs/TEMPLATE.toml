@@ -1,0 +1,41 @@
+# One run of one task in one mode: runs/<YYYY-MM-DD>-<tag>/<task>-<mode>.toml (lab/README.md, "A run record").
+# Filled by planchet. Counts, codes, ids and the task's check values only: never typed text, screen content, a
+# window title or a password.
+
+task = "notas"
+task_rev = ""              # git blob sha of lab/tasks/<task>.toml as run (git rev-parse HEAD:lab/tasks/<task>.toml)
+mode = "manual"            # manual | agent | hybrid
+base = "base-win10-build@base-6"
+release = ""               # the tag without its v, e.g. 0.3.6-rc.29
+motus_sha256 = ""          # of motus.exe as launched in the guest
+motus_model = ""           # the model Motus's agent used through the relay, as motus_capabilities names it
+harness_model = ""         # the Claude model that drove manual and sent the hybrid context
+started_utc = ""           # RFC 3339; manual: the first tool call; agent and hybrid: the submit
+
+code = ""                  # agent, hybrid: the operation's outcome code (void: the context was never sent);
+                           # manual: done | stopped | blocked (README, "The three modes")
+elapsed_s = 0              # started_utc to the answer (agent), the terminal status (hybrid), the last call (manual)
+operation_id = ""          # agent and hybrid; empty for manual
+
+# Motus's own work, from the operation's report (motus_operation / motus_execute). 0 for manual.
+steps = 0                  # report.steps
+steps_not_ok = 0           # steps whose code is not ok
+model_calls = 0            # report.numbers
+input_tokens = 0
+output_tokens = 0
+refusals = []              # each refused step's code, e.g. ["mutation_not_allowed"]
+
+# The harness's work: its tool calls in manual, its messages in hybrid, and its own model's tokens, so the cost of
+# manual is not counted as zero.
+tool_calls = 0
+tool_calls_not_ok = 0      # calls whose answer code is not ok
+harness_input_tokens = 0
+harness_output_tokens = 0
+
+notes = ""                 # one line, no screen content
+
+# One per check of the task, for this mode's letter: key with <m> replaced, value the trimmed output.
+[[check]]
+key = ""
+value = ""
+matched = false
