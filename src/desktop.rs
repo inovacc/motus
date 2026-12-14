@@ -1386,6 +1386,7 @@ impl Desktop {
             aimed(
                 aim,
                 |w| win32::window::point_belongs_to(at.0, at.1, win32::window::WindowId(w)),
+                || win32::window::root_at(at.0, at.1).and_then(covering_brief),
                 n,
             )?;
             input::button(button, Press::Down).map_err(Stop::os)?;
@@ -2058,16 +2059,38 @@ impl Stop {
     }
 }
 
+/// A window under a point, as a refusal names it (BUG-164): its id, class, program and how long its
+/// title is; never the title, which is screen content.
+fn covering_brief(id: win32::window::WindowId) -> Option<String> {
+    let info = win32::window::window_info_untitled(id)?;
+    Some(format!(
+        "window {} (class {}, {}, a title of {} characters)",
+        info.id.0,
+        info.class,
+        info.process
+            .as_deref()
+            .unwrap_or("a program Motus cannot open"),
+        info.title.chars().count()
+    ))
+}
+
 /// Whether a press of a click meant for window `aim` may go, with `belongs` saying whether what
 /// is under the point belongs to a window: with no aim, always; with one, only when it does
 /// (BUG-114). `pressed` is how many presses of this click already went.
-fn aimed(aim: Option<i64>, belongs: impl FnOnce(i64) -> bool, pressed: u8) -> Result<(), Stop> {
+fn aimed(
+    aim: Option<i64>,
+    belongs: impl FnOnce(i64) -> bool,
+    under: impl FnOnce() -> Option<String>,
+    pressed: u8,
+) -> Result<(), Stop> {
     match aim {
         Some(window) if !belongs(window) => Err(Stop::Refused {
             code: crate::code::WINDOW_COVERED,
             detail: format!(
-                "another window is under the point meant for window {window}: {}; bring window \
+                "{} is under the point meant for window {window}: {}; bring window \
                  {window} in front, or close what covers it, and read it again",
+                // What covers it, so the model can act on it (BUG-164); never its title.
+                under().unwrap_or_else(|| "another window".to_owned()),
                 if pressed == 0 {
                     "nothing was clicked".to_owned()
                 } else {
@@ -2087,19 +2110,29 @@ mod aim_tests {
     #[test]
     fn a_click_meant_for_a_window_presses_only_on_it() {
         let on = |w: i64| move |aim: i64| aim == w;
-        assert!(aimed(None, |_| false, 0).is_ok());
-        assert!(aimed(Some(7), on(7), 0).is_ok());
-        match aimed(Some(7), on(9), 0) {
+        assert!(aimed(None, |_| false, || None, 0).is_ok());
+        assert!(aimed(Some(7), on(7), || None, 0).is_ok());
+        // BUG-164: the refusal names what covers the point, as given.
+        let cover =
+            || Some("window 9 (class #32770, mmc.exe, a title of 12 characters)".to_owned());
+        match aimed(Some(7), on(9), cover, 0) {
             Err(Stop::Refused { code, detail }) => {
                 assert_eq!(code, "window_covered");
                 assert!(detail.contains("nothing was clicked"), "{detail}");
+                assert!(
+                    detail.starts_with(
+                        "window 9 (class #32770, mmc.exe, a title of 12 characters) is under"
+                    ),
+                    "{detail}"
+                );
             }
             _ => panic!("a click over another window must be refused"),
         }
         // The second press of a double click, once another window came over the point (Codex).
-        match aimed(Some(7), |_| false, 1) {
+        match aimed(Some(7), |_| false, || None, 1) {
             Err(Stop::Refused { detail, .. }) => {
                 assert!(detail.contains("1 press went"), "{detail}");
+                assert!(detail.starts_with("another window is under"), "{detail}");
                 assert!(!detail.contains("nothing was clicked"), "{detail}");
             }
             _ => panic!("the second press must be refused"),

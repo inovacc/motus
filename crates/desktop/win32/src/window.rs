@@ -449,6 +449,21 @@ pub fn point_belongs_to(x: i32, y: i32, aim: WindowId) -> bool {
     root == aim.hwnd() || (!hit_owner.is_invalid() && hit_owner == aim_owner)
 }
 
+/// The top-level window under the screen point (`x`, `y`), read the moment it is asked; `None` when
+/// no window is there (BUG-164: a click refused for a covered point names what covers it).
+pub fn root_at(x: i32, y: i32) -> Option<WindowId> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+    // SAFETY: a point by value; the call returns a handle or null.
+    let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+    if hit.is_invalid() {
+        return None;
+    }
+    // SAFETY: a window handle; GetAncestor returns null for a handle that is gone.
+    let root = unsafe { GetAncestor(hit, GA_ROOT) };
+    (!root.is_invalid()).then_some(WindowId(root.0 as isize as i64))
+}
+
 /// Whether each corner of `frame` lies inside the work area of some monitor: a window spread over
 /// two screens is inside; one whose corner sits behind a taskbar or on no screen is not (M-52).
 pub fn within_work_areas(frame: Rect) -> bool {
