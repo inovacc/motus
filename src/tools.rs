@@ -1595,6 +1595,7 @@ pub(crate) fn live_tools_for_test(
     caller: &Caller,
 ) -> impl crate::agent::World {
     LiveTools {
+        turn: OpTurn::of(desktop.turns(), ""),
         clipboard_secret: false,
         desktop: Arc::clone(desktop),
         caller: caller.clone(),
@@ -1621,8 +1622,146 @@ fn child_cancel_token(
         .unwrap_or_else(|| Arc::new(std::sync::atomic::AtomicBool::new(false)))
 }
 
+/// The desktop turn an operation holds while it acts (BUG-159: two operations of two sessions
+/// drove one desktop at once, each bringing its own window in front). Taken at the first tool
+/// that touches the desktop, renewed by each one after, released when the operation's tools are
+/// dropped, however the run ended. A run another agent started uses its parent's turn and does
+/// not release it.
+struct OpTurn {
+    turns: Arc<coordination::Turns>,
+    id: String,
+    label: String,
+    /// Shared with a child run, so a turn the child took is released when the parent ends.
+    lease: Arc<Mutex<Option<String>>>,
+    releases: bool,
+    /// How long a call waits in line for the turn.
+    wait_ms: u64,
+}
+
+impl OpTurn {
+    fn of(turns: &Arc<coordination::Turns>, operation_id: &str) -> Self {
+        let operation = if operation_id.is_empty() {
+            crate::desktop::new_id()
+        } else {
+            operation_id.to_owned()
+        };
+        let short: String = operation.chars().take(8).collect();
+        Self {
+            turns: Arc::clone(turns),
+            id: format!("operation:{operation}"),
+            label: format!("motus operation {short}"),
+            lease: Arc::new(Mutex::new(None)),
+            releases: true,
+            wait_ms: coordination::WAIT_LIMIT_MS,
+        }
+    }
+
+    /// The parent's turn, for a run the parent's agent started.
+    fn borrowed(&self) -> Self {
+        Self {
+            turns: Arc::clone(&self.turns),
+            id: self.id.clone(),
+            label: self.label.clone(),
+            lease: Arc::clone(&self.lease),
+            releases: false,
+            wait_ms: self.wait_ms,
+        }
+    }
+
+    /// Holds the turn for a call of `tool` by `caller`: nothing to do when the caller itself
+    /// holds it (a session that took it with desktop_acquire), otherwise waits in line for it.
+    async fn hold(&self, tool: &str, caller: &Caller) -> Result<(), Value> {
+        if !coordination::touches_desktop(tool) {
+            return Ok(());
+        }
+        self.take(caller, self.wait_ms, None)
+            .await
+            .map_err(|label| {
+                code::refusal(tool, code::DESKTOP_BUSY, coordination::busy_detail(&label))
+            })
+    }
+
+    /// Waits for the turn before the operation's agent starts, so the wait spends none of its
+    /// time or steps: by default until the holder's run ends (planchet's S3: a second objective
+    /// of one caller runs after the first, not beside it). A cancel leaves the line.
+    async fn queue(
+        &self,
+        caller: &Caller,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        self.take(caller, QUEUE_MS, Some(cancel)).await
+    }
+
+    /// The turn for `caller`'s operation: the caller's own turn, renewed, when it holds one;
+    /// else this operation's, waited for in line up to `wait_ms`. `Err` names the holder.
+    async fn take(
+        &self,
+        caller: &Caller,
+        wait_ms: u64,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<(), String> {
+        let now = coordination::Now::real();
+        let key = caller.rate_key();
+        if self.turns.holder(now).is_some_and(|h| h.id == key) {
+            // The caller's own turn is renewed by each act, or it lapses mid-run (Codex on #263).
+            let _ = self.turns.check("screen_capture", &key, now);
+            return Ok(());
+        }
+        let wait = coordination::acquire(
+            &self.turns,
+            &self.id,
+            &self.label,
+            wait_ms,
+            coordination::Now::real,
+        );
+        let cancelled = async {
+            loop {
+                if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        };
+        let acquired = tokio::select! {
+            acquired = wait => Some(acquired),
+            () = cancelled => None,
+        };
+        match acquired {
+            Some(coordination::Acquired::Granted(grant)) => {
+                if let Ok(mut lease) = self.lease.lock() {
+                    *lease = Some(grant.lease_id);
+                }
+                Ok(())
+            }
+            Some(coordination::Acquired::TimedOut) | None => Err(self
+                .turns
+                .holder(coordination::Now::real())
+                .map_or_else(|| "another caller".to_owned(), |h| h.label)),
+        }
+    }
+}
+
+/// The longest an operation waits in line for the desktop before its agent starts: an
+/// operation runs at most ten minutes, so this covers the holder's whole run and its lapse.
+const QUEUE_MS: u64 = 16 * 60 * 1000;
+
+impl Drop for OpTurn {
+    fn drop(&mut self) {
+        if !self.releases {
+            return;
+        }
+        let lease = self.lease.lock().ok().and_then(|mut l| l.take());
+        if let Some(lease) = lease {
+            self.turns
+                .release(&self.id, &lease, coordination::Now::real());
+        }
+    }
+}
+
 /// Motus's own tools for an objective, run for the caller that gave it.
 struct LiveTools {
+    /// The desktop turn this operation holds while it acts (BUG-159).
+    turn: OpTurn,
     /// The objective was given with a secret on the clipboard: a run it starts keeps the rule.
     clipboard_secret: bool,
     desktop: Arc<Desktop>,
@@ -1717,6 +1856,7 @@ impl LiveTools {
                 Err(refused) => refused.report,
                 Ok(mut prepared) => {
                     prepared.world.depth = self.depth + 1;
+                    prepared.world.turn = self.turn.borrowed();
                     let cancel = child_cancel_token(self.cancellation.as_ref());
                     prepared.world.pending_approval = Arc::clone(&self.pending_approval);
                     prepared.world.approval_scope = self.approval_scope.clone();
@@ -1814,6 +1954,10 @@ impl crate::agent::World for LiveTools {
                 refused["approval_id"] = json!(approval_id);
                 return refused;
             }
+        }
+        // The turn is taken only for an act the policy lets through (Codex on #263).
+        if let Err(busy) = self.turn.hold(tool, &self.caller).await {
+            return busy;
         }
         let outcome = match tool {
             "windows_list" => match parse::<WindowsListArgs>(tool, arguments) {
@@ -2369,6 +2513,7 @@ fn prepare_with_budget(
         objective,
         model,
         world: LiveTools {
+            turn: OpTurn::of(d.turns(), &id),
             clipboard_secret: limits.clipboard_secret,
             desktop: Arc::clone(d),
             caller: caller.clone(),
@@ -2447,6 +2592,10 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         .map(|(_, config)| config.ai.objective_tools_denied)
         .unwrap_or_default();
     let (tools, taken) = crate::agents::within(agent.own_tools().as_deref(), &denied);
+    let on_desktop = tools.as_deref().is_none_or(|t| {
+        t.iter()
+            .any(|n| coordination::touches_desktop(n) && !n.starts_with("files_"))
+    });
     let brief = crate::agent::Brief {
         mission: format!(
             "{}{}{}{}{}",
@@ -2460,6 +2609,35 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         for (name, _) in &skills.0 {
             let _ = store.skill_used(name);
         }
+    }
+    // BUG-159: an objective that may act on the desktop waits for the turn before its agent
+    // starts, so two objectives (of two sessions, or one caller's two) never act at once. A run
+    // an agent started uses its parent's turn.
+    if world.depth == 0
+        && on_desktop
+        && let Err(holder) = world.turn.queue(&world.caller, &cancel).await
+    {
+        let (status, code, detail) = if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            (
+                "cancelled",
+                "cancelled",
+                "cancelled while waiting for the desktop".to_owned(),
+            )
+        } else {
+            (
+                "refused",
+                code::DESKTOP_BUSY,
+                coordination::busy_detail(&holder),
+            )
+        };
+        return json!({
+            "action": "motus_execute",
+            "status": status,
+            "code": code,
+            "detail": detail,
+            "operation_id": id,
+            "steps": [],
+        });
     }
     // One border from the first act of the objective to its end, not one flash per act.
     let held = world.desktop.hold_border();
@@ -4307,6 +4485,7 @@ fn start_acquirer(
     let desktop = Arc::clone(d);
     let next = Arc::clone(d);
     let tools = LiveTools {
+        turn: OpTurn::of(d.turns(), ""),
         clipboard_secret: false,
         desktop: Arc::clone(d),
         caller: caller.clone(),
@@ -5792,6 +5971,7 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             return;
         }
         let world = LiveTools {
+            turn: OpTurn::of(d.turns(), &operation),
             clipboard_secret: false,
             desktop: Arc::clone(d),
             caller,
@@ -8803,6 +8983,116 @@ mod tests {
 
     fn local(session: &str) -> Caller {
         Caller::local(session, None)
+    }
+
+    /// BUG-159: two operations of two sessions drove one desktop at once. An operation holds
+    /// the turn from its first desktop tool until its tools are dropped; another operation is
+    /// refused desktop_busy naming the holder; a reading tool needs no turn; a caller that holds
+    /// the turn itself runs its operation under it; a run started by an agent uses its
+    /// parent's turn and leaves it held.
+    #[tokio::test]
+    async fn an_operation_holds_the_desktop_turn_while_it_acts() {
+        let turns = coordination::Turns::new();
+        let caller = local("turn-a");
+        let first = OpTurn::of(&turns, "aaaaaaaa1111");
+        assert!(first.hold("screen_text", &caller).await.is_ok());
+        let now = coordination::Now::real();
+        assert_eq!(
+            turns.holder(now).map(|h| h.id).as_deref(),
+            Some("operation:aaaaaaaa1111")
+        );
+        // A child run of the first: the same turn, granted at once, not released when it ends.
+        let child = first.borrowed();
+        assert!(child.hold("mouse_click", &caller).await.is_ok());
+        drop(child);
+        assert!(turns.holder(coordination::Now::real()).is_some());
+
+        // Planchet's S3: a second objective waits in line until the first one's turn ends, and
+        // a cancel while waiting leaves the line.
+        let line = coordination::Turns::new();
+        let running = OpTurn::of(&line, "eeeeeeee5555");
+        assert!(running.hold("screen_text", &caller).await.is_ok());
+        let queued = OpTurn::of(&line, "ffffffff6666");
+        let stay = std::sync::atomic::AtomicBool::new(false);
+        let ends = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(running);
+        };
+        let q = local("turn-q");
+        let (waited, ()) = tokio::join!(queued.queue(&q, &stay), ends);
+        assert!(waited.is_ok(), "{waited:?}");
+        assert_eq!(
+            line.holder(coordination::Now::real())
+                .map(|h| h.id)
+                .as_deref(),
+            Some("operation:ffffffff6666")
+        );
+        let late = OpTurn::of(&line, "gggggggg7777");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let cancels = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            stop.store(true, std::sync::atomic::Ordering::Release);
+        };
+        let r = local("turn-r");
+        let (left, ()) = tokio::join!(late.queue(&r, &stop), cancels);
+        assert!(left.is_err(), "a cancelled wait ends without the turn");
+        drop(queued);
+        assert!(line.holder(coordination::Now::real()).is_none());
+
+        // Codex on #263: a parent whose first desktop act is its child's still releases the
+        // turn the child took, when the parent ends.
+        let quiet = coordination::Turns::new();
+        let parent = OpTurn::of(&quiet, "dddddddd4444");
+        let child = parent.borrowed();
+        assert!(child.hold("mouse_click", &caller).await.is_ok());
+        drop(child);
+        assert!(quiet.holder(coordination::Now::real()).is_some());
+        drop(parent);
+        assert!(quiet.holder(coordination::Now::real()).is_none());
+
+        let mut second = OpTurn::of(&turns, "bbbbbbbb2222");
+        second.wait_ms = 0;
+        let other = local("turn-b");
+        assert!(second.hold("windows_list", &other).await.is_ok());
+        let refused = second
+            .hold("windows_activate", &other)
+            .await
+            .expect_err("the first operation holds the turn");
+        assert_eq!(refused["code"], "desktop_busy");
+        assert!(
+            refused["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("motus operation aaaaaaaa"),
+            "{refused}"
+        );
+
+        drop(first);
+        assert!(second.hold("windows_activate", &other).await.is_ok());
+        assert_eq!(
+            turns
+                .holder(coordination::Now::real())
+                .map(|h| h.id)
+                .as_deref(),
+            Some("operation:bbbbbbbb2222")
+        );
+        drop(second);
+        assert!(turns.holder(coordination::Now::real()).is_none());
+
+        // A session holding the turn itself runs its operation under it.
+        let mine = local("turn-c");
+        assert!(matches!(
+            turns.try_take(&mine.rate_key(), "session c", coordination::Now::real()),
+            coordination::Take::Granted(_)
+        ));
+        let mut third = OpTurn::of(&turns, "cccccccc3333");
+        third.wait_ms = 0;
+        assert!(third.hold("screen_text", &mine).await.is_ok());
+        drop(third);
+        assert_eq!(
+            turns.holder(coordination::Now::real()).map(|h| h.id),
+            Some(mine.rate_key())
+        );
     }
 
     fn peer(name: &str) -> Caller {
