@@ -182,6 +182,9 @@ pub struct Element {
     /// Its toggle or expand state, for a kind a press can turn (`on`, `off`, `mixed`,
     /// `expanded`, `collapsed`, `partly`, `leaf`); `None` when it has neither pattern (BUG-138).
     pub state: Option<&'static str>,
+    /// For a tab, a list, tree or data item: whether it is the selected one, as UI Automation's
+    /// selection says; `None` when the element has no selection pattern (BUG-172).
+    pub selected: Option<bool>,
 }
 
 /// The elements of a window, in the order of the tree, parents before children.
@@ -492,6 +495,11 @@ unsafe fn walk(
                         } else {
                             None
                         },
+                        selected: if selectable(kind) {
+                            is_selected(&element)
+                        } else {
+                            None
+                        },
                     });
                 }
                 // A document is deferred, and its content later gets a depth of its own.
@@ -537,6 +545,26 @@ fn pressable(kind: &str) -> bool {
             | "combo_box"
             | "hyperlink"
     )
+}
+
+/// The kinds whose selected state is read (BUG-172): which tab shows, which item is chosen.
+fn selectable(kind: &str) -> bool {
+    matches!(kind, "tab_item" | "list_item" | "tree_item" | "data_item")
+}
+
+/// Whether the element is selected, through its selection pattern; `None` when it has none.
+/// Read-only (BUG-172).
+fn is_selected(element: &IUIAutomationElement) -> Option<bool> {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationSelectionItemPattern, UIA_SelectionItemPatternId,
+    };
+    // SAFETY: a pattern query and a property read on a live element; an error is `None`.
+    unsafe {
+        let item = element
+            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+            .ok()?;
+        Some(item.CurrentIsSelected().ok()?.as_bool())
+    }
 }
 
 /// The toggle state of an element, else its expand state, as a fixed word; `None` when it has

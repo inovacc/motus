@@ -244,6 +244,10 @@ pub fn element_row(e: &win32::uia::Element) -> Value {
     if let Some(state) = e.state {
         row["state"] = json!(state);
     }
+    // Which tab or item is the selected one (BUG-172); a state, never content.
+    if let Some(selected) = e.selected {
+        row["selected"] = json!(selected);
+    }
     row
 }
 
@@ -567,5 +571,28 @@ mod tests {
             "window_gone"
         );
         assert_eq!(window_brief(Some(WindowId(0))), Value::Null);
+    }
+
+    /// BUG-172: an element row says which tab or item is selected; with no selection pattern it
+    /// says nothing, and the model is told only the one that is.
+    #[test]
+    fn an_element_row_says_which_item_is_selected() {
+        let tab = |selected| win32::uia::Element {
+            depth: 2,
+            kind: "tab_item",
+            name: "Audit".into(),
+            automation_id: String::new(),
+            class: String::new(),
+            position: Some([0, 0, 10, 10]),
+            enabled: true,
+            offscreen: false,
+            password: false,
+            value: None,
+            state: None,
+            selected,
+        };
+        assert_eq!(element_row(&tab(Some(true)))["selected"], true);
+        assert_eq!(element_row(&tab(Some(false)))["selected"], false);
+        assert!(element_row(&tab(None)).get("selected").is_none());
     }
 }

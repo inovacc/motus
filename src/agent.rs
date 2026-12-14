@@ -1151,7 +1151,9 @@ const ROW_FOR_MOTUS: [&str; 7] = [
     "position",
 ];
 /// The fields of a row that say nothing when they hold their usual value.
-const ROW_USUAL: [(&str, bool); 7] = [
+const ROW_USUAL: [(&str, bool); 8] = [
+    // A tab or an item that is not the selected one: the one that is says so (BUG-172).
+    ("selected", false),
     ("enabled", true),
     ("visible", true),
     ("on_screen", true),
@@ -4823,6 +4825,22 @@ mod tests {
 
     /// BUG-140: a map's counts say what each edit field holds in characters, and whether its value
     /// is its name, never the text itself.
+    /// BUG-172: the model is told which tab is selected; a tab that is not says nothing more.
+    #[test]
+    fn the_model_is_told_the_selected_tab_only() {
+        let row = |selected: bool| {
+            json!({ "kind": "tab_item", "name": "Audit", "selected": selected,
+            "actions": [], "no_action_reason": "pointer_only" })
+        };
+        assert_eq!(super::row_told(&row(true)).unwrap()["selected"], true);
+        assert!(
+            super::row_told(&row(false))
+                .unwrap()
+                .get("selected")
+                .is_none()
+        );
+    }
+
     #[test]
     fn a_map_counts_what_each_edit_field_holds_without_its_text() {
         let report = json!({ "elements": [
