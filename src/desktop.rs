@@ -1386,6 +1386,7 @@ impl Desktop {
             aimed(
                 aim,
                 |w| win32::window::point_belongs_to(at.0, at.1, win32::window::WindowId(w)),
+                || win32::window::root_at(at.0, at.1).and_then(covering_brief),
                 n,
             )?;
             input::button(button, Press::Down).map_err(Stop::os)?;
@@ -2058,16 +2059,51 @@ impl Stop {
     }
 }
 
+/// A window under a point, as a refusal names it (BUG-164): its id, class, program and how long its
+/// title is; never the title, which is screen content.
+fn covering_brief(id: win32::window::WindowId) -> Option<String> {
+    win32::window::window_info_untitled(id).map(|info| brief_of(&info))
+}
+
+/// As [`covering_brief`], of a window already read.
+fn brief_of(info: &win32::window::WindowInfo) -> String {
+    // A window where Windows asks a secret is never described, not even by id (Codex on #278).
+    let secret = info.process.as_deref().is_some_and(|program| {
+        win32::window::SECRET_HOSTS
+            .iter()
+            .any(|host| host.eq_ignore_ascii_case(program))
+    }) || info.class == "Credential Dialog Xaml Host";
+    if secret {
+        return "a Windows security window".to_owned();
+    }
+    format!(
+        "window {} (class {}, {}, a title of {} characters)",
+        info.id.0,
+        info.class,
+        info.process
+            .as_deref()
+            .unwrap_or("a program Motus cannot open"),
+        info.title.chars().count()
+    )
+}
+
 /// Whether a press of a click meant for window `aim` may go, with `belongs` saying whether what
 /// is under the point belongs to a window: with no aim, always; with one, only when it does
 /// (BUG-114). `pressed` is how many presses of this click already went.
-fn aimed(aim: Option<i64>, belongs: impl FnOnce(i64) -> bool, pressed: u8) -> Result<(), Stop> {
+fn aimed(
+    aim: Option<i64>,
+    belongs: impl FnOnce(i64) -> bool,
+    under: impl FnOnce() -> Option<String>,
+    pressed: u8,
+) -> Result<(), Stop> {
     match aim {
         Some(window) if !belongs(window) => Err(Stop::Refused {
             code: crate::code::WINDOW_COVERED,
             detail: format!(
-                "another window is under the point meant for window {window}: {}; bring window \
+                "{} is under the point meant for window {window}: {}; bring window \
                  {window} in front, or close what covers it, and read it again",
+                // What covers it, so the model can act on it (BUG-164); never its title.
+                under().unwrap_or_else(|| "another window".to_owned()),
                 if pressed == 0 {
                     "nothing was clicked".to_owned()
                 } else {
@@ -2083,23 +2119,67 @@ fn aimed(aim: Option<i64>, belongs: impl FnOnce(i64) -> bool, pressed: u8) -> Re
 mod aim_tests {
     use super::*;
 
+    /// BUG-164: a covering window is named by id, class, program and title length, never by its
+    /// title; a window that asks a secret is not described at all (Codex on #278).
+    #[test]
+    fn a_covering_window_is_named_without_its_title() {
+        let mut info = win32::window::WindowInfo {
+            id: win32::window::WindowId(9),
+            title: "Nuevo usuario".into(),
+            class: "#32770".into(),
+            pid: 1,
+            process: Some("mmc.exe".into()),
+            bounds: win32::Rect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+            minimized: false,
+            maximized: false,
+            topmost: false,
+            foreground: true,
+        };
+        let told = brief_of(&info);
+        assert_eq!(
+            told,
+            "window 9 (class #32770, mmc.exe, a title of 13 characters)"
+        );
+        assert!(!told.contains("Nuevo"));
+        info.process = Some("credentialuibroker.exe".into());
+        assert_eq!(brief_of(&info), "a Windows security window");
+        info.process = None;
+        info.class = "Credential Dialog Xaml Host".into();
+        assert_eq!(brief_of(&info), "a Windows security window");
+    }
+
     /// BUG-114: a click meant for a window presses only when that window is under its point.
     #[test]
     fn a_click_meant_for_a_window_presses_only_on_it() {
         let on = |w: i64| move |aim: i64| aim == w;
-        assert!(aimed(None, |_| false, 0).is_ok());
-        assert!(aimed(Some(7), on(7), 0).is_ok());
-        match aimed(Some(7), on(9), 0) {
+        assert!(aimed(None, |_| false, || None, 0).is_ok());
+        assert!(aimed(Some(7), on(7), || None, 0).is_ok());
+        // BUG-164: the refusal names what covers the point, as given.
+        let cover =
+            || Some("window 9 (class #32770, mmc.exe, a title of 12 characters)".to_owned());
+        match aimed(Some(7), on(9), cover, 0) {
             Err(Stop::Refused { code, detail }) => {
                 assert_eq!(code, "window_covered");
                 assert!(detail.contains("nothing was clicked"), "{detail}");
+                assert!(
+                    detail.starts_with(
+                        "window 9 (class #32770, mmc.exe, a title of 12 characters) is under"
+                    ),
+                    "{detail}"
+                );
             }
             _ => panic!("a click over another window must be refused"),
         }
         // The second press of a double click, once another window came over the point (Codex).
-        match aimed(Some(7), |_| false, 1) {
+        match aimed(Some(7), |_| false, || None, 1) {
             Err(Stop::Refused { detail, .. }) => {
                 assert!(detail.contains("1 press went"), "{detail}");
+                assert!(detail.starts_with("another window is under"), "{detail}");
                 assert!(!detail.contains("nothing was clicked"), "{detail}");
             }
             _ => panic!("the second press must be refused"),
