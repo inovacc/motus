@@ -446,7 +446,26 @@ pub fn point_belongs_to(x: i32, y: i32, aim: WindowId) -> bool {
             GetAncestor(aim.hwnd(), GA_ROOTOWNER),
         )
     };
-    root == aim.hwnd() || (!hit_owner.is_invalid() && hit_owner == aim_owner)
+    if root == aim.hwnd() || (!hit_owner.is_invalid() && hit_owner == aim_owner) {
+        return true;
+    }
+    // A popup menu has no owner chain back to the window that opened it (BUG-178): one of the
+    // target's own program, under the point, is the menu the target showed.
+    let (mut hit_pid, mut aim_pid) = (0u32, 0u32);
+    // SAFETY: window handles and out-pointers to locals; a gone handle leaves the pid at 0, and a
+    // class read of a gone handle is empty.
+    let class = unsafe {
+        GetWindowThreadProcessId(root, Some(&mut hit_pid));
+        GetWindowThreadProcessId(aim.hwnd(), Some(&mut aim_pid));
+        read_text(|b| GetClassNameW(root, b))
+    };
+    menu_of_the_same_program(&class, hit_pid, aim_pid)
+}
+
+/// Whether a window of class `class` in process `hit_pid` is a popup menu of the program `aim_pid`
+/// (BUG-178). A process Windows would not name (0) is nobody's.
+fn menu_of_the_same_program(class: &str, hit_pid: u32, aim_pid: u32) -> bool {
+    class == "#32768" && hit_pid != 0 && hit_pid == aim_pid
 }
 
 /// The top-level window under the screen point (`x`, `y`), read the moment it is asked; `None` when
@@ -871,6 +890,16 @@ fn process_name(pid: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-178: a popup menu of the target's own program counts as the target's; another
+    /// program's menu, a window of another class, or an unnamed process does not.
+    #[test]
+    fn a_menu_of_the_same_program_belongs_to_it() {
+        assert!(menu_of_the_same_program("#32768", 40, 40));
+        assert!(!menu_of_the_same_program("#32768", 41, 40));
+        assert!(!menu_of_the_same_program("#32770", 40, 40));
+        assert!(!menu_of_the_same_program("#32768", 0, 0));
+    }
 
     fn rect(width: i32, height: i32) -> Rect {
         Rect {
