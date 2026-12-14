@@ -1194,6 +1194,10 @@ fn row_told(row: &Value) -> Option<Value> {
 /// is told whole.
 fn told(report: &Value) -> Value {
     let mut told = report.clone();
+    // Where the act's video is: for the operation's record, not for the model (Codex on #281).
+    if let Some(fields) = told.as_object_mut() {
+        fields.remove("recording");
+    }
     for list in ["controls", "elements"] {
         if let Some(rows) = told.get_mut(list).and_then(Value::as_array_mut) {
             *rows = rows.iter().filter_map(row_told).collect();
@@ -5517,6 +5521,11 @@ mod tests {
         assert_eq!(report["status"], "completed", "{report}");
         assert_eq!(report["usage"]["model_calls"], 4);
         // BUG-167: the act's step names its video; a reading's does not.
+        assert!(
+            !super::for_model(&json!({ "code": "ok", "recording": "C:\\M\\r.mp4" }))
+                .contains("recording"),
+            "the model is not told where the video is"
+        );
         assert_eq!(
             report["steps"][1]["recording"], "C:\\M\\recordings\\act.mp4",
             "{report}"
