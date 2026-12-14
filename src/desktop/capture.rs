@@ -203,6 +203,16 @@ pub(super) fn covering(
     )
 }
 
+/// What a covered window's refusal says: the two ways to read it, one of which moves nothing,
+/// so an objective that may only read is not left without one (BUG-170).
+fn covered_detail(id: i64, over: usize) -> String {
+    format!(
+        "window {id} is covered in part by {over} other window(s); no picture is returned. \
+         Bring it in front with windows_activate, then capture it; or, moving nothing, capture \
+         the whole screen (no window; screen_ask with screen true) and read what shows of it"
+    )
+}
+
 /// The refusal when something other than `id` and its own windows is over `area` now.
 fn covered(id: i64, area: win32::Rect) -> Result<(), NotTaken> {
     let stack =
@@ -211,10 +221,7 @@ fn covered(id: i64, area: win32::Rect) -> Result<(), NotTaken> {
         Some(0) => Ok(()),
         Some(over) => Err(NotTaken::Refused(
             code::WINDOW_COVERED,
-            format!(
-                "window {id} is covered in part by {over} other window(s); no picture is returned. \
-                 Bring it in front with windows_activate, then capture it"
-            ),
+            covered_detail(id, over),
         )),
         None => Err(NotTaken::Refused(
             code::WINDOW_COVERED,
@@ -678,6 +685,15 @@ mod tests {
         assert_eq!(target_kind(&request), "region");
         request.window = Some(5);
         assert_eq!(target_kind(&request), "window");
+    }
+
+    /// BUG-170: a read-only run, refused windows_activate, is still told a read that moves nothing.
+    #[test]
+    fn a_covered_refusal_names_a_read_that_moves_nothing() {
+        let detail = covered_detail(5, 2);
+        assert!(detail.contains("windows_activate"), "{detail}");
+        assert!(detail.contains("screen true"), "{detail}");
+        assert!(detail.contains("moving nothing"), "{detail}");
     }
 
     #[test]
