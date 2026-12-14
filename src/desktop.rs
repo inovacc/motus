@@ -2337,6 +2337,7 @@ pub fn describe(state: &State) -> String {
 /// A pixel read that failed while a UAC prompt or a lock held the input: its code and sentence, so
 /// the caller reads `secure_desktop` or `session_locked`, not Windows' "BitBlt failed: Access is
 /// denied" (BUG-150). `None` in any other state: the failure is reported as it came.
+#[cfg(any(feature = "capture", feature = "server"))]
 pub fn read_held_by(state: &State) -> Option<(&'static str, String)> {
     match state {
         State::SecureDesktop { .. } | State::SessionLocked { .. } => Some((
