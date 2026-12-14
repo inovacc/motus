@@ -101,11 +101,17 @@ pub(crate) fn invalid(request: &Request) -> Option<(&'static str, String)> {
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    if SESSION_ENDERS.contains(&name.as_str()) {
+    // rundll32 with user32's LockWorkStation locks the screen in front of the person (Codex).
+    let locks = name == "rundll32"
+        && request
+            .args
+            .iter()
+            .any(|a| a.to_ascii_lowercase().contains("lockworkstation"));
+    if SESSION_ENDERS.contains(&name.as_str()) || locks {
         return Some((
             ENDS_SESSION,
             format!(
-                "{name} restarts, shuts down, signs out or disconnects the session; only the person \
+                "{name} restarts, shuts down, signs out, locks or disconnects the session; only the person \
                  does that, and nothing was started"
             ),
         ));
@@ -443,6 +449,12 @@ mod tests {
             let refused = invalid(&request(ender, &["/r", "/t", "0"]));
             assert_eq!(refused.map(|(code, _)| code), Some(ENDS_SESSION), "{ender}");
         }
+        let locks = invalid(&request("rundll32.exe", &["user32.dll,LockWorkStation"]));
+        assert_eq!(locks.map(|(code, _)| code), Some(ENDS_SESSION));
+        assert_eq!(
+            invalid(&request("rundll32.exe", &["shell32.dll,Control_RunDLL"])),
+            None
+        );
         assert_eq!(invalid(&request("whoami.exe", &[])), None);
     }
 
