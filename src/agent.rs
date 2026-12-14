@@ -226,6 +226,15 @@ fn acts_done(steps: &[Value]) -> BTreeMap<String, u64> {
     done
 }
 
+/// The most output tokens one model answer may take (src/tools.rs asks for it).
+pub const ANSWER_TOKENS: u32 = 1024;
+
+/// Whether an answer stopped at its output limit: OpenAI's `length`, Anthropic's `max_tokens`
+/// (BUG-185).
+fn answer_cut(finish_reason: &str) -> bool {
+    matches!(finish_reason, "length" | "max_tokens")
+}
+
 /// How many different acts may change nothing visible, with the screen not changed between them,
 /// before the run ends for the person: past it, more acts only spend the budget (BUG-119).
 const UNCHANGED_ACTS_MOST: usize = 4;
@@ -3488,6 +3497,21 @@ pub async fn run_as<M: Model, W: World>(
             served_by.clone_from(&answer.model);
         }
         messages.push(answer.message.clone());
+        // An answer cut at the output limit carries its tool calls cut too: a finish arrived as
+        // `{}` and was refused summary_missing twice (BUG-185, planchet on rc.27: finish_reason
+        // "length" at 1024 output tokens). None is run; each is told it was cut.
+        if answer_cut(&answer.finish_reason) && !answer.tool_calls.is_empty() {
+            for call in &answer.tool_calls {
+                state.note(json!({ "tool": call.name, "arguments": {},
+                    "status": "refused", "code": "answer_cut" }));
+                messages.push(json!({ "role": "tool", "tool_call_id": call.id,
+                    "content": refused("answer_cut", format!(
+                        "your answer was cut at the output limit of {ANSWER_TOKENS} tokens while \
+                         writing {}; nothing was run. Send it again shorter: one call, and for \
+                         finish a summary of at most 150 words", call.name)).to_string() }));
+            }
+            continue;
+        }
         if answer.tool_calls.is_empty() {
             messages.push(json!({ "role": "user", "content":
                 "Use a tool. Call finish when the objective is reached, or give_up." }));
@@ -5203,20 +5227,29 @@ mod tests {
             self.seen.lock().expect("seen").push(messages);
             let turn = self.turns.lock().expect("turns").pop();
             let calls = turn.unwrap_or_else(|| Ok(Vec::new()))?;
+            // A call whose arguments are `{"__cut": true}` stands for one cut at the output limit:
+            // the answer ends `length` and the call arrives as `{}` (BUG-185).
+            let cut = calls
+                .iter()
+                .any(|(_, arguments)| arguments["__cut"] == true);
             let tool_calls: Vec<ToolCall> = calls
                 .into_iter()
                 .enumerate()
                 .map(|(n, (name, arguments))| ToolCall {
                     id: format!("{id}-call-{n}"),
                     name: name.to_owned(),
-                    arguments,
+                    arguments: if arguments["__cut"] == true {
+                        json!({})
+                    } else {
+                        arguments
+                    },
                 })
                 .collect();
             Ok(Answer {
                 text: None,
                 message: json!({ "role": "assistant", "content": null }),
                 tool_calls,
-                finish_reason: "tool_calls".into(),
+                finish_reason: if cut { "length" } else { "tool_calls" }.into(),
                 input_tokens: 100,
                 output_tokens: 10,
                 model: Some("anthropic/fast".into()),
@@ -5759,6 +5792,53 @@ mod tests {
         let words = recorded(&json!({ "keys": "a line read off the screen" }));
         assert_eq!(words["keys_chars"], 26);
         assert!(words["keys"].is_null());
+    }
+
+    /// BUG-185: an answer cut at the output limit runs none of its calls, twice the same included;
+    /// each is told it was cut, and the run goes on to the shorter answer.
+    #[tokio::test]
+    async fn an_answer_cut_at_the_output_limit_is_not_run_and_is_said_so() {
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(Vec::new()),
+            allow_clarification: false,
+        };
+        let script = Script::of(vec![
+            Ok(vec![("finish", json!({ "__cut": true }))]),
+            Ok(vec![("finish", json!({ "__cut": true }))]),
+            Ok(vec![(
+                "finish",
+                json!({ "summary": "the window shows a form", "checks": [] }),
+            )]),
+        ]);
+        let desk = Desk::new();
+        let report = run_as(
+            &brief,
+            "say what the window shows",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(codes, ["answer_cut", "answer_cut", "answered"], "{report}");
+        assert_eq!(report["code"], "answered", "{report}");
+        let seen = script.seen.lock().expect("seen");
+        let told = json!(seen[1]).to_string();
+        assert!(
+            told.contains("cut at the output limit of 1024 tokens")
+                && told.contains("nothing was run"),
+            "{told}"
+        );
     }
 
     /// BUG-095: an end that says nothing is refused; the answer has to be in `summary`.
