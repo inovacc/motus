@@ -2572,6 +2572,7 @@ mod tests {
             id: win32::window::WindowId(9),
             pid: 200,
             process: Some("casement.exe".into()),
+            menu_owner: None,
         };
         let detail = not_in_front_detail(7, false, Some(&to));
         assert!(detail.contains("window 7") && detail.contains("window 9 (casement.exe)"));
@@ -2600,6 +2601,7 @@ mod tests {
             id: win32::window::WindowId(8),
             pid: 1,
             process: Some("casement.exe".into()),
+            menu_owner: None,
         };
         let detail = focus_moved_detail(Some((7, 100)), Some(&to), 120, 1295);
         assert!(detail.contains("window 7"), "{detail}");

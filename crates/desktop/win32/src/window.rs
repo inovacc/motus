@@ -323,6 +323,9 @@ pub struct Foreground {
     pub pid: u32,
     /// The executable's file name; `None` when the process cannot be opened.
     pub process: Option<String>,
+    /// When its thread is in a menu now, the top-level window owning that menu (`hwndMenuOwner`):
+    /// a menu left open is named by it (BUG-113 b). `None` otherwise.
+    pub menu_owner: Option<WindowId>,
 }
 
 /// The window that has the foreground now, `None` when there is none (a moment of transition).
@@ -339,6 +342,9 @@ pub fn foreground() -> Option<Foreground> {
         id: WindowId(hwnd.0 as isize as i64),
         pid,
         process: if pid == 0 { None } else { process_name(pid) },
+        menu_owner: menu_owner_of(hwnd)
+            .map(|(root, _)| WindowId(root))
+            .filter(|root| root.0 != 0),
     })
 }
 
