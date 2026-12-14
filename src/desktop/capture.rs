@@ -92,6 +92,9 @@ pub(super) struct StepFacts<'a> {
     pub area: Option<win32::Rect>,
     pub image: Option<(u32, u32)>,
     pub bytes: Option<usize>,
+    /// Why a capture was refused, as its answer says it: Motus's wording with ids, never a title
+    /// (BUG-181: a covered refusal named no coverer in the record).
+    pub detail: Option<&'a str>,
 }
 
 /// The step written for a capture.
@@ -109,7 +112,7 @@ pub(super) fn step_record(facts: &StepFacts<'_>) -> Value {
     if let Some(bytes) = facts.bytes {
         parameters["bytes"] = json!(bytes);
     }
-    json!({
+    let mut record = json!({
         "operation_id": facts.operation_id,
         "at_unix_ms": facts.at_unix_ms,
         "action": "screen_capture",
@@ -118,7 +121,11 @@ pub(super) fn step_record(facts: &StepFacts<'_>) -> Value {
         "status": facts.status,
         "code": facts.code,
         "elapsed_ms": facts.elapsed_ms,
-    })
+    });
+    if let Some(detail) = facts.detail {
+        record["detail"] = json!(detail);
+    }
+    record
 }
 
 /// A capture's pixels, encoded, with what is needed to describe them.
@@ -376,7 +383,8 @@ impl Desktop {
                     outcome: &str,
                     area: Option<win32::Rect>,
                     image: Option<(u32, u32)>,
-                    bytes: Option<usize>| {
+                    bytes: Option<usize>,
+                    detail: Option<&str>| {
             self.steps.append(&step_record(&StepFacts {
                 operation_id: &operation_id,
                 at_unix_ms,
@@ -389,10 +397,11 @@ impl Desktop {
                 area,
                 image,
                 bytes,
+                detail,
             }));
         };
         let refuse = |code: &'static str, detail: &str| {
-            step("refused", code, None, None, None);
+            step("refused", code, None, None, None, Some(detail));
             let mut value = code::refusal("screen_capture", code, detail.to_owned());
             value["operation_id"] = json!(operation_id);
             CaptureOutcome::Refused(value)
@@ -415,7 +424,7 @@ impl Desktop {
         let local = caller.is_local();
         let done = tokio::task::spawn_blocking(move || take(request, side, local)).await;
         let failed = |detail: String| {
-            step("failed", code::FAILED, None, None, None);
+            step("failed", code::FAILED, None, None, None, None);
             let mut value = code::failure("screen_capture", detail);
             value["operation_id"] = json!(operation_id);
             CaptureOutcome::Failed(value)
@@ -438,6 +447,7 @@ impl Desktop {
             Some(shot.area),
             Some((shot.width, shot.height)),
             Some(shot.png.len()),
+            None,
         );
         self.flash(shot.area);
         let meta = taken_meta(&operation_id, at_unix_ms, &shot);
@@ -665,6 +675,7 @@ mod tests {
             }),
             image: Some((15, 20)),
             bytes: Some(900),
+            detail: None,
         });
         assert_eq!(record["action"], "screen_capture");
         assert_eq!(record["caller"], json!({ "kind": "peer", "name": "lab" }));
@@ -699,10 +710,16 @@ mod tests {
             area: None,
             image: None,
             bytes: None,
+            detail: Some("window 7 is covered in part by 1 other window(s)"),
         });
         assert_eq!(record["parameters"], json!({ "target": "desktop" }));
         assert_eq!(record["status"], "refused");
         assert_eq!(record["code"], "emergency_stop");
+        // BUG-181: a refusal keeps why, as the answer said it.
+        assert_eq!(
+            record["detail"],
+            "window 7 is covered in part by 1 other window(s)"
+        );
     }
 
     #[test]
