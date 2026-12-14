@@ -4419,6 +4419,13 @@ pub async fn run_as<M: Model, W: World>(
                     Vec::new(),
                 );
             }
+            // A request that answers ok again is past its earlier refusals: they no longer count
+            // toward "twice for the same request" (BUG-113 c: a window covered, brought in front,
+            // read, then covered again). An acquisition counts every refusal.
+            if code == "ok" && !limits.acquisition {
+                let request = call.arguments.to_string();
+                refusals.retain(|(tool, arguments, _)| *tool != call.name || *arguments != request);
+            }
             if limits.acquisition && code != "ok" {
                 refusals.push((call.name.clone(), call.arguments.to_string(), code.clone()));
                 if refusals.len() >= ACQUISITION_REFUSALS_MOST {
@@ -10501,6 +10508,47 @@ a" })]
         );
         assert_eq!(report["usage"]["model_calls"], 3);
         assert_eq!(desk.acts(), 2);
+    }
+
+    /// BUG-113 (c): a request refused, then answered ok, then refused again is not "refused twice":
+    /// the ok in between put it past the first refusal.
+    #[tokio::test]
+    async fn a_refusal_the_run_got_past_does_not_count_twice() {
+        struct Covered(Mutex<u32>);
+        impl World for Covered {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                if tool != "windows_inspect" {
+                    return json!({ "status": "completed", "code": "ok", "windows": [] });
+                }
+                let mut n = self.0.lock().expect("n");
+                *n += 1;
+                if *n % 2 == 1 {
+                    json!({ "status": "refused", "code": "window_covered", "detail": "covered" })
+                } else {
+                    json!({ "status": "completed", "code": "ok", "text": "x" })
+                }
+            }
+        }
+        let read = || Ok(vec![("windows_inspect", json!({ "window": 7 }))]);
+        let script = Script::of(vec![
+            read(),
+            read(),
+            read(),
+            Ok(vec![("finish", json!({ "summary": "read", "checks": [] }))]),
+        ]);
+        let world = Covered(Mutex::new(0));
+        let report = run(
+            "read window 7",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_ne!(report["code"], "needs_operator", "{report}");
+        assert_eq!(*world.0.lock().expect("n"), 3, "{report}");
     }
 
     #[tokio::test]
