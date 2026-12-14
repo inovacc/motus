@@ -292,6 +292,24 @@ pub fn control_text(
     Some(found(window, selector)?.and_then(|(_, control, _)| read_text(control)))
 }
 
+/// Where on the screen the control `selector` names in `window` is, read now: the rectangle the
+/// pictures of an act on it outline (the operator, 2026-12-14). `None` when the selector is not of
+/// a form this reader knows, the control is not found, or its rectangle cannot be read.
+pub fn screen_rect(window: WindowId, selector: &str) -> Option<crate::Rect> {
+    use windows::Win32::Foundation::RECT;
+    let (_, control, _) = found(window, selector)?.ok()?;
+    let mut rect = RECT::default();
+    // SAFETY: writes one RECT that outlives the call; a handle that is gone gives an error.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(control, &raw mut rect) }
+        .ok()?;
+    Some(crate::Rect {
+        x: rect.left,
+        y: rect.top,
+        width: rect.right.checked_sub(rect.left)?,
+        height: rect.bottom.checked_sub(rect.top)?,
+    })
+}
+
 /// The window and the control `selector` names in it, with the control's class. `None`: the
 /// selector is not of a form this reader knows. The checks of a read come first.
 fn found(
