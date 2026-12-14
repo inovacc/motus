@@ -317,6 +317,10 @@ impl Desktop {
                 })
             }
             Err(why) => {
+                // BUG-150: a UAC prompt or a lock, not a failure of the watch.
+                if let Some((code, detail)) = super::read_held_by(&self.state()) {
+                    return refuse(code, detail);
+                }
                 step(
                     "failed",
                     code::FAILED,

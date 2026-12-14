@@ -404,7 +404,13 @@ impl Desktop {
         let shot = match done {
             Ok(Ok(shot)) => shot,
             Ok(Err(NotTaken::Refused(code, why))) => return refuse(code, &why),
-            Ok(Err(NotTaken::Failed(why))) => return failed(why),
+            Ok(Err(NotTaken::Failed(why))) => {
+                // BUG-150: the read is refused by Windows while a prompt or a lock holds the input.
+                if let Some((code, detail)) = super::read_held_by(&self.state()) {
+                    return refuse(code, &detail);
+                }
+                return failed(why);
+            }
             Err(e) => return failed(e.to_string()),
         };
         step(

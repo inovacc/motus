@@ -2334,6 +2334,19 @@ pub fn describe(state: &State) -> String {
     }
 }
 
+/// A pixel read that failed while a UAC prompt or a lock held the input: its code and sentence, so
+/// the caller reads `secure_desktop` or `session_locked`, not Windows' "BitBlt failed: Access is
+/// denied" (BUG-150). `None` in any other state: the failure is reported as it came.
+pub fn read_held_by(state: &State) -> Option<(&'static str, String)> {
+    match state {
+        State::SecureDesktop { .. } | State::SessionLocked { .. } => Some((
+            crate::code::for_state(state),
+            format!("{}; no pixel could be read", describe(state)),
+        )),
+        _ => None,
+    }
+}
+
 /// Why the engine is paused: `engine_start` when nothing physical was seen since Motus started
 /// (the pause then runs from the last input Windows saw before the start), else `physical_input`.
 pub fn pause_cause(last_event_ms: Option<u64>, started_ms: u64) -> &'static str {
@@ -2495,6 +2508,29 @@ mod tests {
             }
         );
         assert_eq!(crate::code::for_state(&secure), "secure_desktop");
+    }
+
+    /// BUG-150, planchet's area 9 T: a capture under the UAC prompt answered "BitBlt failed:
+    /// Access is denied". A failed read under a prompt or a lock is said by its state.
+    #[test]
+    fn a_read_that_fails_under_a_prompt_or_a_lock_is_said_by_its_state() {
+        let prompt = State::SecureDesktop {
+            desktop: "Winlogon".into(),
+        };
+        let (code, detail) = read_held_by(&prompt).expect("a prompt holds the read");
+        assert_eq!(code, "secure_desktop");
+        assert!(detail.contains("only the person answers it"), "{detail}");
+        assert!(!detail.contains("BitBlt"), "{detail}");
+        let locked = State::SessionLocked {
+            desktop: "Winlogon".into(),
+        };
+        assert_eq!(
+            read_held_by(&locked).map(|(c, _)| c),
+            Some("session_locked")
+        );
+        // In any other state the failure is the tool's own.
+        assert_eq!(read_held_by(&State::Available), None);
+        assert_eq!(read_held_by(&State::EmergencyStop), None);
     }
 
     #[test]
