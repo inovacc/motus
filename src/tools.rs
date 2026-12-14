@@ -9964,7 +9964,8 @@ mod tests {
 
     #[test]
     fn the_tool_gate_does_not_reuse_an_approval_for_changed_typed_text() {
-        let dir = std::env::temp_dir().join(format!("motus-approval-{}", crate::desktop::new_id()));
+        // The process-wide store keeps this database open: it cannot be removed here.
+        let dir = testing::scratch(&format!("motus-approval-{}", crate::desktop::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let database = dir.join("operations.sqlite");
         let (store, _) = crate::operations::Store::open(&database).unwrap();
