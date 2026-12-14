@@ -17,7 +17,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 24] = [
+pub(crate) const TOOLS: [&str; 25] = [
+    // Reads only; a run whose clipboard holds the caller's secret is refused (BUG-184).
+    "clipboard_read",
     "pointer_move",
     "browser_go",
     "windows_set_state",
@@ -69,7 +71,9 @@ pub(crate) const DEFAULT_TOOLS: [&str; 3] =
 /// the map, and the text of a window read on this machine, and a question about its picture answered by the
 /// model (`screen_ask`, only while `[ai] pictures_to_model` allows it; BUG-101). Nothing that starts
 /// a program or moves files.
-pub(crate) const DESKTOP_TOOLS: [&str; 18] = [
+pub(crate) const DESKTOP_TOOLS: [&str; 19] = [
+    // The text a copy put on the clipboard, read for the objective (BUG-184).
+    "clipboard_read",
     "windows_list",
     // The pointer over a control or a place of the desktop, nothing pressed (BUG-073).
     "pointer_move",
