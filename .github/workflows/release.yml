@@ -67,11 +67,17 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item target/release/motus.exe dist/
+          # The symbols of this very build: a crash dump or an event 1000 offset inside motus.exe names
+          # its function only with the PDB the linker wrote beside it (BUG-152).
+          Copy-Item target/release/motus.pdb dist/
+          $phash = (Get-FileHash dist/motus.pdb -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path dist/motus.pdb.sha256 -Value "$phash  motus.pdb" -NoNewline
           $hash = (Get-FileHash dist/motus.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -Path dist/motus.exe.sha256 -Value "$hash  motus.exe" -NoNewline
           Copy-Item vendor/autoitx/LICENSE-AutoIt.txt, THIRD-PARTY-NOTICES.md dist/
           Write-Host "motus.exe SHA-256 $hash"
-          $tests = "motus-tests-$env:GITHUB_REF_NAME.zip"
+          # A rehearsal from a branch has a slash in its name (fix/x): not a file name.
+          $tests = "motus-tests-$($env:GITHUB_REF_NAME -replace '/', '-').zip"
           Compress-Archive -Path target/vm-tests/* -DestinationPath "dist/$tests"
           $thash = (Get-FileHash "dist/$tests" -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -Path "dist/$tests.sha256" -Value "$thash  $tests" -NoNewline
@@ -88,5 +94,5 @@ jobs:
           --notes-from-tag
           --verify-tag
           $( [[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease )
-          dist/motus.exe dist/motus.exe.sha256 dist/LICENSE-AutoIt.txt dist/THIRD-PARTY-NOTICES.md
+          dist/motus.exe dist/motus.exe.sha256 dist/motus.pdb dist/motus.pdb.sha256 dist/LICENSE-AutoIt.txt dist/THIRD-PARTY-NOTICES.md
           "dist/motus-tests-$GITHUB_REF_NAME.zip" "dist/motus-tests-$GITHUB_REF_NAME.zip.sha256"
