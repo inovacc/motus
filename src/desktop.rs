@@ -436,6 +436,10 @@ pub struct Report {
     /// between them, each a `path` under the Motus data directory or an `error`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Value>,
+    /// The video of the act, a path under the Motus data directory, when one was recorded: an
+    /// operation names its recordings by it (BUG-167).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording: Option<String>,
     /// The gesture the action opened with, `zigzag` or `loops`, when the desktop was at rest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_gesture: Option<&'static str>,
@@ -1156,6 +1160,7 @@ impl Desktop {
                     .ok();
         }
         let clip = clip_path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        report.recording.clone_from(&clip);
         self.steps.append(&serde_json::json!({
             "operation_id": report.operation_id,
             "at_unix_ms": requested_at_ms,
@@ -2391,6 +2396,7 @@ fn blank(
         detail,
         idempotency_key: None,
         evidence: None,
+        recording: None,
         start_gesture: None,
         elapsed_ms: 0,
     }

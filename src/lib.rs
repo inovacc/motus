@@ -1439,6 +1439,10 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
         if !left.is_empty() {
             out.push(format!("      {}", left.join("; ")));
         }
+        // Where the act's video is (BUG-167).
+        if let Some(recording) = body["recording"].as_str() {
+            out.push(format!("      recording: {recording}"));
+        }
     }
     out
 }
@@ -1952,7 +1956,7 @@ mod operation_tests {
                     "code": "ocr_no_language", "detail": "no OCR language installed" } },
                 { "n": 2, "step": { "tool": "finish", "code": "answered" } },
                 { "n": 3, "step": { "tool": "control_click", "code": "ok", "screen_unchanged": true,
-                    "evidence": { "before": "a.png" } } },
+                    "evidence": { "before": "a.png" }, "recording": "C:\\M\\recordings\\ab.mp4" } },
             ],
             "report": { "summary": "Two windows.", "agent": { "name": "reader" }, "elapsed_ms": 900,
                 "usage": { "model_calls": 2, "input_tokens": 10, "output_tokens": 3 },
@@ -1980,6 +1984,8 @@ mod operation_tests {
             lines[9],
             "      the window looked the same after it; evidence kept"
         );
+        // BUG-167: the act's video is named under its step.
+        assert_eq!(lines[10], "      recording: C:\\M\\recordings\\ab.mp4");
         let unfinished = serde_json::json!({ "operation_id": "op2", "objective": "x", "state": "running", "code": null, "steps": [], "report": null });
         assert_eq!(
             super::operation_lines(&unfinished),
