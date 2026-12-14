@@ -1427,6 +1427,20 @@ fn engine_call(
             "tools/call",
             serde_json::json!({ "name": tool, "arguments": arguments }),
         )?;
+        // The running Motus does not offer this tool: ask it its mode and say so (BUG-186), not
+        // the JSON-RPC error.
+        if answer["error"]["message"] == "tool not found" {
+            let status = ask(
+                Some(3),
+                "tools/call",
+                serde_json::json!({ "name": "status", "arguments": {} }),
+            )?;
+            let mode = status["result"]["content"][0]["text"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .and_then(|report| report["mode"].as_str().map(str::to_owned));
+            return Err(not_offered(tool, mode.as_deref()).into());
+        }
         let body = answer["result"]["content"][0]["text"]
             .as_str()
             .ok_or_else(|| format!("the engine answered without a report: {answer}"))?;
@@ -1435,6 +1449,23 @@ fn engine_call(
     let _ = child.kill();
     let _ = child.wait();
     asked
+}
+
+/// What `motus do` says when the running Motus does not offer `tool` (BUG-186): its mode when it
+/// said one, and the setting that changes it.
+#[cfg(feature = "server")]
+fn not_offered(tool: &str, mode: Option<&str>) -> String {
+    match mode {
+        Some("tools") => format!(
+            "the Motus that is running serves tools mode, where an objective is not taken ({tool} is not offered): set [server] mode = \"agent\" or \"hybrid\" in config.toml and run `motus restart`"
+        ),
+        Some(mode) => format!(
+            "the Motus that is running ({mode} mode) does not offer {tool}: run `motus status` and `motus restart`"
+        ),
+        None => format!(
+            "the Motus that is running does not offer {tool}; it may serve tools mode: run `motus status`, and set [server] mode = \"agent\" or \"hybrid\" in config.toml, then `motus restart`"
+        ),
+    }
 }
 
 /// One operation as lines for the person: what was asked, how it ended, what it cost, each step.
@@ -2067,6 +2098,28 @@ mod operation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-186: `motus do` on a Motus in tools mode says the mode and the setting, not the
+    /// JSON-RPC error; another mode, or none said, still names the way to look.
+    #[cfg(feature = "server")]
+    #[test]
+    fn motus_do_on_a_motus_in_tools_mode_names_the_mode_and_the_setting() {
+        let tools = not_offered("motus_execute", Some("tools"));
+        assert!(tools.contains("tools mode"), "{tools}");
+        assert!(tools.contains("[server] mode"), "{tools}");
+        assert!(tools.contains("motus restart"), "{tools}");
+        assert!(!tools.contains("-32602"), "{tools}");
+        let agent = not_offered("motus_execute", Some("agent"));
+        assert!(
+            agent.contains("agent mode") && agent.contains("motus status"),
+            "{agent}"
+        );
+        let none = not_offered("motus_execute", None);
+        assert!(
+            none.contains("[server] mode") && none.contains("motus status"),
+            "{none}"
+        );
+    }
 
     /// M-63: `motus do --queue-ms` reaches motus_execute as queue_ms; not given, the key is left
     /// out so the engine waits its own time. browse and read-only still change nothing.
