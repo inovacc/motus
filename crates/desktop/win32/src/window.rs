@@ -446,7 +446,45 @@ pub fn point_belongs_to(x: i32, y: i32, aim: WindowId) -> bool {
             GetAncestor(aim.hwnd(), GA_ROOTOWNER),
         )
     };
-    root == aim.hwnd() || (!hit_owner.is_invalid() && hit_owner == aim_owner)
+    if root == aim.hwnd() || (!hit_owner.is_invalid() && hit_owner == aim_owner) {
+        return true;
+    }
+    // A popup menu has no owner chain back to the window that opened it (BUG-178). Its thread
+    // says which window owns the menu it is showing: that window, read to its top level, must be
+    // the target, or owned with it. Only read on the way to a refusal.
+    use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
+    let mut info = GUITHREADINFO {
+        cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(u32::MAX),
+        ..Default::default()
+    };
+    // SAFETY: a window handle, and out-pointers to locals that outlive the calls; a gone handle
+    // gives thread 0 (refused by GetGUIThreadInfo) and an empty class.
+    let (class, menu_root, menu_owner) = unsafe {
+        let class = read_text(|b| GetClassNameW(root, b));
+        let thread = GetWindowThreadProcessId(root, None);
+        if thread == 0
+            || GetGUIThreadInfo(thread, &mut info).is_err()
+            || info.hwndMenuOwner.is_invalid()
+        {
+            (class, 0, 0)
+        } else {
+            (
+                class,
+                GetAncestor(info.hwndMenuOwner, GA_ROOT).0 as isize as i64,
+                GetAncestor(info.hwndMenuOwner, GA_ROOTOWNER).0 as isize as i64,
+            )
+        }
+    };
+    let aim_root_owner = aim_owner.0 as isize as i64;
+    menu_of_the_aim(&class, menu_root, menu_owner, aim.0, aim_root_owner)
+}
+
+/// Whether a window of class `class` is a popup menu the target showed (BUG-178): the window
+/// owning the menu, at its top level (`menu_root`) or its root owner (`menu_owner`), is the target
+/// `aim` or shares its root owner `aim_owner`. 0 is no window.
+fn menu_of_the_aim(class: &str, menu_root: i64, menu_owner: i64, aim: i64, aim_owner: i64) -> bool {
+    class == "#32768"
+        && ((menu_root != 0 && menu_root == aim) || (menu_owner != 0 && menu_owner == aim_owner))
 }
 
 /// The top-level window under the screen point (`x`, `y`), read the moment it is asked; `None` when
@@ -871,6 +909,18 @@ fn process_name(pid: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-178: a popup menu whose owning window is the target, or owned with it, counts as the
+    /// target's; a menu of another window (of the same program too), a window of another class,
+    /// or a menu with no owner does not (Codex on #284).
+    #[test]
+    fn a_menu_the_target_showed_belongs_to_it() {
+        assert!(menu_of_the_aim("#32768", 7, 7, 7, 7));
+        assert!(menu_of_the_aim("#32768", 9, 3, 7, 3));
+        assert!(!menu_of_the_aim("#32768", 9, 9, 7, 7));
+        assert!(!menu_of_the_aim("#32770", 7, 7, 7, 7));
+        assert!(!menu_of_the_aim("#32768", 0, 0, 7, 0));
+    }
 
     fn rect(width: i32, height: i32) -> Rect {
         Rect {
