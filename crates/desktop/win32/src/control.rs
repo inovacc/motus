@@ -453,18 +453,22 @@ pub fn control_act(
     };
     let send = |message: u32, lparam: isize| ask(message, 0, lparam).is_some();
     // A combo box and a list box take the same messages under two sets of numbers: select the
-    // first option that begins with a text, the selected index, an option's length and text.
+    // first option that begins with a text, the selected index, find the first option that begins
+    // with a text.
     let list = if class.eq_ignore_ascii_case("ComboBox") {
-        [0x014D, 0x0147, 0x0149, 0x0148]
+        [0x014D, 0x0147, 0x014C]
     } else {
-        [0x018C, 0x0188, 0x018A, 0x0189]
+        [0x018C, 0x0188, 0x018F]
     };
-    let selected = || -> Option<String> {
-        let index = usize::try_from(ask(list[1], 0, 0)?).ok()?;
-        let length = usize::try_from(ask(list[2], index, 0)?).ok()?;
-        let mut text = vec![0u16; length.min(4096) + 1];
-        let copied = usize::try_from(ask(list[3], index, text.as_mut_ptr() as isize)?).ok()?;
-        Some(String::from_utf16_lossy(&text[..copied.min(length)]))
+    // Whether the selected option is the first that begins with the text, by index: no option's
+    // text is copied. CB_GETLBTEXT and LB_GETTEXT take no buffer size and copy the whole option, so
+    // no buffer sized from an earlier message is safe from an option that grows in between
+    // (unravel's review found a buffer capped at 4097 units; Codex found the race in a sized one).
+    let selection_matches = || {
+        same_option(
+            ask(list[1], 0, 0),
+            ask(list[2], usize::MAX, wide.as_ptr() as isize),
+        )
     };
     let mark = |on: bool| {
         let now = control_state(control, &class).check;
@@ -527,9 +531,7 @@ pub fn control_act(
         Act::Check => control_state(control, &class).check == Some(Check::Checked),
         Act::Uncheck => control_state(control, &class).check == Some(Check::Unchecked),
         // The first option that begins with the text, whatever its case, as AutoItX selects.
-        Act::Select => {
-            selected().is_some_and(|now| now.to_lowercase().starts_with(&wanted.to_lowercase()))
-        }
+        Act::Select => selection_matches(),
         // A password field's text is never read, also not to check it.
         _ if state.kind == Kind::Password => true,
         _ => read_text(control).is_ok_and(|read| {
@@ -575,8 +577,27 @@ fn read_text(control: HWND) -> Result<ControlText, ControlTextError> {
     })
 }
 
+/// Whether the selected index names the option the search found: both answered, neither an
+/// error (CB_ERR and LB_ERR are -1), and the same index.
+fn same_option(selected: Option<isize>, found: Option<isize>) -> bool {
+    matches!((selected, found), (Some(now), Some(first)) if now >= 0 && now == first)
+}
+
 #[cfg(test)]
 mod tests {
+    /// The check reads indexes only: the same index matches, a different one, an error (-1) or a
+    /// control that did not answer does not.
+    #[test]
+    fn a_selection_matches_only_the_found_index() {
+        assert!(super::same_option(Some(3), Some(3)));
+        assert!(super::same_option(Some(0), Some(0)));
+        assert!(!super::same_option(Some(2), Some(3)));
+        assert!(!super::same_option(Some(-1), Some(-1)));
+        assert!(!super::same_option(Some(3), Some(-1)));
+        assert!(!super::same_option(None, Some(3)));
+        assert!(!super::same_option(Some(3), None));
+    }
+
     use super::*;
     use crate::autoitx::test_support::EditControl;
 
