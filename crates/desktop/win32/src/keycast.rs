@@ -77,40 +77,29 @@ fn modifier(vk: u32) -> Option<Modifier> {
     }
 }
 
-/// The longest run of typed characters the band shows; older ones scroll off the left.
-pub const TYPED_MOST: usize = 24;
-/// A pause longer than this starts a new run of typed characters.
-pub const RUN_GAP_MS: u64 = 1500;
+/// Whether a key writes text: a letter, a digit, the space, a punctuation key, a key of the
+/// number pad, or a character Motus types. Text is not shown on the band, alone or with Shift
+/// (the operator, 2026-12-16: only the keys that do not write, as arrows, Esc, Ctrl, Shift).
+fn writes_text(vk: u32) -> bool {
+    matches!(vk,
+        VK_PACKET | VK_SPACE | 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F
+        | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
+}
 
 /// What the band shows, built from the key events one by one. A combination with Ctrl, Alt or
-/// Win is shown by name (`Ctrl + Alt + Supr`); letters and digits pressed alone or with Shift
-/// gather into a run as typed (`hola mundo`); any other key is shown by its name (`Espacio`
-/// starts no run, it is a space inside one).
+/// Win is shown by name (`Ctrl + Alt + Supr`, `Ctrl + C`); a key that does not write is shown by
+/// its name (`Entrar`, `Mayús + Tab`); a key that writes text is not shown.
 #[derive(Debug, Default)]
 pub struct Cast {
     /// The names of the modifiers held now, as Windows names them on this keyboard.
     held: [Option<String>; 4],
-    typed: String,
-    typed_who: Option<Who>,
-    last_ms: u64,
 }
 
 impl Cast {
-    /// Forgets the typed run, keeping the modifiers held.
-    pub fn drop_run(&mut self) {
-        self.typed.clear();
-        self.typed_who = None;
-    }
-
-    /// Takes one key event at `now_ms`; answers the line to show and whose keys it holds, or
-    /// `None` when the line does not change (a modifier alone, a key let go). `name` gives the
-    /// name of a key as this keyboard writes it.
-    pub fn key(
-        &mut self,
-        key: Key,
-        now_ms: u64,
-        name: impl Fn(&Key) -> String,
-    ) -> Option<(String, Who)> {
+    /// Takes one key event; answers the line to show and whose keys it holds, or `None` when
+    /// there is nothing to show (a modifier alone, a key let go, a key that writes text).
+    /// `name` gives the name of a key as this keyboard writes it.
+    pub fn key(&mut self, key: Key, name: impl Fn(&Key) -> String) -> Option<(String, Who)> {
         if let Some(m) = modifier(key.vk) {
             let slot = &mut self.held[m as usize];
             *slot = key.down.then(|| match m {
@@ -122,38 +111,15 @@ impl Cast {
         if !key.down {
             return None;
         }
-        let gap = now_ms.saturating_sub(self.last_ms) > RUN_GAP_MS;
-        self.last_ms = now_ms;
-        if gap || self.typed_who != Some(key.who) {
-            self.typed.clear();
-        }
         let ctrl_alt_win = [Modifier::Ctrl, Modifier::Alt, Modifier::Win]
             .iter()
             .any(|m| self.held[*m as usize].is_some());
-        let shift = self.held[Modifier::Shift as usize].is_some();
-        let typed = match key.vk {
-            _ if ctrl_alt_win => None,
-            VK_PACKET => char::from_u32(key.scan).filter(|c| !c.is_control()),
-            0x41..=0x5A => {
-                let c = char::from_u32(key.vk).unwrap_or('?');
-                Some(if shift { c } else { c.to_ascii_lowercase() })
-            }
-            0x30..=0x39 if !shift => char::from_u32(key.vk),
-            0x60..=0x69 => char::from_u32(key.vk - 0x30),
-            VK_SPACE if !self.typed.is_empty() => Some(' '),
-            _ => None,
-        };
-        if let Some(c) = typed {
-            self.typed.push(c);
-            self.typed_who = Some(key.who);
-            let extra = self.typed.chars().count().saturating_sub(TYPED_MOST);
-            if extra > 0 {
-                self.typed = self.typed.chars().skip(extra).collect();
-            }
-            return Some((self.typed.replace(' ', "\u{2423}"), key.who));
+        // A character Motus types that is not a control character is text; `\r` is Enter.
+        let typed_char =
+            key.vk == VK_PACKET && char::from_u32(key.scan).is_some_and(|c| !c.is_control());
+        if !ctrl_alt_win && (typed_char || (key.vk != VK_PACKET && writes_text(key.vk))) {
+            return None;
         }
-        self.typed.clear();
-        self.typed_who = None;
         let mut parts: Vec<String> = self.held.iter().flatten().cloned().collect();
         parts.push(title(&name(&key)));
         Some((parts.join(" + "), key.who))
@@ -387,7 +353,6 @@ fn band_thread(
         }
     };
     let _ = ready.send(Ok(()));
-    let started = Instant::now();
     let mut cast = Cast::default();
     let mut shown_until: Option<Instant> = None;
     let mut affinity: Option<bool> = None;
@@ -395,7 +360,6 @@ fn band_thread(
         pump();
         // What Motus did on a control: shown as its keys are, never in a password field.
         while let Ok(line) = acts.try_recv() {
-            cast.drop_run();
             if password_focused() {
                 continue;
             }
@@ -412,21 +376,17 @@ fn band_thread(
                     continue;
                 }
                 // A key is shown only while the focus it is checked against is the one it was
-                // typed into: one that waited longer than FRESH_MS is dropped with the run it
-                // would join, and a password field drops everything queued (Codex on #269).
+                // typed into: one that waited longer than FRESH_MS is dropped, and a password field drops everything queued (Codex on #269).
                 // SAFETY: no preconditions.
                 let tick = unsafe { GetTickCount() };
                 if tick.wrapping_sub(key.at_ms) > FRESH_MS {
                     // A modifier still counts, so a held Ctrl is not lost (Codex on #269).
                     if modifier(key.vk).is_some() {
-                        let _ = cast.key(key, 0, key_name);
-                    } else {
-                        cast.drop_run();
+                        let _ = cast.key(key, key_name);
                     }
                     continue;
                 }
-                let now = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let Some((line, who)) = cast.key(key, now, key_name) else {
+                let Some((line, who)) = cast.key(key, key_name) else {
                     continue;
                 };
                 // What is typed into a password field is never shown, not even by name.
@@ -698,7 +658,7 @@ mod tests {
         }
     }
 
-    fn press(cast: &mut Cast, vk: u32, at: u64) -> Option<(String, Who)> {
+    fn press(cast: &mut Cast, vk: u32) -> Option<(String, Who)> {
         let key = |down| Key {
             vk,
             scan: 0,
@@ -707,8 +667,8 @@ mod tests {
             who: Who::Person,
             at_ms: 0,
         };
-        let line = cast.key(key(true), at, named);
-        let _ = cast.key(key(false), at, named);
+        let line = cast.key(key(true), named);
+        let _ = cast.key(key(false), named);
         line
     }
 
@@ -721,11 +681,7 @@ mod tests {
             who: Who::Person,
             at_ms: 0,
         };
-        assert_eq!(
-            cast.key(key, 0, named),
-            None,
-            "a modifier alone shows nothing"
-        );
+        assert_eq!(cast.key(key, named), None, "a modifier alone shows nothing");
     }
 
     #[test]
@@ -734,56 +690,41 @@ mod tests {
         hold(&mut cast, 0xA4, true);
         hold(&mut cast, 0xA2, true);
         assert_eq!(
-            press(&mut cast, 0x2E, 10),
+            press(&mut cast, 0x2E),
             Some(("Ctrl + Alt + Supr".to_owned(), Who::Person))
         );
         hold(&mut cast, 0xA4, false);
         hold(&mut cast, 0xA2, false);
         assert_eq!(
-            press(&mut cast, 0x0D, 20),
+            press(&mut cast, 0x0D),
             Some(("Entrar".to_owned(), Who::Person))
         );
     }
 
+    /// The operator, 2026-12-16: keys that write text are not shown, alone or with Shift, and a
+    /// space is never drawn as a sign; keys that do not write, and every combination with Ctrl,
+    /// Alt or Win, are.
     #[test]
-    fn letters_gather_into_a_run_as_typed_and_a_pause_starts_another() {
+    fn keys_that_write_text_are_not_shown_and_the_others_are() {
         let mut cast = Cast::default();
-        assert_eq!(press(&mut cast, 0x48, 0).unwrap().0, "h");
+        for vk in [0x48, 0x31, 0x20, 0x60, 0x6B, 0xBC, 0xDE, 0xE2] {
+            assert_eq!(press(&mut cast, vk), None, "vk {vk:X} writes text");
+        }
         hold(&mut cast, 0xA0, true);
+        assert_eq!(press(&mut cast, 0x4F), None, "Shift + a letter is text");
         assert_eq!(
-            press(&mut cast, 0x4F, 100).unwrap().0,
-            "hO",
-            "Shift gives the capital"
+            press(&mut cast, 0x09).unwrap().0,
+            "Mayús + K9",
+            "Shift + a key that does not write is shown"
         );
         hold(&mut cast, 0xA0, false);
-        assert_eq!(press(&mut cast, 0x20, 200).unwrap().0, "hO\u{2423}");
-        assert_eq!(press(&mut cast, 0x31, 300).unwrap().0, "hO\u{2423}1");
-        assert_eq!(
-            press(&mut cast, 0x41, 300 + RUN_GAP_MS).unwrap().0,
-            "hO\u{2423}1a",
-            "the edge"
-        );
-        assert_eq!(
-            press(&mut cast, 0x42, 301 + 2 * RUN_GAP_MS).unwrap().0,
-            "b",
-            "one past it"
-        );
-        assert_eq!(
-            press(&mut cast, 0x20, 302 + 4 * RUN_GAP_MS).unwrap().0,
-            "Espacio",
-            "alone, a name"
-        );
-    }
-
-    #[test]
-    fn a_run_keeps_its_newest_characters_and_motus_keys_start_their_own() {
-        let mut cast = Cast::default();
-        for (i, vk) in (0x41..=0x5A).enumerate() {
-            press(&mut cast, vk, i as u64);
+        for vk in [0x26, 0x28, 0x1B, 0x08, 0x70, 0x0D] {
+            assert!(press(&mut cast, vk).is_some(), "vk {vk:X} does not write");
         }
-        let line = press(&mut cast, 0x41, 30).unwrap().0;
-        assert_eq!(line.chars().count(), TYPED_MOST);
-        assert!(line.ends_with("yza"), "{line}");
+        hold(&mut cast, 0xA2, true);
+        assert_eq!(press(&mut cast, 0x43).unwrap().0, "Ctrl + K43");
+        assert_eq!(press(&mut cast, 0x20).unwrap().0, "Ctrl + Espacio");
+        hold(&mut cast, 0xA2, false);
         let typed = |c: char| Key {
             vk: VK_PACKET,
             scan: c as u32,
@@ -793,11 +734,13 @@ mod tests {
             at_ms: 0,
         };
         assert_eq!(
-            cast.key(typed('ñ'), 31, named),
-            Some(("ñ".to_owned(), Who::Motus))
+            cast.key(typed('ñ'), named),
+            None,
+            "a character Motus types is text"
         );
+        assert_eq!(cast.key(typed(' '), named), None, "and so is its space");
         assert_eq!(
-            cast.key(typed('\r'), 32, named),
+            cast.key(typed('\r'), named),
             Some(("Ke7".to_owned(), Who::Motus)),
             "a control character is a key, not text"
         );
@@ -829,16 +772,6 @@ mod tests {
         let at = place(m, 400, 60);
         assert_eq!(at.x, -1920 + 760);
         assert_eq!(at.y + at.height, 1080 - 54);
-    }
-
-    /// Codex on #269: a late key forgets the run, not the modifiers held.
-    #[test]
-    fn dropping_a_run_keeps_the_modifiers_held() {
-        let mut cast = Cast::default();
-        assert_eq!(press(&mut cast, 0x41, 0).unwrap().0, "a");
-        hold(&mut cast, 0xA2, true);
-        cast.drop_run();
-        assert_eq!(press(&mut cast, 0x43, 10).unwrap().0, "Ctrl + K43");
     }
 
     #[test]
