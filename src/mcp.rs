@@ -1320,9 +1320,9 @@ impl MotusMcp {
     #[tool(
         description = "Move to screen (x, y) and click. The click is not sent if the person \
         moves the mouse or types first; the result's status says what was delivered. A click on a \
-        check box, radio button or toggle flips it, so the same click sent again (a batch run \
-        twice) undoes it. For a state that must hold, use windows_control_act check or \
-        uncheck: on a control already in that state it changes nothing and is refused \
+        check box or toggle flips it, so the same click sent again (a batch run twice) undoes it \
+        (a radio button stays picked). For a state that must hold, use windows_control_act check \
+        or uncheck: on a control already in that state it changes nothing and is refused \
         (action_not_available, already_checked)."
     )]
     async fn mouse_click(&self, Parameters(p): Parameters<ClickArgs>) -> String {
@@ -2213,7 +2213,10 @@ mod tests {
             .and_then(|tool| tool.description.as_deref())
             .unwrap_or_default();
         assert!(click.contains("flips it"), "{click}");
-        assert!(click.contains("windows_control_act check or"), "{click}");
+        // A picked radio button is not taken out by a second click (Codex review).
+        assert!(!click.contains("radio button or toggle flips"), "{click}");
+        assert!(click.contains("radio button stays picked"), "{click}");
+        assert!(click.contains("windows_control_act check"), "{click}");
         assert!(click.contains("action_not_available"), "{click}");
     }
 
