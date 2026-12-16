@@ -109,8 +109,8 @@ pub(crate) fn start(name: &str) -> Value {
     let Some(path) = locate(
         name,
         |var| std::env::var(var).ok(),
-        // A file, or the alias, never a folder (Codex on #314).
-        |p| p.symlink_metadata().is_ok_and(|m| !m.is_dir()),
+        // A regular file; the Store alias is a reparse point that is neither a folder nor a link, so it is a file here (Codex on #314).
+        |p| p.symlink_metadata().is_ok_and(|m| m.is_file()),
     ) else {
         return refused(
             NOT_FOUND,
