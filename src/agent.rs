@@ -5895,7 +5895,7 @@ mod tests {
         let brief = Brief {
             output_keys: Vec::new(),
             mission: String::new(),
-            tools: Some(Vec::new()),
+            tools: Some(vec!["windows_list".into()]),
             allow_clarification: false,
         };
         let brief = &brief;
