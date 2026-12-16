@@ -586,7 +586,7 @@ fn read_text(control: HWND) -> Result<ControlText, ControlTextError> {
 }
 
 /// The longest option, in UTF-16 units, that a combo box or list box act reads back.
-const OPTION_UNITS_MAX: usize = 32_768;
+const OPTION_UNITS_MAX: usize = 32_767;
 /// Units added past the reported length, for an option made a little longer between the two messages.
 const OPTION_UNITS_MARGIN: usize = 256;
 
@@ -610,7 +610,7 @@ mod tests {
         assert!(super::option_buffer_units(5000).unwrap() > 5000);
         assert_eq!(
             super::option_buffer_units(super::OPTION_UNITS_MAX),
-            Some(32_768 + 257)
+            Some(32_767 + 257)
         );
         assert_eq!(
             super::option_buffer_units(super::OPTION_UNITS_MAX + 1),
