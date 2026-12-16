@@ -1267,6 +1267,17 @@ fn with_paste(objective: &str, chars: usize) -> String {
     )
 }
 
+/// What a run cut at a limit read toward its objective, as the one request after the cut answered
+/// it (BUG-161), printed marked incomplete; without one, no line (BUG-191 c: the MCP answer carried
+/// it, the two printers did not).
+#[cfg(feature = "server")]
+fn partial_line(report: &serde_json::Value) -> Option<String> {
+    report["partial"]["found"]
+        .as_str()
+        .filter(|found| !found.trim().is_empty())
+        .map(|found| format!("partial answer, not complete: {found}"))
+}
+
 #[cfg(feature = "server")]
 /// The lines `motus do` prints for the answer of an objective: how it ended, its summary or why,
 /// the operation and its cost, and which window is in front as it ended (BUG-085). Ids only.
@@ -1278,6 +1289,7 @@ fn objective_lines(report: &serde_json::Value) -> Vec<String> {
             out.push(format!("{label}{}", text(key)));
         }
     }
+    out.extend(partial_line(report));
     if let Some(id) = report["operation_id"].as_str() {
         let numbers = &report["numbers"];
         out.push(format!(
@@ -1489,6 +1501,7 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
     if let Some(summary) = report["summary"].as_str().filter(|s| !s.is_empty()) {
         out.push(format!("summary: {summary}"));
     }
+    out.extend(partial_line(report));
     if report.is_object() {
         let (usage, numbers) = (&report["usage"], &report["numbers"]);
         out.push(format!(
@@ -2011,6 +2024,33 @@ mod operation_tests {
             with.last().map(String::as_str),
             Some("in front at the end: window 9, which this objective typed or clicked in: no")
         );
+    }
+
+    /// BUG-191 (c): a run cut at a limit that kept a partial answer says so in `motus do` and in
+    /// `motus operations show`, marked incomplete; an empty one prints nothing.
+    #[test]
+    fn a_partial_answer_is_printed_by_do_and_by_show() {
+        let partial = serde_json::json!({ "found": "41 results", "complete": false });
+        let mut report = serde_json::json!({ "status": "failed", "code": "token_limit",
+            "summary": "not finished", "partial": partial });
+        let line = "partial answer, not complete: 41 results".to_owned();
+        assert!(super::objective_lines(&report).contains(&line));
+        let operation = serde_json::json!({ "operation_id": "op9", "objective": "x",
+            "state": "failed", "code": "token_limit", "report": report.clone(), "steps": [] });
+        assert!(super::operation_lines(&operation).contains(&line));
+        // A blank or missing partial answer prints no line in either printer (Codex on #309).
+        let none = |report: &serde_json::Value| {
+            let operation = serde_json::json!({ "operation_id": "op9", "objective": "x",
+                "state": "failed", "code": "token_limit", "report": report, "steps": [] });
+            !super::objective_lines(report)
+                .iter()
+                .chain(super::operation_lines(&operation).iter())
+                .any(|l| l.starts_with("partial answer"))
+        };
+        report["partial"]["found"] = serde_json::json!("  ");
+        assert!(none(&report));
+        report.as_object_mut().map(|r| r.remove("partial"));
+        assert!(none(&report));
     }
 
     #[test]
