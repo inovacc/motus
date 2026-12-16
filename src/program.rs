@@ -1,0 +1,245 @@
+//! A terminal opened for the agent directly, without Start (BACKLOG M-70, step 3).
+//!
+//! The agent used to open PowerShell by pressing ctrl+esc, typing its name and pressing enter in
+//! the Start search; that search window then stayed as a stale target (BUG-189). Here the program
+//! is one of a fixed table, found in the place Windows keeps it, and started in a console of its own
+//! without waiting for it to end. No argument is passed: opening a window to type into is not
+//! running a command line, which stays refused to `command_run` (src/command.rs).
+//!
+//! On a machine where Windows Terminal is the default console host, a new console is handed to
+//! WindowsTerminal.exe and its window does not belong to the started process (observed 2026-12-16,
+//! operation be68ed07). The new window is therefore the first one that was not there before the
+//! start and belongs to the started process or to a console host.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+/// The name is not one of [`KNOWN`].
+pub(crate) const UNKNOWN: &str = "program_unknown";
+/// The name is known and its file is not on this machine.
+pub(crate) const NOT_FOUND: &str = "program_not_found";
+
+/// The names the agent may give, each with what it opens.
+pub(crate) const KNOWN: [(&str, &str); 4] = [
+    ("powershell", "Windows PowerShell 5.1"),
+    ("pwsh", "PowerShell 7"),
+    ("cmd", "Command Prompt"),
+    ("terminal", "Windows Terminal"),
+];
+
+/// The processes that own the window of a console started by another program.
+const CONSOLE_HOSTS: [&str; 3] = ["windowsterminal.exe", "openconsole.exe", "conhost.exe"];
+/// How long the new window is looked for; the program goes on running either way.
+const WINDOW_WAIT: Duration = Duration::from_secs(10);
+const WINDOW_POLL: Duration = Duration::from_millis(250);
+
+/// Where the program of `name` lives, from the variables of the environment (`lookup`), the first
+/// candidate that `exists`. `None` for a name not in [`KNOWN`] or with no file found.
+pub(crate) fn locate(
+    name: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+    exists: impl Fn(&PathBuf) -> bool,
+) -> Option<PathBuf> {
+    let under = |var: &str, rest: &str| lookup(var).map(|root| PathBuf::from(root).join(rest));
+    let candidates: Vec<Option<PathBuf>> = match name {
+        "powershell" => vec![under(
+            "SystemRoot",
+            r"System32\WindowsPowerShell\v1.0\powershell.exe",
+        )],
+        "pwsh" => vec![
+            under("ProgramFiles", r"PowerShell\7\pwsh.exe"),
+            under("ProgramFiles", r"PowerShell\7-preview\pwsh.exe"),
+            under("LOCALAPPDATA", r"Microsoft\WindowsApps\pwsh.exe"),
+        ],
+        "cmd" => vec![
+            lookup("ComSpec").map(PathBuf::from),
+            under("SystemRoot", r"System32\cmd.exe"),
+        ],
+        "terminal" => vec![under("LOCALAPPDATA", r"Microsoft\WindowsApps\wt.exe")],
+        _ => return None,
+    };
+    candidates.into_iter().flatten().find(|path| exists(path))
+}
+
+/// The id of the window the start opened: the first in `after` whose id is not in `before` and that
+/// belongs to `pid` or to a console host. `after` is `(id, pid, executable file name)`.
+pub(crate) fn new_window(
+    before: &HashSet<i64>,
+    after: &[(i64, u32, Option<String>)],
+    pid: u32,
+) -> Option<i64> {
+    after
+        .iter()
+        .filter(|(id, _, _)| !before.contains(id))
+        .find(|(_, owner, process)| {
+            *owner == pid
+                || process
+                    .as_deref()
+                    .is_some_and(|p| CONSOLE_HOSTS.contains(&p.to_ascii_lowercase().as_str()))
+        })
+        .map(|(id, _, _)| *id)
+}
+
+fn windows_now() -> Vec<(i64, u32, Option<String>)> {
+    win32::window::list_windows()
+        .map(|all| {
+            all.into_iter()
+                .map(|w| (w.id.0, w.pid, w.process))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Opens `name` in a console of its own and answers its process id and the id of its window,
+/// without waiting for it to end. Blocking: up to [`WINDOW_WAIT`] while the window appears.
+pub(crate) fn start(name: &str) -> Value {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+    let refused =
+        |code: &'static str, detail: String| crate::code::refusal("program_start", code, detail);
+    if !KNOWN.iter().any(|(known, _)| *known == name) {
+        let names: Vec<&str> = KNOWN.iter().map(|(known, _)| *known).collect();
+        return refused(UNKNOWN, format!("name is one of: {}", names.join(", ")));
+    }
+    // An execution alias of the Store (wt.exe) is a reparse point that `is_file` does not follow.
+    let Some(path) = locate(
+        name,
+        |var| std::env::var(var).ok(),
+        |p| p.symlink_metadata().is_ok(),
+    ) else {
+        return refused(
+            NOT_FOUND,
+            format!("{name} is not installed on this machine"),
+        );
+    };
+    let before: HashSet<i64> = windows_now().into_iter().map(|(id, _, _)| id).collect();
+    let mut command = std::process::Command::new(&path);
+    command.creation_flags(CREATE_NEW_CONSOLE);
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        command.current_dir(home);
+    }
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            return json!({ "action": "program_start", "status": "failed", "code": crate::code::FAILED, "detail": format!("{name} did not start: {e}") });
+        }
+    };
+    let pid = child.id();
+    // The child is not waited for: it is the person's window from now on.
+    drop(child);
+    let started = Instant::now();
+    let mut window = None;
+    while window.is_none() && started.elapsed() < WINDOW_WAIT {
+        std::thread::sleep(WINDOW_POLL);
+        window = new_window(&before, &windows_now(), pid);
+    }
+    match window {
+        Some(id) => json!({
+            "action": "program_start", "status": "completed", "code": crate::code::OK,
+            "program": name, "pid": pid, "window": id,
+        }),
+        None => json!({
+            "action": "program_start", "status": "completed", "code": crate::code::OK,
+            "program": name, "pid": pid, "window": Value::Null,
+            "detail": format!("started; no new window seen in {} s: list the windows", WINDOW_WAIT.as_secs()),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(var: &str) -> Option<String> {
+        match var {
+            "SystemRoot" => Some(r"C:\Windows".into()),
+            "ProgramFiles" => Some(r"C:\Program Files".into()),
+            "LOCALAPPDATA" => Some(r"C:\Users\u\AppData\Local".into()),
+            "ComSpec" => Some(r"C:\Windows\system32\cmd.exe".into()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn each_known_name_is_found_in_its_place_and_an_unknown_one_nowhere() {
+        let all = |_: &PathBuf| true;
+        assert_eq!(
+            locate("powershell", env, all),
+            Some(PathBuf::from(
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+            ))
+        );
+        assert_eq!(
+            locate("pwsh", env, all),
+            Some(PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe"))
+        );
+        assert_eq!(
+            locate("cmd", env, all),
+            Some(PathBuf::from(r"C:\Windows\system32\cmd.exe"))
+        );
+        assert_eq!(
+            locate("terminal", env, all),
+            Some(PathBuf::from(
+                r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\wt.exe"
+            ))
+        );
+        // Only the table: an interpreter by another name or a path is not opened.
+        for name in [
+            "bash",
+            "wsl",
+            "",
+            r"C:\Windows\System32\cmd.exe",
+            "PowerShell",
+        ] {
+            assert_eq!(locate(name, env, all), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_not_installed_is_not_found_and_the_next_place_is_tried() {
+        assert_eq!(locate("pwsh", env, |_| false), None);
+        let only_store = |p: &PathBuf| p.to_string_lossy().contains("WindowsApps");
+        assert_eq!(
+            locate("pwsh", env, only_store),
+            Some(PathBuf::from(
+                r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\pwsh.exe"
+            ))
+        );
+        // No ComSpec: cmd is still where Windows keeps it.
+        let no_comspec = |var: &str| if var == "ComSpec" { None } else { env(var) };
+        assert_eq!(
+            locate("cmd", no_comspec, |_| true),
+            Some(PathBuf::from(r"C:\Windows\System32\cmd.exe"))
+        );
+    }
+
+    #[test]
+    fn the_new_window_is_the_childs_or_a_console_hosts_and_never_one_that_was_there() {
+        let before: HashSet<i64> = [1, 2].into_iter().collect();
+        let host = |id, name: &str| (id, 900, Some(name.to_owned()));
+        // The console handed to Windows Terminal (be68ed07): owned by the host, not by the child.
+        assert_eq!(
+            new_window(&before, &[(1, 7, None), host(5, "WindowsTerminal.exe")], 42),
+            Some(5)
+        );
+        // The child's own window.
+        assert_eq!(
+            new_window(&before, &[(6, 42, Some("cmd.exe".into()))], 42),
+            Some(6)
+        );
+        // A window that was there before, even the child's or a host's, is not the new one.
+        assert_eq!(
+            new_window(&before, &[(2, 42, None), host(1, "conhost.exe")], 42),
+            None
+        );
+        // A new window of another program (a notice, a browser) is not taken.
+        assert_eq!(
+            new_window(&before, &[(9, 77, Some("notepad.exe".into()))], 42),
+            None
+        );
+        assert_eq!(new_window(&before, &[], 42), None);
+    }
+}

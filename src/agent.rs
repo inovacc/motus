@@ -193,7 +193,7 @@ const ACTS_ON_A_WINDOW: [&str; 5] = [
     "control_drag",
 ];
 /// The tools that change something: what an ending without an answer counts as done (BUG-145).
-const ACTING_TOOLS: [&str; 16] = [
+const ACTING_TOOLS: [&str; 17] = [
     "windows_control_act",
     "screen_click_label",
     "control_click",
@@ -209,6 +209,7 @@ const ACTING_TOOLS: [&str; 16] = [
     "browser_go",
     "files_apply",
     "command_run",
+    "program_start",
     "agent_run",
 ];
 
@@ -768,6 +769,18 @@ fn offered_by_definition() -> Vec<Value> {
             &["program"],
         ),
         tool(
+            "program_start",
+            "Open a terminal in a window of its own, without Start and without waiting for it to \
+             end: powershell (Windows PowerShell), pwsh (PowerShell 7), cmd (Command Prompt) or \
+             terminal (Windows Terminal). The answer has the new window's id (window); with none, \
+             list the windows. Then read that window and type into it. Nothing else is opened \
+             this way and no command line is passed.",
+            json!({
+                "name": { "type": "string", "enum": crate::program::KNOWN.iter().map(|(name, _)| *name).collect::<Vec<_>>() },
+            }),
+            &["name"],
+        ),
+        tool(
             "control_scroll",
             "Turn the mouse wheel over the middle of one control of the map: dy notches, positive up and \
              negative down (at most 50); dx to the right. The window must be in front.",
@@ -842,7 +855,8 @@ fn offered_by_definition() -> Vec<Value> {
             "keyboard_press_keys",
             "Press one key or combination in the window that has the focus: enter, tab, esc, ctrl+s, \
              alt+f4. Use it when the map offers no action for what is needed. The Windows key is \
-             refused except win+tab: to open Start press ctrl+esc and type. After the keyboard, \
+             refused except win+tab: to open Start press ctrl+esc and type; a terminal (PowerShell, \
+             cmd, Windows Terminal) is opened with program_start, never through Start. After the keyboard, \
              finish needs a check that shows its effect.",
             json!({ "keys": { "type": "string" } }),
             &["keys"],
@@ -3979,6 +3993,20 @@ pub async fn run_as<M: Model, W: World>(
                         }
                         None => refused("invalid", "program is required"),
                     },
+                    // Opening a window is a change: only where the caller allowed changes.
+                    "program_start" if !limits.allow_mutations => refused(
+                        "mutation_not_allowed",
+                        "this objective may not change anything",
+                    ),
+                    "program_start" => {
+                        let report = world
+                            .call("program_start", json!({ "name": call.arguments["name"] }))
+                            .await;
+                        // A change, as a program run is, when the new window was seen: its id is
+                        // read from the window list, not taken from the model.
+                        files_moved |= report["status"] == "completed" && report["window"].is_i64();
+                        report
+                    }
                     // Moving files is a change: only where the caller allowed changes.
                     "files_apply" if !limits.allow_mutations => refused(
                         "mutation_not_allowed",
@@ -9015,6 +9043,79 @@ a" })]
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
+    }
+
+    /// M-70: the desktop agent opens a terminal in one act, without Start; only the name reaches
+    /// the world, and a run that may change nothing does not open it.
+    #[tokio::test]
+    async fn the_desktop_agent_opens_a_terminal_with_only_its_name_and_not_when_reading() {
+        assert!(crate::agents::DESKTOP_TOOLS.contains(&"program_start"));
+        assert!(crate::agents::ACTING_TOOLS.contains(&"program_start"));
+        struct Opener(Mutex<Vec<Value>>);
+        impl World for Opener {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                assert_eq!(tool, "program_start");
+                self.0.lock().unwrap().push(arguments);
+                json!({ "status": "completed", "code": "ok", "pid": 7, "window": 5 })
+            }
+        }
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(
+                crate::agents::DESKTOP_TOOLS
+                    .iter()
+                    .map(|t| (*t).to_owned())
+                    .collect(),
+            ),
+            allow_clarification: false,
+        };
+        let open = (
+            "program_start",
+            json!({ "name": "powershell", "args": ["-Command", "x"], "program": "cmd" }),
+        );
+        let script = Script::of(vec![Ok(vec![open.clone()]), Ok(vec![finish(json!([]))])]);
+        let opener = Opener(Mutex::new(Vec::new()));
+        let report = run_as(
+            &brief,
+            "open PowerShell",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &opener,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["code"], "done", "{report}");
+        assert_eq!(report["steps"][0]["code"], "ok", "{report}");
+        assert_eq!(*opener.0.lock().unwrap(), [json!({ "name": "powershell" })]);
+
+        let script = Script::of(vec![
+            Ok(vec![open]),
+            Ok(vec![("give_up", json!({ "reason": "read only" }))]),
+        ]);
+        let opener = Opener(Mutex::new(Vec::new()));
+        let reading = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "open PowerShell",
+            reading,
+            "motus-exec-test",
+            &script,
+            &opener,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            report["steps"][0]["code"], "mutation_not_allowed",
+            "{report}"
+        );
+        assert!(opener.0.lock().unwrap().is_empty());
     }
 
     #[test]

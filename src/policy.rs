@@ -93,6 +93,8 @@ pub(crate) fn impact(tool: &str) -> Impact {
         | "windows_set_topmost"
         | "desktop_acquire"
         | "desktop_release"
+        // A terminal of a fixed table, no argument: the person closes its window (M-70).
+        | "program_start"
         | "motus_cancel"
         | "motus_message"
         | "motus_jobs"

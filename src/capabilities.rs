@@ -113,7 +113,7 @@ pub(crate) const TABLE: [Capability; 14] = [
     },
     Capability {
         name: "command",
-        tools: &["command_run"],
+        tools: &["command_run", "program_start"],
         providers: &["rust"],
         state: "rust_only",
         notes: "Never crossed AutoItX.",

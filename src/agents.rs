@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 25] = [
+pub(crate) const TOOLS: [&str; 26] = [
     // Reads only; a run whose clipboard holds the caller's secret is refused (BUG-184).
     "clipboard_read",
     "pointer_move",
@@ -30,6 +30,7 @@ pub(crate) const TOOLS: [&str; 25] = [
     "screen_click_label",
     "screen_changed",
     "command_run",
+    "program_start",
     "control_scroll",
     "control_drag",
     "control_click",
@@ -47,7 +48,7 @@ pub(crate) const TOOLS: [&str; 25] = [
 ];
 /// The tools that change the desktop, the files or another agent's run: an agent offered none of them
 /// only reads (BUG-053).
-pub(crate) const ACTING_TOOLS: [&str; 15] = [
+pub(crate) const ACTING_TOOLS: [&str; 16] = [
     "pointer_move",
     "windows_set_state",
     "windows_move",
@@ -61,6 +62,7 @@ pub(crate) const ACTING_TOOLS: [&str; 15] = [
     "keyboard_press_keys",
     "keyboard_type_text",
     "command_run",
+    "program_start",
     "files_apply",
     "agent_run",
 ];
@@ -69,9 +71,10 @@ pub(crate) const DEFAULT_TOOLS: [&str; 3] =
     ["windows_list", "windows_inspect", "windows_control_act"];
 /// The tools of the built-in agent `desktop`: the three, the pointer and the keyboard aimed through
 /// the map, and the text of a window read on this machine, and a question about its picture answered by the
-/// model (`screen_ask`, only while `[ai] pictures_to_model` allows it; BUG-101). Nothing that starts
-/// a program or moves files.
-pub(crate) const DESKTOP_TOOLS: [&str; 19] = [
+/// model (`screen_ask`, only while `[ai] pictures_to_model` allows it; BUG-101). Nothing that runs
+/// a program and waits for it, or moves files; a terminal of a fixed table it opens with
+/// `program_start`, without Start (M-70).
+pub(crate) const DESKTOP_TOOLS: [&str; 20] = [
     // The text a copy put on the clipboard, read for the objective (BUG-184).
     "clipboard_read",
     "windows_list",
@@ -96,6 +99,8 @@ pub(crate) const DESKTOP_TOOLS: [&str; 19] = [
     // The picture, when the text read on this machine is doubtful (BUG-101).
     "screen_ask",
     "screen_click_label",
+    // A terminal opened directly, never through Start (M-70).
+    "program_start",
     // A pause the objective asks for, or a page needs (BUG-136): changes nothing.
     "wait",
 ];

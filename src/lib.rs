@@ -98,6 +98,8 @@ mod panel;
 #[cfg(all(windows, feature = "server"))]
 mod presence;
 #[cfg(all(windows, feature = "server"))]
+mod program;
+#[cfg(all(windows, feature = "server"))]
 mod prompts;
 #[cfg(all(windows, feature = "server"))]
 mod relay;
