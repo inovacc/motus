@@ -459,11 +459,21 @@ pub fn control_act(
     } else {
         [0x018C, 0x0188, 0x018A, 0x0189]
     };
+    // CB_GETLBTEXT and LB_GETTEXT take no buffer size: the control copies the whole option. The
+    // buffer holds the length the control gave plus its terminator and a margin, and an option
+    // longer than `OPTION_UNITS_MAX` is not read at all (unravel's review: a buffer capped at 4096
+    // while the control wrote the full option overflowed the heap). The length and the copy are two
+    // messages, so an option made longer between them is a limit of these messages; the margin
+    // absorbs a small change and the copy's own count is checked against the buffer.
     let selected = || -> Option<String> {
         let index = usize::try_from(ask(list[1], 0, 0)?).ok()?;
         let length = usize::try_from(ask(list[2], index, 0)?).ok()?;
-        let mut text = vec![0u16; length.min(4096) + 1];
+        let units = option_buffer_units(length)?;
+        let mut text = vec![0u16; units];
         let copied = usize::try_from(ask(list[3], index, text.as_mut_ptr() as isize)?).ok()?;
+        if copied >= units {
+            return None;
+        }
         Some(String::from_utf16_lossy(&text[..copied.min(length)]))
     };
     let mark = |on: bool| {
@@ -575,8 +585,34 @@ fn read_text(control: HWND) -> Result<ControlText, ControlTextError> {
     })
 }
 
+/// The longest option, in UTF-16 units, that a combo box or list box act reads back.
+const OPTION_UNITS_MAX: usize = 32_768;
+/// Units added past the reported length, for an option made a little longer between the two messages.
+const OPTION_UNITS_MARGIN: usize = 256;
+
+/// The buffer, in UTF-16 units, for an option of `length` units: the option, its terminator and
+/// the margin; `None` past [`OPTION_UNITS_MAX`] or on overflow, so the option is not read.
+fn option_buffer_units(length: usize) -> Option<usize> {
+    if length > OPTION_UNITS_MAX {
+        return None;
+    }
+    length.checked_add(1)?.checked_add(OPTION_UNITS_MARGIN)
+}
+
 #[cfg(test)]
 mod tests {
+    /// An option longer than the old 4096 cap gets a buffer that holds it whole; one past the
+    /// most is not read; the edge is read (unravel's review of the combo read).
+    #[test]
+    fn an_option_buffer_holds_the_whole_option_or_none_is_read() {
+        assert_eq!(super::option_buffer_units(0), Some(257));
+        assert_eq!(super::option_buffer_units(5000), Some(5257));
+        assert!(super::option_buffer_units(5000).unwrap() > 5000);
+        assert_eq!(super::option_buffer_units(super::OPTION_UNITS_MAX), Some(32_768 + 257));
+        assert_eq!(super::option_buffer_units(super::OPTION_UNITS_MAX + 1), None);
+        assert_eq!(super::option_buffer_units(usize::MAX), None);
+    }
+
     use super::*;
     use crate::autoitx::test_support::EditControl;
 
