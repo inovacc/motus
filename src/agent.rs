@@ -8602,9 +8602,16 @@ mod tests {
             ]
         );
 
-        // An objective that may only read reaches neither.
+        // An objective that may only read does not reach the drag (its wheel is allowed since
+        // BUG-144: a_read_only_objective_may_scroll_and_may_not_drag).
         let script = Script::of(vec![
-            Ok(vec![inspect(), on("control_scroll", json!({ "dy": 1 }))]),
+            Ok(vec![
+                inspect(),
+                on(
+                    "control_drag",
+                    json!({ "to_selector": "[CLASS:Bin; INSTANCE:1]" }),
+                ),
+            ]),
             Ok(vec![("give_up", json!({ "reason": "read only" }))]),
         ]);
         let screen = Screen(Mutex::new(Vec::new()));
