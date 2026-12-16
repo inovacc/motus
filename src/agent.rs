@@ -1096,7 +1096,8 @@ const NOT_BROWSING: &str = "this objective may only read, and was not given brow
 /// copying means there. Asked to copy a text literally, the model tried to select it, was
 /// refused, and ended for the person though it had the lines (BUG-143).
 const READ_ONLY: &str = "This objective may only read: it changes nothing on the screen but which window is \
-     in front (windows_activate brings a covered or minimized window to the front to read it; no \
+     in front and where a list is scrolled (windows_activate brings a covered or minimized window \
+     to the front, control_scroll shows what is below, to read it; no \
      typing, no clicks on controls, no selecting or dragging, no clipboard). Copying or transcribing a \
      text here means writing what you read, exactly, into your answer.";
 
@@ -1800,7 +1801,9 @@ impl<W: World> Run<'_, W> {
 
     /// `control_scroll` and `control_drag`, behind the gate: from and to controls of maps Motus read.
     async fn wheel_or_drag(&mut self, tool: &'static str, arguments: &Value) -> Value {
-        if !self.limits.allow_mutations && !self.limits.acquisition {
+        // The wheel changes the view, not data: a read-only objective may scroll to read what is
+        // below (BUG-144); a drag moves things and stays refused.
+        if !self.limits.allow_mutations && !self.limits.acquisition && tool != "control_scroll" {
             return refused("mutation_not_allowed", "this objective may only read");
         }
         let (Some(window), Some(selector)) = (
@@ -8404,6 +8407,75 @@ mod tests {
             "{report}"
         );
         assert!(report["steps"][1].get("evidence").is_none());
+    }
+
+    /// BUG-144: a read-only objective may scroll a list of the map to read what is below it (the
+    /// wheel changes the view, not data); a drag stays refused.
+    #[tokio::test]
+    async fn a_read_only_objective_may_scroll_and_may_not_drag() {
+        struct Screen(Mutex<Vec<&'static str>>);
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, _: Value) -> Value {
+                if tool != "windows_inspect" {
+                    self.0.lock().unwrap().push(tool);
+                    return json!({ "status": "completed", "code": "ok" });
+                }
+                json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 0, "y": 0 } }, "controls": [
+                    { "selector": "[CLASS:List; INSTANCE:1]", "position": { "left": 0, "top": 0, "right": 100, "bottom": 100 } },
+                    { "selector": "[CLASS:Bin; INSTANCE:1]", "position": { "left": 200, "top": 0, "right": 300, "bottom": 100 } },
+                ] })
+            }
+        }
+        const LIST: &str = "[CLASS:List; INSTANCE:1]";
+        let brief = Brief {
+            tools: Some(vec![
+                "windows_inspect".into(),
+                "control_scroll".into(),
+                "control_drag".into(),
+            ]),
+            ..Brief::default()
+        };
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![
+                (
+                    "control_scroll",
+                    json!({ "window_id": 7, "selector": LIST, "dy": -3 }),
+                ),
+                (
+                    "control_drag",
+                    json!({ "window_id": 7, "selector": LIST, "to_selector": "[CLASS:Bin; INSTANCE:1]" }),
+                ),
+            ]),
+            Ok(vec![("give_up", json!({ "reason": "read" }))]),
+        ]);
+        let read_only = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let screen = Screen(Mutex::new(Vec::new()));
+        let report = run_as(
+            &brief,
+            "read the list",
+            read_only,
+            "motus-exec-test",
+            &script,
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(codes[1], "ok", "{report}");
+        assert_eq!(codes[2], "mutation_not_allowed", "{report}");
+        let acts = screen.0.lock().unwrap().clone();
+        assert!(acts.contains(&"mouse_scroll"), "{acts:?}");
+        assert!(!acts.contains(&"mouse_drag"), "{acts:?}");
     }
 
     #[tokio::test]
