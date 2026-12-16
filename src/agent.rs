@@ -229,6 +229,16 @@ fn acts_done(steps: &[Value]) -> BTreeMap<String, u64> {
 /// The most output tokens one model answer may take (src/tools.rs asks for it).
 pub const ANSWER_TOKENS: u32 = 1024;
 
+/// What a run ended at a limit adds when its last answer was a finish cut at the output limit: the
+/// work may be done, so the caller checks before taking the ending as a failure (BUG-190 b).
+fn finish_was_cut(cut: bool) -> &'static str {
+    if cut {
+        "; its last finish was cut at the output limit, so the work may be done: check it before taking this ending as a failure"
+    } else {
+        ""
+    }
+}
+
 /// Whether an answer stopped at its output limit: OpenAI's `length`, Anthropic's `max_tokens`
 /// (BUG-185).
 fn answer_cut(finish_reason: &str) -> bool {
@@ -3387,6 +3397,8 @@ pub async fn run_as<M: Model, W: World>(
     let (mut calls, mut input_tokens, mut output_tokens) = (0u32, 0u64, 0u64);
     // The tokens of the last request to the model: the next one is judged by it (BUG-125).
     let mut last_request_tokens = 0u64;
+    // Whether the last answer was a finish cut at the output limit (BUG-190 b).
+    let mut finish_cut = false;
     let mut served_by: Option<String> = None;
     let mut model_ms = 0u128;
     // (tool, arguments, code) of every step that was not ok: the same one twice ends the run.
@@ -3437,8 +3449,9 @@ pub async fn run_as<M: Model, W: World>(
                 "failed",
                 "step_limit".into(),
                 format!(
-                    "not finished after {calls} requests to the model{}",
-                    not_checked(&offered)
+                    "not finished after {calls} requests to the model, the cap of this objective (acts and readings are not counted){}{}",
+                    not_checked(&offered),
+                    finish_was_cut(finish_cut)
                 ),
                 Vec::new(),
             );
@@ -3448,9 +3461,10 @@ pub async fn run_as<M: Model, W: World>(
                 "failed",
                 "time_limit".into(),
                 format!(
-                    "not finished after {} s{}",
+                    "not finished after {} s{}{}",
                     limits.max_time.as_secs(),
-                    not_checked(&offered)
+                    not_checked(&offered),
+                    finish_was_cut(finish_cut)
                 ),
                 Vec::new(),
             );
@@ -3475,9 +3489,10 @@ pub async fn run_as<M: Model, W: World>(
                 "token_limit".into(),
                 format!(
                     "not finished after {used} tokens: the next request, about {last_request_tokens} \
-                     like the last, would pass the budget of {}{}",
+                     like the last, would pass the budget of {}{}{}",
                     limits.max_tokens,
-                    not_checked(&offered)
+                    not_checked(&offered),
+                    finish_was_cut(finish_cut)
                 ),
                 Vec::new(),
             );
@@ -3519,6 +3534,7 @@ pub async fn run_as<M: Model, W: World>(
         // `{}` and was refused summary_missing twice (BUG-185, planchet on rc.27: finish_reason
         // "length" at 1024 output tokens). None is run; each is told it was cut.
         if answer_cut(&answer.finish_reason) && !answer.tool_calls.is_empty() {
+            finish_cut = answer.tool_calls.iter().any(|call| call.name == "finish");
             for call in &answer.tool_calls {
                 state.note(json!({ "tool": call.name, "arguments": {},
                     "status": "refused", "code": "answer_cut" }));
@@ -3535,6 +3551,7 @@ pub async fn run_as<M: Model, W: World>(
                 "Use a tool. Call finish when the objective is reached, or give_up." }));
             continue;
         }
+        finish_cut = false;
         for call in &answer.tool_calls {
             // Between two tools too: what was asked for and not started is not run.
             if cancel.load(Ordering::Relaxed) {
@@ -5868,6 +5885,59 @@ mod tests {
                 && told.contains("nothing was run"),
             "{told}"
         );
+    }
+
+    /// BUG-190: a run ended by its cap on model calls says that is what it counted, and when its
+    /// last answer was a finish cut at the output limit it says the work may be done; a cap reached
+    /// after an ordinary answer does not.
+    #[tokio::test]
+    async fn a_cap_on_model_calls_names_them_and_a_cut_finish_says_the_work_may_be_done() {
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(Vec::new()),
+            allow_clarification: false,
+        };
+        let brief = &brief;
+        let run = |script| async move {
+            let mut capped = limits();
+            capped.max_model_calls = 2;
+            let desk = Desk::new();
+            run_as(
+                brief,
+                "say what the window shows",
+                capped,
+                "motus-exec-test",
+                &script,
+                &desk,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await
+        };
+        let cut = run(Script::of(vec![
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![("finish", json!({ "__cut": true }))]),
+        ]))
+        .await;
+        assert_eq!(cut["code"], "step_limit", "{cut}");
+        let said = cut["summary"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("2 requests to the model, the cap of this objective"),
+            "{said}"
+        );
+        assert!(
+            said.contains("its last finish was cut at the output limit"),
+            "{said}"
+        );
+        let plain = run(Script::of(vec![
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![("windows_list", json!({}))]),
+        ]))
+        .await;
+        assert_eq!(plain["code"], "step_limit", "{plain}");
+        let said = plain["summary"].as_str().unwrap_or_default();
+        assert!(!said.contains("finish was cut"), "{said}");
     }
 
     /// BUG-095: an end that says nothing is refused; the answer has to be in `summary`.
