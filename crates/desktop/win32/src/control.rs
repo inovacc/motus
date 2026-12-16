@@ -608,8 +608,14 @@ mod tests {
         assert_eq!(super::option_buffer_units(0), Some(257));
         assert_eq!(super::option_buffer_units(5000), Some(5257));
         assert!(super::option_buffer_units(5000).unwrap() > 5000);
-        assert_eq!(super::option_buffer_units(super::OPTION_UNITS_MAX), Some(32_768 + 257));
-        assert_eq!(super::option_buffer_units(super::OPTION_UNITS_MAX + 1), None);
+        assert_eq!(
+            super::option_buffer_units(super::OPTION_UNITS_MAX),
+            Some(32_768 + 257)
+        );
+        assert_eq!(
+            super::option_buffer_units(super::OPTION_UNITS_MAX + 1),
+            None
+        );
         assert_eq!(super::option_buffer_units(usize::MAX), None);
     }
 
