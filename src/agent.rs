@@ -1086,17 +1086,19 @@ const BROWSE_CANNOT_CHANGE: &str = "this objective was given browse: it may read
      must run it again without browse and with changes allowed (motus do without --browse or --read-only; \
      allow_mutations true and no browse in motus_execute)";
 
-const NOT_BROWSING: &str = "this objective may only read, and was not given browse: it cannot \
-     bring a window to the front, open a tab or type an address. If what must be read is not in \
-     front, call give_up and say that the caller can run it again with browse (motus do --browse, \
+const NOT_BROWSING: &str = "this objective may only read, and was not given browse: it may bring a \
+     window to the front, and cannot open a tab or type an address. If what must be read needs an \
+     address or a tab, call give_up and say that the caller can run it again with browse (motus do --browse, \
      or browse: true in motus_execute), which brings a browser window to the front and opens \
      addresses (browser_go), and still types nothing into a page and clicks nothing on it";
 
 /// What a read-only objective is told before its first step: what it may not do, and what
 /// copying means there. Asked to copy a text literally, the model tried to select it, was
 /// refused, and ended for the person though it had the lines (BUG-143).
-const READ_ONLY: &str = "This objective may only read: it changes nothing on the screen (no typing, \
-     no clicks on controls, no selecting or dragging, no clipboard). Copying or transcribing a \
+const READ_ONLY: &str = "This objective may only read: it changes nothing on the screen but which window is \
+     in front and where a list is scrolled (windows_activate brings a covered or minimized window \
+     to the front, control_scroll shows what is below, to read it; no \
+     typing, no clicks on controls, no selecting or dragging, no clipboard). Copying or transcribing a \
      text here means writing what you read, exactly, into your answer.";
 
 /// The same for a read-only objective given browse: it may bring a browser window to the front
@@ -1799,7 +1801,9 @@ impl<W: World> Run<'_, W> {
 
     /// `control_scroll` and `control_drag`, behind the gate: from and to controls of maps Motus read.
     async fn wheel_or_drag(&mut self, tool: &'static str, arguments: &Value) -> Value {
-        if !self.limits.allow_mutations && !self.limits.acquisition {
+        // The wheel changes the view, not data: a read-only objective may scroll to read what is
+        // below (BUG-144); a drag moves things and stays refused.
+        if !self.limits.allow_mutations && !self.limits.acquisition && tool != "control_scroll" {
             return refused("mutation_not_allowed", "this objective may only read");
         }
         let (Some(window), Some(selector)) = (
@@ -3633,10 +3637,9 @@ pub async fn run_as<M: Model, W: World>(
                     "clipboard_read" => world.call("clipboard_read", json!({})).await,
                     "windows_list" => world.call("windows_list", json!({})).await,
                     "windows_activate" => match call.arguments["window_id"].as_i64() {
-                        // Browsing may bring a window to the front (BUG-060): a covered window cannot be read.
-                        Some(window)
-                            if (limits.allow_mutations || limits.browse) && !limits.acquisition =>
-                        {
+                        // Any objective but an acquisition may bring a window to the front: a covered or
+                        // minimized window cannot be read (BUG-060 for browse, BUG-187 for read-only).
+                        Some(window) if !limits.acquisition => {
                             let report = world
                                 .call(
                                     "windows_activate",
@@ -3649,12 +3652,10 @@ pub async fn run_as<M: Model, W: World>(
                             }
                             report
                         }
-                        Some(_) if limits.allow_mutations || limits.acquisition => refused(
+                        Some(_) => refused(
                             "mutation_not_allowed",
                             "this objective may not activate a window",
                         ),
-                        // Read-only without browse: the caller can give browse (BUG-122).
-                        Some(_) => refused("mutation_not_allowed", NOT_BROWSING),
                         None => refused("invalid", "window_id is required"),
                     },
                     // The frame of a window, without the pointer (BACKLOG M-45): as windows_activate, only
@@ -5521,7 +5522,8 @@ mod tests {
         };
         let report = offered(&script(), read_only).await;
         let refused = details(&report);
-        assert_eq!(refused.len(), 3, "{report}");
+        // The activation goes through since BUG-187: the key and browser_go are refused.
+        assert_eq!(refused.len(), 2, "{report}");
         assert!(refused.iter().all(|d| d.contains("--browse")), "{report}");
 
         let browsing = Limits {
@@ -6595,10 +6597,10 @@ mod tests {
         assert!(desk_calls(&calls).is_empty(), "{report}");
     }
 
-    /// BUG-060: browsing may bring a window to the front, so a covered window can be read; without
-    /// browse or changes it may not.
+    /// BUG-060 and BUG-187: browsing may bring a window to the front, and so may a read-only objective
+    /// without browse, so a covered or minimized window can be read; an acquisition may not.
     #[tokio::test]
-    async fn browsing_may_activate_a_window() {
+    async fn browsing_and_reading_may_activate_a_window() {
         let activate = vec![("windows_activate", json!({ "window_id": 7 }))];
         let (report, calls) = browsing("msedge.exe", browse_limits(), activate.clone()).await;
         assert_eq!(desk_calls(&calls), ["windows_activate"], "{report}");
@@ -6608,7 +6610,16 @@ mod tests {
             browse: false,
             ..limits()
         };
-        let (report, calls) = browsing("msedge.exe", off, activate).await;
+        let (report, calls) = browsing("msedge.exe", off, activate.clone()).await;
+        assert_eq!(desk_calls(&calls), ["windows_activate"], "{report}");
+        let acquiring = Limits {
+            clipboard_secret: false,
+            acquisition: true,
+            allow_mutations: false,
+            browse: false,
+            ..limits()
+        };
+        let (report, calls) = browsing("msedge.exe", acquiring, activate).await;
         assert!(desk_calls(&calls).is_empty(), "{report}");
         assert_eq!(
             report["steps"][0]["code"], "mutation_not_allowed",
@@ -8398,6 +8409,75 @@ mod tests {
         assert!(report["steps"][1].get("evidence").is_none());
     }
 
+    /// BUG-144: a read-only objective may scroll a list of the map to read what is below it (the
+    /// wheel changes the view, not data); a drag stays refused.
+    #[tokio::test]
+    async fn a_read_only_objective_may_scroll_and_may_not_drag() {
+        struct Screen(Mutex<Vec<&'static str>>);
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, _: Value) -> Value {
+                if tool != "windows_inspect" {
+                    self.0.lock().unwrap().push(tool);
+                    return json!({ "status": "completed", "code": "ok" });
+                }
+                json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 0, "y": 0 } }, "controls": [
+                    { "selector": "[CLASS:List; INSTANCE:1]", "position": { "left": 0, "top": 0, "right": 100, "bottom": 100 } },
+                    { "selector": "[CLASS:Bin; INSTANCE:1]", "position": { "left": 200, "top": 0, "right": 300, "bottom": 100 } },
+                ] })
+            }
+        }
+        const LIST: &str = "[CLASS:List; INSTANCE:1]";
+        let brief = Brief {
+            tools: Some(vec![
+                "windows_inspect".into(),
+                "control_scroll".into(),
+                "control_drag".into(),
+            ]),
+            ..Brief::default()
+        };
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![
+                (
+                    "control_scroll",
+                    json!({ "window_id": 7, "selector": LIST, "dy": -3 }),
+                ),
+                (
+                    "control_drag",
+                    json!({ "window_id": 7, "selector": LIST, "to_selector": "[CLASS:Bin; INSTANCE:1]" }),
+                ),
+            ]),
+            Ok(vec![("give_up", json!({ "reason": "read" }))]),
+        ]);
+        let read_only = Limits {
+            allow_mutations: false,
+            ..limits()
+        };
+        let screen = Screen(Mutex::new(Vec::new()));
+        let report = run_as(
+            &brief,
+            "read the list",
+            read_only,
+            "motus-exec-test",
+            &script,
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(codes[1], "ok", "{report}");
+        assert_eq!(codes[2], "mutation_not_allowed", "{report}");
+        let acts = screen.0.lock().unwrap().clone();
+        assert!(acts.contains(&"mouse_scroll"), "{acts:?}");
+        assert!(!acts.contains(&"mouse_drag"), "{acts:?}");
+    }
+
     #[tokio::test]
     async fn the_wheel_and_the_drag_go_from_and_to_controls_of_the_map_only() {
         struct Screen(Mutex<Vec<(&'static str, Value)>>);
@@ -8522,9 +8602,16 @@ mod tests {
             ]
         );
 
-        // An objective that may only read reaches neither.
+        // An objective that may only read does not reach the drag (its wheel is allowed since
+        // BUG-144: a_read_only_objective_may_scroll_and_may_not_drag).
         let script = Script::of(vec![
-            Ok(vec![inspect(), on("control_scroll", json!({ "dy": 1 }))]),
+            Ok(vec![
+                inspect(),
+                on(
+                    "control_drag",
+                    json!({ "to_selector": "[CLASS:Bin; INSTANCE:1]" }),
+                ),
+            ]),
             Ok(vec![("give_up", json!({ "reason": "read only" }))]),
         ]);
         let screen = Screen(Mutex::new(Vec::new()));
