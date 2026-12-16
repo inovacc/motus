@@ -2038,18 +2038,19 @@ mod operation_tests {
         let operation = serde_json::json!({ "operation_id": "op9", "objective": "x",
             "state": "failed", "code": "token_limit", "report": report.clone(), "steps": [] });
         assert!(super::operation_lines(&operation).contains(&line));
+        // A blank or missing partial answer prints no line in either printer (Codex on #309).
+        let none = |report: &serde_json::Value| {
+            let operation = serde_json::json!({ "operation_id": "op9", "objective": "x",
+                "state": "failed", "code": "token_limit", "report": report, "steps": [] });
+            !super::objective_lines(report)
+                .iter()
+                .chain(super::operation_lines(&operation).iter())
+                .any(|l| l.starts_with("partial answer"))
+        };
         report["partial"]["found"] = serde_json::json!("  ");
-        assert!(
-            !super::objective_lines(&report)
-                .iter()
-                .any(|l| l.starts_with("partial answer"))
-        );
+        assert!(none(&report));
         report.as_object_mut().map(|r| r.remove("partial"));
-        assert!(
-            !super::objective_lines(&report)
-                .iter()
-                .any(|l| l.starts_with("partial answer"))
-        );
+        assert!(none(&report));
     }
 
     #[test]
