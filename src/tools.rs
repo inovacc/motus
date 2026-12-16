@@ -2094,6 +2094,7 @@ impl crate::agent::World for LiveTools {
                 Ok(a) => command_run(&self.caller, a).await,
                 Err(refused) => refused,
             },
+            "program_start" => ToolOutcome::of(program_start(&self.caller, &arguments).await),
             "keyboard_press_keys" => match parse::<crate::mcp::KeysArgs>(tool, arguments) {
                 Ok(a) => keyboard_press_keys(&self.desktop, &self.caller, a).await,
                 Err(refused) => refused,
@@ -6114,6 +6115,35 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
 }
 
 /// Runs a program for the caller (see [`crate::command`]); its output files go to the evidence folder.
+/// A terminal of the fixed table opened in a console of its own, without Start (BACKLOG M-70). The
+/// person's list of programs for this caller applies to it as to `command_run`.
+async fn program_start(caller: &Caller, arguments: &Value) -> Value {
+    let Some(name) = arguments["name"].as_str().map(str::to_owned) else {
+        return code::refusal("program_start", code::INVALID, "name is required".into());
+    };
+    let config = match crate::engine::load() {
+        Ok((_, config)) => config,
+        Err(e) => return code::refusal("program_start", code::FAILED, e.to_string()),
+    };
+    if let Err(list) = config.policy.may_run(&caller.scope(), &name) {
+        return code::refusal(
+            "program_start",
+            crate::command::NOT_ALLOWED,
+            format!(
+                "the configuration lets this caller run only: {}; nothing was started",
+                if list.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    list.join(", ")
+                }
+            ),
+        );
+    }
+    tokio::task::spawn_blocking(move || crate::program::start(&name))
+        .await
+        .unwrap_or_else(|e| code::refusal("program_start", code::FAILED, e.to_string()))
+}
+
 pub(crate) async fn command_run(caller: &Caller, a: crate::mcp::CommandRunArgs) -> ToolOutcome {
     let (paths, config) = match crate::engine::load() {
         Ok(loaded) => loaded,
