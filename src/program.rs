@@ -54,31 +54,32 @@ pub(crate) fn locate(
             under("ProgramFiles", r"PowerShell\7-preview\pwsh.exe"),
             under("LOCALAPPDATA", r"Microsoft\WindowsApps\pwsh.exe"),
         ],
-        "cmd" => vec![
-            lookup("ComSpec").map(PathBuf::from),
-            under("SystemRoot", r"System32\cmd.exe"),
-        ],
+        // Not %ComSpec%: it may name any program (Codex on #314).
+        "cmd" => vec![under("SystemRoot", r"System32\cmd.exe")],
         "terminal" => vec![under("LOCALAPPDATA", r"Microsoft\WindowsApps\wt.exe")],
         _ => return None,
     };
     candidates.into_iter().flatten().find(|path| exists(path))
 }
 
-/// The id of the window the start opened: the first in `after` whose id is not in `before` and that
-/// belongs to `pid` or to a console host. `after` is `(id, pid, executable file name)`.
+/// The id of the window the start opened, among those in `after` whose id is not in `before`: the
+/// one that belongs to `pid`, else the first that belongs to a console host (a host window is not
+/// tied to the child, so it is taken only when the child shows none; Codex on #314). `after` is
+/// `(id, pid, executable file name)`.
 pub(crate) fn new_window(
     before: &HashSet<i64>,
     after: &[(i64, u32, Option<String>)],
     pid: u32,
 ) -> Option<i64> {
-    after
-        .iter()
-        .filter(|(id, _, _)| !before.contains(id))
-        .find(|(_, owner, process)| {
-            *owner == pid
-                || process
+    let fresh = || after.iter().filter(|(id, _, _)| !before.contains(id));
+    fresh()
+        .find(|(_, owner, _)| *owner == pid)
+        .or_else(|| {
+            fresh().find(|(_, _, process)| {
+                process
                     .as_deref()
                     .is_some_and(|p| CONSOLE_HOSTS.contains(&p.to_ascii_lowercase().as_str()))
+            })
         })
         .map(|(id, _, _)| *id)
 }
@@ -108,7 +109,8 @@ pub(crate) fn start(name: &str) -> Value {
     let Some(path) = locate(
         name,
         |var| std::env::var(var).ok(),
-        |p| p.symlink_metadata().is_ok(),
+        // A file, or the alias, never a folder (Codex on #314).
+        |p| p.symlink_metadata().is_ok_and(|m| !m.is_dir()),
     ) else {
         return refused(
             NOT_FOUND,
@@ -158,7 +160,7 @@ mod tests {
             "SystemRoot" => Some(r"C:\Windows".into()),
             "ProgramFiles" => Some(r"C:\Program Files".into()),
             "LOCALAPPDATA" => Some(r"C:\Users\u\AppData\Local".into()),
-            "ComSpec" => Some(r"C:\Windows\system32\cmd.exe".into()),
+            "ComSpec" => Some(r"C:\Temp\other.exe".into()),
             _ => None,
         }
     }
@@ -176,9 +178,10 @@ mod tests {
             locate("pwsh", env, all),
             Some(PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe"))
         );
+        // %ComSpec% names another program here: cmd is still the one Windows keeps (Codex on #314).
         assert_eq!(
             locate("cmd", env, all),
-            Some(PathBuf::from(r"C:\Windows\system32\cmd.exe"))
+            Some(PathBuf::from(r"C:\Windows\System32\cmd.exe"))
         );
         assert_eq!(
             locate("terminal", env, all),
@@ -208,12 +211,9 @@ mod tests {
                 r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\pwsh.exe"
             ))
         );
-        // No ComSpec: cmd is still where Windows keeps it.
-        let no_comspec = |var: &str| if var == "ComSpec" { None } else { env(var) };
-        assert_eq!(
-            locate("cmd", no_comspec, |_| true),
-            Some(PathBuf::from(r"C:\Windows\System32\cmd.exe"))
-        );
+        // No SystemRoot: nothing is guessed.
+        let no_root = |var: &str| if var == "SystemRoot" { None } else { env(var) };
+        assert_eq!(locate("cmd", no_root, |_| true), None);
     }
 
     #[test]
@@ -234,6 +234,11 @@ mod tests {
         assert_eq!(
             new_window(&before, &[(2, 42, None), host(1, "conhost.exe")], 42),
             None
+        );
+        // A new host window that came first does not win over the child's own (Codex on #314).
+        assert_eq!(
+            new_window(&before, &[host(5, "conhost.exe"), (6, 42, None)], 42),
+            Some(6)
         );
         // A new window of another program (a notice, a browser) is not taken.
         assert_eq!(
