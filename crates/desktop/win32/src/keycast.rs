@@ -114,10 +114,11 @@ impl Cast {
         let ctrl_alt_win = [Modifier::Ctrl, Modifier::Alt, Modifier::Win]
             .iter()
             .any(|m| self.held[*m as usize].is_some());
-        // A character Motus types that is not a control character is text; `\r` is Enter.
+        // A character Motus types that is not a control character is text whatever is held (Codex
+        // on #312: with Ctrl or Alt held it was shown by name); `\r` is Enter.
         let typed_char =
             key.vk == VK_PACKET && char::from_u32(key.scan).is_some_and(|c| !c.is_control());
-        if !ctrl_alt_win && (typed_char || (key.vk != VK_PACKET && writes_text(key.vk))) {
+        if typed_char || (!ctrl_alt_win && key.vk != VK_PACKET && writes_text(key.vk)) {
             return None;
         }
         let mut parts: Vec<String> = self.held.iter().flatten().cloned().collect();
@@ -739,6 +740,13 @@ mod tests {
             "a character Motus types is text"
         );
         assert_eq!(cast.key(typed(' '), named), None, "and so is its space");
+        hold(&mut cast, 0xA2, true);
+        assert_eq!(
+            cast.key(typed('@'), named),
+            None,
+            "with Ctrl held too (Codex on #312)"
+        );
+        hold(&mut cast, 0xA2, false);
         assert_eq!(
             cast.key(typed('\r'), named),
             Some(("Ke7".to_owned(), Who::Motus)),
