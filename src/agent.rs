@@ -3546,12 +3546,13 @@ pub async fn run_as<M: Model, W: World>(
             }
             continue;
         }
+        // Any answer not cut ends the cut finish: only the last answer before a limit counts.
+        finish_cut = false;
         if answer.tool_calls.is_empty() {
             messages.push(json!({ "role": "user", "content":
                 "Use a tool. Call finish when the objective is reached, or give_up." }));
             continue;
         }
-        finish_cut = false;
         for call in &answer.tool_calls {
             // Between two tools too: what was asked for and not started is not run.
             if cancel.load(Ordering::Relaxed) {
@@ -5937,6 +5938,16 @@ mod tests {
         .await;
         assert_eq!(plain["code"], "step_limit", "{plain}");
         let said = plain["summary"].as_str().unwrap_or_default();
+        assert!(!said.contains("finish was cut"), "{said}");
+        // A cut finish followed by an answer with no tool call: the cut is no longer the last
+        // answer, so the limit does not name it (Codex on #310).
+        let later = run(Script::of(vec![
+            Ok(vec![("finish", json!({ "__cut": true }))]),
+            Ok(vec![]),
+        ]))
+        .await;
+        assert_eq!(later["code"], "step_limit", "{later}");
+        let said = later["summary"].as_str().unwrap_or_default();
         assert!(!said.contains("finish was cut"), "{said}");
     }
 
