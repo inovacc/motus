@@ -187,14 +187,24 @@ pub(crate) fn start(name: &str) -> Value {
             (id, owner)
         });
     }
+    answer(name, pid, window)
+}
+
+/// The answer of a start: the window found and its process, and how to end exactly that window.
+/// A console is ended with `windows_close` on its id, as its close button does: never by window
+/// title or by ending its process, which for Windows Terminal is every window and tab of the
+/// person (BUG-200: a `taskkill` by title ended every session of the machine).
+pub(crate) fn answer(name: &str, launcher: u32, window: Option<(i64, u32)>) -> Value {
     match window {
         Some((id, owner)) => json!({
             "action": "program_start", "status": "completed", "code": crate::code::OK,
             "program": name, "pid": owner, "window": id,
+            "close": { "tool": "windows_close", "arguments": { "window_id": id } },
+            "detail": "to end it: windows_close with this window; never by title, never by ending its process",
         }),
         None => json!({
             "action": "program_start", "status": "completed", "code": crate::code::OK,
-            "program": name, "pid": pid, "window": Value::Null,
+            "program": name, "pid": launcher, "window": Value::Null,
             "detail": format!("started; no new window seen in {} s: list the windows", WINDOW_WAIT.as_secs()),
         }),
     }
@@ -248,6 +258,22 @@ mod tests {
         ] {
             assert_eq!(locate(name, env, all), None, "{name}");
         }
+    }
+
+    /// BUG-200: the answer says how to end exactly the window it opened (windows_close on its id),
+    /// so a caller never ends a console by title or by ending Windows Terminal.
+    #[test]
+    fn a_start_says_how_to_close_its_own_window_and_nothing_else() {
+        let reply = answer("pwsh", 10, Some((77, 20)));
+        assert_eq!(reply["pid"], 20);
+        assert_eq!(reply["window"], 77);
+        assert_eq!(reply["close"]["tool"], "windows_close");
+        assert_eq!(reply["close"]["arguments"], json!({ "window_id": 77 }));
+        assert!(reply["detail"].as_str().unwrap().contains("never by title"));
+        // No window seen: nothing to close is offered, and the launcher is the only pid known.
+        let none = answer("pwsh", 10, None);
+        assert!(none.get("close").is_none(), "{none}");
+        assert_eq!(none["pid"], 10);
     }
 
     #[test]
