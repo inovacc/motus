@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 26] = [
+pub(crate) const TOOLS: [&str; 27] = [
     // Reads only; a run whose clipboard holds the caller's secret is refused (BUG-184).
     "clipboard_read",
     "pointer_move",
@@ -27,6 +27,7 @@ pub(crate) const TOOLS: [&str; 26] = [
     "windows_close",
     "agent_run",
     "screen_text",
+    "screen_read_back",
     "screen_click_label",
     "screen_changed",
     "command_run",
@@ -48,7 +49,7 @@ pub(crate) const TOOLS: [&str; 26] = [
 ];
 /// The tools that change the desktop, the files or another agent's run: an agent offered none of them
 /// only reads (BUG-053).
-pub(crate) const ACTING_TOOLS: [&str; 16] = [
+pub(crate) const ACTING_TOOLS: [&str; 17] = [
     "pointer_move",
     "windows_set_state",
     "windows_move",
@@ -57,6 +58,7 @@ pub(crate) const ACTING_TOOLS: [&str; 16] = [
     "windows_control_act",
     "control_click",
     "control_scroll",
+    "screen_read_back",
     "control_drag",
     "screen_click_label",
     "keyboard_press_keys",
@@ -74,7 +76,7 @@ pub(crate) const DEFAULT_TOOLS: [&str; 3] =
 /// model (`screen_ask`, only while `[ai] pictures_to_model` allows it; BUG-101). Nothing that runs
 /// a program and waits for it, or moves files; a terminal of a fixed table it opens with
 /// `program_start`, without Start (M-70).
-pub(crate) const DESKTOP_TOOLS: [&str; 20] = [
+pub(crate) const DESKTOP_TOOLS: [&str; 21] = [
     // The text a copy put on the clipboard, read for the objective (BUG-184).
     "clipboard_read",
     "windows_list",
@@ -96,6 +98,7 @@ pub(crate) const DESKTOP_TOOLS: [&str; 20] = [
     "keyboard_press_keys",
     "keyboard_type_text",
     "screen_text",
+    "screen_read_back",
     // The picture, when the text read on this machine is doubtful (BUG-101).
     "screen_ask",
     "screen_click_label",
