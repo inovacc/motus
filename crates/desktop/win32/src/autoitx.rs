@@ -668,6 +668,60 @@ pub fn control_act_with(
     with_library(|dll| Ok(act_on(dll, hwnd, selector, act, value))).map_err(ActError::Window)?
 }
 
+/// Presses the push button `control` of the window `hwnd` with Motus's own click (B6) and says
+/// what followed: the window closed, or looks otherwise; a dialog that looks as it was is pressed
+/// a second way, with the button messages. No AutoItX (M-79).
+pub(crate) fn press_and_see(hwnd: HWND, control: HWND) -> Result<Acted, ActError> {
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    let before = look(hwnd);
+    let centre = crate::control::CLICK_CENTRE;
+    if crate::control::click(control, "left", 1, centre, centre).is_err() {
+        return Err(ActError::NotDone);
+    }
+    // The act is delivered through the window's message queue: give it a moment.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    // SAFETY: IsWindow only checks whether this opaque handle still names a window.
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return Ok(Acted {
+            window_open: false,
+            change_seen: true,
+            second_way: false,
+            password: false,
+        });
+    }
+    if look(hwnd) != before {
+        return Ok(Acted {
+            window_open: true,
+            change_seen: true,
+            second_way: false,
+            password: false,
+        });
+    }
+    // A dialog that is as it was: its button did not take the click. The second way.
+    let mut name = [0u16; 64];
+    // SAFETY: the buffer is writable for its whole length during the call.
+    let length = usize::try_from(unsafe { GetClassNameW(hwnd, &mut name) }).unwrap_or(0);
+    if String::from_utf16_lossy(&name[..length.min(name.len())]) != "#32770" {
+        return Ok(Acted {
+            window_open: true,
+            change_seen: false,
+            second_way: false,
+            password: false,
+        });
+    }
+    press_with_button_messages(control);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    // SAFETY: as above.
+    let window_open = unsafe { IsWindow(Some(hwnd)) }.as_bool();
+    let change_seen = !window_open || look(hwnd) != before;
+    Ok(Acted {
+        window_open,
+        change_seen,
+        second_way: true,
+        password: false,
+    })
+}
+
 fn act_on(
     dll: &Library,
     hwnd: HWND,
@@ -736,13 +790,9 @@ fn act_on(
             control_command(hwnd, control, name, extra, PWSTR(answer.as_mut_ptr()), size);
             get_error()
         };
-        let before = (act == Act::Press).then(|| look(hwnd));
         let sent = match act {
-            // The click is Motus's own, the AutoItX ControlClick no longer (M-79 O9, behaviour B6).
-            Act::Press => {
-                let centre = crate::control::CLICK_CENTRE;
-                crate::control::click(control, "left", 1, centre, centre).is_ok()
-            }
+            // A press is Motus's own from the click to the look after it (M-79 O9, B6).
+            Act::Press => return press_and_see(hwnd, control),
             // An owner-drawn check box or radio button takes its mark through UI Automation:
             // it does not answer the button messages AutoItX's command uses (BUG-031).
             Act::Check | Act::Uncheck if owner_drawn_control(control) => {
@@ -776,39 +826,9 @@ fn act_on(
                 password: false,
             });
         }
-        if let Some(before) = before {
-            if look(hwnd) != before {
-                return Ok(Acted {
-                    window_open: true,
-                    change_seen: true,
-                    second_way: false,
-                    password: false,
-                });
-            }
-            // A dialog that is as it was: its button did not take the click. The second way.
-            let mut name = [0u16; 64];
-            let length = usize::try_from(GetClassNameW(hwnd, &mut name)).unwrap_or(0);
-            if String::from_utf16_lossy(&name[..length.min(name.len())]) != "#32770" {
-                return Ok(Acted {
-                    window_open: true,
-                    change_seen: false,
-                    second_way: false,
-                    password: false,
-                });
-            }
-            press_with_button_messages(control);
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            let window_open = IsWindow(Some(hwnd)).as_bool();
-            let change_seen = !window_open || look(hwnd) != before;
-            return Ok(Acted {
-                window_open,
-                change_seen,
-                second_way: true,
-                password: false,
-            });
-        }
         // Read the control back: what was asked for is what it now holds.
         let reached = match act {
+            // Answered above, by `press_and_see`.
             Act::Press => true,
             Act::Check => control_state(control, &class).check == Some(Check::Checked),
             Act::Uncheck => control_state(control, &class).check == Some(Check::Unchecked),
@@ -2519,7 +2539,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
     fn a_push_button_is_pressed_without_moving_the_pointer() {
         use windows::Win32::Foundation::POINT;
         use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -2555,14 +2574,15 @@ mod tests {
         );
 
         // The OK button (id 1): the window receives the press as a click of that control.
+        // Through Motus's own act, so no DLL can answer for it (M-79).
         assert_eq!(
-            control_act(window, "[CLASS:Button; INSTANCE:2]", Act::Press),
-            Ok(Acted {
+            crate::control::control_act(window, "[CLASS:Button; INSTANCE:2]", Act::Press, None),
+            Some(Ok(Acted {
                 window_open: true,
                 change_seen: true,
                 second_way: false,
                 password: false,
-            })
+            }))
         );
         assert_eq!(
             fixture.presses(),
@@ -2573,7 +2593,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
     fn a_check_box_an_edit_and_a_list_are_changed_without_the_pointer_and_read_back() {
         let form = test_support::Window::form().expect("create the form fixture");
         let window = WindowId(form.window_id());
