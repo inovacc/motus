@@ -23,6 +23,10 @@ Give Motus an objective, here, without any other program. It answers when the ob
 | `--agent` | The agent to carry it out, by name. Not given: Motus picks one |
 | `--queue-ms` | How long, in milliseconds, the objective waits for the desktop when another program is using it (0 to 960000). Not given: 16 minutes |
 
+## `motus quiz`
+
+Read the question in front, read-only, into today's quiz folder (quiz\<date>\<NNN>.md in the data folder). Motus never chooses or suggests an answer. Exit code 0 read, or no question on the page; 1 nothing written
+
 ## `motus run`
 
 Serve the MCP tools on 127.0.0.1 until Ctrl+C or Quit in the tray menu

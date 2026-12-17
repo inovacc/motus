@@ -106,6 +106,8 @@ mod program;
 #[cfg(all(windows, feature = "server"))]
 mod prompts;
 #[cfg(all(windows, feature = "server"))]
+mod quiz;
+#[cfg(all(windows, feature = "server"))]
 mod relay;
 #[cfg(all(windows, feature = "server"))]
 mod server;
@@ -1484,6 +1486,135 @@ fn not_offered(tool: &str, mode: Option<&str>) -> String {
             "the Motus that is running does not offer {tool}; it may serve tools mode: run `motus status`, and set [server] mode = \"agent\" or \"hybrid\" in config.toml, then `motus restart`"
         ),
     }
+}
+
+#[cfg(all(windows, feature = "server"))]
+/// `motus quiz` (BACKLOG M-87, Wave 1): reads the question in front, read-only, and writes it to
+/// `<data folder>\quiz\<local date>\<NNN>.md`. A page with no question writes no file and is an
+/// answer (exit 0); a read that is not whole, a kind not supported, or an answer outside the
+/// contract writes no file (exit 1). The same question read again is not a new file. The fifth
+/// mark, the end of Motus, is the last line printed.
+pub fn quiz(lines: Lines) -> Outcome {
+    let started = quiz::unix_ms();
+    let (day, offset) = win32::local_date_and_offset();
+    let arguments = do_arguments(quiz::READ_OBJECTIVE, true, false, false, None, None, None);
+    let report = engine_call("motus-quiz", "motus_execute", &arguments)?;
+    let operation = report["operation_id"].as_str().unwrap_or("-").to_owned();
+    let end = |lines: &Lines| {
+        lines(&format!(
+            "5. Motus ends: {} (operation {operation})",
+            utc_text(quiz::unix_ms())
+        ));
+    };
+    if report["status"] != "completed" {
+        for line in objective_lines(&report) {
+            lines(&line);
+        }
+        lines("no question file was written: the read did not complete");
+        end(&lines);
+        return Ok(1);
+    }
+    let read = match quiz::parse_read(report["summary"].as_str().unwrap_or("")) {
+        Ok(read) => read,
+        Err(why) => {
+            lines(&format!("no question file was written: {why}"));
+            end(&lines);
+            return Ok(1);
+        }
+    };
+    if read.status != quiz::Status::QuestionFound {
+        lines(&format!(
+            "{}: no question file was written{}",
+            read.status.name(),
+            if read.status == quiz::Status::NoQuestion {
+                "; the page in front shows no question"
+            } else {
+                ""
+            }
+        ));
+        for warning in &read.warnings {
+            lines(&format!("warning: {warning}"));
+        }
+        end(&lines);
+        return Ok(u8::from(read.status != quiz::Status::NoQuestion));
+    }
+    let folder = quiz::day_folder(&data_dir()?, day);
+    std::fs::create_dir_all(&folder)?;
+    let last = quiz::last_number(&folder);
+    // A question read again is not a new one (design 5.3): the last file of the day with the
+    // same fingerprint is the question.
+    let print = quiz::fingerprint(&read);
+    if last > 0
+        && let Ok(text) = std::fs::read_to_string(quiz::question_file(&folder, last))
+        && quiz::recorded_fingerprint(&text) == Some(print.as_str())
+    {
+        lines(&format!(
+            "QUESTION_FOUND: the same question as {}; no new file",
+            quiz::question_file(&folder, last).display()
+        ));
+        end(&lines);
+        return Ok(0);
+    }
+    let (understood, agent_ended) = quiz::Marks::from_report(&report);
+    let date = folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("-")
+        .to_owned();
+    let zone = quiz::zone_text(offset);
+    // The next free number, taken with create_new so two reads at once never share a file.
+    let mut number = last;
+    let (file, marks) = loop {
+        number = number
+            .checked_add(1)
+            .ok_or("the quiz folder of the day has no free number")?;
+        let file = quiz::question_file(&folder, number);
+        let id = format!("{date}/{number:03}");
+        let marks = quiz::Marks {
+            started,
+            understood,
+            agent_ended,
+            written: quiz::unix_ms(),
+        };
+        let text = quiz::question_markdown(
+            &read,
+            &quiz::Written {
+                id: &id,
+                zone: &zone,
+                operation: &operation,
+                calls: &report["usage"]["calls"],
+                marks: &marks,
+            },
+        );
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)
+        {
+            Ok(mut out) => {
+                use std::io::Write as _;
+                // A file not written whole is removed: no half question is left behind.
+                if let Err(e) = out.write_all(text.as_bytes()).and_then(|()| out.sync_all()) {
+                    drop(out);
+                    let _ = std::fs::remove_file(&file);
+                    return Err(e.into());
+                }
+                break (file, marks);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    };
+    lines(&format!(
+        "QUESTION_FOUND: {} options; file: {}",
+        read.options.len(),
+        file.display()
+    ));
+    for line in marks.lines() {
+        lines(&line);
+    }
+    end(&lines);
+    Ok(0)
 }
 
 /// A time kept as milliseconds since 1970-01-01 as UTC text with milliseconds,

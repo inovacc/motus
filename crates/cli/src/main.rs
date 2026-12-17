@@ -95,6 +95,7 @@ fn main() -> ExitCode {
             vision_route,
             queue_ms,
         ),
+        Command::Quiz => motus::quiz(out),
         Command::Tool {
             name,
             arguments,

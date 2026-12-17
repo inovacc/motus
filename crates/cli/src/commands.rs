@@ -43,6 +43,8 @@ pub enum Command {
         #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(0..=960_000))]
         queue_ms: Option<u64>,
     },
+    /// Read the question in front, read-only, into today's quiz folder (quiz\<date>\<NNN>.md in the data folder). Motus never chooses or suggests an answer. Exit code 0 read, or no question on the page; 1 nothing written.
+    Quiz,
     /// Serve the MCP tools on 127.0.0.1 until Ctrl+C or Quit in the tray menu.
     // `serve` was its name before 0.1.0; kept until 2027-01-31 for a tray or a Run key that
     // still starts `motus serve` (docs/BACKLOG.md).
