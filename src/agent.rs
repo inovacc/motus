@@ -1108,6 +1108,9 @@ fn ask_target(arguments: &Value, last: Option<&(i64, String)>) -> (Option<i64>, 
     }
 }
 
+/// The `empty_answer`s of `screen_ask` for one window before it is no longer asked (BUG-204).
+const EMPTY_ASKS_MOST: usize = 2;
+
 /// The longest one `wait` of the agent (BUG-136).
 const MAX_WAIT_SECONDS: u64 = 30;
 
@@ -1263,6 +1266,9 @@ struct Run<'a, W> {
     last_ask: Option<(i64, String)>,
     /// The ask of the step running now, kept as `last_ask` once answered.
     pending_ask: Option<(i64, String)>,
+    /// The `empty_answer`s `screen_ask` got per window: at [`EMPTY_ASKS_MOST`] the window is not
+    /// asked about again in this run (BUG-204).
+    empty_asks: std::collections::HashMap<i64, usize>,
     /// The `screen_ask` readings answered again without the model (M-50).
     skipped: u32,
     /// Credential-shaped values left out of what the model told its caller (BUG-069).
@@ -3748,6 +3754,7 @@ pub async fn run_as<M: Model, W: World>(
         asked: BTreeMap::new(),
         last_ask: None,
         pending_ask: None,
+        empty_asks: std::collections::HashMap::new(),
         skipped: 0,
         secrets_withheld: 0,
         asked_for_reason: false,
@@ -4119,6 +4126,16 @@ pub async fn run_as<M: Model, W: World>(
                     // Only the wheel moves: as control_scroll, a read-only objective may use it.
                     "screen_read_back" => state.read_back(&call.arguments).await,
                     "screen_ask" => match ask_target(&call.arguments, state.last_ask.as_ref()) {
+                        // Two empty answers for one window: a third picture question costs the
+                        // same and answers the same, so the window is read as text (BUG-204).
+                        (Some(window), Some(_))
+                            if state.empty_asks.get(&window).copied().unwrap_or(0)
+                                >= EMPTY_ASKS_MOST =>
+                        {
+                            json!({ "status": "refused", "code": "empty_answer",
+                                "model_call_skipped": true,
+                                "detail": format!("{EMPTY_ASKS_MOST} picture questions about this window answered empty: read it with screen_text, or screen_read_back for a long list, or give up") })
+                        }
                         (Some(window), Some(question)) if !question.trim().is_empty() => {
                             let question = question.as_str();
                             // Kept as the last ask only once it is answered (Codex).
@@ -4156,6 +4173,9 @@ pub async fn run_as<M: Model, W: World>(
                                     // Asked fresh, the answer says it was read anew, and whether
                                     // it is what this question got last time: an equal answer
                                     // was taken for a cached one (BUG-133, rc.13).
+                                    if report["code"] == "empty_answer" {
+                                        *state.empty_asks.entry(window).or_insert(0) += 1;
+                                    }
                                     if fresh && answered_ok(&report) {
                                         report["read_anew"] = json!(true);
                                         if let Some((_, before)) = state.asked.get(&key) {
@@ -7917,6 +7937,78 @@ mod tests {
         ] {
             assert!(!BOUNDED_READS.contains(&act), "{act}");
         }
+    }
+
+    /// BUG-204: after two empty answers about one window, a third picture question about it is
+    /// refused without a capture or a model call, and another window can still be asked.
+    #[tokio::test]
+    async fn two_empty_answers_about_a_window_stop_the_picture_questions_about_it() {
+        struct Blind(Mutex<Vec<Value>>);
+        impl World for Blind {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                assert_eq!(tool, "screen_capture");
+                self.0.lock().unwrap().push(arguments);
+                json!({ "status": "failed", "code": "empty_answer", "detail": "the model answered nothing",
+                    "usage": { "input_tokens": 900, "output_tokens": 0 } })
+            }
+        }
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["screen_ask".into()]),
+            allow_clarification: false,
+        };
+        let script = Script::of(vec![
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 7, "question": "prices?" }),
+            )]),
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 7, "question": "the dates?" }),
+            )]),
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 7, "question": "the users?" }),
+            )]),
+            Ok(vec![(
+                "screen_ask",
+                json!({ "window": 8, "question": "prices?" }),
+            )]),
+            Ok(vec![("give_up", json!({ "reason": "nothing readable" }))]),
+        ]);
+        let eyes = Blind(Mutex::new(Vec::new()));
+        let reading = Limits {
+            clipboard_secret: false,
+            browse: false,
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "read the billing page",
+            reading,
+            "motus-exec-test",
+            &script,
+            &eyes,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let asked: Vec<i64> = eyes
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a["window"].as_i64().unwrap())
+            .collect();
+        assert_eq!(asked, [7, 7, 8], "{report}");
+        let told = script.seen.lock().unwrap()[3].last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(told.contains("screen_text"), "{told}");
+        assert!(told.contains("model_call_skipped"), "{told}");
     }
 
     /// BUG-175: screen true asks about the whole desktop: the capture names no window, and an
