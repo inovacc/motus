@@ -70,6 +70,8 @@ pub enum TrayEvent {
     Credential,
     /// Look for a newer Motus and, when there is one, put it in place and restart.
     Update,
+    /// Open a window that follows the calls Motus receives (`motus calls --follow`, M-83).
+    Calls,
     /// The glow's width chosen in the menu, in physical pixels; 0 turns the glow off.
     GlowWidth(i32),
     /// The colour chosen for one mode's glow: 0 the harness's own acts (tools), 1 Motus's agent
@@ -100,6 +102,7 @@ const CMD_QUIT: usize = 3;
 const CMD_PANEL: usize = 4;
 const CMD_CREDENTIAL: usize = 5;
 const CMD_UPDATE: usize = 6;
+const CMD_CALLS: usize = 7;
 /// The first command of the glow's widths; one per entry of [`GLOW_WIDTHS`].
 const CMD_WIDTH: usize = 100;
 /// The first command of the glow's colours: `CMD_COLOUR + 10 * mode + colour`.
@@ -409,6 +412,7 @@ fn menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(waits.as_ptr()));
         }
         let _ = AppendMenuW(menu, MF_STRING, CMD_PANEL, w!("Abrir el panel de Motus"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_CALLS, w!("Ver llamadas"));
         let _ = AppendMenuW(
             menu,
             MF_STRING,
@@ -498,6 +502,7 @@ fn menu(hwnd: HWND) {
         CMD_PANEL => TrayEvent::Panel,
         CMD_CREDENTIAL => TrayEvent::Credential,
         CMD_UPDATE => TrayEvent::Update,
+        CMD_CALLS => TrayEvent::Calls,
         other => match glow_event(other) {
             Some(event) => event,
             None => return,
