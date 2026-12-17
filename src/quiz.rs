@@ -483,7 +483,7 @@ pub(crate) fn started_markdown(file_text: &str, reference: &str, at_ms: i64) -> 
     let mut text = with_state(
         file_text,
         &format!(
-            "SELECTION_STARTED, option {reference} at {}; the outcome was not recorded, so nothing is clicked again",
+            "SUBMISSION_UNCERTAIN, a selection of option {reference} started at {}; its outcome was not recorded, so nothing is clicked again",
             utc_text(at_ms)
         ),
     );
@@ -644,7 +644,7 @@ mod tests {
             "a started selection is not clicked again: {started}"
         );
         assert!(
-            started.contains("- State: SELECTION_STARTED, option B at 1970-01-01T00:00:00.000Z")
+            started.contains("- State: SUBMISSION_UNCERTAIN, a selection of option B started at 1970-01-01T00:00:00.000Z")
         );
         assert!(
             started.contains("## Question\n\nQ\n"),

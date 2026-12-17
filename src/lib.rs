@@ -1703,7 +1703,10 @@ pub fn quiz_answer(lines: Lines, given: &str) -> Outcome {
         Ok(quiz::Selection::Selected(evidence)) => ("SELECTED", evidence, 0),
         Ok(quiz::Selection::Uncertain(evidence)) => ("SUBMISSION_UNCERTAIN", evidence, 1),
         Ok(quiz::Selection::NotSelected(_)) => {
-            // The agent looked after the click and saw nothing selected and the page in place.
+            // The agent looked after the click and saw nothing selected and the page in place, so the
+            // question waits again. A second click on the same option of a single choice changes
+            // nothing; a page that moved on is reported as advanced and never comes here (Codex on
+            // #353, kept on purpose: otherwise one missed click would leave the question unanswerable).
             replace(&text)?;
             lines(&format!(
                 "option {reference} was not seen selected; {} still waits for an answer",
