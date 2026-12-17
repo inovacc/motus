@@ -1488,48 +1488,49 @@ fn changed_lines(before: &Value, after: &Value) -> Option<Value> {
     if !whole(before) || !whole(after) {
         return None;
     }
-    let text = |r: &Value| -> Vec<String> {
-        r["lines"]
-            .as_array()
-            .map(|l| {
-                l.iter()
-                    .map(|l| l["text"].as_str().unwrap_or_default().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let (old, new) = (text(before), text(after));
+    let (old, new) = (before["lines"].as_array()?, after["lines"].as_array()?);
     if new.len() < CHANGES_FROM_LINES {
         return None;
     }
-    // The same first lines.
-    let kept = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    // The text moved up by `up` lines: old[up..] is the start of new.
-    let moved = (1..old.len())
-        .find(|&up| old.len() - up <= new.len() && old[up..] == new[..old.len() - up])
-        .map(|up| (up, old.len() - up));
-    let (up, same) = match moved {
-        Some((up, same)) if same > kept => (up, same),
-        _ => (0, kept),
+    let text = |l: &Value| l["text"].as_str().map(str::to_owned);
+    let top = |l: &Value| l["place"][1].as_i64();
+    // The same first lines, at the same places (Codex: text alone would keep a place that moved).
+    let kept = old
+        .iter()
+        .zip(new)
+        .take_while(|(a, b)| text(a) == text(b) && a["place"] == b["place"])
+        .count();
+    // The text moved up by `up` lines: old[up..] is the start of new, every line moved by the same
+    // number of pixels. A terminal whose lines repeat may match at more than one `up`; then which
+    // lines are new is not known, and the reading is answered whole (Codex).
+    let moves = |up: usize| -> Option<i64> {
+        let same = old.len() - up;
+        if same > new.len() {
+            return None;
+        }
+        let shift = top(&old[up])? - top(&new[0])?;
+        old[up..]
+            .iter()
+            .zip(&new[..same])
+            .all(|(a, b)| {
+                text(a) == text(b) && top(a).zip(top(b)).is_some_and(|(a, b)| a - b == shift)
+            })
+            .then_some(shift)
+    };
+    let mut ups = (1..old.len()).filter_map(|up| moves(up).map(|shift| (up, shift)));
+    let moved = match (ups.next(), ups.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    };
+    let (up, shift, same) = match moved {
+        Some((up, shift)) if old.len() - up > kept => (up, shift, old.len() - up),
+        _ => (0, 0, kept),
     };
     if same * 2 < new.len() {
         return None;
     }
-    let lines: Vec<Value> = after["lines"].as_array()?[same..].to_vec();
-    let note = if up == 0 {
-        format!(
-            "only what changed since the last whole reading of this window, which is still above: its first {same} lines are the same and are not repeated; these are lines {} to {} of the window now",
-            same + 1,
-            new.len()
-        )
-    } else {
-        format!(
-            "only what is new since the last whole reading of this window, which is still above: the text moved up {up} lines, so that reading's lines {} to {} are now the window's first {same} lines and are not repeated (their places moved up); these are the lines after them",
-            up + 1,
-            old.len()
-        )
-    };
-    Some(json!({
+    let lines: Vec<Value> = new[same..].to_vec();
+    let mut changes = json!({
         "status": "completed",
         "code": "ok",
         "window": after["window"],
@@ -1538,8 +1539,31 @@ fn changed_lines(before: &Value, after: &Value) -> Option<Value> {
         "lines_total": new.len(),
         "places": after["places"],
         "lines": lines,
-        "note": note,
-    }))
+    });
+    changes["note"] = json!(if up == 0 {
+        let gone = old.len().saturating_sub(new.len());
+        if gone > 0 {
+            changes["lines_gone"] = json!(gone);
+        }
+        format!(
+            "only what changed since the last whole reading of this window, which is still above: its first {same} lines are the same, at the same places, and are not repeated; these are lines {} to {} of the window now{}",
+            same + 1,
+            new.len(),
+            if gone > 0 {
+                format!("; its last {gone} lines are no longer in the window")
+            } else {
+                String::new()
+            }
+        )
+    } else {
+        changes["moved_up_pixels"] = json!(shift);
+        format!(
+            "only what is new since the last whole reading of this window, which is still above: the text moved up {up} lines, so that reading's lines {} to {} are now the window's first {same} lines and are not repeated; their places are now moved_up_pixels higher; these are the lines after them",
+            up + 1,
+            old.len()
+        )
+    });
+    Some(changes)
 }
 
 /// The last whole reading of `window` by `tool` still in `messages`, as the model got it.
@@ -10730,17 +10754,39 @@ a" })]
         assert!(changed_lines(&reading(&old, false), &reading(&less, false)).is_none());
         // Short, cut, or not from the first line: whole.
         let short: Vec<String> = (0..7).map(line).collect();
-        assert!(
-            changed_lines(
-                &reading(&short, false),
-                &reading(&short[1..].to_vec(), false)
-            )
-            .is_none()
-        );
+        assert!(changed_lines(&reading(&short, false), &reading(&short[1..], false)).is_none());
         assert!(changed_lines(&reading(&old, false), &reading(&new, true)).is_none());
         let mut later = reading(&new, false);
         later["from_line"] = json!(5);
         assert!(changed_lines(&reading(&old, false), &later).is_none());
+        // Codex on #359: lines that repeat can line up at more than one move: answered whole.
+        let same_line: Vec<String> = (0..20).map(|_| "=====".to_owned()).collect();
+        let mut more = same_line.clone();
+        more.push("done".to_owned());
+        let mut scrolled = reading(&more[1..], false);
+        for (n, l) in scrolled["lines"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            l["place"] = json!([0, n + 100, 10, n + 101]);
+        }
+        assert!(changed_lines(&reading(&same_line, false), &scrolled).is_none());
+        // A line with the same text at another place is not kept.
+        let mut shifted = reading(&typed, false);
+        shifted["lines"][0]["place"] = json!([0, 50, 10, 51]);
+        assert!(changed_lines(&reading(&old, false), &shifted).is_none());
+        // A window that lost its last lines says how many.
+        let fewer: Vec<String> = (0..16).map(line).collect();
+        let gone = changed_lines(&reading(&old, false), &reading(&fewer, false)).unwrap();
+        assert_eq!(
+            (
+                gone["lines_unchanged"].as_u64(),
+                gone["lines_gone"].as_u64()
+            ),
+            (Some(16), Some(4))
+        );
         // An earlier answer of changes of the same window becomes one line; another window's stays.
         let mut messages = vec![
             json!({ "content": "a" }),
