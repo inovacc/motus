@@ -97,6 +97,18 @@ pub enum Command {
         #[arg(long, default_value_t = 30)]
         most: usize,
     },
+    /// Every call Motus received: who asked, which tool, how it ended and how long it took; never what was typed or read. Oldest first
+    Calls {
+        /// Only the calls of this caller (as the list names it)
+        #[arg(long)]
+        caller: Option<String>,
+        /// How many lines
+        #[arg(long, default_value_t = 30)]
+        most: usize,
+        /// Keep printing each new call as it comes, until stopped (Ctrl+C)
+        #[arg(long)]
+        follow: bool,
+    },
     /// What callers asked to do above their autonomy level, bound to the exact argument payload, and your answer. Previews are encrypted locally and shown only on request. Without a word: the list.
     Approvals {
         #[command(subcommand)]

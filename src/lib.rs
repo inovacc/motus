@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 
 mod caller;
+#[cfg(all(windows, feature = "server"))]
+mod calls;
 #[cfg(windows)]
 mod clipboard;
 mod code;
@@ -1631,6 +1633,58 @@ pub fn trail(lines: Lines, tool: Option<String>, denied_only: bool, most: usize)
         ));
     }
     Ok(0)
+}
+
+/// The calls Motus received (M-83): the last `most`, oldest first, of `caller` only when one is
+/// named; with `follow`, then every new call as it is logged, until the process is stopped.
+#[cfg(all(windows, feature = "server"))]
+pub fn calls(lines: Lines, caller: Option<String>, most: usize, follow: bool) -> Outcome {
+    use std::io::{Read as _, Seek as _};
+    let file = calls::beside(&config::Paths::locate()?.audit);
+    let shown = calls::read(&file, caller.as_deref(), most.clamp(1, 1000));
+    if shown.is_empty() {
+        lines("no call logged yet");
+    }
+    for call in &shown {
+        lines(&calls::show(call));
+    }
+    if !follow {
+        return Ok(0);
+    }
+    let mut seen = std::fs::metadata(&file).map_or(0, |m| m.len());
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let len = std::fs::metadata(&file).map_or(0, |m| m.len());
+        if len < seen {
+            // Rolled over: the new file is read from its start.
+            seen = 0;
+        }
+        if len == seen {
+            continue;
+        }
+        let Ok(mut handle) = std::fs::File::open(&file) else {
+            continue;
+        };
+        let mut fresh = Vec::new();
+        if handle.seek(std::io::SeekFrom::Start(seen)).is_err()
+            || handle.read_to_end(&mut fresh).is_err()
+        {
+            continue;
+        }
+        // Only whole lines: a line still being written is read at the next look.
+        let Some(end) = fresh.iter().rposition(|b| *b == b'\n') else {
+            continue;
+        };
+        seen = seen.saturating_add(u64::try_from(end + 1).unwrap_or(u64::MAX));
+        for line in String::from_utf8_lossy(&fresh[..end]).lines() {
+            if let Ok(call) = serde_json::from_str::<serde_json::Value>(line)
+                && call["tool"].is_string()
+                && caller.as_deref().is_none_or(|who| call["caller"] == who)
+            {
+                lines(&calls::show(&call));
+            }
+        }
+    }
 }
 
 /// What `motus memory` does.

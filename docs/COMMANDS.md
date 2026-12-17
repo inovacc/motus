@@ -114,6 +114,16 @@ What the policy decided: refusals, your approvals, and calls that sent something
 | `--denied` | Only the refusals |
 | `--most` | How many lines |
 
+## `motus calls`
+
+Every call Motus received: who asked, which tool, how it ended and how long it took; never what was typed or read. Oldest first
+
+| Option | What it does |
+|---|---|
+| `--caller` | Only the calls of this caller (as the list names it) |
+| `--most` | How many lines |
+| `--follow` | Keep printing each new call as it comes, until stopped (Ctrl+C) |
+
 ## `motus approvals`
 
 What callers asked to do above their autonomy level, bound to the exact argument payload, and your answer. Previews are encrypted locally and shown only on request. Without a word: the list

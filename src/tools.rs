@@ -700,6 +700,27 @@ impl Tools {
         arguments: Value,
         caller: Caller,
     ) -> ToolOutcome {
+        let started = std::time::Instant::now();
+        let label = caller.label();
+        let outcome = self.dispatch_unlogged(name, arguments, caller).await;
+        // The log of every call (M-83): who, which tool, how it ended; never an argument.
+        if let Some(trail) = &self.guard.trail {
+            crate::calls::record(
+                &crate::calls::beside(trail),
+                &crate::calls::entry(
+                    crate::coordination::Now::real().unix_ms,
+                    &label,
+                    name,
+                    outcome.code(),
+                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    None,
+                ),
+            );
+        }
+        outcome
+    }
+
+    async fn dispatch_unlogged(&self, name: &str, arguments: Value, caller: Caller) -> ToolOutcome {
         let entry = match self.admit_call(name, &arguments, &caller, win32::tick_ms()) {
             Ok(entry) => entry,
             Err(refused) => return refused,
@@ -1946,6 +1967,8 @@ impl crate::agent::World for LiveTools {
     }
 
     async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+        let started = std::time::Instant::now();
+        let answer: Value = async {
         if tool == "agent_run" {
             return self.start_agent(arguments).await;
         }
@@ -2137,6 +2160,23 @@ impl crate::agent::World for LiveTools {
             if let Some(known) = known {
                 answer["noted_before_about_this_application"] = json!(known);
             }
+        }
+        answer
+    }
+    .await;
+        // The log of every call (M-83): this operation's agent, the tool, how it ended; no argument.
+        if let Some(trail) = &self.guard.trail {
+            crate::calls::record(
+                &crate::calls::beside(trail),
+                &crate::calls::entry(
+                    crate::coordination::Now::real().unix_ms,
+                    &self.caller.label(),
+                    tool,
+                    answer["code"].as_str().unwrap_or(crate::code::OK),
+                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    Some(&self.operation_id),
+                ),
+            );
         }
         answer
     }
@@ -9943,6 +9983,59 @@ mod tests {
                 entry.name
             );
         }
+    }
+
+    /// M-83: every call through dispatch is logged, a refused one too, with its caller, tool and
+    /// code, and never an argument.
+    #[tokio::test]
+    async fn every_dispatched_call_is_logged_with_who_and_what_and_never_its_arguments() {
+        let dir = std::env::temp_dir().join(format!("motus-calls-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let guard = crate::policy::Guard {
+            policy: crate::policy::Policy {
+                level: 0,
+                callers: Default::default(),
+                programs: Default::default(),
+            },
+            trail: Some(dir.join("audit.jsonl")),
+            approvals: None,
+        };
+        let tools = Tools::new(testing::desktop()).with_guard(guard);
+        let secret = "do-not-log-this-text";
+        tools
+            .dispatch(
+                "status",
+                json!({}),
+                Caller::local("s", Some("legein".into())),
+            )
+            .await;
+        tools
+            .dispatch(
+                "keyboard_type_text",
+                json!({ "text": secret }),
+                Caller::local("s", Some("legein".into())),
+            )
+            .await;
+        let logged = std::fs::read_to_string(dir.join("calls.jsonl")).expect("calls.jsonl");
+        assert!(!logged.contains(secret), "{logged}");
+        let calls = crate::calls::read(&dir.join("calls.jsonl"), None, 10);
+        let seen: Vec<(&str, &str)> = calls
+            .iter()
+            .map(|c| (c["tool"].as_str().unwrap(), c["code"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("status", calls[0]["code"].as_str().unwrap()),
+                ("keyboard_type_text", code::POLICY_DENIED)
+            ],
+            "{logged}"
+        );
+        assert!(calls.iter().all(|c| c["caller"] == calls[0]["caller"]));
+        assert!(
+            calls[0]["caller"].as_str().unwrap().contains("legein"),
+            "{logged}"
+        );
     }
 
     #[tokio::test]
