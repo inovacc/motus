@@ -619,13 +619,14 @@ mod tests {
     }
 
     /// BUG-213: every argument and option of every command says what it takes; an empty one
-    /// leaves the reader of `--help`, `aicontext` and COMMANDS.md guessing.
+    /// leaves the reader of `--help`, `aicontext` and COMMANDS.md guessing; hidden ones too, since
+    /// both pages list them.
     #[test]
     fn every_argument_of_every_command_has_a_description() {
         fn walk(cmd: &clap::Command, path: &str, empty: &mut Vec<String>) {
             for arg in cmd.get_arguments() {
                 let id = arg.get_id().as_str();
-                if matches!(id, "help" | "version") || arg.is_hide_set() {
+                if matches!(id, "help" | "version") {
                     continue;
                 }
                 if arg
