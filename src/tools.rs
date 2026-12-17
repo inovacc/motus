@@ -7102,12 +7102,45 @@ pub(crate) async fn keyboard_type_file(
     ToolOutcome::of(report)
 }
 
+/// The notches `(dx, dy)` a scroll asks for: `direction` with `amount` (default 3, 1 to 50), or
+/// `dy` with an optional `dx`, never both (BUG-224). The range of `dy` and `dx` is the action's.
+pub(crate) fn scroll_notches(s: &ScrollArgs) -> Result<(i32, i32), String> {
+    use crate::mcp::ScrollDirection;
+    if s.direction.is_some() && (s.dy.is_some() || s.dx.is_some()) {
+        return Err("give either direction with amount, or dy with dx, not both".into());
+    }
+    match (s.direction, s.dy) {
+        (Some(direction), _) => {
+            let amount = s.amount.unwrap_or(3);
+            if !(1..=50).contains(&amount) {
+                return Err(format!("amount is 1 to 50 notches, not {amount}"));
+            }
+            Ok(match direction {
+                ScrollDirection::Up => (0, amount),
+                ScrollDirection::Down => (0, -amount),
+                ScrollDirection::Right => (amount, 0),
+                ScrollDirection::Left => (-amount, 0),
+            })
+        }
+        (None, _) if s.amount.is_some() => Err("amount goes with direction; with dy, dy is the count".into()),
+        (None, Some(dy)) => Ok((s.dx.unwrap_or(0), dy)),
+        (None, None) => Err(
+            "say how far to scroll: direction (up, down, left, right) with amount, or dy (positive up, negative down)"
+                .into(),
+        ),
+    }
+}
+
 pub(crate) async fn mouse_scroll(d: &Arc<Desktop>, caller: &Caller, s: ScrollArgs) -> ToolOutcome {
+    let (dx, dy) = match scroll_notches(&s) {
+        Ok(notches) => notches,
+        Err(detail) => return ToolOutcome::refused("mouse_scroll", code::INVALID, detail),
+    };
     let action = Action::Scroll {
         x: s.x,
         y: s.y,
-        dx: s.dx.unwrap_or(0),
-        dy: s.dy,
+        dx,
+        dy,
     };
     ToolOutcome::of(d.run(action, s.idempotency_key, caller.clone()).await)
 }
@@ -7274,6 +7307,72 @@ mod focus_tests {
 mod argument_tests {
     use rmcp::model::{CallToolResult, ContentBlock};
     use serde_json::Value;
+
+    /// BUG-224, cnh on rc.35: a scroll is asked by direction and amount, or by dy and dx.
+    #[test]
+    fn a_scroll_is_asked_by_direction_or_by_notches_never_both() {
+        let notches = |v: Value| {
+            super::scroll_notches(
+                &serde_json::from_value::<crate::mcp::ScrollArgs>(v).expect("args"),
+            )
+        };
+        let at = |extra: Value| {
+            let mut v = serde_json::json!({ "x": 10, "y": 20 });
+            for (key, value) in extra.as_object().expect("object") {
+                v[key] = value.clone();
+            }
+            notches(v)
+        };
+        assert_eq!(
+            at(serde_json::json!({ "direction": "down", "amount": 5 })),
+            Ok((0, -5))
+        );
+        assert_eq!(
+            at(serde_json::json!({ "direction": "up" })),
+            Ok((0, 3)),
+            "3 by default"
+        );
+        assert_eq!(
+            at(serde_json::json!({ "direction": "left", "amount": 50 })),
+            Ok((-50, 0))
+        );
+        assert_eq!(
+            at(serde_json::json!({ "direction": "right", "amount": 1 })),
+            Ok((1, 0))
+        );
+        assert!(at(serde_json::json!({ "direction": "down", "amount": 51 })).is_err());
+        assert!(at(serde_json::json!({ "direction": "down", "amount": 0 })).is_err());
+        assert!(at(serde_json::json!({ "direction": "down", "amount": -2 })).is_err());
+        assert!(
+            at(serde_json::json!({ "direction": "down", "dy": -2 })).is_err(),
+            "both"
+        );
+        assert!(
+            at(serde_json::json!({ "direction": "down", "dx": 1 })).is_err(),
+            "both"
+        );
+        assert!(
+            at(serde_json::json!({ "dy": -2, "amount": 4 })).is_err(),
+            "amount without direction"
+        );
+        assert_eq!(
+            at(serde_json::json!({ "dy": -2 })),
+            Ok((0, -2)),
+            "negative dy scrolls down"
+        );
+        assert_eq!(at(serde_json::json!({ "dy": 1, "dx": -1 })), Ok((-1, 1)));
+        assert!(at(serde_json::json!({})).is_err(), "nothing to scroll");
+        assert!(
+            at(serde_json::json!({ "dx": 2 })).is_err(),
+            "dx alone stays refused as before"
+        );
+        assert!(
+            serde_json::from_value::<crate::mcp::ScrollArgs>(
+                serde_json::json!({ "x": 1, "y": 1, "direction": "sideways" })
+            )
+            .is_err()
+        );
+    }
 
     fn answer(result: &CallToolResult) -> Value {
         serde_json::from_str(&result.content[0].as_text().expect("text").text).expect("json")
