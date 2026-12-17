@@ -22,6 +22,8 @@ Give Motus an objective, here, without any other program. It answers when the ob
 | `--vision-route` | The route this objective's pictures of the screen are read by: anthropic/fast, medium, smart or max. Not given: [ai] vision_model, else [ai] model |
 | `--agent` | The agent to carry it out, by name. Not given: Motus picks one |
 | `--queue-ms` | How long, in milliseconds, the objective waits for the desktop when another program is using it (0 to 960000). Not given: 16 minutes |
+| `--max-tokens` | The most tokens the objective may spend on the model, 1000 to 2000000. Not given: 200000 |
+| `--timeout-ms` | The most time the objective may take, in milliseconds, 1000 to 600000. Not given: 180000 |
 
 ## `motus quiz`
 
