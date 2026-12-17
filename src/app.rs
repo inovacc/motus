@@ -287,6 +287,18 @@ fn start_tray(
                 let _ = crate::panel(Arc::new(|_: &str| {}), true);
             });
         }
+        // A console of its own, left open by the person: `motus calls --follow` (M-83).
+        TrayEvent::Calls => {
+            if let Err(error) = calls_window().and_then(|mut command| command.spawn()) {
+                std::thread::spawn(move || {
+                    win32::person::tell(
+                        "Motus",
+                        &format!("No se pudo abrir la ventana de llamadas: {error}"),
+                        true,
+                    );
+                });
+            }
+        }
         // Off the icon's thread: the dialog waits for the person.
         TrayEvent::Credential => {
             std::thread::spawn(ask_ai_key);
@@ -1551,5 +1563,34 @@ mod tests {
             "one past the limit"
         );
         assert_eq!(typed.chars().count(), KEY_TYPED_MOST);
+    }
+}
+
+/// The command the tray's "Ver llamadas" starts: this same program, `calls --follow`, in a new
+/// console window the person closes when done (M-83). It inherits the environment, so a Motus
+/// started with `MOTUS_HOME` follows the calls of that data folder.
+fn calls_window() -> std::io::Result<std::process::Command> {
+    use std::os::windows::process::CommandExt;
+    /// `CREATE_NEW_CONSOLE`: the tray runs without a console, so the follower gets its own.
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .args(["calls", "--follow"])
+        .creation_flags(CREATE_NEW_CONSOLE);
+    Ok(command)
+}
+
+#[cfg(test)]
+mod calls_window_tests {
+    /// M-83: the tray's entry starts this program following the calls, and nothing else.
+    #[test]
+    fn ver_llamadas_starts_this_program_following_the_calls() {
+        let command = super::calls_window().expect("the command");
+        assert_eq!(
+            std::path::Path::new(command.get_program()),
+            std::env::current_exe().unwrap()
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["calls", "--follow"]);
     }
 }
