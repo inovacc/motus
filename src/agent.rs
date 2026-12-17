@@ -315,6 +315,27 @@ fn save_drive(path: &str) -> Option<char> {
     }
 }
 
+/// Whether `objective` names `path` as a whole: the path appears (ASCII case ignored) with no path
+/// character right before it, and right after it the end, a character that is not part of a path,
+/// or a period that ends the sentence. `a.png` is not named by `a.png.bak` (Codex on #339).
+fn names_path(objective: &str, path: &str) -> bool {
+    let in_path = |c: char| c.is_alphanumeric() || matches!(c, '\\' | '/' | '_' | '-' | '.' | ':');
+    let (text, wanted) = (objective.to_ascii_lowercase(), path.to_ascii_lowercase());
+    if wanted.is_empty() {
+        return false;
+    }
+    text.match_indices(&wanted).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let mut after = text[at + wanted.len()..].chars();
+        let clear_after = match after.next() {
+            None => true,
+            Some('.') => after.next().is_none_or(|c| !in_path(c)),
+            Some(c) => !in_path(c),
+        };
+        before.is_none_or(|c| !in_path(c)) && clear_after
+    })
+}
+
 /// The longest address `browser_go` types.
 const BROWSER_ADDRESS_CHARS: usize = 2048;
 /// The programs `browser_go` drives: the file name `windows_list` gives as `process`.
@@ -4178,14 +4199,10 @@ pub async fn run_as<M: Model, W: World>(
                             }
                             // Only the file the person named: the model does not choose where a
                             // picture of the desktop is written (Codex on #339).
-                            (Some(path), _, _)
-                                if !objective.to_lowercase().contains(&path.to_lowercase()) =>
-                            {
-                                refused(
-                                    "invalid",
-                                    "path is the file name the objective gives, written as it gives it",
-                                )
-                            }
+                            (Some(path), _, _) if !names_path(objective, path) => refused(
+                                "invalid",
+                                "path is the file name the objective gives, written as it gives it",
+                            ),
                             (Some(path), window, _) => {
                                 let mut look = json!({ "save_to": path });
                                 if let Some(window) = window {
@@ -8095,6 +8112,31 @@ mod tests {
 
     /// BUG-202: a read-only objective keeps a capture in the file it names; the model is told the
     /// path, never given the picture; a missing path or window is refused before any capture.
+    /// Codex on #339: the objective names the path as a whole, never as the start or the end of
+    /// a longer one.
+    #[test]
+    fn the_objective_names_the_whole_path() {
+        let path = r"C:\evidence\a.png";
+        for named in [
+            r"save it to C:\evidence\a.png",
+            r"save it to c:\EVIDENCE\a.png.",
+            r#"save it to "C:\evidence\a.png", then stop"#,
+            r"C:\evidence\a.png",
+        ] {
+            assert!(names_path(named, path), "{named:?}");
+        }
+        for not_named in [
+            r"save it to C:\evidence\a.png.bak",
+            r"save it to C:\evidence\a.png2",
+            r"save it to D:\old\C:\evidence\a.png",
+            r"save it to X\C:\evidence\a.png",
+            "save it somewhere",
+        ] {
+            assert!(!names_path(not_named, path), "{not_named:?}");
+        }
+        assert!(!names_path("anything", ""));
+    }
+
     #[test]
     fn a_capture_is_saved_only_on_a_drive_letter_path() {
         assert_eq!(save_drive(r"C:\evidence\a.png"), Some('C'));
