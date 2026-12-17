@@ -739,6 +739,78 @@ pub fn click(control: HWND, button: &str, clicks: i32, x: i32, y: i32) -> Result
     Ok(())
 }
 
+/// The text of one part of the window's status bar, counted from 1 (behaviour B10 of the
+/// specification, M-79 O13): the first descendant of class `msctls_statusbar32`, in the order of
+/// [`children`]. Part 0 or below is `Unsupported`; a part past the bar's count, or a window with
+/// no bar, `ControlNotFound`; an owner-drawn part, or one longer than one read carries,
+/// `ControlUnreadable`. The text is read through a block in the window's process (B2).
+pub fn statusbar_text(window: WindowId, part: i32) -> Result<ControlText, ControlTextError> {
+    if part <= 0 {
+        return Err(ControlTextError::Unsupported(format!(
+            "status bar part {part}"
+        )));
+    }
+    let hwnd = crate::autoitx::readable_window(window)?;
+    statusbar_text_of(hwnd, part)
+}
+
+/// [`statusbar_text`] for a window already found readable.
+pub(crate) fn statusbar_text_of(window: HWND, part: i32) -> Result<ControlText, ControlTextError> {
+    const WM_USER: u32 = 0x0400;
+    const SB_GETPARTS: u32 = WM_USER + 6;
+    const SB_GETTEXTLENGTHW: u32 = WM_USER + 12;
+    const SB_GETTEXTW: u32 = WM_USER + 13;
+    const SBT_OWNERDRAW: usize = 0x1000;
+    let index = part
+        .checked_sub(1)
+        .and_then(|index| usize::try_from(index).ok())
+        .ok_or_else(|| ControlTextError::Unsupported(format!("status bar part {part}")))?;
+    let Some((bar, _)) = children(window)
+        .into_iter()
+        .find(|(_, class)| class.eq_ignore_ascii_case("msctls_statusbar32"))
+    else {
+        return Err(ControlTextError::ControlNotFound);
+    };
+    let count = crate::remote::send(bar, SB_GETPARTS, 0, 0)?;
+    if index >= count {
+        return Err(ControlTextError::ControlNotFound);
+    }
+    let answer = crate::remote::send(bar, SB_GETTEXTLENGTHW, index, 0)?;
+    // The low word is the length, the high word the part's type.
+    if (answer >> 16) & SBT_OWNERDRAW != 0 {
+        return Err(ControlTextError::ControlUnreadable(0));
+    }
+    let length = answer & 0xFFFF;
+    // SB_GETTEXTW writes the whole text: the buffer is the length plus one, never smaller (R2.8).
+    if length >= TEXT_BUFFER_UNITS {
+        return Err(ControlTextError::ControlUnreadable(0));
+    }
+    // SB_GETTEXTW takes no size: the bar may grow between the two messages, so the block is
+    // always the largest text one read carries, and a text found longer afterwards is refused
+    // (Codex on #345).
+    let bytes = TEXT_BUFFER_UNITS
+        .checked_mul(2)
+        .ok_or(ControlTextError::ControlUnreadable(0))?;
+    let mut block = crate::remote::Block::open(bar, bytes)?;
+    block.write(&vec![0u8; bytes])?;
+    block.send(bar, SB_GETTEXTW, index)?;
+    let mut raw = vec![0u8; bytes];
+    block.read(&mut raw)?;
+    let (pairs, _) = raw.as_chunks::<2>();
+    let wide: Vec<u16> = pairs
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .take_while(|unit| *unit != 0)
+        .collect();
+    if wide.len() >= TEXT_BUFFER_UNITS {
+        return Err(ControlTextError::ControlUnreadable(0));
+    }
+    Ok(ControlText {
+        text: String::from_utf16_lossy(&wide),
+        truncated: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     /// The check reads indexes only: the same index matches, a different one, an error (-1) or a
@@ -793,6 +865,42 @@ mod tests {
         assert_eq!(click_point((200, 24), 0, i32::from(i16::MIN) - 1), None);
         assert_eq!(click_point((200, 24), -1, 0), Some(0xFFFF));
         assert_eq!(click_point((200, 24), i32::from(i16::MIN), 0), Some(0x8000));
+    }
+
+    /// Vectors sb-1, sb-2, sb-3 and sb-4 on a bar holding one, two, three: part 2 is "two", part
+    /// 5 is past the count, part 0 is not a part, and a minimised window is still read.
+    #[test]
+    fn a_status_bar_part_is_read_as_the_vectors_say() {
+        let fixture = crate::autoitx::test_support::Window::status_bar(&["one", "two", "three"])
+            .expect("the status bar fixture");
+        let window = WindowId(fixture.window_id());
+        let text = |part| statusbar_text(window, part).map(|read| read.text);
+        assert_eq!(text(2), Ok("two".to_owned()));
+        assert_eq!(text(3), Ok("three".to_owned()));
+        assert_eq!(text(5), Err(ControlTextError::ControlNotFound));
+        assert_eq!(
+            text(4),
+            Err(ControlTextError::ControlNotFound),
+            "one past the count"
+        );
+        assert!(matches!(text(0), Err(ControlTextError::Unsupported(_))));
+        assert!(matches!(text(-1), Err(ControlTextError::Unsupported(_))));
+        assert!(matches!(
+            text(i32::MIN),
+            Err(ControlTextError::Unsupported(_))
+        ));
+        fixture.minimize();
+        assert_eq!(text(1), Ok("one".to_owned()), "minimised");
+    }
+
+    /// A window with no status bar has no part to read.
+    #[test]
+    fn a_window_without_a_status_bar_has_no_part() {
+        let fixture = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        assert_eq!(
+            statusbar_text(WindowId(fixture.window_id()), 1),
+            Err(ControlTextError::ControlNotFound)
+        );
     }
 
     /// The handle of the fixture's child with `id`.

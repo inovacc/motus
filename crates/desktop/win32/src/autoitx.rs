@@ -68,8 +68,12 @@ pub enum ControlTextError {
     Incompatible(&'static str),
     /// The window has no control the selector names.
     ControlNotFound,
-    /// The control exists and AutoItX could not read its text (`AU3_error` value).
+    /// The control exists and its text could not be read (the error code, or 0).
     ControlUnreadable(i32),
+    /// A request the reader does not settle (a status bar part 0 or below).
+    Unsupported(String),
+    /// The window's process is of another bitness: its structures are not read (R2.1).
+    Bitness,
 }
 
 impl ControlTextError {
@@ -88,11 +92,13 @@ impl ControlTextError {
             Self::Incompatible(_) => "autoitx_incompatible",
             Self::ControlNotFound => "control_not_found",
             Self::ControlUnreadable(_) => "control_unreadable",
+            Self::Unsupported(_) => "unsupported",
+            Self::Bitness => "bitness",
         }
     }
 
     /// Every code [`ControlTextError::code`] can return, for the callers that publish the list.
-    pub const CODES: [&'static str; 12] = [
+    pub const CODES: [&'static str; 14] = [
         "invalid",
         "window_gone",
         "window_not_responding",
@@ -105,6 +111,8 @@ impl ControlTextError {
         "autoitx_incompatible",
         "control_not_found",
         "control_unreadable",
+        "unsupported",
+        "bitness",
     ];
 
     /// Whether the request or the setup was wrong before anything was asked of the window
@@ -147,8 +155,13 @@ impl std::fmt::Display for ControlTextError {
             Self::Incompatible(symbol) => write!(f, "AutoItX is missing {symbol}"),
             Self::ControlNotFound => write!(f, "the window has no control that the selector names"),
             Self::ControlUnreadable(error) => {
-                write!(f, "AutoItX could not read the control text (error {error})")
+                write!(f, "the control text could not be read (error {error})")
             }
+            Self::Unsupported(what) => write!(f, "not supported: {what}"),
+            Self::Bitness => write!(
+                f,
+                "the window belongs to a 32-bit process; Motus reads the controls of 64-bit processes only"
+            ),
         }
     }
 }
@@ -924,7 +937,6 @@ pub fn frame_actions(style: u32, minimized: bool, maximized: bool) -> Vec<&'stat
 /// Reads the facts of the window. `controls` are the ones just listed, and `focus` the selector
 /// of the listed control that has the keyboard focus, if one has it.
 fn window_facts(
-    dll: &Library,
     hwnd: HWND,
     controls: &[Control],
     focus: Option<String>,
@@ -932,8 +944,7 @@ fn window_facts(
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClassNameW, GetClientRect, GetWindowLongW, IsIconic, IsZoomed,
     };
-    // SAFETY: the Win32 calls read properties of a window handle; the AutoItX signatures match
-    // AutoItX3_DLL.h and the buffer stays valid and writable for each call.
+    // SAFETY: the Win32 calls read properties of a window handle.
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         let mut rect = RECT::default();
@@ -957,26 +968,14 @@ fn window_facts(
             })
             .map(|c| c.selector.clone());
 
-        let get_status = dll
-            .get::<unsafe extern "system" fn(HWND, i32, PWSTR, i32)>(
-                b"AU3_StatusbarGetTextByHandle\0",
-            )
-            .map_err(|_| ControlTextError::Incompatible("AU3_StatusbarGetTextByHandle"))?;
-        let get_error = dll
-            .get::<unsafe extern "C" fn() -> i32>(b"AU3_error\0")
-            .map_err(|_| ControlTextError::Incompatible("AU3_error"))?;
-
-        let mut buffer = vec![0u16; 1024];
-        let size = i32::try_from(buffer.len()).unwrap_or(i32::MAX);
+        // Motus's own read, the AutoItX StatusbarGetText no longer (M-79 O13, behaviour B10).
         let mut status_bar = Vec::new();
         for part in 1..=MAX_STATUS_PARTS {
-            buffer.fill(0);
-            get_status(hwnd, part, PWSTR(buffer.as_mut_ptr()), size);
             // An error is the end of the parts, or a window with no status bar at all.
-            if get_error() != 0 {
-                break;
+            match crate::control::statusbar_text_of(hwnd, part) {
+                Ok(read) => status_bar.push(read.text),
+                Err(_) => break,
             }
-            status_bar.push(text_of(&buffer).text);
         }
         Ok(WindowFacts {
             class,
@@ -1233,7 +1232,7 @@ pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
                     items,
                 });
             }
-            let window = window_facts(dll, hwnd, &controls, focus)?;
+            let window = window_facts(hwnd, &controls, focus)?;
             Ok(Controls {
                 window,
                 controls,
@@ -1696,6 +1695,66 @@ pub mod test_support {
                 false,
                 Vec::new(),
             )
+        }
+
+        /// A window with a status bar (id 100) whose parts hold `parts`, in order, as the
+        /// observation fixture's bar (one, two, three).
+        pub fn status_bar(parts: &[&str]) -> Result<Self, String> {
+            const SB_SETPARTS: u32 = 0x0400 + 4;
+            const SB_SETTEXTW: u32 = 0x0400 + 11;
+            // SAFETY: loads a system library by name; it stays loaded for the process.
+            unsafe {
+                windows::Win32::System::LibraryLoader::LoadLibraryW(w!("comctl32.dll"))
+                    .map_err(|error| format!("load comctl32: {error}"))?;
+            }
+            let fixture = Self::styled(
+                WS_POPUP,
+                true,
+                vec![Child {
+                    class: "msctls_statusbar32",
+                    text: String::new(),
+                    style: WS_VISIBLE,
+                    id: 100,
+                    place: [0, 0, 0, 0],
+                    checked: false,
+                }],
+            )?;
+            let parent = HWND(fixture.window as isize as *mut core::ffi::c_void);
+            // SAFETY: a window of this process; a missing id gives an error.
+            let bar =
+                unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgItem(Some(parent), 100) }
+                    .map_err(|error| format!("the status bar: {error}"))?;
+            let edges: Vec<i32> = (1..=parts.len())
+                .map(|n| i32::try_from(n * 80).unwrap_or(i32::MAX))
+                .collect();
+            // SAFETY: synchronous sends to a window of this process; the array and the texts are
+            // NUL-terminated or sized, and outlive each call.
+            unsafe {
+                SendMessageW(
+                    bar,
+                    SB_SETPARTS,
+                    Some(WPARAM(edges.len())),
+                    Some(LPARAM(edges.as_ptr() as isize)),
+                );
+                for (index, text) in parts.iter().enumerate() {
+                    let text = wide(text);
+                    SendMessageW(
+                        bar,
+                        SB_SETTEXTW,
+                        Some(WPARAM(index)),
+                        Some(LPARAM(text.as_ptr() as isize)),
+                    );
+                }
+            }
+            Ok(fixture)
+        }
+
+        /// Minimises the window without activating anything.
+        pub fn minimize(&self) {
+            use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, ShowWindow};
+            let hwnd = HWND(self.window as isize as *mut core::ffi::c_void);
+            // SAFETY: a window of this process; its own thread answers.
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWMINNOACTIVE) };
         }
 
         fn with(children: Vec<Child>) -> Result<Self, String> {
@@ -2236,6 +2295,8 @@ mod tests {
             ControlTextError::Incompatible("AU3_Init"),
             ControlTextError::ControlNotFound,
             ControlTextError::ControlUnreadable(1),
+            ControlTextError::Unsupported("x".into()),
+            ControlTextError::Bitness,
         ];
         let codes: Vec<&str> = all.iter().map(ControlTextError::code).collect();
         assert_eq!(codes, ControlTextError::CODES);

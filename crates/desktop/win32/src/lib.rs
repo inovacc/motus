@@ -28,6 +28,7 @@ pub mod keycast;
 pub mod ocr;
 pub mod person;
 pub mod pipe;
+mod remote;
 pub mod serial;
 pub mod session;
 pub mod system;

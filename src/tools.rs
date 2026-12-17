@@ -9974,6 +9974,8 @@ mod tests {
             (E::Incompatible("AU3_Init"), "refused"),
             (E::ControlNotFound, "failed"),
             (E::ControlUnreadable(1), "failed"),
+            (E::Unsupported("x".into()), "refused"),
+            (E::Bitness, "refused"),
         ];
         assert_eq!(errors.len(), E::CODES.len());
         for ((error, status), code) in errors.into_iter().zip(E::CODES) {
