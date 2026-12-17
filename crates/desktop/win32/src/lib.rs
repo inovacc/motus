@@ -120,7 +120,8 @@ pub fn local_seconds_of_day() -> u32 {
 }
 
 /// This machine's local date `(year, month, day)` now, and how many minutes its clock is ahead of
-/// UTC (negative when behind), read from the two clocks one after the other (a read across midnight UTC may be off by one day).
+/// UTC (negative when behind), read from the two clocks one after the other: a read that crosses
+/// a minute or midnight between them may be off by that step.
 #[must_use]
 pub fn local_date_and_offset() -> ((u16, u16, u16), i32) {
     // SAFETY: GetSystemTime and GetLocalTime take no argument and always answer.
