@@ -941,6 +941,128 @@ pub(crate) fn list_view(
     }
 }
 
+/// The largest sibling index a tree path may name, plus one.
+const TREE_INDEX_MOST: usize = 10_000;
+
+/// The size of `TVITEMW` on x64.
+const TVITEM_BYTES: usize = 56;
+
+/// The bytes of a `TVITEMW` for x64 that asks for the text of `item` into `text`, a buffer of
+/// `units` UTF-16 units: mask `TVIF_TEXT`, hItem, pszText and cchTextMax, the rest zero.
+fn tree_item_bytes(item: usize, text: isize, units: i32) -> [u8; TVITEM_BYTES] {
+    const TVIF_TEXT: u32 = 0x0001;
+    let mut bytes = [0u8; TVITEM_BYTES];
+    bytes[0..4].copy_from_slice(&TVIF_TEXT.to_le_bytes());
+    bytes[8..16].copy_from_slice(&(item as u64).to_le_bytes());
+    bytes[24..32].copy_from_slice(&(text as i64).to_le_bytes());
+    bytes[32..36].copy_from_slice(&units.to_le_bytes());
+    bytes
+}
+
+/// The sibling indices of a path such as `#0|#2`, counted from 0 (B9). Any other form is
+/// `Unsupported`: items are not found by their text here.
+fn tree_path(path: &str) -> Result<Vec<usize>, ControlTextError> {
+    let unsupported = || ControlTextError::Unsupported(format!("tree path {path:?}"));
+    path.trim()
+        .split('|')
+        .map(|step| {
+            step.trim()
+                .strip_prefix('#')
+                .and_then(|index| index.parse::<usize>().ok())
+                // No list or tree here holds more items than this; a larger index is refused before it
+                // costs one message per sibling (Codex on #347).
+                .filter(|index| *index < TREE_INDEX_MOST)
+                .ok_or_else(unsupported)
+        })
+        .collect()
+}
+
+/// The item a path names, walking from the root with `TVM_GETNEXTITEM` (B9.1); collapsed items are
+/// walked too. `None` when the path names no item.
+fn tree_item(tree: HWND, path: &[usize]) -> Result<Option<usize>, ControlTextError> {
+    const TVM_GETNEXTITEM: u32 = 0x110A;
+    const TVGN_ROOT: usize = 0x0000;
+    const TVGN_NEXT: usize = 0x0001;
+    const TVGN_CHILD: usize = 0x0004;
+    let next = |code: usize, from: usize| {
+        crate::remote::send(tree, TVM_GETNEXTITEM, code, from.cast_signed())
+    };
+    let mut item = 0usize;
+    for (depth, index) in path.iter().enumerate() {
+        item = if depth == 0 {
+            next(TVGN_ROOT, 0)?
+        } else {
+            next(TVGN_CHILD, item)?
+        };
+        for _ in 0..*index {
+            if item == 0 {
+                break;
+            }
+            item = next(TVGN_NEXT, item)?;
+        }
+        if item == 0 {
+            return Ok(None);
+        }
+    }
+    Ok((item != 0).then_some(item))
+}
+
+/// One question to a tree view (behaviour B9 of the specification, M-79 O12), answered as
+/// AutoItX's `ControlTreeView` answers it:
+/// - `Exists path`: `1` or `0`.
+/// - `GetText path`: the item's text, read through a block in the window's process (B2); no such
+///   item is `ControlNotFound`.
+///
+/// Any other command is `Unsupported`.
+pub(crate) fn tree_view(tree: HWND, command: &str, path: &str) -> Result<String, ControlTextError> {
+    const TVM_GETITEMW: u32 = 0x113E;
+    match command {
+        "Exists" => {
+            let steps = tree_path(path)?;
+            Ok(if tree_item(tree, &steps)?.is_some() {
+                "1"
+            } else {
+                "0"
+            }
+            .to_owned())
+        }
+        "GetText" => {
+            let steps = tree_path(path)?;
+            let Some(item) = tree_item(tree, &steps)? else {
+                return Err(ControlTextError::ControlNotFound);
+            };
+            let units = i32::try_from(TEXT_BUFFER_UNITS).unwrap_or(i32::MAX);
+            let text_bytes = TEXT_BUFFER_UNITS
+                .checked_mul(2)
+                .ok_or(ControlTextError::ControlUnreadable(0))?;
+            let bytes = TVITEM_BYTES
+                .checked_add(text_bytes)
+                .ok_or(ControlTextError::ControlUnreadable(0))?;
+            let mut block = crate::remote::Block::open(tree, bytes)?;
+            let text_at = block
+                .address()
+                .checked_add(isize::try_from(TVITEM_BYTES).unwrap_or(isize::MAX))
+                .ok_or(ControlTextError::ControlUnreadable(0))?;
+            let mut first = vec![0u8; bytes];
+            first[..TVITEM_BYTES].copy_from_slice(&tree_item_bytes(item, text_at, units));
+            block.write(&first)?;
+            if block.send(tree, TVM_GETITEMW, 0)? == 0 {
+                return Err(ControlTextError::ControlUnreadable(0));
+            }
+            let mut raw = vec![0u8; bytes];
+            block.read(&mut raw)?;
+            let (pairs, _) = raw[TVITEM_BYTES..].as_chunks::<2>();
+            let wide: Vec<u16> = pairs
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
+                .take_while(|unit| *unit != 0)
+                .collect();
+            Ok(String::from_utf16_lossy(&wide))
+        }
+        other => Err(ControlTextError::Unsupported(format!("TreeView {other:?}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// The check reads indexes only: the same index matches, a different one, an error (-1) or a
@@ -957,6 +1079,60 @@ mod tests {
     }
 
     use super::*;
+
+    /// Vectors tv-1 to tv-4 on the tree fixture (Root with Child A and Child B, then Other, never
+    /// expanded): an item that exists and one that does not, a text, and no such item.
+    #[test]
+    fn a_tree_view_answers_as_the_vectors_say() {
+        let fixture = crate::autoitx::test_support::Window::lists().expect("the list fixture");
+        let tree = child(&fixture, 101);
+        let ask = |command, path| tree_view(tree, command, path);
+        assert_eq!(
+            ask("Exists", "#0|#1"),
+            Ok("1".to_owned()),
+            "collapsed, still walked"
+        );
+        assert_eq!(
+            ask("Exists", "#0|#2"),
+            Ok("0".to_owned()),
+            "one past the children"
+        );
+        assert_eq!(
+            ask("Exists", "#2"),
+            Ok("0".to_owned()),
+            "one past the roots"
+        );
+        assert_eq!(
+            ask("Exists", "#1|#0"),
+            Ok("0".to_owned()),
+            "a leaf has no child"
+        );
+        assert_eq!(ask("GetText", "#0|#1"), Ok("Child B".to_owned()));
+        assert_eq!(ask("GetText", "#0"), Ok("Root".to_owned()));
+        assert_eq!(ask("GetText", "#1"), Ok("Other".to_owned()));
+        assert_eq!(ask("GetText", "#5"), Err(ControlTextError::ControlNotFound));
+        for path in ["", "Root", "#", "#-1", "#0|", "0", "#10000"] {
+            assert!(
+                matches!(ask("GetText", path), Err(ControlTextError::Unsupported(_))),
+                "{path:?}"
+            );
+        }
+        assert!(matches!(
+            ask("Expand", "#0"),
+            Err(ControlTextError::Unsupported(_))
+        ));
+    }
+
+    /// The item asks for its own text into the given buffer, the rest zero.
+    #[test]
+    fn a_tree_item_names_the_item_and_the_buffer() {
+        let item = tree_item_bytes(0xABCD, 0x1000, 64);
+        assert_eq!(item[0..4], 1u32.to_le_bytes());
+        assert_eq!(item[8..16], 0xABCDu64.to_le_bytes());
+        assert_eq!(item[24..32], 0x1000i64.to_le_bytes());
+        assert_eq!(item[32..36], 64i32.to_le_bytes());
+        assert!(item[36..].iter().all(|byte| *byte == 0));
+    }
 
     /// Vectors lv-1 to lv-7 on the list fixture (columns Name and Size; rows a.txt / 1 KB and
     /// b.txt / 2 KB): the counts, a cell, a row past the count, and the selection with none, one
