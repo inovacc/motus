@@ -225,6 +225,22 @@ pub fn focused_classnn(window: WindowId) -> String {
 
 /// [`focused_classnn`] for a window handle already checked.
 pub(crate) fn focused_classnn_of(window: HWND) -> String {
+    let Some(focus) = focused_child(window) else {
+        return String::new();
+    };
+    let mut seen: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    for (control, class) in children(window) {
+        let instance = seen.entry(class.to_ascii_lowercase()).or_insert(0);
+        *instance += 1;
+        if control == focus {
+            return format!("{class}{instance}");
+        }
+    }
+    String::new()
+}
+
+/// The control of `window` that has the keyboard focus, if the focus is inside it.
+pub(crate) fn focused_child(window: HWND) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, IsChild,
     };
@@ -237,23 +253,12 @@ pub(crate) fn focused_classnn_of(window: HWND) -> String {
     let focus = unsafe {
         let thread = GetWindowThreadProcessId(window, None);
         if thread == 0 || GetGUIThreadInfo(thread, &mut info).is_err() {
-            return String::new();
+            return None;
         }
         info.hwndFocus
     };
     // SAFETY: both are window handles; IsChild answers false for a handle that is gone.
-    if focus.is_invalid() || !unsafe { IsChild(window, focus) }.as_bool() {
-        return String::new();
-    }
-    let mut seen: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
-    for (control, class) in children(window) {
-        let instance = seen.entry(class.to_ascii_lowercase()).or_insert(0);
-        *instance += 1;
-        if control == focus {
-            return format!("{class}{instance}");
-        }
-    }
-    String::new()
+    (!focus.is_invalid() && unsafe { IsChild(window, focus) }.as_bool()).then_some(focus)
 }
 
 /// One control in [`window_map`]: its class, its number among the controls of that class (from
