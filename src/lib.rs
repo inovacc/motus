@@ -1542,7 +1542,9 @@ pub fn quiz(lines: Lines) -> Outcome {
     std::fs::create_dir_all(&folder)?;
     let last = quiz::last_number(&folder);
     // A question read again is not a new one (design 5.3): the last file of the day with the
-    // same fingerprint is the question.
+    // same fingerprint is the question. Only the last: the same text after another question is a
+    // new instance (design 5.3, "two identical questions may be distinct instances"), since a read
+    // carries no page identity yet to tell them apart (Codex on #352, kept on purpose).
     let print = quiz::fingerprint(&read);
     if last > 0
         && let Ok(text) = std::fs::read_to_string(quiz::question_file(&folder, last))
