@@ -667,10 +667,13 @@ impl Tools {
         F: FnOnce(Arc<Desktop>, Caller) -> Fut,
         Fut: Future<Output = ToolOutcome>,
     {
-        match self.admit_at(name, caller, win32::tick_ms()) {
+        let started = std::time::Instant::now();
+        let outcome = match self.admit_at(name, caller, win32::tick_ms()) {
             Ok(_) => body(Arc::clone(&self.desktop), caller.clone()).await,
             Err(refused) => refused,
-        }
+        };
+        self.log_call(&caller.label(), name, outcome.code(), started);
+        outcome
     }
 
     /// As [`Self::gated`], for a tool whose class depends on what the call asks for: `arguments`
@@ -686,10 +689,13 @@ impl Tools {
         F: FnOnce(Arc<Desktop>, Caller) -> Fut,
         Fut: Future<Output = ToolOutcome>,
     {
-        match self.admit_call(name, arguments, caller, win32::tick_ms()) {
+        let started = std::time::Instant::now();
+        let outcome = match self.admit_call(name, arguments, caller, win32::tick_ms()) {
             Ok(_) => body(Arc::clone(&self.desktop), caller.clone()).await,
             Err(refused) => refused,
-        }
+        };
+        self.log_call(&caller.label(), name, outcome.code(), started);
+        outcome
     }
 
     /// Runs tool `name` with `arguments` for `caller`: the gate, then the arguments, then the
@@ -700,6 +706,39 @@ impl Tools {
         arguments: Value,
         caller: Caller,
     ) -> ToolOutcome {
+        let started = std::time::Instant::now();
+        let label = caller.label();
+        let outcome = self.dispatch_unlogged(name, arguments, caller).await;
+        self.log_call(&label, name, outcome.code(), started);
+        outcome
+    }
+
+    /// The log of every call (M-83): who, which tool, how it ended and how long it took; never an
+    /// argument. Every way into a tool (the MCP methods through [`Self::gated`] and
+    /// [`Self::gated_call`], `motus tool` and the rest through [`Self::dispatch`]) ends here once.
+    pub(crate) fn log_call(
+        &self,
+        caller: &str,
+        name: &str,
+        code: &str,
+        started: std::time::Instant,
+    ) {
+        if let Some(trail) = &self.guard.trail {
+            crate::calls::record(
+                &crate::calls::beside(trail),
+                &crate::calls::entry(
+                    crate::coordination::Now::real().unix_ms,
+                    caller,
+                    name,
+                    code,
+                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    None,
+                ),
+            );
+        }
+    }
+
+    async fn dispatch_unlogged(&self, name: &str, arguments: Value, caller: Caller) -> ToolOutcome {
         let entry = match self.admit_call(name, &arguments, &caller, win32::tick_ms()) {
             Ok(entry) => entry,
             Err(refused) => return refused,
@@ -764,16 +803,20 @@ const RMCP_ARGUMENTS_REFUSED: &str = "failed to deserialize parameters:";
 /// answered with rmcp's plain text, no `code`, so a harness could not tell a refusal from a done
 /// act. That answer becomes Motus's own refusal: `invalid`, with the parser's reason. Any other
 /// result is left as it is.
-pub(crate) fn refuse_unparsed_arguments(tool: &str, result: &mut rmcp::model::CallToolResult) {
+/// True when the call was refused here: its arguments never reached the tool (nor its gate).
+pub(crate) fn refuse_unparsed_arguments(
+    tool: &str,
+    result: &mut rmcp::model::CallToolResult,
+) -> bool {
     if result.is_error != Some(true) || result.content.len() != 1 {
-        return;
+        return false;
     }
     let Some(why) = result.content[0]
         .as_text()
         .and_then(|text| text.text.strip_prefix(RMCP_ARGUMENTS_REFUSED))
         .map(|why| why.trim().to_owned())
     else {
-        return;
+        return false;
     };
     let report = code::refused(
         tool,
@@ -782,6 +825,7 @@ pub(crate) fn refuse_unparsed_arguments(tool: &str, result: &mut rmcp::model::Ca
     result.content = vec![rmcp::model::ContentBlock::text(
         serde_json::to_string_pretty(&report).unwrap_or_default(),
     )];
+    true
 }
 
 pub(crate) fn note_ignored_in(
@@ -1946,6 +1990,8 @@ impl crate::agent::World for LiveTools {
     }
 
     async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+        let started = std::time::Instant::now();
+        let answer: Value = async {
         if tool == "agent_run" {
             return self.start_agent(arguments).await;
         }
@@ -2137,6 +2183,23 @@ impl crate::agent::World for LiveTools {
             if let Some(known) = known {
                 answer["noted_before_about_this_application"] = json!(known);
             }
+        }
+        answer
+    }
+    .await;
+        // The log of every call (M-83): this operation's agent, the tool, how it ended; no argument.
+        if let Some(trail) = &self.guard.trail {
+            crate::calls::record(
+                &crate::calls::beside(trail),
+                &crate::calls::entry(
+                    crate::coordination::Now::real().unix_ms,
+                    &self.caller.label(),
+                    tool,
+                    answer["code"].as_str().unwrap_or(crate::code::OK),
+                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    Some(&self.operation_id),
+                ),
+            );
         }
         answer
     }
@@ -7101,7 +7164,8 @@ mod argument_tests {
             ),
         ] {
             let mut result = CallToolResult::error(vec![ContentBlock::text(said)]);
-            super::refuse_unparsed_arguments(tool, &mut result);
+            // M-83: the router logs the call when this says it refused it.
+            assert!(super::refuse_unparsed_arguments(tool, &mut result));
             let report = answer(&result);
             assert_eq!(report["action"], tool);
             assert_eq!(report["status"], "refused");
@@ -7120,12 +7184,12 @@ mod argument_tests {
     #[test]
     fn other_answers_are_left_as_they_are() {
         let mut own = CallToolResult::error(vec![ContentBlock::text("{\"code\":\"busy\"}")]);
-        super::refuse_unparsed_arguments("wait_change", &mut own);
+        assert!(!super::refuse_unparsed_arguments("wait_change", &mut own));
         assert_eq!(answer(&own)["code"], "busy");
         let mut done = CallToolResult::success(vec![ContentBlock::text(
             "failed to deserialize parameters: but not an error",
         )]);
-        super::refuse_unparsed_arguments("wait_change", &mut done);
+        assert!(!super::refuse_unparsed_arguments("wait_change", &mut done));
         assert!(
             done.content[0]
                 .as_text()
@@ -9943,6 +10007,79 @@ mod tests {
                 entry.name
             );
         }
+    }
+
+    /// M-83: every call through dispatch is logged, a refused one too, with its caller, tool and
+    /// code, and never an argument.
+    #[tokio::test]
+    async fn every_dispatched_call_is_logged_with_who_and_what_and_never_its_arguments() {
+        let dir = std::env::temp_dir().join(format!("motus-calls-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let guard = crate::policy::Guard {
+            policy: crate::policy::Policy {
+                level: 0,
+                callers: Default::default(),
+                programs: Default::default(),
+            },
+            trail: Some(dir.join("audit.jsonl")),
+            approvals: None,
+        };
+        let tools = Tools::new(testing::desktop()).with_guard(guard);
+        let secret = "do-not-log-this-text";
+        tools
+            .dispatch("status", json!({}), Caller::local("s", Some("legein")))
+            .await;
+        tools
+            .dispatch(
+                "keyboard_type_text",
+                json!({ "text": secret }),
+                Caller::local("s", Some("legein")),
+            )
+            .await;
+        let logged = std::fs::read_to_string(dir.join("calls.jsonl")).expect("calls.jsonl");
+        assert!(!logged.contains(secret), "{logged}");
+        let calls = crate::calls::read(&dir.join("calls.jsonl"), None, 10);
+        let seen: Vec<(&str, &str)> = calls
+            .iter()
+            .map(|c| (c["tool"].as_str().unwrap(), c["code"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("status", calls[0]["code"].as_str().unwrap()),
+                ("keyboard_type_text", code::POLICY_DENIED)
+            ],
+            "{logged}"
+        );
+        assert!(calls.iter().all(|c| c["caller"] == calls[0]["caller"]));
+        assert!(
+            calls[0]["caller"].as_str().unwrap().contains("legein"),
+            "{logged}"
+        );
+        // The MCP methods do not go through dispatch: they call gated and gated_call.
+        tools
+            .gated("status", &Caller::local("s", Some("amber")), |_, _| async {
+                ToolOutcome::of(json!({ "status": "ok" }))
+            })
+            .await;
+        tools
+            .gated_call(
+                "mouse_move",
+                &json!({}),
+                &Caller::local("s", Some("amber")),
+                |_, _| async { ToolOutcome::of(json!({ "status": "ok" })) },
+            )
+            .await;
+        let calls = crate::calls::read(&dir.join("calls.jsonl"), None, 10);
+        let last: Vec<(&str, &str)> = calls[2..]
+            .iter()
+            .map(|c| (c["tool"].as_str().unwrap(), c["code"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            last,
+            [("status", "ok"), ("mouse_move", code::POLICY_DENIED)]
+        );
+        assert!(calls[2]["caller"].as_str().unwrap().contains("amber"));
     }
 
     #[tokio::test]

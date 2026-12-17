@@ -1050,6 +1050,24 @@ pub trait Forward: Send + Sync + 'static {
 
 /// The MCP server that has no engine: it publishes and runs the tools of a [`Forward`]. It never
 /// falls back to an engine of its own in the middle of a session.
+/// M-83: a call the forwarding server refuses itself never reaches the running Motus, whose
+/// handler writes the calls log; it is written here, in the same file of the same data folder.
+fn log_refused_here(client: Option<&str>, tool: &str, code: &str) {
+    if let Ok(paths) = crate::config::Paths::locate() {
+        crate::calls::record(
+            &crate::calls::beside(&paths.audit),
+            &crate::calls::entry(
+                crate::coordination::Now::real().unix_ms,
+                &Caller::local("stdio", client).label(),
+                tool,
+                code,
+                0,
+                None,
+            ),
+        );
+    }
+}
+
 pub(crate) struct ForwardMcp {
     forward: Arc<dyn Forward>,
     /// The version of the running Motus, given to the client as the server's: the tools it
@@ -1140,7 +1158,18 @@ impl ServerHandler for ForwardMcp {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
-        let arguments = evidence_arguments(&request.uri)?;
+        let arguments = match evidence_arguments(&request.uri) {
+            Ok(arguments) => arguments,
+            Err(error) => {
+                // M-83: refused here, so the running Motus never sees it; logged in the same file.
+                log_refused_here(
+                    declared_client(&context).as_deref(),
+                    "motus_operation",
+                    crate::code::INVALID,
+                );
+                return Err(error);
+            }
+        };
         match self
             .forward
             .call("motus_operation", arguments, declared_client(&context))
@@ -1150,6 +1179,11 @@ impl ServerHandler for ForwardMcp {
             Err(_) => {
                 // The text of the error comes from the other end of the pipe: not logged, not passed on.
                 tracing::warn!("forwarded resource read failed");
+                log_refused_here(
+                    declared_client(&context).as_deref(),
+                    "motus_operation",
+                    crate::calls::WENT_AWAY,
+                );
                 Err(McpError::internal_error(WENT_AWAY_LIST, None))
             }
         }
@@ -1186,20 +1220,23 @@ impl ServerHandler for ForwardMcp {
         match self.forward.tools().await {
             Ok(infos) => {
                 if let Some(error) = unknown_tool(&infos, &tool) {
+                    log_refused_here(client.as_deref(), &tool, crate::code::INVALID);
                     return Err(error);
                 }
             }
             Err(_) => {
                 tracing::warn!(tool = %tool, "forwarded call failed");
+                log_refused_here(client.as_deref(), &tool, crate::calls::WENT_AWAY);
                 return Ok(went_away(&tool).into());
             }
         }
-        let result = match self.forward.call(&tool, arguments, client).await {
+        let result = match self.forward.call(&tool, arguments, client.clone()).await {
             Ok(outcome) => tool_result(&tool, &outcome),
             Err(_) => {
                 // The text of the error comes from the other end of the pipe: only the tool's
                 // name is logged, and the client reads a fixed message.
                 tracing::warn!(tool = %tool, "forwarded call failed");
+                log_refused_here(client.as_deref(), &tool, crate::calls::WENT_AWAY);
                 went_away(&tool)
             }
         };
@@ -2137,9 +2174,24 @@ impl ServerHandler for MotusMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         let uri = request.uri;
-        let args: StoredOperationArgs = serde_json::from_value(evidence_arguments(&uri)?)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let caller = Caller::local(self.session.clone(), declared_client(&context).as_deref());
+        let started = std::time::Instant::now();
+        // M-83: a resource address that names no evidence is refused before the gate, so it is
+        // logged here.
+        let args: StoredOperationArgs = match evidence_arguments(&uri).and_then(|value| {
+            serde_json::from_value(value).map_err(|e| McpError::internal_error(e.to_string(), None))
+        }) {
+            Ok(args) => args,
+            Err(error) => {
+                self.tools.log_call(
+                    &caller.label(),
+                    "motus_operation",
+                    crate::code::INVALID,
+                    started,
+                );
+                return Err(error);
+            }
+        };
         let outcome = self
             .tools
             .gated("motus_operation", &caller, |d, c| async move {
@@ -2186,10 +2238,24 @@ impl ServerHandler for MotusMcp {
             _ => Vec::new(),
         };
         let tool = request.name.to_string();
+        let started = std::time::Instant::now();
+        let label = serving.caller().label();
         let call = ToolCallContext::new(&serving, request, context);
-        let mut response = self.tool_router.call(call).await?;
-        if let CallToolResponse::Complete(result) = &mut response {
-            crate::tools::refuse_unparsed_arguments(&tool, result);
+        // M-83: a call refused before its tool runs (arguments that do not fit the schema, an
+        // unknown tool) never reaches gated or dispatch, so it is logged here.
+        let mut response = match self.tool_router.call(call).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.tools
+                    .log_call(&label, &tool, crate::code::INVALID, started);
+                return Err(error);
+            }
+        };
+        if let CallToolResponse::Complete(result) = &mut response
+            && crate::tools::refuse_unparsed_arguments(&tool, result)
+        {
+            self.tools
+                .log_call(&label, &tool, crate::code::INVALID, started);
         }
         if let (false, CallToolResponse::Complete(result)) = (unknown.is_empty(), &mut response) {
             crate::tools::note_ignored_in(&tool, &mut result.content, &unknown);

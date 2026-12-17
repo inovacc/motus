@@ -118,6 +118,11 @@ fn main() -> ExitCode {
         ),
         Command::Panel { open } => motus::panel(out, open),
         Command::Trail { tool, denied, most } => motus::trail(out, tool, denied, most),
+        Command::Calls {
+            caller,
+            most,
+            follow,
+        } => motus::calls(out, caller, most, follow),
         Command::Acquisitions {
             action: commands::AcquisitionsAction::Resume { id },
         } => motus::acquisition_resume(out, id),
