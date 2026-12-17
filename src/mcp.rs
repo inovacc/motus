@@ -2137,9 +2137,24 @@ impl ServerHandler for MotusMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         let uri = request.uri;
-        let args: StoredOperationArgs = serde_json::from_value(evidence_arguments(&uri)?)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let caller = Caller::local(self.session.clone(), declared_client(&context).as_deref());
+        let started = std::time::Instant::now();
+        // M-83: a resource address that names no evidence is refused before the gate, so it is
+        // logged here.
+        let args: StoredOperationArgs = match evidence_arguments(&uri).and_then(|value| {
+            serde_json::from_value(value).map_err(|e| McpError::internal_error(e.to_string(), None))
+        }) {
+            Ok(args) => args,
+            Err(error) => {
+                self.tools.log_call(
+                    &caller.label(),
+                    "motus_operation",
+                    crate::code::INVALID,
+                    started,
+                );
+                return Err(error);
+            }
+        };
         let outcome = self
             .tools
             .gated("motus_operation", &caller, |d, c| async move {
