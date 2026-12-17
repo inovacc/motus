@@ -125,7 +125,7 @@ pub fn by_place(selector: &str) -> Option<(Option<String>, [Option<i32>; 4], usi
 }
 
 /// Where `control` is in the client area of `window`, and its size: x, y, width, height.
-fn placed_at(window: HWND, control: HWND) -> Option<[i32; 4]> {
+pub(crate) fn placed_at(window: HWND, control: HWND) -> Option<[i32; 4]> {
     use windows::Win32::Foundation::{POINT, RECT};
     let mut rect = RECT::default();
     // SAFETY: writes one RECT that outlives the call; a handle that is gone gives an error.
@@ -192,7 +192,7 @@ pub fn by_id(selector: &str) -> Option<(Option<String>, i32, usize)> {
 }
 
 /// Every control of the window, in the order Windows enumerates them, with its class.
-fn children(window: HWND) -> Vec<(HWND, String)> {
+pub(crate) fn children(window: HWND) -> Vec<(HWND, String)> {
     unsafe extern "system" fn each(child: HWND, found: LPARAM) -> BOOL {
         // SAFETY: `found` is the vector the call below passes, alive for the whole enumeration.
         let found = unsafe { &mut *(found.0 as *mut Vec<(HWND, String)>) };
@@ -600,7 +600,7 @@ pub fn control_act(
 }
 
 /// The text of one control, as one read of at most 32 767 UTF-16 units.
-fn read_text(control: HWND) -> Result<ControlText, ControlTextError> {
+pub(crate) fn read_text(control: HWND) -> Result<ControlText, ControlTextError> {
     let mut buffer = vec![0u16; TEXT_BUFFER_UNITS];
     let mut copied = 0usize;
     // SAFETY: WM_GETTEXT writes at most `wparam` units into the buffer, which outlives the
