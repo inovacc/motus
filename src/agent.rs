@@ -1508,13 +1508,26 @@ fn changed_lines(before: &Value, after: &Value) -> Option<Value> {
         if same > new.len() {
             return None;
         }
-        let shift = top(&old[up])? - top(&new[0])?;
+        let shift = top(&old[up])?.checked_sub(top(&new[0])?)?;
+        // The same text, at the same left and right, its top and bottom `shift` pixels higher
+        // (Codex: a place is checked whole, and a subtraction that overflows is no move).
+        let moved_by = |a: &Value, b: &Value| -> bool {
+            let (Some(a), Some(b)) = (a["place"].as_array(), b["place"].as_array()) else {
+                return false;
+            };
+            let at = |p: &[Value], i: usize| p.get(i).and_then(Value::as_i64);
+            a.len() == 4
+                && b.len() == 4
+                && at(a, 0) == at(b, 0)
+                && at(a, 2) == at(b, 2)
+                && [1, 3].iter().all(|&i| {
+                    at(a, i).zip(at(b, i)).and_then(|(a, b)| a.checked_sub(b)) == Some(shift)
+                })
+        };
         old[up..]
             .iter()
             .zip(&new[..same])
-            .all(|(a, b)| {
-                text(a) == text(b) && top(a).zip(top(b)).is_some_and(|(a, b)| a - b == shift)
-            })
+            .all(|(a, b)| text(a) == text(b) && moved_by(a, b))
             .then_some(shift)
     };
     let mut ups = (1..old.len()).filter_map(|up| moves(up).map(|shift| (up, shift)));
@@ -1541,7 +1554,13 @@ fn changed_lines(before: &Value, after: &Value) -> Option<Value> {
         "lines": lines,
     });
     changes["note"] = json!(if up == 0 {
-        let gone = old.len().saturating_sub(new.len());
+        // Lines are said to be gone only when every line of the window now is one already seen
+        // (Codex): a shorter reading that also changed a line may have lost others or not.
+        let gone = if same == new.len() {
+            old.len().saturating_sub(new.len())
+        } else {
+            0
+        };
         if gone > 0 {
             changes["lines_gone"] = json!(gone);
         }
@@ -10787,6 +10806,28 @@ a" })]
             ),
             (Some(16), Some(4))
         );
+        // Shorter and changed: nothing is said about lines gone (Codex, round 2).
+        let mut fewer_changed = fewer.clone();
+        fewer_changed[15] = "PS C:\\w> typed".to_owned();
+        let changed =
+            changed_lines(&reading(&old, false), &reading(&fewer_changed, false)).unwrap();
+        assert_eq!(
+            (
+                changed["lines_unchanged"].as_u64(),
+                changed["lines_gone"].as_u64()
+            ),
+            (Some(15), None)
+        );
+        // A place at the edge of i64 is no move, never an overflow.
+        let mut edge = reading(&new, false);
+        edge["lines"][0]["place"] = json!([0, i64::MIN, 10, 1]);
+        let mut far = reading(&old, false);
+        far["lines"][3]["place"] = json!([0, i64::MAX, 10, 4]);
+        assert!(changed_lines(&far, &edge).is_none());
+        // A line that moved up but also sideways is not the same line.
+        let mut sideways = reading(&new, false);
+        sideways["lines"][5]["place"] = json!([3, 5, 10, 6]);
+        assert!(changed_lines(&reading(&old, false), &sideways).is_none());
         // An earlier answer of changes of the same window becomes one line; another window's stays.
         let mut messages = vec![
             json!({ "content": "a" }),
