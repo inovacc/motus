@@ -199,7 +199,7 @@ pub(crate) fn answer(name: &str, launcher: u32, window: Option<(i64, u32)>) -> V
         Some((id, owner)) => json!({
             "action": "program_start", "status": "completed", "code": crate::code::OK,
             "program": name, "pid": owner, "window": id,
-            "close": { "tool": "windows_close", "arguments": { "window": id } },
+            "close": { "tool": "windows_close", "arguments": { "window_id": id } },
             "detail": "to end it: windows_close with this window; never by title, never by ending its process",
         }),
         None => json!({
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(reply["pid"], 20);
         assert_eq!(reply["window"], 77);
         assert_eq!(reply["close"]["tool"], "windows_close");
-        assert_eq!(reply["close"]["arguments"], json!({ "window": 77 }));
+        assert_eq!(reply["close"]["arguments"], json!({ "window_id": 77 }));
         assert!(reply["detail"].as_str().unwrap().contains("never by title"));
         // No window seen: nothing to close is offered, and the launcher is the only pid known.
         let none = answer("pwsh", 10, None);

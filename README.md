@@ -93,7 +93,7 @@ motus do "Open Notepad and write hello"
 
 A console or program Motus opens (`program_start`) answers its window and `close`: end it with `windows_close`
 on that window, as its close button does. Never end it by window title (`taskkill /FI "WINDOWTITLE …"`) or by
-ending `WindowsTerminal.exe`: one Windows Terminal process holds every window and tab of the person, and on
+ending `WindowsTerminal.exe`: Windows Terminal can run many windows and tabs of the person in one process, and on
 2026-12-17 a `taskkill` by title ended every session of the machine (BUG-200).
 
 Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What it cannot do yet:
