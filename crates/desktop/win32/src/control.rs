@@ -462,9 +462,6 @@ pub fn control_act(
     use windows::Win32::UI::WindowsAndMessaging::IsWindow;
     const BM_CLICK: u32 = 0x00F5;
     const WM_SETTEXT: u32 = 0x000C;
-    if act == Act::Press {
-        return None;
-    }
     if selector.is_empty()
         || selector.contains('\0')
         || selector.encode_utf16().count() > crate::autoitx::MAX_SELECTOR_UNITS
@@ -486,6 +483,10 @@ pub fn control_act(
                 act: act.name(),
             }));
         }
+    }
+    // A press is Motus's own from the click to the look after it (M-79, B6).
+    if act == Act::Press {
+        return Some(crate::autoitx::press_and_see(hwnd, control));
     }
     let wanted = value.unwrap_or("");
     let wide: Vec<u16> = wanted.encode_utf16().chain(Some(0)).collect();
@@ -1996,8 +1997,12 @@ mod tests {
             control_text(window, "[ID:102]").unwrap().unwrap().text,
             "Green"
         );
-        // Press is AutoItX's; an unknown selector form is too.
-        assert_eq!(control_act(window, "[ID:101]", Act::Press, None), None);
+        // A press is Motus's own now (M-79): a check box does not take one. An unknown selector
+        // form is still AutoItX's.
+        assert!(matches!(
+            control_act(window, "[ID:101]", Act::Press, None),
+            Some(Err(ActError::NotAvailable { .. }))
+        ));
         assert_eq!(
             control_act(window, "[REGEXPCLASS:Ed.*]", Act::Check, None),
             None
