@@ -72,31 +72,30 @@ pub fn now() -> Mode {
 }
 
 /// What the person reads when an act starts with the glow down (BACKLOG M-44): the act and its
-/// mode, in the language of the tray. Never typed text, a window title or screen content.
+/// mode, in English (operator, 2026-12-17). Never typed text, a window title or screen content.
 pub fn act_sentence(kind: &str, mode: Mode) -> String {
     let act = match kind {
-        "mouse_move" => "Mover el puntero",
-        "mouse_click" => "Clic",
-        "mouse_double_click" => "Doble clic",
-        "mouse_scroll" => "Desplazar",
-        "mouse_drag" => "Arrastrar",
-        "keyboard_type_text" => "Escribir texto",
-        "keyboard_press_keys" => "Pulsar teclas",
-        "keyboard_hold_keys" => "Mantener teclas pulsadas",
-        "windows_activate" => "Traer una ventana al frente",
-        "windows_minimize" => "Minimizar una ventana",
-        "windows_set_state" => "Cambiar el tamaño de una ventana",
-        "windows_move" => "Mover una ventana",
-        "windows_close" => "Cerrar una ventana",
-        "windows_control_act" => "Actuar sobre un control",
-        "windows_set_topmost" => "Fijar una ventana encima",
-        "clipboard_paste" => "Pegar",
-        _ => "Actuar en el escritorio",
+        // A click is not named: it is seen where it lands (operator, 2026-12-17).
+        "mouse_move" => "Move the pointer",
+        "mouse_scroll" => "Scroll",
+        "mouse_drag" => "Drag",
+        "keyboard_type_text" => "Type text",
+        "keyboard_press_keys" => "Press keys",
+        "keyboard_hold_keys" => "Hold keys down",
+        "windows_activate" => "Bring a window to the front",
+        "windows_minimize" => "Minimize a window",
+        "windows_set_state" => "Resize a window",
+        "windows_move" => "Move a window",
+        "windows_close" => "Close a window",
+        "windows_control_act" => "Use a control",
+        "windows_set_topmost" => "Keep a window on top",
+        "clipboard_paste" => "Paste",
+        _ => "Act on the desktop",
     };
     let mode = match mode {
-        Mode::Tools => "modo herramientas",
-        Mode::Hybrid => "modo híbrido",
-        Mode::Agent => "modo agente",
+        Mode::Tools => "tools mode",
+        Mode::Hybrid => "hybrid mode",
+        Mode::Agent => "agent mode",
     };
     format!("{act} · {mode}")
 }
@@ -220,19 +219,19 @@ mod tests {
     fn the_notice_names_the_act_and_its_mode_and_nothing_else() {
         assert_eq!(
             act_sentence("mouse_click", Mode::Tools),
-            "Clic · modo herramientas"
+            "Act on the desktop · tools mode"
         );
         assert_eq!(
             act_sentence("windows_set_state", Mode::Hybrid),
-            "Cambiar el tamaño de una ventana · modo híbrido"
+            "Resize a window · hybrid mode"
         );
         assert_eq!(
             act_sentence("keyboard_type_text", Mode::Agent),
-            "Escribir texto · modo agente"
+            "Type text · agent mode"
         );
         assert_eq!(
             act_sentence("", Mode::Agent),
-            "Actuar en el escritorio · modo agente"
+            "Act on the desktop · agent mode"
         );
     }
 

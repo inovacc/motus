@@ -10358,8 +10358,8 @@ mod tests {
         let before = Arc::clone(&said);
         let seen = tools
             .gated_call(
-                "mouse_click",
-                &json!({ "x": 1, "y": 1 }),
+                "mouse_scroll",
+                &json!({ "x": 1, "y": 1, "dy": -1 }),
                 &Caller::local("s", None),
                 |_, _| async move {
                     ToolOutcome::of(
@@ -10369,7 +10369,7 @@ mod tests {
             )
             .await;
         assert_eq!(seen.report["lines"], 1, "{}", seen.report);
-        assert_eq!(said.lock().unwrap().as_slice(), ["Motus va a hacer clic"]);
+        assert_eq!(said.lock().unwrap().as_slice(), ["scroll"]);
         // Refused by the policy: nothing is announced.
         let low = Tools::new(testing::desktop())
             .with_guard(guard(0))
@@ -10390,6 +10390,9 @@ mod tests {
         const NOT_ANNOUNCED: &[&str] = &[
             "keyboard_press_keys",
             "keyboard_hold_keys",
+            // A click is seen where it lands (operator, 2026-12-17).
+            "mouse_click",
+            "mouse_double_click",
             "clipboard_read",
             "clipboard_history",
             "desktop_acquire",

@@ -1,10 +1,12 @@
-//! M-82: before an act, one line on the keys band says what Motus is about to do, in Spanish,
-//! for the person in front of the screen ("Motus va a abrir PowerShell").
+//! M-82: before an act, one line on the keys band says what Motus is about to do, for the person
+//! in front of the screen. The band itself writes `Motus · ` before it, so the line is the act
+//! alone, in English (operator, 2026-12-17): `Motus · open PowerShell`, `Motus · scroll`.
 //!
 //! The line follows the band's own rule: no typed text, no window title, no screen content.
 //! It holds a tool's kind, a count, or the name of a program Motus opens, cleaned and short.
 //! A reading (a capture, a list, an inspection) changes nothing and gives no line. The keys
-//! a tool presses are already shown by the band, so a key press gives no line either.
+//! a tool presses are already shown by the band, so a key press gives no line either; a click
+//! is seen where it lands and gives no line (operator, 2026-12-17).
 
 use serde_json::Value;
 
@@ -12,41 +14,38 @@ use serde_json::Value;
 const NAME_MAX: usize = 32;
 
 /// The line for `tool` called with `arguments`, or `None` when the tool only reads, or when
-/// the band already shows what it does.
+/// the person already sees what it does (a key press, a click).
 pub(crate) fn line(tool: &str, arguments: &Value) -> Option<String> {
-    let act = match tool {
-        "program_start" => format!("abrir {}", program(arguments["name"].as_str())),
-        "command_run" => format!("ejecutar {}", program(arguments["program"].as_str())),
+    Some(match tool {
+        "program_start" => format!("open {}", program(arguments["name"].as_str())),
+        "command_run" => format!("run {}", program(arguments["program"].as_str())),
         "keyboard_type_text" => {
             let count = arguments["text"]
                 .as_str()
                 .map_or(0, |text| text.chars().count());
             if count == 1 {
-                "escribir 1 carácter".to_owned()
+                "type 1 character".to_owned()
             } else {
-                format!("escribir {count} caracteres")
+                format!("type {count} characters")
             }
         }
-        "keyboard_type_file" => "escribir el contenido de un archivo".to_owned(),
-        "mouse_click" => "hacer clic".to_owned(),
-        "mouse_double_click" => "hacer doble clic".to_owned(),
-        "mouse_drag" => "arrastrar con el ratón".to_owned(),
-        "mouse_move" => "mover el puntero".to_owned(),
-        "mouse_scroll" => "desplazar la vista".to_owned(),
-        "windows_activate" => "traer una ventana al frente".to_owned(),
-        "windows_close" => "cerrar una ventana".to_owned(),
-        "windows_move" => "mover una ventana".to_owned(),
-        "windows_set_state" => "cambiar el tamaño de una ventana".to_owned(),
-        "windows_minimize" => "minimizar una ventana".to_owned(),
-        "windows_set_topmost" => "dejar una ventana encima de las demás".to_owned(),
-        "windows_control_act" => "usar un control de una ventana".to_owned(),
-        "clipboard_copy" => "copiar al portapapeles".to_owned(),
-        "clipboard_paste" => "pegar".to_owned(),
-        "files_apply" => "cambiar archivos".to_owned(),
-        "files_rollback" => "deshacer cambios en archivos".to_owned(),
+        "keyboard_type_file" => "type the contents of a file".to_owned(),
+        "mouse_drag" => "drag".to_owned(),
+        "mouse_move" => "move the pointer".to_owned(),
+        "mouse_scroll" => "scroll".to_owned(),
+        "windows_activate" => "bring a window to the front".to_owned(),
+        "windows_close" => "close a window".to_owned(),
+        "windows_move" => "move a window".to_owned(),
+        "windows_set_state" => "resize a window".to_owned(),
+        "windows_minimize" => "minimize a window".to_owned(),
+        "windows_set_topmost" => "keep a window on top".to_owned(),
+        "windows_control_act" => "use a control of a window".to_owned(),
+        "clipboard_copy" => "copy to the clipboard".to_owned(),
+        "clipboard_paste" => "paste".to_owned(),
+        "files_apply" => "change files".to_owned(),
+        "files_rollback" => "undo changes to files".to_owned(),
         _ => return None,
-    };
-    Some(format!("Motus va a {act}"))
+    })
 }
 
 /// Whether the act opens a window that may cover the band: the line is given a moment on
@@ -59,7 +58,7 @@ pub(crate) fn opens_a_window(tool: &str) -> bool {
 /// without its folder or extension, cleaned and short.
 fn program(name: Option<&str>) -> String {
     let Some(name) = name else {
-        return "un programa".to_owned();
+        return "a program".to_owned();
     };
     let file = name
         .trim()
@@ -80,14 +79,14 @@ fn program(name: Option<&str>) -> String {
     };
     match stem.to_ascii_lowercase().as_str() {
         "powershell" | "pwsh" => "PowerShell".to_owned(),
-        "cmd" => "el símbolo del sistema".to_owned(),
-        "terminal" | "wt" | "windowsterminal" => "la terminal".to_owned(),
-        "notepad" => "el Bloc de notas".to_owned(),
-        "explorer" => "el Explorador de archivos".to_owned(),
-        "chrome" => "el navegador Chrome".to_owned(),
-        "msedge" | "edge" => "el navegador Edge".to_owned(),
-        "firefox" => "el navegador Firefox".to_owned(),
-        "brave" => "el navegador Brave".to_owned(),
+        "cmd" => "Command Prompt".to_owned(),
+        "terminal" | "wt" | "windowsterminal" => "the terminal".to_owned(),
+        "notepad" => "Notepad".to_owned(),
+        "explorer" => "File Explorer".to_owned(),
+        "chrome" => "Chrome".to_owned(),
+        "msedge" | "edge" => "Edge".to_owned(),
+        "firefox" => "Firefox".to_owned(),
+        "brave" => "Brave".to_owned(),
         _ => {
             let clean: String = stem
                 .chars()
@@ -96,7 +95,7 @@ fn program(name: Option<&str>) -> String {
                 .collect();
             let clean = clean.trim();
             if clean.is_empty() {
-                "un programa".to_owned()
+                "a program".to_owned()
             } else {
                 clean.to_owned()
             }
@@ -112,20 +111,17 @@ mod tests {
     #[test]
     fn a_program_or_a_terminal_is_announced_by_the_name_the_person_knows() {
         for (name, said) in [
-            ("powershell", "Motus va a abrir PowerShell"),
-            (
-                r"C:\Program Files\PowerShell\7\pwsh.exe",
-                "Motus va a abrir PowerShell",
-            ),
-            ("terminal", "Motus va a abrir la terminal"),
-            ("cmd.exe", "Motus va a abrir el símbolo del sistema"),
-            ("notepad", "Motus va a abrir el Bloc de notas"),
-            ("myapp.exe", "Motus va a abrir myapp"),
-            ("powershell.exe ", "Motus va a abrir PowerShell"),
-            ("PowerShell.Exe", "Motus va a abrir PowerShell"),
-            ("tool.bar.EXE", "Motus va a abrir tool.bar"),
-            ("run.cmd", "Motus va a abrir run"),
-            ("notes.txt", "Motus va a abrir notes.txt"),
+            ("powershell", "open PowerShell"),
+            (r"C:\Program Files\PowerShell\7\pwsh.exe", "open PowerShell"),
+            ("terminal", "open the terminal"),
+            ("cmd.exe", "open Command Prompt"),
+            ("notepad", "open Notepad"),
+            ("myapp.exe", "open myapp"),
+            ("powershell.exe ", "open PowerShell"),
+            ("PowerShell.Exe", "open PowerShell"),
+            ("tool.bar.EXE", "open tool.bar"),
+            ("run.cmd", "open run"),
+            ("notes.txt", "open notes.txt"),
         ] {
             assert_eq!(
                 line("program_start", &json!({ "name": name })).as_deref(),
@@ -139,27 +135,27 @@ mod tests {
                 &json!({ "program": "pwsh", "args": ["-c", "secret"] })
             )
             .as_deref(),
-            Some("Motus va a ejecutar PowerShell")
+            Some("run PowerShell")
         );
         assert_eq!(
             line("program_start", &json!({})).as_deref(),
-            Some("Motus va a abrir un programa")
+            Some("open a program")
         );
     }
 
     #[test]
     fn typed_text_is_never_shown_only_counted() {
-        let text = "mi contraseña es esta";
+        let text = "my password is this";
         let said = line("keyboard_type_text", &json!({ "text": text })).unwrap();
-        assert_eq!(said, "Motus va a escribir 21 caracteres");
-        assert!(!said.contains("contraseña"));
+        assert_eq!(said, "type 19 characters");
+        assert!(!said.contains("password"));
         assert_eq!(
             line("keyboard_type_text", &json!({ "text": "x" })).as_deref(),
-            Some("Motus va a escribir 1 carácter")
+            Some("type 1 character")
         );
         assert_eq!(
             line("keyboard_type_text", &json!({ "text": "" })).as_deref(),
-            Some("Motus va a escribir 0 caracteres")
+            Some("type 0 characters")
         );
     }
 
@@ -170,17 +166,17 @@ mod tests {
             &json!({ "name": format!("a\nb\u{1b}[31m{}", "z".repeat(100)) }),
         )
         .unwrap();
-        let name = said.strip_prefix("Motus va a abrir ").unwrap();
+        let name = said.strip_prefix("open ").unwrap();
         assert_eq!(name.chars().count(), NAME_MAX);
         assert!(name.chars().all(|c| !c.is_control()), "{name:?}");
         assert_eq!(
             line("program_start", &json!({ "name": "\n\t" })).as_deref(),
-            Some("Motus va a abrir un programa")
+            Some("open a program")
         );
     }
 
     #[test]
-    fn readings_and_key_presses_give_no_line() {
+    fn readings_key_presses_and_clicks_give_no_line() {
         for tool in [
             "status",
             "screen_capture",
@@ -191,18 +187,20 @@ mod tests {
             "keyboard_press_keys",
             "keyboard_hold_keys",
             "motus_execute",
+            "mouse_click",
+            "mouse_double_click",
             "an_unknown_tool",
         ] {
             assert_eq!(line(tool, &json!({})), None, "{tool}");
         }
     }
 
+    /// Operator, 2026-12-17: the band already says `Motus · `, so no line says Motus again, and
+    /// every line is English.
     #[test]
-    fn every_act_of_the_policy_has_a_line_or_is_shown_by_the_band() {
+    fn every_other_act_of_the_policy_has_a_line_in_english_without_motus() {
         // A tool that changes the desktop and is not in `line` would act unannounced.
         for tool in [
-            "mouse_click",
-            "mouse_double_click",
             "mouse_drag",
             "mouse_move",
             "mouse_scroll",
@@ -218,12 +216,15 @@ mod tests {
             "files_apply",
             "files_rollback",
             "keyboard_type_file",
+            "keyboard_type_text",
+            "program_start",
+            "command_run",
         ] {
-            assert!(
-                line(tool, &json!({})).is_some_and(|l| l.starts_with("Motus va a ")),
-                "{tool}"
-            );
+            let said = line(tool, &json!({})).unwrap_or_else(|| panic!("{tool}"));
+            assert!(!said.contains("Motus"), "{tool}: {said}");
+            assert!(said.is_ascii(), "{tool}: {said}");
         }
+        assert_eq!(line("mouse_scroll", &json!({})).as_deref(), Some("scroll"));
         assert!(opens_a_window("program_start") && opens_a_window("command_run"));
         assert!(!opens_a_window("mouse_click"));
     }
