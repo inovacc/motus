@@ -196,15 +196,16 @@ fn band_line(act: win32::autoitx::Act, value: Option<&str>, password: bool) -> O
     let value = value.unwrap_or_default();
     match act {
         Act::SetText if password => None,
-        Act::SetText if value.is_empty() => Some("borra el texto".into()),
+        Act::SetText if value.is_empty() => Some("clear the text".into()),
         Act::SetText => Some(match value.chars().count() {
-            1 => "escribe 1 carácter".to_owned(),
-            n => format!("escribe {n} caracteres"),
+            1 => "type 1 character".to_owned(),
+            n => format!("type {n} characters"),
         }),
-        Act::Select => Some("elige una opción".into()),
-        Act::Press => Some("pulsa".into()),
-        Act::Check => Some("marca".into()),
-        Act::Uncheck => Some("desmarca".into()),
+        Act::Select => Some("choose an option".into()),
+        // A press is a click, seen where it lands (operator, 2026-12-17).
+        Act::Press => None,
+        Act::Check => Some("check".into()),
+        Act::Uncheck => Some("uncheck".into()),
     }
 }
 
@@ -2570,23 +2571,27 @@ mod tests {
         use win32::autoitx::Act;
         assert_eq!(
             band_line(Act::SetText, Some("Ana"), false).as_deref(),
-            Some("escribe 3 caracteres")
+            Some("type 3 characters")
         );
         assert_eq!(
             band_line(Act::SetText, Some("ñ"), false).as_deref(),
-            Some("escribe 1 carácter")
+            Some("type 1 character")
         );
         assert_eq!(band_line(Act::SetText, Some("secret"), true), None);
         assert_eq!(
             band_line(Act::SetText, Some(""), false).as_deref(),
-            Some("borra el texto")
+            Some("clear the text")
         );
         assert_eq!(
             band_line(Act::Select, Some("Rojo"), false).as_deref(),
-            Some("elige una opción")
+            Some("choose an option")
         );
-        assert_eq!(band_line(Act::Press, None, false).as_deref(), Some("pulsa"));
-        assert_eq!(band_line(Act::Check, None, true).as_deref(), Some("marca"));
+        assert_eq!(
+            band_line(Act::Press, None, false),
+            None,
+            "a press is a click"
+        );
+        assert_eq!(band_line(Act::Check, None, true).as_deref(), Some("check"));
     }
 
     const RESUME: u64 = 60_000;
