@@ -679,6 +679,12 @@ const READ_BACK_NOTCHES_MOST: i64 = 20;
 const READ_BACK_REPAINT_MS: u64 = 400;
 /// The most lines `screen_read_back` answers: the topmost, the part the tool exists to reach.
 const READ_BACK_LINES_MOST: usize = 400;
+/// The fewest lines two views must share to be joined, when both hold that many: one short line
+/// such as `ok` is too weak to be the seam (Codex on #330), so it counts as a gap instead.
+const READ_BACK_OVERLAP_LEAST: usize = 2;
+/// How long a view equal to the one before is given to change: a chat may still be loading older
+/// messages after the wheel turned (Codex on #330). Only a view still equal after this is the top.
+const READ_BACK_SETTLE_MS: u64 = 1500;
 
 /// The text lines of a capture read as text, trimmed, with the empty ones left out; `None` when
 /// the capture holds no reading.
@@ -699,14 +705,17 @@ fn view_lines(capture: &Value) -> Option<Vec<String>> {
 }
 
 /// Joins a view read after the wheel went up (`above`, which shows earlier content) to the text
-/// read so far (`so_far`): the largest `k` (at least 1) such that the last `k` lines of `above`
+/// read so far (`so_far`): the largest `k` (at least [`READ_BACK_OVERLAP_LEAST`], or the length of the
+/// shorter view when it is shorter) such that the last `k` lines of `above`
 /// equal the first `k` of `so_far` is the part both views show, so only `above[..len - k]` is put
 /// before. With no such `k` the whole of `above` is put before and the answer says there is a gap:
 /// the wheel went past what one view holds, so a line may be missing between them. Lines are
 /// compared trimmed. Returns the joined text and whether it has a gap.
 fn join_back(above: &[String], so_far: &[String]) -> (Vec<String>, bool) {
     let same = |a: &String, b: &String| a.trim() == b.trim();
-    let overlap = (1..=above.len().min(so_far.len()))
+    let shorter = above.len().min(so_far.len());
+    let least = READ_BACK_OVERLAP_LEAST.min(shorter).max(1);
+    let overlap = (least..=shorter)
         .rev()
         .find(|&k| {
             above[above.len() - k..]
@@ -2169,11 +2178,22 @@ impl<W: World> Run<'_, W> {
                 break;
             };
             views += 1;
-            // The wheel moved nothing: the top of the list.
-            if view == previous {
-                reached_top = true;
-                break;
-            }
+            // The wheel moved nothing. A chat may still be loading what is above: give it time, and
+            // only a view still the same after that is the top of the list.
+            let view = if view == previous {
+                tokio::time::sleep(std::time::Duration::from_millis(READ_BACK_SETTLE_MS)).await;
+                let capture = self.world.call("screen_capture", look.clone()).await;
+                self.seen.lines(window, &capture);
+                match view_lines(&capture) {
+                    Some(settled) if settled != previous => settled,
+                    _ => {
+                        reached_top = true;
+                        break;
+                    }
+                }
+            } else {
+                view
+            };
             let (joined, gap) = join_back(&view, &text);
             gaps += u64::from(gap);
             text = joined;
@@ -9028,15 +9048,19 @@ mod tests {
 
     #[test]
     fn read_back_joins_views_by_the_lines_they_share() {
-        // One line in common.
+        // One line in common is the seam only when a view holds one line.
+        let (joined, gap) = join_back(&rows(&["a", "b"]), &rows(&["b"]));
+        assert_eq!((joined, gap), (rows(&["a", "b"]), false));
+        // Two views of two lines or more meeting on one line: too weak a seam (Codex on #330),
+        // so nothing is dropped and the answer says there is a gap.
         let (joined, gap) = join_back(&rows(&["a", "b"]), &rows(&["b", "c"]));
-        assert_eq!((joined, gap), (rows(&["a", "b", "c"]), false));
+        assert_eq!((joined, gap), (rows(&["a", "b", "b", "c"]), true));
         // Several lines in common.
         let (joined, gap) = join_back(&rows(&["a", "b", "c"]), &rows(&["b", "c", "d"]));
         assert_eq!((joined, gap), (rows(&["a", "b", "c", "d"]), false));
         // Compared trimmed.
-        let (joined, _) = join_back(&rows(&["a", " b "]), &rows(&["b", "c"]));
-        assert_eq!(joined.len(), 3);
+        let (joined, gap) = join_back(&rows(&["a", " b ", "c"]), &rows(&["b", " c", "d"]));
+        assert_eq!((joined.len(), gap), (4, false));
     }
 
     #[test]
@@ -9053,9 +9077,9 @@ mod tests {
 
     #[test]
     fn read_back_keeps_a_line_repeated_by_two_messages() {
-        // Two "ok" messages in a row: only the one line both views show is taken out.
+        // Two "ok" messages in a row met on one "ok" only: nothing is dropped, a gap is said.
         let (joined, gap) = join_back(&rows(&["a", "ok", "ok"]), &rows(&["ok", "b"]));
-        assert_eq!((joined, gap), (rows(&["a", "ok", "ok", "b"]), false));
+        assert_eq!((joined, gap), (rows(&["a", "ok", "ok", "ok", "b"]), true));
         // The longest overlap wins when the whole of it matches.
         let (joined, _) = join_back(&rows(&["x", "ok", "ok"]), &rows(&["ok", "ok", "y"]));
         assert_eq!(joined, rows(&["x", "ok", "ok", "y"]));
@@ -9066,6 +9090,74 @@ mod tests {
         assert_eq!(join_back(&[], &[]), (Vec::new(), false));
         assert_eq!(join_back(&[], &rows(&["a"])), (rows(&["a"]), false));
         assert_eq!(join_back(&rows(&["a"]), &[]), (rows(&["a"]), false));
+    }
+
+    /// A chat still loading older messages shows the same view once after the wheel turned
+    /// (Codex on #330): that is not the top. Motus waits, reads again and goes on.
+    #[tokio::test]
+    async fn read_back_waits_for_a_chat_that_is_still_loading_before_calling_it_the_top() {
+        struct Loading {
+            views: Mutex<Vec<Vec<&'static str>>>,
+        }
+        impl World for Loading {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "screen_capture" => {
+                        let mut views = self.views.lock().unwrap();
+                        let lines = if views.len() > 1 {
+                            views.remove(0)
+                        } else {
+                            views[0].clone()
+                        };
+                        let lines: Vec<Value> =
+                            lines.iter().map(|t| json!({ "text": t })).collect();
+                        json!({ "status": "completed", "code": "ok", "text": { "lines": lines } })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let older = vec!["sunday 08:00", "words one", "monday 09:00", "words two"];
+        let chat = Loading {
+            views: Mutex::new(vec![
+                vec!["monday 09:00", "words two", "tuesday 10:00", "words three"],
+                // The wheel turned while older messages were loading: the same view.
+                vec!["monday 09:00", "words two", "tuesday 10:00", "words three"],
+                // They arrived.
+                older.clone(),
+                // The top.
+                older,
+            ]),
+        };
+        let brief = Brief {
+            tools: Some(vec!["screen_read_back".into()]),
+            ..Brief::default()
+        };
+        let script = Script::of(vec![
+            Ok(vec![(
+                "screen_read_back",
+                json!({ "window": 7, "x": 300, "y": 400 }),
+            )]),
+            Ok(vec![("give_up", json!({ "reason": "read" }))]),
+        ]);
+        let report = run_as(
+            &brief,
+            "read the chat back",
+            Limits {
+                allow_mutations: false,
+                ..limits()
+            },
+            "motus-exec-test",
+            &script,
+            &chat,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let step = &report["steps"][0];
+        assert_eq!(step["reached_top"], true, "{report}");
+        assert_eq!(step["lines_total"], 6, "{report}");
+        assert_eq!(step["gaps"], 0, "{report}");
     }
 
     /// `screen_read_back` turns the wheel up, reads again and joins; the third view repeating the
@@ -9101,8 +9193,18 @@ mod tests {
         let chat = Chat {
             views: Mutex::new(vec![
                 vec!["tuesday 10:00", "private words three", "private words four"],
-                vec!["monday 09:00", "private words two", "tuesday 10:00"],
-                vec!["monday 09:00", "private words two", "tuesday 10:00"],
+                vec![
+                    "monday 09:00",
+                    "private words two",
+                    "tuesday 10:00",
+                    "private words three",
+                ],
+                vec![
+                    "monday 09:00",
+                    "private words two",
+                    "tuesday 10:00",
+                    "private words three",
+                ],
             ]),
             scrolls: Mutex::new(Vec::new()),
         };
