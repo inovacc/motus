@@ -872,13 +872,14 @@ pub(crate) fn list_view(
         }
         "GetText" => {
             let row = list_index(one, "row")?;
-            // The message takes the row as a signed int (Codex on #346).
-            if i32::try_from(row).is_err() {
-                return Err(ControlTextError::Unsupported(format!("row {one:?}")));
-            }
             let column = list_index(two, "column")?;
             if row >= count()? {
                 return Ok(String::new());
+            }
+            // The message takes the row as a signed int; a row under the count always fits, this is
+            // the guard (Codex on #346).
+            if i32::try_from(row).is_err() {
+                return Err(ControlTextError::Unsupported(format!("row {one:?}")));
             }
             let sub_item = i32::try_from(column)
                 .map_err(|_| ControlTextError::Unsupported(format!("column {two:?}")))?;
@@ -985,10 +986,11 @@ mod tests {
             ask("GetText", "x", "0"),
             Err(ControlTextError::Unsupported(_))
         ));
-        assert!(matches!(
+        assert_eq!(
             ask("GetText", "2147483648", "0"),
-            Err(ControlTextError::Unsupported(_))
-        ));
+            Ok(String::new()),
+            "past the count, however far"
+        );
         assert!(matches!(
             ask("GetText", "0", "2147483648"),
             Err(ControlTextError::Unsupported(_))
