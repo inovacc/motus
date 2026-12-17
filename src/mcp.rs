@@ -1052,7 +1052,7 @@ pub trait Forward: Send + Sync + 'static {
 /// falls back to an engine of its own in the middle of a session.
 /// M-83: a call the forwarding server refuses itself never reaches the running Motus, whose
 /// handler writes the calls log; it is written here, in the same file of the same data folder.
-fn log_refused_here(client: Option<&str>, tool: &str) {
+fn log_refused_here(client: Option<&str>, tool: &str, code: &str) {
     if let Ok(paths) = crate::config::Paths::locate() {
         crate::calls::record(
             &crate::calls::beside(&paths.audit),
@@ -1060,7 +1060,7 @@ fn log_refused_here(client: Option<&str>, tool: &str) {
                 crate::coordination::Now::real().unix_ms,
                 &Caller::local("stdio", client).label(),
                 tool,
-                crate::code::INVALID,
+                code,
                 0,
                 None,
             ),
@@ -1162,7 +1162,11 @@ impl ServerHandler for ForwardMcp {
             Ok(arguments) => arguments,
             Err(error) => {
                 // M-83: refused here, so the running Motus never sees it; logged in the same file.
-                log_refused_here(declared_client(&context).as_deref(), "motus_operation");
+                log_refused_here(
+                    declared_client(&context).as_deref(),
+                    "motus_operation",
+                    crate::code::INVALID,
+                );
                 return Err(error);
             }
         };
@@ -1175,6 +1179,11 @@ impl ServerHandler for ForwardMcp {
             Err(_) => {
                 // The text of the error comes from the other end of the pipe: not logged, not passed on.
                 tracing::warn!("forwarded resource read failed");
+                log_refused_here(
+                    declared_client(&context).as_deref(),
+                    "motus_operation",
+                    crate::calls::WENT_AWAY,
+                );
                 Err(McpError::internal_error(WENT_AWAY_LIST, None))
             }
         }
@@ -1211,12 +1220,13 @@ impl ServerHandler for ForwardMcp {
         match self.forward.tools().await {
             Ok(infos) => {
                 if let Some(error) = unknown_tool(&infos, &tool) {
-                    log_refused_here(client.as_deref(), &tool);
+                    log_refused_here(client.as_deref(), &tool, crate::code::INVALID);
                     return Err(error);
                 }
             }
             Err(_) => {
                 tracing::warn!(tool = %tool, "forwarded call failed");
+                log_refused_here(client.as_deref(), &tool, crate::calls::WENT_AWAY);
                 return Ok(went_away(&tool).into());
             }
         }
@@ -1226,6 +1236,7 @@ impl ServerHandler for ForwardMcp {
                 // The text of the error comes from the other end of the pipe: only the tool's
                 // name is logged, and the client reads a fixed message.
                 tracing::warn!(tool = %tool, "forwarded call failed");
+                log_refused_here(client.as_deref(), &tool, crate::calls::WENT_AWAY);
                 went_away(&tool)
             }
         };

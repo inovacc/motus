@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 /// The file rolls over to `calls.jsonl.1` past this size.
 pub(crate) const ROLL_AT: u64 = 5 * 1024 * 1024;
 
+/// The code logged when a forwarding server could not reach the running Motus.
+pub(crate) const WENT_AWAY: &str = "went_away";
+
 /// The longest tool name written; a real tool name is far shorter.
 const TOOL_MAX: usize = 64;
 
