@@ -5895,6 +5895,16 @@ pub(crate) async fn motus_trail(caller: &Caller, a: crate::mcp::TrailArgs) -> To
     }))
 }
 
+/// The routes of Motus's own model (BUG-188): `route` for the text of an objective, `vision_route`
+/// for a picture of the screen. An agent definition with its own route overrides `route`.
+fn model_routes(ai: &crate::config::Ai) -> Value {
+    json!({
+        "route": ai.model,
+        "vision_route": ai.vision_route(),
+        "agent_route_overrides": true,
+    })
+}
+
 /// The register of capabilities (BACKLOG M-25), and whether the legacy provider is set up here.
 pub(crate) async fn motus_capabilities(_a: crate::mcp::CapabilitiesArgs) -> ToolOutcome {
     let mut report = crate::capabilities::report();
@@ -5909,6 +5919,12 @@ pub(crate) async fn motus_capabilities(_a: crate::mcp::CapabilitiesArgs) -> Tool
         "file": library.as_ref().ok().map(|file| file.display().to_string()),
         "code": library.as_ref().err().map(win32::autoitx::ControlTextError::code),
     });
+    // The routes an objective goes to, from the configuration, so a record can say which model
+    // ran without starting one (BUG-188). An agent with its own route uses that one instead.
+    report["model"] = match crate::engine::load() {
+        Ok((_, config)) => model_routes(&config.ai),
+        Err(why) => json!({ "code": code::FAILED, "detail": why.to_string() }),
+    };
     report["action"] = json!("motus_capabilities");
     report["status"] = json!("completed");
     report["code"] = json!(code::OK);
@@ -9233,6 +9249,19 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    /// BUG-188: capabilities name the text route and the picture route an objective will use.
+    #[test]
+    fn capabilities_name_the_model_routes() {
+        let mut ai = crate::config::Config::default().ai;
+        ai.model = "anthropic/medium".into();
+        ai.vision_model = String::new();
+        let routes = model_routes(&ai);
+        assert_eq!(routes["route"], "anthropic/medium");
+        assert_eq!(routes["vision_route"], "anthropic/medium");
+        ai.vision_model = "anthropic/smart".into();
+        assert_eq!(model_routes(&ai)["vision_route"], "anthropic/smart");
+    }
 
     /// BUG-078, BUG-079 and the `mouse_move` of rc.3: the agent's tests run against worlds written
     /// for them, so a tool the real world does not answer passed every test. Every tool name the
