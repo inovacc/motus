@@ -2716,6 +2716,13 @@ impl<W: World> Run<'_, W> {
                 };
                 (selector.to_owned(), equals.to_owned())
             };
+            // The example of a checks_missing refusal, copied as it was: its value is to be written by
+            // the model, and as given it can never hold (Codex on #343).
+            if EXAMPLE_VALUES.contains(&equals.as_str()) {
+                return Err(Lacks::invalid(
+                    "equals is still the example's placeholder: write the real text the control holds, or a piece of one line read from the window",
+                ));
+            }
             if absent && field == "check" {
                 return Err(Lacks::invalid(
                     "absent is for text, screen_text and window: a check box is checked or unchecked",
@@ -2949,14 +2956,20 @@ impl<W: World> Run<'_, W> {
     }
 }
 
+/// The values an example check leaves for the model to write; a check that keeps one is refused.
+const EXAMPLE_VALUES: [&str; 2] = [
+    "<the exact text it holds now>",
+    "<a piece of one line that shows the change>",
+];
+
 /// A check written as the finish takes it, for a refusal to show (BUG-190 c): a control's text, or
 /// with selector `screen` a piece of one line of the window. The value is left for the model to
 /// write: what was typed is never echoed.
 fn check_example(window: i64, selector: &str) -> Value {
     let (field, equals) = if selector == "screen" {
-        ("screen_text", "<a piece of one line that shows the change>")
+        ("screen_text", EXAMPLE_VALUES[1])
     } else {
-        ("text", "<the exact text it holds now>")
+        ("text", EXAMPLE_VALUES[0])
     };
     json!({ "window_id": window, "selector": selector, "field": field, "equals": equals })
 }
@@ -12158,6 +12171,11 @@ a" })]
             Ok(vec![write("Motus")]),
             Ok(vec![finish(json!([{ "window_id": 7, "selector": "screen",
                 "field": "screen_text", "equals": "the whole screen in one line" }]))]),
+            // The example copied as it was given: refused, its value was never written (Codex on #343).
+            Ok(vec![finish(
+                json!([{ "window_id": 7, "selector": "[CLASS:Edit; INSTANCE:1]",
+                "field": "text", "equals": "<the exact text it holds now>" }]),
+            )]),
             Ok(vec![finish(json!([text_is("Motus")]))]),
         ]);
         let desk = Desk::new();
@@ -12189,6 +12207,14 @@ a" })]
                 "equals": "<the exact text it holds now>" }),
             "{told}"
         );
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap_or_default())
+            .collect();
+        assert!(codes.contains(&"invalid"), "{report}");
+        assert_eq!(report["code"], "done", "{report}");
     }
 
     #[tokio::test]
