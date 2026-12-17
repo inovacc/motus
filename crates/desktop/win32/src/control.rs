@@ -1443,6 +1443,10 @@ mod tests {
     /// Vector focus-1: the second edit has the focus, the answer is its ClassNN. The same name,
     /// looked up in the rows of `window_controls`, is the control whose id was focused.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn the_focused_control_is_named_by_class_and_instance() {
         use crate::autoitx::test_support::Window;
         let fixture = Window::edits().expect("the two-edit fixture");
@@ -1464,6 +1468,10 @@ mod tests {
 
     /// Vector focus-2: a window never focused has no focused descendant: `""`, not an error.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_window_never_focused_has_no_focused_control() {
         use crate::autoitx::test_support::Window;
         let fixture = Window::edits().expect("the two-edit fixture");
@@ -1472,6 +1480,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn the_rust_reader_reads_an_edit_and_says_what_it_did_not_find() {
         let fixture = EditControl::new("text read by Rust: á 你 ✓").expect("the Edit fixture");
         let window = WindowId(fixture.window_id());
