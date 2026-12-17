@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 use win32::activity::ActivityMonitor;
 use win32::input::{self, Button, Press};
-use win32::session::{self, InputDesktop};
+use win32::session::InputDesktop;
 use win32::uia;
 
 #[cfg(feature = "capture")]
@@ -794,7 +794,7 @@ impl Desktop {
             self.last_physical_ms(),
             self.resume_after_ms,
             self.emergency.load(Ordering::Acquire),
-            &session::input_desktop(),
+            &input_desktop(),
             self.executing.load(Ordering::Acquire),
         )
     }
@@ -2863,4 +2863,18 @@ mod tests {
         assert!(describe_with(&paused, Some("physical_input")).contains("the person is using"));
         assert_eq!(describe_with(&State::Available, None), "available");
     }
+}
+
+/// The desktop that receives input, as the engine's state reads it.
+#[cfg(not(test))]
+fn input_desktop() -> InputDesktop {
+    win32::session::input_desktop()
+}
+
+/// In this crate's unit-test binary the engine's state does not read the machine's input desktop:
+/// a test gives the same answer whether or not the person's session is locked (BUG-210). The
+/// rules for a locked or secure desktop are tested through [`decide`], which takes it as input.
+#[cfg(test)]
+fn input_desktop() -> InputDesktop {
+    InputDesktop::Interactive
 }
