@@ -517,3 +517,22 @@ Which Windows this is, in the one line Motus gives its own agent: Windows 10 or 
 ## `motus commands`
 
 Print this program's commands as the Markdown of docs/COMMANDS.md
+
+## `motus aicontext`
+
+Describe this program to an AI assistant: every command with its usage, description and options, as Markdown (the default), a shorter Markdown (--compact) or JSON (--json). Changes nothing
+
+| Option | What it does |
+|---|---|
+| `--json` | Write JSON: tool, version, description, global_flags and commands with their flags and subcommands |
+| `--compact` | Shorter Markdown: one line per command |
+
+## `motus cmdtree`
+
+Draw the command tree: each command with its usage, description and options (--brief: one line each), or one command (--command), or JSON (--json). Changes nothing
+
+| Option | What it does |
+|---|---|
+| `--json` | Write JSON: the whole tree, or with --command that command's subtree |
+| `--brief` | A compact tree with a short description per command |
+| `--command` | Only this command, by name or by path (`build target list`) |
