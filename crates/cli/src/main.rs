@@ -84,7 +84,9 @@ fn main() -> ExitCode {
             agent,
             vision_route,
             queue_ms,
-        } => motus::objective_queued(
+            max_tokens,
+            timeout_ms,
+        } => motus::objective_budgeted(
             out,
             objective,
             read_only,
@@ -94,6 +96,10 @@ fn main() -> ExitCode {
             paste_file,
             vision_route,
             queue_ms,
+            motus::Budget {
+                max_tokens,
+                timeout_ms,
+            },
         ),
         Command::Quiz { action: None } => motus::quiz(out),
         Command::Quiz {
