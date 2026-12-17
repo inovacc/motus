@@ -948,11 +948,13 @@ fn focus_selector(named: &str, controls: &[Control]) -> Option<String> {
         .map(|c| c.selector.clone())
 }
 
-/// Reads the facts of the window. `controls` are the ones just listed, to name the focused one.
+/// Reads the facts of the window. `controls` are the ones just listed, and `focused` the ClassNN
+/// of the focused control, read before them, to name it.
 fn window_facts(
     dll: &Library,
     hwnd: HWND,
     controls: &[Control],
+    focused: &str,
 ) -> Result<WindowFacts, ControlTextError> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClassNameW, GetClientRect, GetWindowLongW, IsIconic, IsZoomed,
@@ -994,7 +996,7 @@ fn window_facts(
         let mut buffer = vec![0u16; 1024];
         let size = i32::try_from(buffer.len()).unwrap_or(i32::MAX);
         // The focused control is named as class and instance together (`Edit1`), read in Rust.
-        let focus = focus_selector(&crate::control::focused_classnn_of(hwnd), controls);
+        let focus = focus_selector(focused, controls);
 
         let mut status_bar = Vec::new();
         for part in 1..=MAX_STATUS_PARTS {
@@ -1197,6 +1199,9 @@ pub const MAX_CONTROLS: usize = 200;
 /// [`control_text`] come first and end the same way.
 pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
     let hwnd = readable_window(window)?;
+    // The focus is read before the controls are listed: on the CI runner a read after the
+    // listing came back empty (BUG-211).
+    let focused = crate::control::focused_classnn_of(hwnd);
     with_library(|dll| {
         let mut buffer = vec![0u16; TEXT_BUFFER_UNITS];
         // SAFETY: the signatures match AutoItX3_DLL.h; the buffers and the RECT stay valid and
@@ -1253,7 +1258,7 @@ pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
                     items,
                 });
             }
-            let window = window_facts(dll, hwnd, &controls)?;
+            let window = window_facts(dll, hwnd, &controls, &focused)?;
             Ok(Controls {
                 window,
                 controls,
