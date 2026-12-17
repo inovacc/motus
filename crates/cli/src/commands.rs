@@ -191,6 +191,27 @@ pub enum Command {
     System,
     /// Print this program's commands as the Markdown of docs/COMMANDS.md.
     Commands,
+    /// Describe this program to an AI assistant: every command with its usage, description and options, as Markdown (the default), a shorter Markdown (--compact) or JSON (--json). Changes nothing.
+    Aicontext {
+        /// Write JSON: tool, version, description, global_flags and commands with their flags and subcommands.
+        #[arg(long)]
+        json: bool,
+        /// Shorter Markdown: one line per command.
+        #[arg(long)]
+        compact: bool,
+    },
+    /// Draw the command tree: each command with its usage, description and options (--brief: one line each), or one command (--command), or JSON (--json). Changes nothing.
+    Cmdtree {
+        /// Write JSON: the whole tree, or with --command that command's subtree.
+        #[arg(long)]
+        json: bool,
+        /// A compact tree with a short description per command.
+        #[arg(long, short = 'b')]
+        brief: bool,
+        /// Only this command, by name or by path (`build target list`).
+        #[arg(long, short = 'c', value_name = "NAME")]
+        command: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

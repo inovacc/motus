@@ -6,6 +6,7 @@ mod autostart;
 mod build;
 mod clipboard;
 mod commands;
+mod context;
 mod control;
 mod doctor;
 mod pair;
@@ -205,6 +206,24 @@ fn main() -> ExitCode {
             print!("{}", commands::markdown());
             Ok(0)
         }
+        Command::Aicontext { json, compact } => {
+            print!("{}", context::aicontext(json, compact));
+            Ok(0)
+        }
+        Command::Cmdtree {
+            json,
+            brief,
+            command,
+        } => match context::cmdtree(json, brief, command.as_deref()) {
+            Ok(text) => {
+                print!("{text}");
+                Ok(0)
+            }
+            Err(reason) => {
+                eprintln!("motus: {reason}");
+                Ok(1)
+            }
+        },
     };
     match outcome {
         Ok(code) => ExitCode::from(code),
