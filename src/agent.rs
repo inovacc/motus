@@ -467,8 +467,9 @@ fn opened_windows(before: &[i64], after: &Value) -> Vec<Value> {
 }
 
 /// The readings that name a window by the id a list gave (BUG-117).
-const UNLISTED_READS: [&str; 4] = [
+const UNLISTED_READS: [&str; 5] = [
     "screen_text",
+    "screen_save",
     "screen_read_back",
     "screen_ask",
     "windows_inspect",
@@ -926,6 +927,16 @@ fn offered_by_definition() -> Vec<Value> {
                 "notches": { "type": "integer", "description": "Wheel notches up between two views, 1 to 20; 5 when absent." },
             }),
             &["window", "x", "y"],
+        ),
+        tool(
+            "screen_save",
+            "Save a picture of one window, or of the whole screen with screen true, to a new .png file: path is the absolute file name the objective gives (ending in .png). An existing file is never replaced. The picture goes to no model and is not returned; the answer has the path. Use it when the objective asks to keep a capture as evidence.",
+            json!({
+                "window": { "type": "integer", "description": "A window id." },
+                "screen": { "type": "boolean", "description": "true for the whole screen instead of a window." },
+                "path": { "type": "string", "description": "Absolute file name ending in .png; it must not exist yet." },
+            }),
+            &["path"],
         ),
         tool(
             "screen_changed",
@@ -4125,6 +4136,48 @@ pub async fn run_as<M: Model, W: World>(
                     "control_drag" => state.wheel_or_drag("control_drag", &call.arguments).await,
                     // Only the wheel moves: as control_scroll, a read-only objective may use it.
                     "screen_read_back" => state.read_back(&call.arguments).await,
+                    // A new file, never a replaced one: a read-only objective may keep its evidence
+                    // (BUG-202); an acquisition keeps no picture of the desktop.
+                    "screen_save" if limits.acquisition => refused(
+                        "mutation_not_allowed",
+                        "an acquisition keeps no picture of the desktop",
+                    ),
+                    "screen_save" => {
+                        let path = call.arguments["path"]
+                            .as_str()
+                            .filter(|p| !p.trim().is_empty());
+                        let window = call.arguments["window"].as_i64();
+                        let screen = call.arguments["screen"] == true;
+                        match (path, window, screen) {
+                            (None, _, _) => refused(
+                                "invalid",
+                                "path is required: an absolute file name ending in .png",
+                            ),
+                            (Some(_), None, false) => refused(
+                                "invalid",
+                                "window is required, or screen true for the whole screen",
+                            ),
+                            (Some(path), window, _) => {
+                                let mut look = json!({ "save_to": path });
+                                if let Some(window) = window {
+                                    look["window"] = json!(window);
+                                }
+                                let report = world.call("screen_capture", look).await;
+                                let saved = report["code"] == "ok";
+                                // Only the path and the outcome: the picture is not returned.
+                                json!({
+                                    "status": if saved { "completed" } else { "failed" },
+                                    "code": report["code"].as_str().unwrap_or("failed"),
+                                    "path": if saved { json!(path) } else { Value::Null },
+                                    "detail": if saved {
+                                        "saved; the picture went to no model".to_owned()
+                                    } else {
+                                        report["detail"].as_str().unwrap_or("not saved").to_owned()
+                                    },
+                                })
+                            }
+                        }
+                    }
                     "screen_ask" => match ask_target(&call.arguments, state.last_ask.as_ref()) {
                         // Two empty answers for one window: a third picture question costs the
                         // same and answers the same, so the window is read as text (BUG-204).
@@ -8009,6 +8062,75 @@ mod tests {
             .to_owned();
         assert!(told.contains("screen_text"), "{told}");
         assert!(told.contains("model_call_skipped"), "{told}");
+    }
+
+    /// BUG-202: a read-only objective keeps a capture in the file it names; the model is told the
+    /// path, never given the picture; a missing path or window is refused before any capture.
+    #[tokio::test]
+    async fn a_read_only_objective_saves_a_capture_to_the_file_it_names() {
+        struct Camera(Mutex<Vec<Value>>);
+        impl World for Camera {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                assert_eq!(tool, "screen_capture");
+                self.0.lock().unwrap().push(arguments);
+                json!({ "status": "completed", "code": "ok", "hash": "h1",
+                    "image_base64": "PNGBYTES" })
+            }
+        }
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["screen_save".into()]),
+            allow_clarification: false,
+        };
+        let script = Script::of(vec![
+            Ok(vec![("screen_save", json!({ "window": 7 }))]),
+            Ok(vec![(
+                "screen_save",
+                json!({ "path": r"C:\evidence\a.png" }),
+            )]),
+            Ok(vec![(
+                "screen_save",
+                json!({ "window": 7, "path": r"C:\evidence\a.png" }),
+            )]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let camera = Camera(Mutex::new(Vec::new()));
+        let reading = Limits {
+            clipboard_secret: false,
+            browse: false,
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "save a capture of the window to C:\\evidence\\a.png",
+            reading,
+            "motus-exec-test",
+            &script,
+            &camera,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            *camera.0.lock().unwrap(),
+            [json!({ "window": 7, "save_to": r"C:\evidence\a.png" })],
+            "{report}"
+        );
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(&codes[..3], ["invalid", "invalid", "ok"], "{report}");
+        let told = script.seen.lock().unwrap()[3].last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(told.contains(r"a.png"), "{told}");
+        assert!(!told.contains("PNGBYTES"), "{told}");
     }
 
     /// BUG-175: screen true asks about the whole desktop: the capture names no window, and an
