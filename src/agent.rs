@@ -2766,6 +2766,7 @@ impl<W: World> Run<'_, W> {
                 uncovered.retain(|(w, _)| *w != window);
             }
         }
+        let first_uncovered = uncovered.first().cloned();
         let uncovered: Vec<&str> = uncovered.iter().map(|(_, s)| s.as_str()).collect();
         if (asked.len() as u64) < u64::from(self.limits.min_checks) {
             lacks.add(
@@ -2782,6 +2783,11 @@ impl<W: World> Run<'_, W> {
                 "checks_missing",
                 "the keyboard, the pointer or a press was used: give at least one check that shows what it changed",
             );
+            if let Some(window) = self.acted_in.last() {
+                lacks
+                    .example
+                    .get_or_insert_with(|| check_example(*window, "screen"));
+            }
         }
         if !uncovered.is_empty() {
             lacks.add(
@@ -2791,6 +2797,10 @@ impl<W: World> Run<'_, W> {
                     uncovered.join(", ")
                 ),
             );
+            // What a passing check of the first one looks like, as this finish takes it (BUG-190 c).
+            if let Some((window, selector)) = first_uncovered {
+                lacks.example = Some(check_example(window, &selector));
+            }
         }
         // An absence holds only against a presence this objective saw: never seen, it proves
         // nothing (BUG-091).
@@ -2939,6 +2949,18 @@ impl<W: World> Run<'_, W> {
     }
 }
 
+/// A check written as the finish takes it, for a refusal to show (BUG-190 c): a control's text, or
+/// with selector `screen` a piece of one line of the window. The value is left for the model to
+/// write: what was typed is never echoed.
+fn check_example(window: i64, selector: &str) -> Value {
+    let (field, equals) = if selector == "screen" {
+        ("screen_text", "<a piece of one line that shows the change>")
+    } else {
+        ("text", "<the exact text it holds now>")
+    };
+    json!({ "window_id": window, "selector": selector, "field": field, "equals": equals })
+}
+
 /// What a `finish` lacks, every part of it, for one refusal (BUG-089). A malformed check is
 /// refused alone (`invalid`): nothing else can be read from it.
 #[derive(Default)]
@@ -2949,6 +2971,9 @@ struct Lacks {
     failed: Vec<Value>,
     /// A malformed check: refused as `invalid`, alone.
     invalid: Option<String>,
+    /// A check written for this objective, as the finish takes it: the model is shown what a passing
+    /// one looks like instead of being told the rule again (BUG-190 c).
+    example: Option<Value>,
 }
 
 impl Lacks {
@@ -3001,6 +3026,9 @@ impl Lacks {
         );
         if !self.failed.is_empty() {
             refusal["failed"] = json!(self.failed);
+        }
+        if let Some(example) = &self.example {
+            refusal["example"] = example.clone();
         }
         refusal
     }
@@ -4662,6 +4690,7 @@ pub async fn run_as<M: Model, W: World>(
                             Err(found) => {
                                 lacks.items.extend(found.items);
                                 lacks.failed = found.failed;
+                                lacks.example = lacks.example.take().or(found.example);
                                 lacks.refusal()
                             }
                         }
@@ -12148,6 +12177,18 @@ a" })]
         );
         assert!(why.contains("contains equals"), "{why}");
         assert!(why.contains("lines read: "), "{why}");
+        // BUG-190 (c): the model is shown a check of the control it changed, with no typed text.
+        let told = script.seen.lock().unwrap()[3].last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let refusal: Value = serde_json::from_str(&told).unwrap_or_default();
+        assert_eq!(
+            refusal["example"],
+            json!({ "window_id": 7, "selector": "[CLASS:Edit; INSTANCE:1]", "field": "text",
+                "equals": "<the exact text it holds now>" }),
+            "{told}"
+        );
     }
 
     #[tokio::test]
