@@ -528,6 +528,42 @@ fn pasted(text: &str) -> bool {
     text.contains('\n') || text.chars().count() > PASTE_ABOVE_CHARS
 }
 
+/// Whether `text` reads as a web address: a scheme, a `www.` start, or one word with a dot whose
+/// last part is two or more letters (`support.atlassian.com/path`).
+fn an_address(text: &str) -> bool {
+    let text = text.trim();
+    // An email address is typed at sign-in, as a person would (operator, 2026-12-17).
+    if text.is_empty() || text.contains(char::is_whitespace) || text.contains('@') {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.") {
+        return true;
+    }
+    let host = lower.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    match host.rsplit_once('.') {
+        Some((name, tld)) => {
+            !name.is_empty() && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
+        }
+        None => false,
+    }
+}
+
+/// How the agent sends a text with keyboard_type_text (operator, 2026-12-17, BUG-206): an address
+/// bar or a search box gets its text pasted with one Ctrl+V, never typed key by key; typing is for
+/// what a site could take for a robot (a chat message, an email and password at sign-in) and for
+/// writing a document. The model says which with `by`; without it, an address and a long or
+/// several-line text are pasted, and the rest is typed.
+fn send_by(text: &str, asked: Option<&str>) -> &'static str {
+    match asked {
+        Some("keys") => "keys",
+        Some("paste") => "paste",
+        _ if pasted(text) || an_address(text) => "paste",
+        _ => "keys",
+    }
+}
+
 const SYSTEM: &str = "You operate a Windows desktop through Motus's tools to reach the objective \
 the user gives. Work only through the tools. Read a window with windows_inspect before acting on \
 it. Break the objective into subtasks and choose your next action from current observations. \
@@ -918,8 +954,12 @@ fn offered_by_definition() -> Vec<Value> {
             "Type text into the control that has the focus, as a keyboard would. Prefer set_text of \
              windows_control_act when the map offers it. The keys go wherever the focus is: click \
              the field first unless you just did, and read `went_to` in the answer before judging \
-             any field.",
-            json!({ "text": { "type": "string", "description": format!("What the caller should know. {ONLY_THE_OBJECTIVE}") } }),
+             any field. An address bar, a search box or a field that only names something gets \
+             its text pasted (by=paste, one ctrl+v, the clipboard put back after); type key by key \
+             (by=keys) only a chat message, an email or password at sign-in, and the text of a \
+             document, a spreadsheet or the like.",
+            json!({ "text": { "type": "string", "description": format!("What the caller should know. {ONLY_THE_OBJECTIVE}") },
+                    "by": { "type": "string", "enum": ["paste", "keys"], "description": "paste: one ctrl+v (addresses, searches, names). keys: key by key (chat, sign-in, documents). Absent: an address or a long or several-line text is pasted, the rest typed." } }),
             &["text"],
         ),
         tool(
@@ -2202,6 +2242,7 @@ impl<W: World> Run<'_, W> {
                 return refusal;
             }
         }
+        let outer = arguments;
         let mut arguments = json!({ field: value, "idempotency_key": self.key() });
         // The window this objective put in front: another program there refuses the keys (BUG-045).
         if tool == "keyboard_press_keys"
@@ -2213,7 +2254,7 @@ impl<W: World> Run<'_, W> {
         if tool == "keyboard_press_keys" && self.limits.clipboard_secret && is_paste(value) {
             arguments["only_into_password"] = json!(true);
         }
-        if tool == "keyboard_type_text" && pasted(value) {
+        if tool == "keyboard_type_text" && send_by(value, outer["by"].as_str()) == "paste" {
             arguments["by"] = json!("paste");
         }
         let mut report = self.world.call(tool, arguments.clone()).await;
@@ -2331,11 +2372,9 @@ impl<W: World> Run<'_, W> {
         )];
         if keys.is_empty() {
             sequence.push(("keyboard_press_keys", json!({ "keys": "ctrl+l" })));
-            let mut typed = json!({ "text": to });
-            if pasted(to) {
-                typed["by"] = json!("paste");
-            }
-            sequence.push(("keyboard_type_text", typed));
+            // The address bar always gets its address pasted, never typed key by key (operator,
+            // 2026-12-17, BUG-206).
+            sequence.push(("keyboard_type_text", json!({ "text": to, "by": "paste" })));
             sequence.push(("keyboard_press_keys", json!({ "keys": "enter" })));
         } else {
             sequence.push(("keyboard_press_keys", json!({ "keys": keys })));
@@ -5872,6 +5911,47 @@ mod tests {
         assert_eq!(step["arguments"]["value_chars"], 5);
         assert!(step["arguments"].get("value").is_none(), "{step}");
         assert!(CODES.contains(&report["code"].as_str().expect("a code")));
+    }
+
+    /// Operator, 2026-12-17 (BUG-206): an address or a search is pasted; chat, sign-in and documents
+    /// are typed key by key, as the model says.
+    #[test]
+    fn an_address_or_a_search_is_pasted_and_chat_or_sign_in_is_typed() {
+        for address in [
+            "https://support.atlassian.com/x",
+            "HTTP://a.b",
+            "www.google.com",
+            "support.atlassian.com/subscriptions-and-billing/docs/cancel-a-subscription/",
+            "localhost.test:8080/a",
+        ] {
+            assert!(an_address(address), "{address}");
+            assert_eq!(send_by(address, None), "paste", "{address}");
+        }
+        for not in [
+            "",
+            " ",
+            "hola",
+            "v1.2",
+            "a.b c",
+            ".com",
+            "file.7z",
+            "3.14",
+            "person@example.com",
+        ] {
+            assert!(!an_address(not), "{not:?}");
+        }
+        // A one-line search the model marks: pasted. A chat line it marks keys: typed, even when
+        // it reads as an address.
+        assert_eq!(
+            send_by("atlassian cancel subscription", Some("paste")),
+            "paste"
+        );
+        assert_eq!(send_by("www.example.com", Some("keys")), "keys");
+        assert_eq!(send_by("Hola, ¿cómo estás?", None), "keys");
+        // An unknown value is no choice: the default applies.
+        assert_eq!(send_by("www.example.com", Some("voice")), "paste");
+        // A long text is pasted as before (operator, 2026-12-11).
+        assert_eq!(send_by(&"x".repeat(PASTE_ABOVE_CHARS + 1), None), "paste");
     }
 
     /// Operator, 2026-12-11: a script or a long text is pasted with one Ctrl+V, not typed key by key.
