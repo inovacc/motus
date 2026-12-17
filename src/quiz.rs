@@ -372,9 +372,291 @@ pub(crate) fn question_markdown(read: &Read, written: &Written<'_>) -> String {
     text
 }
 
+/// Spaces, tabs and line breaks folded to one space, ends trimmed (design 5.4).
+fn spaces_folded(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// How the person's answer resolved against the options (design 5.4, 5.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resolved {
+    /// The index of the one option it names.
+    Option(usize),
+    NotFound,
+    Ambiguous,
+}
+
+/// Resolves the person's answer to one option, exactly: a printed label as printed, with or
+/// without one `)` or `.` after it (Codex on #353: no other case, no repeated marks), a local reference `#n` of an option printed without a label, or the
+/// option's whole text after folding spaces. No nearness, translation or meaning. An answer that
+/// names two options, as a label of one and the text of another, is ambiguous and is not guessed.
+pub(crate) fn resolve(options: &[Choice], given: &str) -> Resolved {
+    let given = spaces_folded(given);
+    let bare = given
+        .strip_suffix(')')
+        .or_else(|| given.strip_suffix('.'))
+        .unwrap_or(&given)
+        .trim();
+    let mut found: Vec<usize> = Vec::new();
+    for (index, option) in options.iter().enumerate() {
+        let by_label =
+            !bare.is_empty() && option.label.as_deref().is_some_and(|label| label == bare);
+        let by_reference = option.label.is_none() && given == format!("#{}", index + 1);
+        let by_text = spaces_folded(&option.text) == given;
+        if by_label || by_reference || by_text {
+            found.push(index);
+        }
+    }
+    match found.as_slice() {
+        [one] => Resolved::Option(*one),
+        [] => Resolved::NotFound,
+        _ => Resolved::Ambiguous,
+    }
+}
+
+/// What the agent is asked to do for an answer: click the one option, named by its position and
+/// its printed label, never by its text (the objective is kept with the operation, and screen
+/// content stays out of records). Nothing else is clicked; nothing is sent.
+pub(crate) fn select_objective(options: &[Choice], index: usize) -> String {
+    let label = match &options[index].label {
+        Some(label) => format!(", the one labelled \"{label}\""),
+        None => String::new(),
+    };
+    format!(
+        "In the window in front there is a question with {} answer options. Select only option number {} counting from the top{label}: click its radio button or check mark, or the option itself, once. Do not click any other option, and do not click Submit, Confirm, Next, Continue or anything else. Then look again and answer with one JSON object and nothing else: {{\"selected\": true | false, \"advanced\": true | false, \"evidence\": \"what you saw that shows the option is selected, or that the page moved to something else\"}}. \"advanced\" is true when the page changed to another question, a result or a confirmation after the click.",
+        options.len(),
+        index + 1
+    )
+}
+
+/// How the selection ended (design 5.4, 5.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Selection {
+    /// The option is selected and the page stayed on the question.
+    Selected(String),
+    /// The page moved on after the click: an effect like a submission, not confirmed.
+    Uncertain(String),
+    /// The agent did not see the option selected.
+    NotSelected(String),
+}
+
+/// Reads the agent's answer after the click. An answer outside the contract is not a selection.
+pub(crate) fn parse_selection(answer: &str) -> Result<Selection, String> {
+    let object = object_in(answer).ok_or("the agent's answer holds no JSON object")?;
+    let evidence = object["evidence"].as_str().unwrap_or("").trim().to_owned();
+    match (object["selected"].as_bool(), object["advanced"].as_bool()) {
+        (_, Some(true)) => Ok(Selection::Uncertain(evidence)),
+        (Some(true), Some(false)) if !evidence.is_empty() => Ok(Selection::Selected(evidence)),
+        (Some(_), Some(false)) => Ok(Selection::NotSelected(evidence)),
+        _ => Err("the agent's answer does not say whether the option is selected".into()),
+    }
+}
+
+/// Whether a question file is still waiting for an answer.
+pub(crate) fn unanswered(file_text: &str) -> bool {
+    file_text
+        .lines()
+        .any(|line| line.starts_with("- State: ") && line.ends_with(", not answered"))
+}
+
+/// The question file with the first `- State:` line, the file's own, set to `state`.
+fn with_state(file_text: &str, state: &str) -> String {
+    let mut done = false;
+    file_text
+        .lines()
+        .map(|line| {
+            if !done && line.starts_with("- State: ") {
+                done = true;
+                format!("- State: {state}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The question file as it is kept while the click runs: the intent to select is recorded before
+/// it, so a click that moved the page on and a Motus that stopped before writing the outcome do
+/// not leave a question that looks unanswered and is clicked again (design 5.4, Codex on #353).
+pub(crate) fn started_markdown(file_text: &str, reference: &str, at_ms: i64) -> String {
+    let mut text = with_state(
+        file_text,
+        &format!(
+            "SUBMISSION_UNCERTAIN, a selection of option {reference} started at {}; its outcome was not recorded, so nothing is clicked again",
+            utc_text(at_ms)
+        ),
+    );
+    text.push('\n');
+    text
+}
+
+/// The question file after an answer: its state line changed and an `## Answer` section added.
+/// The person's own words are not copied: the option is named by its reference.
+pub(crate) fn answered_markdown(
+    file_text: &str,
+    state: &str,
+    reference: &str,
+    at_ms: i64,
+    operation: &str,
+    evidence: &str,
+) -> String {
+    let mut text = with_state(file_text, state);
+    text.push_str(&format!(
+        "\n\n## Answer\n\n- Option: {reference}, as the person gave it\n- State: {state}\n- At: {}\n- Operation: {operation} (`motus operations show {operation}`)\n- Evidence: {}\n",
+        utc_text(at_ms),
+        if evidence.is_empty() { "not stated by the agent" } else { evidence }
+    ));
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn choices(list: &[(Option<&str>, &str)]) -> Vec<Choice> {
+        list.iter()
+            .map(|(label, text)| Choice {
+                printed: label.map(str::to_owned),
+                label: label.map(|l| l.trim_end_matches([')', '.']).to_owned()),
+                text: (*text).to_owned(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_answer_names_one_option_exactly_or_none() {
+        let options = choices(&[
+            (Some("A)"), "Stop"),
+            (Some("B)"), "Go  now"),
+            (Some("C)"), "Slow"),
+        ]);
+        assert_eq!(resolve(&options, "B"), Resolved::Option(1));
+        assert_eq!(
+            resolve(&options, "b"),
+            Resolved::NotFound,
+            "a label as printed (Codex on #353)"
+        );
+        assert_eq!(
+            resolve(&options, "B))"),
+            Resolved::NotFound,
+            "one mark after a label at most"
+        );
+        assert_eq!(resolve(&options, "B.)"), Resolved::NotFound);
+        assert_eq!(resolve(&options, " B) "), Resolved::Option(1));
+        assert_eq!(resolve(&options, "B."), Resolved::Option(1));
+        assert_eq!(
+            resolve(&options, "Go\n now"),
+            Resolved::Option(1),
+            "spaces folded"
+        );
+        assert_eq!(resolve(&options, "Stop"), Resolved::Option(0));
+        assert_eq!(
+            resolve(&options, "stop"),
+            Resolved::NotFound,
+            "text is exact"
+        );
+        assert_eq!(resolve(&options, "Sto"), Resolved::NotFound, "no nearness");
+        assert_eq!(resolve(&options, "D"), Resolved::NotFound);
+        assert_eq!(resolve(&options, ""), Resolved::NotFound);
+        assert_eq!(
+            resolve(&options, ")"),
+            Resolved::NotFound,
+            "a lone separator"
+        );
+        assert_eq!(
+            resolve(&options, "#2"),
+            Resolved::NotFound,
+            "labelled options have no #n"
+        );
+    }
+
+    #[test]
+    fn an_answer_that_could_name_two_options_is_ambiguous() {
+        let options = choices(&[(Some("A"), "B"), (Some("B"), "Yes")]);
+        assert_eq!(
+            resolve(&options, "B"),
+            Resolved::Ambiguous,
+            "the text of A, the label of B"
+        );
+        let options = choices(&[(None, "True"), (None, "True")]);
+        assert_eq!(
+            resolve(&options, "True"),
+            Resolved::Ambiguous,
+            "two controls, one text"
+        );
+        assert_eq!(resolve(&options, "#2"), Resolved::Option(1));
+        assert_eq!(resolve(&options, "#3"), Resolved::NotFound);
+        assert_eq!(resolve(&options, "#0"), Resolved::NotFound);
+    }
+
+    #[test]
+    fn the_selection_names_a_position_and_a_label_and_never_the_text() {
+        let options = choices(&[(Some("A)"), "Stop at once"), (None, "Go")]);
+        let objective = select_objective(&options, 0);
+        assert!(objective.contains("option number 1"), "{objective}");
+        assert!(objective.contains("labelled \"A\""), "{objective}");
+        assert!(!objective.contains("Stop at once"));
+        assert!(objective.contains("do not click Submit"));
+        let objective = select_objective(&options, 1);
+        assert!(objective.contains("option number 2") && !objective.contains("labelled"));
+    }
+
+    #[test]
+    fn the_agent_says_whether_the_option_is_selected_and_the_page_stayed() {
+        let said = |v: Value| parse_selection(&v.to_string());
+        assert_eq!(
+            said(json!({ "selected": true, "advanced": false, "evidence": "B is filled" })),
+            Ok(Selection::Selected("B is filled".into()))
+        );
+        assert_eq!(
+            said(json!({ "selected": true, "advanced": false, "evidence": " " })),
+            Ok(Selection::NotSelected(String::new())),
+            "selected with nothing to show for it"
+        );
+        assert_eq!(
+            said(json!({ "selected": true, "advanced": true, "evidence": "next question" })),
+            Ok(Selection::Uncertain("next question".into()))
+        );
+        assert_eq!(
+            said(json!({ "selected": false, "advanced": false, "evidence": "" })),
+            Ok(Selection::NotSelected(String::new()))
+        );
+        assert!(said(json!({ "selected": true })).is_err());
+        assert!(parse_selection("done").is_err());
+    }
+
+    #[test]
+    fn an_answer_changes_the_state_and_adds_a_section_once() {
+        let file = "# Question 2026-12-17/004\n\n- State: QUESTION_FOUND, not answered\n\n## Question\n\nQ\n";
+        assert!(unanswered(file));
+        let after = answered_markdown(file, "SELECTED", "B", 0, "op9", "B is filled");
+        assert!(!unanswered(&after), "{after}");
+        assert!(
+            after.contains("\n- State: SELECTED\n\n## Question"),
+            "{after}"
+        );
+        assert!(after.contains("## Answer\n\n- Option: B, as the person gave it\n- State: SELECTED\n- At: 1970-01-01T00:00:00.000Z\n- Operation: op9"));
+        assert!(!unanswered("# Question\n"));
+        let started = started_markdown(file, "B", 0);
+        assert!(
+            !unanswered(&started),
+            "a started selection is not clicked again: {started}"
+        );
+        assert!(
+            started.contains("- State: SUBMISSION_UNCERTAIN, a selection of option B started at 1970-01-01T00:00:00.000Z")
+        );
+        assert!(
+            started.contains("## Question\n\nQ\n"),
+            "the rest is kept: {started}"
+        );
+        let after = answered_markdown(&started, "SELECTED", "B", 0, "op9", "x");
+        assert_eq!(
+            after.matches("- State: SELECTED").count(),
+            2,
+            "the file's line and the answer's"
+        );
+    }
 
     fn read_of(answer: &Value) -> Result<Read, String> {
         parse_read(&format!("Here it is:\n```json\n{answer}\n```"))

@@ -25,7 +25,15 @@ Give Motus an objective, here, without any other program. It answers when the ob
 
 ## `motus quiz`
 
-Read the question in front, read-only, into today's quiz folder (quiz\<date>\<NNN>.md in the data folder). Motus never chooses or suggests an answer. Exit code 0 read, or no question on the page; 1 nothing written
+Read the question in front, read-only, into today's quiz folder (quiz\<date>\<NNN>.md in the data folder). Motus never chooses or suggests an answer; `motus quiz answer` selects the option you name. Exit code 0 read, or no question on the page; 1 nothing written
+
+## `motus quiz answer`
+
+Select the option you name on the question motus quiz read last today: its label (A, b, C)) or its whole text, exactly. The page is read again first and must be the same question. Nothing is sent. Exit code 0 the option was seen selected, 1 otherwise
+
+| Option | What it does |
+|---|---|
+| `<choice>` | The option's label, or its whole text |
 
 ## `motus run`
 

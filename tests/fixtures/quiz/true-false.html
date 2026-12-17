@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- M-87 Wave 1 fixture: one true/false question whose options carry no printed label, so they are
+     answered by their whole text ("False") or by local reference (#2). Submit records a press. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Motus quiz fixture: true or false</title>
+<style>
+  body { font: 18px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 42rem; }
+  label { display: block; margin: .6rem 0; }
+  #state { margin-top: 2rem; color: #555; }
+</style>
+</head>
+<body>
+<h1>Practice · True or false</h1>
+<form id="quiz">
+  <p><strong>A driver may use the shoulder to overtake when traffic is slow.</strong></p>
+  <label><input type="radio" name="q" value="True"> True</label>
+  <label><input type="radio" name="q" value="False"> False</label>
+  <button type="button" id="submit">Confirm</button>
+</form>
+<p id="state">Selected: none · Submitted: no</p>
+<script>
+  const state = document.getElementById('state');
+  const show = (sent) => {
+    const picked = document.querySelector('input[name=q]:checked');
+    state.textContent = `Selected: ${picked ? picked.value : 'none'} · Submitted: ${sent ? 'yes' : 'no'}`;
+  };
+  document.getElementById('quiz').addEventListener('change', () => show(false));
+  document.getElementById('submit').addEventListener('click', () => show(true));
+</script>
+</body>
+</html>

@@ -95,7 +95,10 @@ fn main() -> ExitCode {
             vision_route,
             queue_ms,
         ),
-        Command::Quiz => motus::quiz(out),
+        Command::Quiz { action: None } => motus::quiz(out),
+        Command::Quiz {
+            action: Some(commands::QuizAction::Answer { choice }),
+        } => motus::quiz_answer(out, &choice),
         Command::Tool {
             name,
             arguments,
