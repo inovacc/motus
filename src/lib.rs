@@ -1524,11 +1524,19 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
         operation["created_ms"].as_i64(),
         operation["updated_ms"].as_i64(),
     ) {
-        let live = matches!(
+        // Only a state nothing resumes has an end; queued, running, waiting and interrupted (which
+        // an acquisition resumes) have a last change (Codex on #351). A resumed operation that
+        // ended counts from its first start to its last end.
+        let ended = matches!(
             operation["state"].as_str(),
-            Some(operations::RUNNING | operations::WAITING_FOR_DESKTOP)
+            Some(
+                operations::COMPLETED
+                    | operations::FAILED
+                    | operations::CANCELLED
+                    | operations::EXPIRED
+            )
         );
-        out.push(if live {
+        out.push(if !ended {
             format!(
                 "started: {}  (not ended; last change {})",
                 utc_text(started),
@@ -2153,6 +2161,14 @@ mod operation_tests {
             super::operation_lines(&operation)[2],
             "started: 2026-12-17T16:37:24.123Z  (not ended; last change 2026-12-17T16:37:57.655Z)"
         );
+        // Interrupted and queued are not an end either (Codex on #351).
+        for state in ["interrupted", "queued", "waiting_for_desktop"] {
+            operation["state"] = serde_json::json!(state);
+            assert!(
+                super::operation_lines(&operation)[2].contains("not ended"),
+                "{state}"
+            );
+        }
     }
 
     /// BUG-191 (c): a run cut at a limit that kept a partial answer says so in `motus do` and in
