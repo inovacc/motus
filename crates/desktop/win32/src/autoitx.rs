@@ -183,6 +183,10 @@ pub fn control_text(window: WindowId, selector: &str) -> Result<ControlText, Con
         return Err(ControlTextError::SelectorInvalid);
     }
     let hwnd = readable_window(window)?;
+    // Motus's own reader first (M-79); AutoItX only for a selector form it does not know.
+    if let Some(read) = crate::control::control_text(window, selector) {
+        return read;
+    }
     with_library(|dll| read_control(dll, hwnd, selector))
 }
 
@@ -656,6 +660,11 @@ pub fn control_act_with(
         return Err(ActError::Window(ControlTextError::SelectorInvalid));
     }
     let hwnd = readable_window(window).map_err(ActError::Window)?;
+    // Motus's own act first (M-79, behaviours B3 and B7); AutoItX only for a press and for a
+    // selector form Motus does not know.
+    if let Some(acted) = crate::control::control_act(window, selector, act, value) {
+        return acted;
+    }
     with_library(|dll| Ok(act_on(dll, hwnd, selector, act, value))).map_err(ActError::Window)?
 }
 
@@ -1157,96 +1166,51 @@ pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
     // read after the listing came back empty, BUG-211), and named by the listed control whose
     // handle it is, so no instance numbering is compared across two reads.
     let focused = crate::control::focused_child(hwnd);
-    with_library(|dll| {
-        let mut buffer = vec![0u16; TEXT_BUFFER_UNITS];
-        // SAFETY: the signatures match AutoItX3_DLL.h; the buffers and the RECT stay valid and
-        // writable for the duration of each call.
-        unsafe {
-            let class_list = dll
-                .get::<unsafe extern "system" fn(HWND, PWSTR, i32)>(
-                    b"AU3_WinGetClassListByHandle\0",
-                )
-                .map_err(|_| ControlTextError::Incompatible("AU3_WinGetClassListByHandle"))?;
-            let get_control = dll
-                .get::<unsafe extern "system" fn(HWND, PCWSTR) -> HWND>(b"AU3_ControlGetHandle\0")
-                .map_err(|_| ControlTextError::Incompatible("AU3_ControlGetHandle"))?;
-            let get_pos = dll
-                .get::<unsafe extern "system" fn(HWND, HWND, *mut RECT) -> i32>(
-                    b"AU3_ControlGetPosByHandle\0",
-                )
-                .map_err(|_| ControlTextError::Incompatible("AU3_ControlGetPosByHandle"))?;
-            class_list(
-                hwnd,
-                PWSTR(buffer.as_mut_ptr()),
-                i32::try_from(buffer.len()).unwrap_or(i32::MAX),
-            );
-            let listed = text_of(&buffer);
-            let (named, more) = number_classes(&listed.text, MAX_CONTROLS);
-            let mut controls = Vec::with_capacity(named.len());
-            let mut focus = None;
-            for (class, instance) in named {
-                let selector = format!("[CLASS:{class}; INSTANCE:{instance}]");
-                let wide: Vec<u16> = OsStr::new(&selector).encode_wide().chain(Some(0)).collect();
-                let handle = get_control(hwnd, PCWSTR(wide.as_ptr()));
-                if !handle.0.is_null() && focused == Some(handle) {
-                    focus = Some(selector.clone());
-                }
-                let position = (!handle.0.is_null()).then(|| {
-                    let mut rect = RECT::default();
-                    get_pos(hwnd, handle, &mut rect);
-                    [rect.left, rect.top, rect.right, rect.bottom]
-                });
-                let state = (!handle.0.is_null()).then(|| control_state(handle, &class));
-                // What a password field holds is never read.
-                let text = if state.is_some_and(|s| s.kind == Kind::Password) {
-                    Ok(ControlText {
-                        text: String::new(),
-                        truncated: false,
-                    })
-                } else {
-                    read_control(dll, hwnd, &selector)
-                };
-                let items = state.and_then(|s| read_items(handle, s.kind));
-                controls.push(Control {
-                    class,
-                    instance,
-                    selector,
-                    position,
-                    state,
-                    text,
-                    items,
-                });
-            }
-            let window = window_facts(hwnd, &controls, focus)?;
-            Ok(Controls {
-                window,
-                controls,
-                truncated: listed.truncated || more,
+    // Motus's own listing, the AutoItX class list, handle lookup and position no longer (M-79):
+    // the descendants in the order EnumChildWindows visits them, numbered per class as ClassNN
+    // counts them (B1.1, B1.5), placed in the window's client area (B4).
+    let all = crate::control::children(hwnd);
+    let more = all.len() > MAX_CONTROLS;
+    let mut seen: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    let mut controls = Vec::with_capacity(all.len().min(MAX_CONTROLS));
+    let mut focus = None;
+    for (handle, class) in all.into_iter().take(MAX_CONTROLS) {
+        let counted = seen.entry(class.to_ascii_lowercase()).or_insert(0);
+        *counted = counted.saturating_add(1);
+        let instance = *counted;
+        let selector = format!("[CLASS:{class}; INSTANCE:{instance}]");
+        if focused == Some(handle) {
+            focus = Some(selector.clone());
+        }
+        let position = crate::control::placed_at(hwnd, handle)
+            .and_then(|[x, y, w, h]| Some([x, y, x.checked_add(w)?, y.checked_add(h)?]));
+        let state = control_state(handle, &class);
+        // What a password field holds is never read.
+        let text = if state.kind == Kind::Password {
+            Ok(ControlText {
+                text: String::new(),
+                truncated: false,
             })
-        }
-    })
-}
-
-/// The class names AutoItX listed (one per line, a class once per control) as `(class, instance)`
-/// pairs, at most `limit` of them, and whether there were more.
-fn number_classes(listed: &str, limit: usize) -> (Vec<(String, u32)>, bool) {
-    let mut seen: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
-    let mut out = Vec::new();
-    let mut more = false;
-    for class in listed
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        if out.len() == limit {
-            more = true;
-            break;
-        }
-        let instance = seen.entry(class).or_insert(0);
-        *instance += 1;
-        out.push((class.to_owned(), *instance));
+        } else {
+            crate::control::read_text(handle)
+        };
+        let items = read_items(handle, state.kind);
+        controls.push(Control {
+            class,
+            instance,
+            selector,
+            position,
+            state: Some(state),
+            text,
+            items,
+        });
     }
-    (out, more)
+    let window = window_facts(hwnd, &controls, focus)?;
+    Ok(Controls {
+        window,
+        controls,
+        truncated: more,
+    })
 }
 
 /// The checks every read makes before the DLL is touched: the window exists, answers, and is
@@ -2120,6 +2084,66 @@ mod tests {
     use super::test_support::EditControl;
     use super::*;
 
+    /// M-79: a window is listed, its texts read and its lists and trees read with no AutoItX DLL
+    /// on the machine (tests run without it): the same lists fixture the DLL test reads.
+    #[test]
+    fn a_window_is_listed_and_read_without_the_dll() {
+        let fixture = test_support::Window::lists().expect("the lists fixture");
+        let read = window_controls(WindowId(fixture.window_id())).expect("listed without the DLL");
+        let list = read
+            .controls
+            .iter()
+            .find(|c| c.class == "SysListView32")
+            .expect("the list view is listed");
+        assert_eq!(list.selector, "[CLASS:SysListView32; INSTANCE:1]");
+        assert!(list.position.is_some(), "placed");
+        match &list.items {
+            Some(Items::List {
+                row_count,
+                column_count,
+                rows,
+                ..
+            }) => {
+                assert_eq!((*row_count, *column_count), (2, 2));
+                assert_eq!(rows[1][0], "b.txt");
+            }
+            other => panic!("the list's items: {other:?}"),
+        }
+        let tree = read
+            .controls
+            .iter()
+            .find(|c| c.class == "SysTreeView32")
+            .expect("the tree view is listed");
+        match &tree.items {
+            Some(Items::Tree { nodes, truncated }) => {
+                let texts: Vec<&str> = nodes.iter().map(|n| n.text.as_str()).collect();
+                assert_eq!(texts, ["Root", "Child A", "Child B", "Other"]);
+                assert!(!truncated);
+            }
+            other => panic!("the tree's items: {other:?}"),
+        }
+        assert!(!read.truncated);
+    }
+
+    /// M-79: a control's text is read, and a check box acted on, with no AutoItX DLL.
+    #[test]
+    fn a_text_is_read_and_a_box_checked_without_the_dll() {
+        let form = test_support::Window::form().expect("the form fixture");
+        let read = |selector| control_text(WindowId(form.window_id()), selector).map(|t| t.text);
+        assert_eq!(read("[CLASS:Edit; INSTANCE:1]"), Ok("old".to_owned()));
+        // A password field is never read, by this route either (Codex on #348).
+        assert_eq!(read("[CLASS:Edit; INSTANCE:2]"), Ok(String::new()));
+        let listed = window_controls(WindowId(form.window_id())).expect("listed");
+        if let Some(check) = listed
+            .controls
+            .iter()
+            .find(|c| c.state.is_some_and(|s| s.kind == Kind::CheckBox))
+        {
+            let acted = control_act(WindowId(form.window_id()), &check.selector, Act::Check);
+            assert!(acted.is_ok(), "{acted:?}");
+        }
+    }
+
     #[test]
     fn a_bad_selector_is_refused_before_anything_else_is_looked_at() {
         for bad in [
@@ -2876,22 +2900,7 @@ mod tests {
     }
 
     #[test]
-    fn listed_classes_are_numbered_per_class_and_cut_at_the_limit() {
-        let (named, more) = number_classes("Edit\nButton\n\nEdit\r\nStatic\n", 10);
-        assert_eq!(
-            named,
-            [
-                ("Edit".to_owned(), 1),
-                ("Button".to_owned(), 1),
-                ("Edit".to_owned(), 2),
-                ("Static".to_owned(), 1)
-            ]
-        );
-        assert!(!more);
-        let (named, more) = number_classes("Edit\nEdit\nEdit\n", 2);
-        assert_eq!(named.len(), 2);
-        assert!(more);
-        assert_eq!(number_classes("", 5), (Vec::new(), false));
+    fn a_window_that_is_gone_lists_nothing() {
         assert_eq!(
             window_controls(WindowId(0)),
             Err(ControlTextError::WindowGone)
