@@ -749,8 +749,8 @@ fn offered_by_definition() -> Vec<Value> {
         // does (`agents::DESKTOP_TOOLS`); an objective with no agent keeps the three.
         tool(
             "screen_click_label",
-            "Click an exact visible label in the foreground window when it is missing from the control map. Read screen_text first. The label must occur exactly once in fresh OCR. Afterwards read the new page or menu. Use a screen_text check at finish for visible evidence.",
-            json!({ "window": { "type": "integer" }, "label": { "type": "string" } }),
+            "Click an exact visible label in the foreground window when it is missing from the control map. Read screen_text first. A label that occurs more than once in fresh OCR (the same button on every row) is clicked only with occurrence: 1 for the first, counted top to bottom, then left to right. Afterwards read the new page or menu. Use a screen_text check at finish for visible evidence.",
+            json!({ "window": { "type": "integer" }, "label": { "type": "string" }, "occurrence": { "type": "integer", "minimum": 1 } }),
             &["window", "label"],
         ),
         tool(
@@ -2144,7 +2144,7 @@ impl<W: World> Run<'_, W> {
         if capture["status"] != "completed" {
             return capture;
         }
-        let (x, y) = match visual_label_point(&capture, label) {
+        let (x, y) = match visual_label_point(&capture, label, arguments["occurrence"].as_u64()) {
             Ok(point) => point,
             Err((code, why)) => return refused(code, why),
         };
@@ -2837,7 +2837,15 @@ impl Seen {
 /// and reason, one per cause, with counts only (BUG-118): the reading was cut, the label empty,
 /// found nowhere, found more than once, or placed outside the picture. A scaled picture maps to
 /// the screen by the capture's own `to_screen`: `area + image point * scale` (planchet, rc.10).
-fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'static str, String)> {
+///
+/// A label that occurs more than once is clicked only at the `occurrence` the caller names, 1 to
+/// the count, counted top to bottom, then left to right (BUG-205: "Manage Plan" on every row of a
+/// table could not be clicked at all).
+fn visual_label_point(
+    capture: &Value,
+    label: &str,
+    occurrence: Option<u64>,
+) -> Result<(i64, i64), (&'static str, String)> {
     let unknown = || {
         (
             "position_unknown",
@@ -2861,7 +2869,7 @@ fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'sta
         return Err(("invalid", "label is empty".to_owned()));
     }
     let lines = capture["text"]["lines"].as_array().ok_or_else(unknown)?;
-    let matches: Vec<&[Value]> = lines
+    let mut matches: Vec<&[Value]> = lines
         .iter()
         .filter_map(|line| line["words"].as_array())
         .flat_map(|words| words.windows(label.len()))
@@ -2872,8 +2880,33 @@ fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'sta
                 .all(|(word, expected)| word["text"].as_str() == Some(*expected))
         })
         .collect();
-    let words = match matches.as_slice() {
-        [] => {
+    // Reading order on the screen: by the top of the first word, then its left. A place that
+    // cannot be read sorts last; the click itself refuses it below.
+    let corner = |words: &&[Value]| {
+        let place = &words[0]["place"];
+        (
+            place[1].as_i64().unwrap_or(i64::MAX),
+            place[0].as_i64().unwrap_or(i64::MAX),
+        )
+    };
+    matches.sort_by_key(corner);
+    let count = matches.len();
+    let named = match occurrence {
+        None => None,
+        Some(n) => match usize::try_from(n) {
+            Ok(n) if (1..=count).contains(&n) => Some(matches[n - 1]),
+            _ if count == 0 => None,
+            _ => {
+                return Err((
+                    "occurrence_out_of_range",
+                    format!("the label occurs {count} times; occurrence is 1 to {count}"),
+                ));
+            }
+        },
+    };
+    let words = match (named, matches.as_slice()) {
+        (Some(words), _) => words,
+        (None, []) => {
             return Err((
                 "label_not_found",
                 format!(
@@ -2884,12 +2917,14 @@ fn visual_label_point(capture: &Value, label: &str) -> Result<(i64, i64), (&'sta
                 ),
             ));
         }
-        [one] => *one,
-        many => {
+        (None, [one]) => *one,
+        (None, many) => {
             return Err((
                 "label_not_unique",
                 format!(
-                    "the label occurs {} times in the reading; it is clicked only where it occurs once",
+                    "the label occurs {} times in the reading; give occurrence, 1 to {}, counted top \
+                     to bottom then left to right, to click one of them",
+                    many.len(),
                     many.len()
                 ),
             ));
@@ -9394,6 +9429,66 @@ a" })]
         assert!(opener.0.lock().unwrap().is_empty());
     }
 
+    /// BUG-205: "Manage Plan" on every row of a table is clicked at the row the agent names,
+    /// counted top to bottom whatever order the reading gave the lines in.
+    #[test]
+    fn a_repeated_label_is_clicked_at_the_named_occurrence() {
+        let row = |top: i64| {
+            json!({ "words": [
+                { "text": "Manage", "place": [300, top, 350, top + 20] },
+                { "text": "Plan", "place": [354, top, 390, top + 20] }
+            ]})
+        };
+        let capture = json!({
+            "scale": 1, "area": {"x": 0, "y": 0}, "image": {"width": 800, "height": 600},
+            "text": {"truncated": false, "lines": [row(200), row(100), row(300)]}
+        });
+        // The middle of the second row from the top: x (300+390)/2, y 100 + 10 for the first.
+        assert_eq!(
+            visual_label_point(&capture, "Manage Plan", Some(1)),
+            Ok((345, 110))
+        );
+        assert_eq!(
+            visual_label_point(&capture, "Manage Plan", Some(2)),
+            Ok((345, 210))
+        );
+        assert_eq!(
+            visual_label_point(&capture, "Manage Plan", Some(3)),
+            Ok((345, 310))
+        );
+        for bad in [0, 4, u64::MAX] {
+            let refused = visual_label_point(&capture, "Manage Plan", Some(bad)).unwrap_err();
+            assert_eq!(refused.0, "occurrence_out_of_range", "{bad}");
+            assert!(refused.1.contains("1 to 3"), "{}", refused.1);
+        }
+        assert_eq!(
+            visual_label_point(&capture, "Manage Plan", None)
+                .unwrap_err()
+                .0,
+            "label_not_unique"
+        );
+        // A label found nowhere is not found, whatever occurrence is asked for.
+        assert_eq!(
+            visual_label_point(&capture, "Cancel", Some(1))
+                .unwrap_err()
+                .0,
+            "label_not_found"
+        );
+        // One occurrence: occurrence 1 or none click it.
+        let one = json!({
+            "scale": 1, "area": {"x": 0, "y": 0}, "image": {"width": 800, "height": 600},
+            "text": {"truncated": false, "lines": [row(100)]}
+        });
+        assert_eq!(
+            visual_label_point(&one, "Manage Plan", Some(1)),
+            Ok((345, 110))
+        );
+        assert_eq!(
+            visual_label_point(&one, "Manage Plan", None),
+            Ok((345, 110))
+        );
+    }
+
     #[test]
     fn visual_click_resolves_only_one_exact_visible_label() {
         let mut capture = json!({
@@ -9403,24 +9498,35 @@ a" })]
                 {"text": "Informações", "place": [90, 20, 150, 40]}
             ]}]}
         });
-        let code =
-            |capture: &Value, label: &str| visual_label_point(capture, label).err().map(|e| e.0);
-        assert_eq!(visual_label_point(&capture, "Serviços"), Ok((-460, 130)));
+        let code = |capture: &Value, label: &str| {
+            visual_label_point(capture, label, None).err().map(|e| e.0)
+        };
+        assert_eq!(
+            visual_label_point(&capture, "Serviços", None),
+            Ok((-460, 130))
+        );
         // BUG-118: each reason it does not click has its own code.
         assert_eq!(code(&capture, "Serv"), Some("label_not_found"));
         assert_eq!(code(&capture, "  "), Some("invalid"));
         let line = capture["text"]["lines"][0].clone();
         capture["text"]["lines"].as_array_mut().unwrap().push(line);
-        let twice = visual_label_point(&capture, "Serviços").unwrap_err();
+        let twice = visual_label_point(&capture, "Serviços", None).unwrap_err();
         assert_eq!(twice.0, "label_not_unique");
         assert!(twice.1.contains("occurs 2 times"), "{}", twice.1);
+        assert!(twice.1.contains("give occurrence, 1 to 2"), "{}", twice.1);
         capture["text"]["lines"].as_array_mut().unwrap().pop();
         // A scaled picture maps by the capture's to_screen: area + image point * scale
         // (planchet, rc.10: a maximized window was refused picture_scaled).
         capture["scale"] = json!(1.5);
-        assert_eq!(visual_label_point(&capture, "Serviços"), Ok((-440, 145)));
+        assert_eq!(
+            visual_label_point(&capture, "Serviços", None),
+            Ok((-440, 145))
+        );
         capture["scale"] = json!(0.5);
-        assert_eq!(visual_label_point(&capture, "Serviços"), Ok((-480, 115)));
+        assert_eq!(
+            visual_label_point(&capture, "Serviços", None),
+            Ok((-480, 115))
+        );
         for bad in [json!(0), json!(-1.5), json!("2")] {
             capture["scale"] = bad;
             assert_eq!(code(&capture, "Serviços"), Some("position_unknown"));
@@ -9431,7 +9537,10 @@ a" })]
         capture["scale"] = json!(1.5);
         capture["area"]["width"] = json!(50);
         capture["area"]["height"] = json!(40);
-        assert_eq!(visual_label_point(&capture, "Serviços"), Ok((-451, 139)));
+        assert_eq!(
+            visual_label_point(&capture, "Serviços", None),
+            Ok((-451, 139))
+        );
         capture["area"].as_object_mut().unwrap().remove("width");
         capture["area"].as_object_mut().unwrap().remove("height");
         capture["scale"] = json!(1);
@@ -9444,7 +9553,7 @@ a" })]
         capture["scale"] = scale;
         capture["area"]["x"] = json!(i64::MAX - 40);
         assert_eq!(
-            visual_label_point(&capture, "Serviços"),
+            visual_label_point(&capture, "Serviços", None),
             Ok((i64::MAX, 130))
         );
         capture["area"]["x"] = json!(i64::MAX - 39);
@@ -9453,7 +9562,7 @@ a" })]
         capture["text"]["truncated"] = json!(true);
         assert_eq!(code(&capture, "Serviços"), Some("reading_cut"));
         // No reason carries the text read.
-        let found = visual_label_point(&capture, "Informações").unwrap_err();
+        let found = visual_label_point(&capture, "Informações", None).unwrap_err();
         assert!(!found.1.contains("Informações"), "{}", found.1);
     }
 
@@ -9475,6 +9584,7 @@ a" })]
                 "text": { "lines": [{ "text": "Teamwork Collection", "place": [400, 490, 438, 500],
                     "words": [{ "text": "Teamwork", "place": [400, 490, 418, 500] }, { "text": "Collection", "place": [420, 490, 438, 500] }] }], "truncated": false } }),
             "Teamwork Collection",
+            None,
         )
         .unwrap();
         assert!(
