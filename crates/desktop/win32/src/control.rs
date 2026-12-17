@@ -693,9 +693,10 @@ mod tests {
         fixture.focus(105);
         assert_eq!(focused_classnn(window), "Edit2");
         fixture.focus(104);
-        assert_eq!(focused_classnn(window), "Edit1");
-        let (controls, _) = window_controls(window).expect("the controls");
+        // Read once, before the controls are listed: on the CI runner a later read found no focus.
         let named = focused_classnn(window);
+        assert_eq!(named, "Edit1");
+        let (controls, _) = window_controls(window).expect("the controls");
         let row = controls
             .iter()
             .find(|c| format!("{}{}", c.class, c.instance) == named)
