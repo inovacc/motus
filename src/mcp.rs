@@ -274,16 +274,31 @@ pub struct ClipboardPasteArgs {
     pub entry_id: String,
 }
 
+/// The way a scroll turns the wheel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ScrollArgs {
     /// Screen x where the wheel turns (physical pixels of the virtual desktop).
     pub x: i32,
     /// Screen y where the wheel turns.
     pub y: i32,
-    /// Vertical notches: positive scrolls up, negative down (at most 50 either way).
-    pub dy: i32,
-    /// Horizontal notches: positive scrolls right (default 0).
+    /// Vertical notches: positive scrolls up, negative scrolls down (at most 50 either way). Give
+    /// either `dy` (with `dx`) or `direction` with `amount`.
+    pub dy: Option<i32>,
+    /// Horizontal notches: positive scrolls right, negative left (default 0).
     pub dx: Option<i32>,
+    /// Which way the wheel turns: up, down, left or right; instead of `dy` and `dx` (BUG-224).
+    pub direction: Option<ScrollDirection>,
+    /// How many notches `direction` turns, 1 to 50 (default 3).
+    pub amount: Option<i32>,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
@@ -1503,9 +1518,10 @@ impl MotusMcp {
     }
 
     #[tool(
-        description = "Move to screen (x, y) and turn the mouse wheel: dy notches vertically \
-        (positive up), optional dx horizontally (positive right). Human pacing in bursts; \
-        stops if the person touches the mouse or keyboard."
+        description = "Move to screen (x, y) and turn the mouse wheel: either direction (up, down, \
+        left, right) with amount notches (default 3), or dy notches vertically (positive up, \
+        negative down) with optional dx horizontally (positive right, negative left). Human \
+        pacing in bursts; stops if the person touches the mouse or keyboard."
     )]
     async fn mouse_scroll(&self, Parameters(s): Parameters<ScrollArgs>) -> String {
         self.tools

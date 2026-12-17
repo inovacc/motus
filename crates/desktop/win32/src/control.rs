@@ -1356,6 +1356,7 @@ mod tests {
     /// Vector click-4: two clicks on an auto check box are two BN_CLICKED, and the box is back
     /// where it started; clicks the specification does not settle are refused.
     #[test]
+    #[ignore = "requires an interactive desktop: the GitHub runner of release run 50157316255 saw no BN_CLICKED from the check box (BUG-225); run in the Windows test VM"]
     fn two_clicks_on_a_check_box_toggle_it_twice() {
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
         const BM_GETCHECK: u32 = 0x00F0;
