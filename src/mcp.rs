@@ -1230,7 +1230,7 @@ impl ServerHandler for ForwardMcp {
                 return Ok(went_away(&tool).into());
             }
         }
-        let result = match self.forward.call(&tool, arguments, client).await {
+        let result = match self.forward.call(&tool, arguments, client.clone()).await {
             Ok(outcome) => tool_result(&tool, &outcome),
             Err(_) => {
                 // The text of the error comes from the other end of the pipe: only the tool's
