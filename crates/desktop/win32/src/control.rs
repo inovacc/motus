@@ -632,6 +632,113 @@ fn same_option(selected: Option<isize>, found: Option<isize>) -> bool {
     matches!((selected, found), (Some(now), Some(first)) if now >= 0 && now == first)
 }
 
+/// "The centre of the control" for a click coordinate (B6.2 of the specification).
+pub const CLICK_CENTRE: i32 = -2_147_483_647;
+
+/// A mouse button as a click names it (B6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Why a click was not carried out (B6, errors.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClickError {
+    /// A button name, or a click count, the specification does not settle: nothing is posted.
+    Unsupported(String),
+    /// A message could not be queued to the control (a handle that is gone).
+    NotPosted,
+}
+
+/// The button a name means (B6.1): `left` and `""` left, `right`, `middle`; `main` and `primary`
+/// the primary button and `menu` and `secondary` the other, swapped when the person swapped the
+/// buttons. Any other name: `None`.
+pub(crate) fn button_named(name: &str, swapped: bool) -> Option<MouseButton> {
+    let (primary, other) = if swapped {
+        (MouseButton::Right, MouseButton::Left)
+    } else {
+        (MouseButton::Left, MouseButton::Right)
+    };
+    match name {
+        "" | "left" => Some(MouseButton::Left),
+        "right" => Some(MouseButton::Right),
+        "middle" => Some(MouseButton::Middle),
+        "main" | "primary" => Some(primary),
+        "menu" | "secondary" => Some(other),
+        _ => None,
+    }
+}
+
+/// The lParam of the click messages for a point in client coordinates (B6.2): [`CLICK_CENTRE`]
+/// on an axis is half the client size on that axis, rounded down. `None` when a coordinate does not
+/// fit an `i16`: nothing is posted and the click still answers success (obs-click-3).
+pub(crate) fn click_point(client: (i32, i32), x: i32, y: i32) -> Option<isize> {
+    let axis = |value: i32, size: i32| {
+        let value = if value == CLICK_CENTRE {
+            size.div_euclid(2)
+        } else {
+            value
+        };
+        i16::try_from(value).ok()
+    };
+    let x = axis(x, client.0)?;
+    let y = axis(y, client.1)?;
+    let packed = (u32::from(y.cast_unsigned()) << 16) | u32::from(x.cast_unsigned());
+    isize::try_from(packed).ok()
+}
+
+/// Clicks a control with posted messages, as the `ControlClick` of AutoItX does (B6, M-79 O9):
+/// for each click the pointer move, the button down, 120 ms, the button up, at the point given
+/// in the control's client coordinates. The pointer does not move and no window is activated; a
+/// posted button-down gives Button and Edit controls the focus inside their own thread (R2.4).
+/// Success means every message was queued; whether the control acted is the caller's read-back.
+pub fn click(control: HWND, button: &str, clicks: i32, x: i32, y: i32) -> Result<(), ClickError> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetSystemMetrics, PostMessageW, SM_SWAPBUTTON,
+    };
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    // SAFETY: GetSystemMetrics reads an integer and has no preconditions.
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+    let button = button_named(button, swapped)
+        .ok_or_else(|| ClickError::Unsupported(format!("button {button:?}")))?;
+    // Two clicks were observed (obs-click-4); more, or fewer than none, were not (B6.4).
+    if !(0..=2).contains(&clicks) {
+        return Err(ClickError::Unsupported(format!("{clicks} clicks")));
+    }
+    if clicks == 0 {
+        return Ok(());
+    }
+    let (down, up, flag) = match button {
+        MouseButton::Left => (0x0201, 0x0202, 0x0001),
+        MouseButton::Right => (0x0204, 0x0205, 0x0002),
+        MouseButton::Middle => (0x0207, 0x0208, 0x0010),
+    };
+    let mut rect = RECT::default();
+    // SAFETY: the rectangle is a local that outlives the call; a gone handle fails the call.
+    if unsafe { GetClientRect(control, &mut rect) }.is_err() {
+        return Err(ClickError::NotPosted);
+    }
+    let Some(point) = click_point((rect.right, rect.bottom), x, y) else {
+        return Ok(());
+    };
+    let point = LPARAM(point);
+    // SAFETY: posting only queues a message to a window; a stale handle makes the call fail.
+    let post = |message: u32, wparam: usize| unsafe {
+        PostMessageW(Some(control), message, WPARAM(wparam), point)
+            .map_err(|_| ClickError::NotPosted)
+    };
+    for _ in 0..clicks {
+        post(WM_MOUSEMOVE, 0)?;
+        post(down, flag)?;
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        post(up, 0)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     /// The check reads indexes only: the same index matches, a different one, an error (-1) or a
@@ -648,6 +755,117 @@ mod tests {
     }
 
     use super::*;
+
+    /// B6.1: the button names, swapped or not; an unknown name is no button.
+    #[test]
+    fn a_click_button_is_named_as_the_specification_says() {
+        use super::MouseButton::{Left, Middle, Right};
+        for (name, plain, swapped) in [
+            ("", Left, Left),
+            ("left", Left, Left),
+            ("right", Right, Right),
+            ("middle", Middle, Middle),
+            ("main", Left, Right),
+            ("primary", Left, Right),
+            ("menu", Right, Left),
+            ("secondary", Right, Left),
+        ] {
+            assert_eq!(button_named(name, false), Some(plain), "{name}");
+            assert_eq!(button_named(name, true), Some(swapped), "{name}");
+        }
+        for unknown in ["bogus", "LEFT", "Left ", "x1"] {
+            assert_eq!(button_named(unknown, false), None, "{unknown:?}");
+        }
+    }
+
+    /// B6.2: the centre is half the client size rounded down; a value that does not fit an i16
+    /// gives no point; the packing is y in the high word, x in the low word.
+    #[test]
+    fn a_click_point_is_the_centre_or_the_given_place_when_it_fits() {
+        assert_eq!(
+            click_point((201, 25), CLICK_CENTRE, CLICK_CENTRE),
+            Some((12 << 16) | 100)
+        );
+        assert_eq!(click_point((200, 24), 5, 7), Some((7 << 16) | 5));
+        assert_eq!(click_point((200, 24), i32::from(i16::MAX), 0), Some(0x7FFF));
+        assert_eq!(click_point((200, 24), i32::from(i16::MAX) + 1, 0), None);
+        assert_eq!(click_point((200, 24), 40_000, 5), None);
+        assert_eq!(click_point((200, 24), 0, i32::from(i16::MIN) - 1), None);
+        assert_eq!(click_point((200, 24), -1, 0), Some(0xFFFF));
+        assert_eq!(click_point((200, 24), i32::from(i16::MIN), 0), Some(0x8000));
+    }
+
+    /// The handle of the fixture's child with `id`.
+    fn child(fixture: &crate::autoitx::test_support::Window, id: i32) -> HWND {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        let parent = HWND(fixture.window_id() as isize as *mut core::ffi::c_void);
+        // SAFETY: a window of this process; a missing id gives an error.
+        unsafe { GetDlgItem(Some(parent), id) }.expect("the child")
+    }
+
+    /// The presses the fixture saw, once its thread has handled what was posted.
+    fn presses_after(fixture: &crate::autoitx::test_support::Window, at_least: usize) -> Vec<i32> {
+        for _ in 0..40 {
+            if fixture.presses().len() >= at_least {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        fixture.presses()
+    }
+
+    /// Vectors click-1, click-2, click-3 and click-5 on the push button OK (id 1) of the dialog
+    /// fixture: one left click at the centre is one BN_CLICKED from it, and the pointer does not
+    /// move; an unknown button, a coordinate outside i16 and zero clicks reach nothing.
+    #[test]
+    fn a_click_reaches_the_parent_as_the_vectors_say() {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let pointer = || {
+            let mut at = POINT::default();
+            // SAFETY: an out-pointer to a local.
+            unsafe { GetCursorPos(&mut at) }.ok().map(|()| (at.x, at.y))
+        };
+        let fixture = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        fixture.show().expect("shown");
+        let ok = child(&fixture, 1);
+        let before = pointer();
+        assert!(matches!(
+            click(ok, "bogus", 1, CLICK_CENTRE, CLICK_CENTRE),
+            Err(ClickError::Unsupported(_))
+        ));
+        assert_eq!(click(ok, "left", 1, 40_000, 5), Ok(()));
+        assert_eq!(click(ok, "left", 0, CLICK_CENTRE, CLICK_CENTRE), Ok(()));
+        assert_eq!(presses_after(&fixture, 0), Vec::<i32>::new());
+        assert_eq!(click(ok, "left", 1, CLICK_CENTRE, CLICK_CENTRE), Ok(()));
+        assert_eq!(presses_after(&fixture, 1), [1]);
+        assert_eq!(pointer(), before, "the pointer did not move");
+    }
+
+    /// Vector click-4: two clicks on an auto check box are two BN_CLICKED, and the box is back
+    /// where it started; clicks the specification does not settle are refused.
+    #[test]
+    fn two_clicks_on_a_check_box_toggle_it_twice() {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        const BM_GETCHECK: u32 = 0x00F0;
+        let fixture = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        fixture.show().expect("shown");
+        let agree = child(&fixture, 101);
+        assert!(matches!(
+            click(agree, "left", 3, CLICK_CENTRE, CLICK_CENTRE),
+            Err(ClickError::Unsupported(_))
+        ));
+        assert!(matches!(
+            click(agree, "left", -1, CLICK_CENTRE, CLICK_CENTRE),
+            Err(ClickError::Unsupported(_))
+        ));
+        assert_eq!(click(agree, "left", 2, CLICK_CENTRE, CLICK_CENTRE), Ok(()));
+        assert_eq!(presses_after(&fixture, 2), [101, 101]);
+        // SAFETY: a check box of this process; its thread answers.
+        let state = unsafe { SendMessageW(agree, BM_GETCHECK, None, None) };
+        assert_eq!(state.0, 0, "unchecked, as before");
+    }
     use crate::autoitx::test_support::EditControl;
 
     #[test]
