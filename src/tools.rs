@@ -7126,19 +7126,45 @@ pub(crate) async fn keyboard_press_keys(
                     .into(),
             ))
         }
-        Ok(combo) => ToolOutcome::of(
-            d.run(
-                Action::Keys {
-                    combo,
-                    window: k.window,
-                },
-                k.idempotency_key,
-                caller.clone(),
-            )
-            .await,
-        ),
+        Ok(combo) => {
+            let mut report = d
+                .run(
+                    Action::Keys {
+                        combo,
+                        window: k.window,
+                    },
+                    k.idempotency_key,
+                    caller.clone(),
+                )
+                .await;
+            // The control that has the keyboard focus now, so an agent checks where a Tab went
+            // before it presses Enter (BUG-205). Read after the engine's own pause between the
+            // keys and their release, and added to this answer only: the operation journal and the
+            // step history never hold it, because a control's name is screen content.
+            if report["status"] == "completed" {
+                let read = tokio::task::spawn_blocking(win32::uia::focused)
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                report["focus"] = focus_answer(read.as_ref());
+            }
+            ToolOutcome::of(report)
+        }
         Err(e) => ToolOutcome::of(code::refused("keyboard_press_keys", e)),
     }
+}
+
+/// The `focus` of a keyboard answer: the control's role, its name (never a password field's) and
+/// its place on the screen as `[left, top, right, bottom]`; `null` when the focus could not be read.
+fn focus_answer(focused: Option<&win32::uia::Focused>) -> Value {
+    let Some(focused) = focused else {
+        return Value::Null;
+    };
+    json!({
+        "role": focused.role,
+        "name": if focused.is_password { None } else { focused.name.as_deref() },
+        "place": focused.rect,
+    })
 }
 
 pub(crate) async fn wait(d: &Arc<Desktop>, w: WaitArgs) -> ToolOutcome {
@@ -7182,6 +7208,48 @@ pub(crate) async fn actions_status(
 /// The latest steps of the caller's scope.
 pub(crate) async fn actions_history(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
     ToolOutcome::of(json!({ "steps": d.recent_steps(&caller.scope(), 25) }))
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use serde_json::json;
+
+    fn focused(name: Option<&str>, is_password: bool) -> win32::uia::Focused {
+        win32::uia::Focused {
+            kind: win32::uia::FieldKind::Other,
+            is_password,
+            class: "Chrome_RenderWidgetHostHWND".into(),
+            pid: 7,
+            rect: Some([10, 20, 110, 60]),
+            text: None,
+            value: None,
+            name: name.map(str::to_owned),
+            role: "button",
+        }
+    }
+
+    /// BUG-205: the answer of the keys names the control that has the focus.
+    #[test]
+    fn the_answer_of_the_keys_carries_the_role_name_and_place_of_the_focus() {
+        let told = super::focus_answer(Some(&focused(Some("Pagar"), false)));
+        assert_eq!(
+            told,
+            json!({ "role": "button", "name": "Pagar", "place": [10, 20, 110, 60] })
+        );
+        let mut report = json!({ "action": "keyboard_press_keys", "status": "completed" });
+        report["focus"] = told;
+        assert_eq!(report["focus"]["role"], "button");
+    }
+
+    #[test]
+    fn a_focus_that_could_not_be_read_is_null_and_a_password_has_no_name() {
+        assert_eq!(super::focus_answer(None), serde_json::Value::Null);
+        let told = super::focus_answer(Some(&focused(Some("secret"), true)));
+        assert_eq!(told["name"], serde_json::Value::Null);
+        assert_eq!(told["role"], "button");
+        let unnamed = super::focus_answer(Some(&focused(None, false)));
+        assert_eq!(unnamed["name"], serde_json::Value::Null);
+    }
 }
 
 #[cfg(test)]

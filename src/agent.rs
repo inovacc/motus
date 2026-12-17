@@ -950,7 +950,10 @@ fn offered_by_definition() -> Vec<Value> {
             "Press one key or combination in the window that has the focus: enter, tab, esc, ctrl+s, \
              alt+f4. Use it when the map offers no action for what is needed. The Windows key is \
              refused except win+tab: to open Start press ctrl+esc and type; a terminal (PowerShell, \
-             cmd, Windows Terminal) is opened with program_start, never through Start. After the keyboard, \
+             cmd, Windows Terminal) is opened with program_start, never through Start. The answer \
+             gives the control that now has the keyboard focus (`focus`: role, name, place on the \
+             screen, or null when Windows could not say): after a Tab, check it there before \
+             pressing Enter, never by asking a picture. After the keyboard, \
              finish needs a check that shows its effect.",
             json!({ "keys": { "type": "string" } }),
             &["keys"],
@@ -3271,6 +3274,25 @@ fn recorded_selector(selector: &str) -> String {
     format!("[{}]", shape.join("; "))
 }
 
+/// The `focus` of a keys answer as a step keeps it (BUG-205): the control's role, when it is one of
+/// Motus's words, and the number of characters of its name; never the name, and not its place. `None`
+/// when the answer has no focus (it was not read).
+fn recorded_focus(focus: &Value) -> Option<Value> {
+    let role = focus.get("role")?.as_str()?;
+    let role = if !role.is_empty()
+        && role.len() <= 24
+        && role.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    {
+        role
+    } else {
+        "other"
+    };
+    Some(json!({
+        "role": role,
+        "name_chars": focus["name"].as_str().map(|n| n.chars().count()),
+    }))
+}
+
 /// The arguments of a finish as the step record keeps them (BUG-155): the summary and each
 /// check, by [`recorded`], and nothing else the model added; a check's field is kept only when it
 /// is one of the four kinds, so no text rides on it (Codex).
@@ -4543,6 +4565,13 @@ pub async fn run_as<M: Model, W: World>(
                 }
                 state.not_held = report["verification"] == "mismatch";
                 state.not_held_in = report["window_id"].as_i64().or(state.front);
+            }
+            // The control the keys left the focus on: its role and the length of its name, never
+            // the name, which is screen content (BUG-205).
+            if call.name == "keyboard_press_keys"
+                && let Some(focus) = recorded_focus(&report["focus"])
+            {
+                step["focus"] = focus;
             }
             // A press on a toggle or an expander: its state before and after (BUG-138).
             if call.name == "windows_control_act" && report.get("state_before").is_some() {
@@ -11671,6 +11700,51 @@ a" })]
         assert_eq!(report["status"], "failed", "{report}");
         assert_eq!(report["code"], "ai_key_missing");
         assert_eq!(report["usage"]["model_calls"], 2);
+    }
+
+    /// BUG-205: the step keeps the role of the control the keys left the focus on and the length of
+    /// its name; the name itself and its place stay in the live answer only.
+    #[tokio::test]
+    async fn a_step_keeps_the_role_and_name_length_of_the_focus_but_not_the_name() {
+        struct Focus;
+        impl World for Focus {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                json!({ "status": "completed", "code": "ok",
+                    "focus": { "role": "button", "name": "Pagar ahora", "place": [1, 2, 3, 4] } })
+            }
+        }
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["keyboard_press_keys".into()]),
+                ..Brief::default()
+            },
+            "press tab",
+            limits(),
+            "motus-exec-test",
+            &Script::of(vec![Ok(vec![(
+                "keyboard_press_keys",
+                json!({ "keys": "tab" }),
+            )])]),
+            &Focus,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let step = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tool"] == "keyboard_press_keys")
+            .unwrap_or_else(|| panic!("no keys step in {report}"));
+        assert_eq!(step["focus"], json!({ "role": "button", "name_chars": 11 }));
+        let stored = report["steps"].to_string();
+        assert!(!stored.contains("Pagar"), "{stored}");
+        assert!(!stored.contains("[1,2,3,4]"), "{stored}");
+        assert_eq!(
+            super::recorded_focus(&json!({ "role": "Not A Word!", "name": null })),
+            Some(json!({ "role": "other", "name_chars": null }))
+        );
+        assert_eq!(super::recorded_focus(&Value::Null), None);
     }
 
     /// BUG-145: a run a limit ends says which acts it already carried out, by tool and count only,

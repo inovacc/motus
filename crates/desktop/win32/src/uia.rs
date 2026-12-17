@@ -44,6 +44,22 @@ pub struct Focused {
     /// page's edit can expose a text range that is not what it holds (BUG-140), so the read-back
     /// after typing also compares this one. Never read for a password field.
     pub value: Option<String>,
+    /// UI Automation's name of the control (a button's label, a link's text), `None` when it has
+    /// none and always for a password field. Screen content: callers keep only its length.
+    pub name: Option<String>,
+    /// The control type as a short word (see [`focus_role`]); `other` for a type not named there.
+    pub role: &'static str,
+}
+
+/// The short word for a focused control's type: the ones an agent needs to tell before pressing
+/// Enter or Space; anything else is `other`.
+pub fn focus_role(control_type: i32) -> &'static str {
+    match kind_name(control_type) {
+        word @ ("button" | "split_button" | "hyperlink" | "edit" | "document" | "combo_box"
+        | "check_box" | "radio_button" | "list_item" | "tab_item" | "menu_item"
+        | "tree_item") => word,
+        _ => "other",
+    }
 }
 
 /// The largest text read back from a field (characters); longer fields are reported unread so
@@ -113,6 +129,17 @@ pub fn focused() -> Result<Focused, Error> {
         } else {
             (read_text(&element), read_value_pattern(&element))
         };
+        // The name is never read for a password field.
+        let name = if is_password {
+            None
+        } else {
+            element
+                .CurrentName()
+                .ok()
+                .map(|b| b.to_string())
+                .filter(|n| !n.is_empty())
+        };
+        let role = focus_role(element.CurrentControlType().map_or(0, |t| t.0));
         Ok(Focused {
             kind,
             is_password,
@@ -121,6 +148,8 @@ pub fn focused() -> Result<Focused, Error> {
             rect,
             text,
             value,
+            name,
+            role,
         })
     }
 }
@@ -650,6 +679,22 @@ mod tests {
         assert!(says_nothing("pane", ""));
         assert!(!says_nothing("pane", "Results"));
         assert!(!says_nothing("button", ""));
+    }
+
+    #[test]
+    fn a_focused_control_type_is_one_short_word_and_an_unnamed_type_is_other() {
+        assert_eq!(focus_role(50000), "button");
+        assert_eq!(focus_role(50005), "hyperlink");
+        assert_eq!(focus_role(50004), "edit");
+        assert_eq!(focus_role(50030), "document");
+        assert_eq!(focus_role(50003), "combo_box");
+        assert_eq!(focus_role(50002), "check_box");
+        assert_eq!(focus_role(50007), "list_item");
+        assert_eq!(focus_role(50019), "tab_item");
+        assert_eq!(focus_role(50011), "menu_item");
+        // A type kind_name knows but a focus does not name, and one it does not know.
+        assert_eq!(focus_role(50033), "other");
+        assert_eq!(focus_role(0), "other");
     }
 
     #[test]
