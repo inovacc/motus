@@ -4851,6 +4851,7 @@ pub async fn run_as<M: Model, W: World>(
                         && !KEY_TOOLS.contains(&call.name.as_str())))
             {
                 state.not_in_front = false;
+                state.behind = None;
             }
             let mut step = json!({
                 "tool": call.name,
@@ -11477,6 +11478,11 @@ a" })]
                 json!({ "keys": "enter", "window_id": 42 }),
             )]),
             Ok(vec![("keyboard_press_keys", json!({ "keys": "tab" }))]),
+            // Codex on #342: after an activation, a refusal that names no window does not bring
+            // back the window of the earlier one.
+            Ok(vec![("windows_activate", json!({ "window_id": 42 }))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "tab" }))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "tab" }))]),
             Ok(vec![finish(json!([]))]),
         ]);
         let report = run_as(
@@ -11497,15 +11503,25 @@ a" })]
         )
         .await;
         assert_eq!(report["steps"][1]["code"], "activate_first", "{report}");
-        let told = script.seen.lock().unwrap()[2].last().unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let told = |at: usize| {
+            script.seen.lock().unwrap()[at].last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let named = told(2);
         assert!(
-            told.contains("windows_activate with window_id 42"),
-            "{told}"
+            named.contains("windows_activate with window_id 42"),
+            "{named}"
         );
-        assert!(told.contains(r#""window_id":42"#), "{told}");
+        assert!(named.contains(r#""window_id":42"#), "{named}");
+        assert_eq!(report["steps"][4]["code"], "activate_first", "{report}");
+        let unnamed = report["steps"][4]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(!unnamed.contains("42"), "{unnamed}");
+        assert!(unnamed.contains("on the window you mean"), "{unnamed}");
     }
 
     /// BUG-130: after a refusal for a window not in front, keys are refused until windows_activate.
