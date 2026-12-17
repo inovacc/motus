@@ -3805,6 +3805,13 @@ pub async fn run_as<M: Model, W: World>(
     cancel: &AtomicBool,
 ) -> Value {
     let started = Instant::now();
+    // The run's start on the wall clock, so a caller places its marks in UTC; the first answer
+    // and each model call are counted from it (M-87).
+    let started_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let mut first_answer_ms: Option<u64> = None;
+    let mut call_list: Vec<Value> = Vec::new();
     // No tool outlives the objective: one that never answers ends it at its time (BUG-166).
     let bounded = Bounded {
         inner: world,
@@ -4000,6 +4007,13 @@ pub async fn run_as<M: Model, W: World>(
                 break ("failed", error.code().into(), error.to_string(), Vec::new());
             }
         };
+        let answered_at = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        first_answer_ms.get_or_insert(answered_at);
+        call_list.push(json!({
+            "ms": u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "input_tokens": answer.input_tokens,
+            "output_tokens": answer.output_tokens,
+        }));
         input_tokens += answer.input_tokens;
         output_tokens += answer.output_tokens;
         last_request_tokens = answer.input_tokens + answer.output_tokens;
@@ -5366,10 +5380,16 @@ pub async fn run_as<M: Model, W: World>(
             "output_tokens": output_tokens,
             "served_by": served_by,
             "model_ms": model_ms,
+            "calls": call_list,
         },
         "numbers": numbers(&state.steps, model_ms, elapsed_ms),
         "account": account(&state.steps),
         "elapsed_ms": elapsed_ms,
+        "marks": {
+            "started_unix_ms": started_unix_ms,
+            "first_answer_ms": first_answer_ms,
+            "ended_ms": elapsed_ms,
+        },
     });
     if !done.is_empty() {
         report["acts_done"] = json!(done);
@@ -6328,6 +6348,20 @@ mod tests {
         .await;
         assert_eq!(report["status"], "completed", "{report}");
         assert_eq!(report["usage"]["model_calls"], 4);
+        // M-87: the run's marks and one entry per model call, for the quiz file's trace.
+        let marks = &report["marks"];
+        assert!(
+            marks["started_unix_ms"]
+                .as_u64()
+                .is_some_and(|ms| ms > 1_700_000_000_000),
+            "{marks}"
+        );
+        let first = marks["first_answer_ms"].as_u64().expect("a first answer");
+        assert!(
+            first <= marks["ended_ms"].as_u64().expect("an end"),
+            "{marks}"
+        );
+        assert_eq!(report["usage"]["calls"].as_array().map(Vec::len), Some(4));
         // BUG-167: the act's step names its video; a reading's does not.
         assert!(
             !super::for_model(&json!({ "code": "ok", "recording": "C:\\M\\r.mp4" }))

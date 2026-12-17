@@ -119,6 +119,30 @@ pub fn local_seconds_of_day() -> u32 {
     u32::from(now.wHour) * 3600 + u32::from(now.wMinute) * 60 + u32::from(now.wSecond)
 }
 
+/// This machine's local date `(year, month, day)` now, and how many minutes its clock is ahead of
+/// UTC (negative when behind), read from the two clocks one after the other: a read that crosses
+/// a minute or midnight between them may be off by that step.
+#[must_use]
+pub fn local_date_and_offset() -> ((u16, u16, u16), i32) {
+    // SAFETY: GetSystemTime and GetLocalTime take no argument and always answer.
+    let (utc, local) = unsafe {
+        (
+            windows::Win32::System::SystemInformation::GetSystemTime(),
+            windows::Win32::System::SystemInformation::GetLocalTime(),
+        )
+    };
+    let day = |t: &windows::Win32::Foundation::SYSTEMTIME| (t.wYear, t.wMonth, t.wDay);
+    let minutes =
+        |t: &windows::Win32::Foundation::SYSTEMTIME| i32::from(t.wHour) * 60 + i32::from(t.wMinute);
+    // No zone is a day or more from UTC, so the two dates differ by at most one day.
+    let days = match day(&local).cmp(&day(&utc)) {
+        std::cmp::Ordering::Greater => 1,
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+    };
+    (day(&local), minutes(&local) - minutes(&utc) + days * 1440)
+}
+
 /// Makes this process per-monitor DPI aware (v2), so every coordinate the OS gives or takes is
 /// a physical pixel. Fails when awareness was already set differently (for example by a
 /// manifest), which the caller reports rather than ignores: mixed awareness misplaces clicks.
