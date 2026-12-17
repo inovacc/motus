@@ -68,6 +68,15 @@ fn last_error(error: &windows::core::Error) -> i32 {
     error.code().0
 }
 
+/// A transfer that moved fewer bytes than asked is not a read (Codex on #345).
+fn whole(moved: usize, asked: usize) -> Result<(), ControlTextError> {
+    if moved == asked {
+        Ok(())
+    } else {
+        Err(ControlTextError::ControlUnreadable(0))
+    }
+}
+
 /// One block of memory in the process of a window.
 pub(crate) struct Block {
     process: HANDLE,
@@ -146,18 +155,20 @@ impl Block {
         if data.len() > self.bytes {
             return Err(ControlTextError::ControlUnreadable(0));
         }
+        let mut moved = 0usize;
         // SAFETY: the block holds `bytes` at `address` and `data` is no longer; the source is
-        // a live slice.
+        // a live slice and the count a local.
         unsafe {
             WriteProcessMemory(
                 self.process,
                 self.address,
                 data.as_ptr().cast(),
                 data.len(),
-                None,
+                Some(&mut moved),
             )
         }
-        .map_err(|error| ControlTextError::ControlUnreadable(last_error(&error)))
+        .map_err(|error| ControlTextError::ControlUnreadable(last_error(&error)))?;
+        whole(moved, data.len())
     }
 
     /// Reads the start of the block into `into`.
@@ -165,17 +176,20 @@ impl Block {
         if into.len() > self.bytes {
             return Err(ControlTextError::ControlUnreadable(0));
         }
-        // SAFETY: the block holds `bytes` at `address` and `into` is no longer and writable.
+        let mut moved = 0usize;
+        // SAFETY: the block holds `bytes` at `address` and `into` is no longer and writable; the
+        // count is a local.
         unsafe {
             ReadProcessMemory(
                 self.process,
                 self.address,
                 into.as_mut_ptr().cast(),
                 into.len(),
-                None,
+                Some(&mut moved),
             )
         }
-        .map_err(|error| ControlTextError::ControlUnreadable(last_error(&error)))
+        .map_err(|error| ControlTextError::ControlUnreadable(last_error(&error)))?;
+        whole(moved, into.len())
     }
 
     /// Sends a message that names this block; when the window does not answer, the block is
@@ -228,6 +242,14 @@ mod tests {
         assert!(block.write(&[0; 9]).is_err());
         assert!(block.read(&mut [0; 9]).is_err());
         assert_ne!(block.address(), 0);
+    }
+
+    /// Only a whole transfer counts.
+    #[test]
+    fn a_short_transfer_is_not_a_read() {
+        assert_eq!(whole(4, 4), Ok(()));
+        assert_eq!(whole(3, 4), Err(ControlTextError::ControlUnreadable(0)));
+        assert_eq!(whole(0, 4), Err(ControlTextError::ControlUnreadable(0)));
     }
 
     /// A window that is gone has no process to read.
