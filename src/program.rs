@@ -102,13 +102,19 @@ pub(crate) fn launch(
             let mut args = new_window();
             args.push("new-tab".to_owned());
             if let Some(home) = home {
-                args.extend(["-d".to_owned(), home.to_owned()]);
+                args.extend(["-d".to_owned(), wt_escape(home)]);
             }
-            args.push(path.to_string_lossy().into_owned());
+            args.push(wt_escape(&path.to_string_lossy()));
             (wt.to_path_buf(), args)
         }
         (_, None) => (path.to_path_buf(), Vec::new()),
     }
+}
+
+/// A value for Windows Terminal's command line: `;` separates its commands even inside one argument,
+/// so it is written `\;` (Codex on #317; learn.microsoft.com, Windows Terminal command line arguments).
+fn wt_escape(value: &str) -> String {
+    value.replace(';', r"\;")
 }
 
 fn windows_now() -> Vec<(i64, u32, Option<String>)> {
@@ -170,12 +176,21 @@ pub(crate) fn start(name: &str) -> Value {
     let mut window = None;
     while window.is_none() && started.elapsed() < WINDOW_WAIT {
         std::thread::sleep(WINDOW_POLL);
-        window = new_window(&before, &windows_now(), pid);
+        let after = windows_now();
+        // The process that owns the window, not the launcher: wt.exe hands the request over and
+        // ends (Codex on #317).
+        window = new_window(&before, &after, pid).map(|id| {
+            let owner = after
+                .iter()
+                .find(|(w, _, _)| *w == id)
+                .map_or(pid, |(_, owner, _)| *owner);
+            (id, owner)
+        });
     }
     match window {
-        Some(id) => json!({
+        Some((id, owner)) => json!({
             "action": "program_start", "status": "completed", "code": crate::code::OK,
-            "program": name, "pid": pid, "window": id,
+            "program": name, "pid": owner, "window": id,
         }),
         None => json!({
             "action": "program_start", "status": "completed", "code": crate::code::OK,
@@ -316,6 +331,25 @@ mod tests {
         assert_eq!(
             launch("terminal", &wt, Some(&wt), None),
             (wt.clone(), vec!["-w".to_owned(), "new".into()])
+        );
+        // A `;` in the home or the path is escaped: Windows Terminal reads it as a new command
+        // even inside one argument (Codex on #317).
+        assert_eq!(
+            launch(
+                "cmd",
+                &PathBuf::from(r"C:\a;b\cmd.exe"),
+                Some(&wt),
+                Some(r"C:\Users\x;new-tab")
+            )
+            .1,
+            [
+                "-w",
+                "new",
+                "new-tab",
+                "-d",
+                r"C:\Users\x\;new-tab",
+                r"C:\a\;b\cmd.exe"
+            ]
         );
         // No Windows Terminal: the program alone, no argument.
         assert_eq!(
