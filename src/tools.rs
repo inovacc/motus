@@ -667,10 +667,13 @@ impl Tools {
         F: FnOnce(Arc<Desktop>, Caller) -> Fut,
         Fut: Future<Output = ToolOutcome>,
     {
-        match self.admit_at(name, caller, win32::tick_ms()) {
+        let started = std::time::Instant::now();
+        let outcome = match self.admit_at(name, caller, win32::tick_ms()) {
             Ok(_) => body(Arc::clone(&self.desktop), caller.clone()).await,
             Err(refused) => refused,
-        }
+        };
+        self.log_call(&caller.label(), name, &outcome, started);
+        outcome
     }
 
     /// As [`Self::gated`], for a tool whose class depends on what the call asks for: `arguments`
@@ -686,10 +689,13 @@ impl Tools {
         F: FnOnce(Arc<Desktop>, Caller) -> Fut,
         Fut: Future<Output = ToolOutcome>,
     {
-        match self.admit_call(name, arguments, caller, win32::tick_ms()) {
+        let started = std::time::Instant::now();
+        let outcome = match self.admit_call(name, arguments, caller, win32::tick_ms()) {
             Ok(_) => body(Arc::clone(&self.desktop), caller.clone()).await,
             Err(refused) => refused,
-        }
+        };
+        self.log_call(&caller.label(), name, &outcome, started);
+        outcome
     }
 
     /// Runs tool `name` with `arguments` for `caller`: the gate, then the arguments, then the
@@ -703,13 +709,26 @@ impl Tools {
         let started = std::time::Instant::now();
         let label = caller.label();
         let outcome = self.dispatch_unlogged(name, arguments, caller).await;
-        // The log of every call (M-83): who, which tool, how it ended; never an argument.
+        self.log_call(&label, name, &outcome, started);
+        outcome
+    }
+
+    /// The log of every call (M-83): who, which tool, how it ended and how long it took; never an
+    /// argument. Every way into a tool (the MCP methods through [`Self::gated`] and
+    /// [`Self::gated_call`], `motus tool` and the rest through [`Self::dispatch`]) ends here once.
+    fn log_call(
+        &self,
+        caller: &str,
+        name: &str,
+        outcome: &ToolOutcome,
+        started: std::time::Instant,
+    ) {
         if let Some(trail) = &self.guard.trail {
             crate::calls::record(
                 &crate::calls::beside(trail),
                 &crate::calls::entry(
                     crate::coordination::Now::real().unix_ms,
-                    &label,
+                    caller,
                     name,
                     outcome.code(),
                     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -717,7 +736,6 @@ impl Tools {
                 ),
             );
         }
-        outcome
     }
 
     async fn dispatch_unlogged(&self, name: &str, arguments: Value, caller: Caller) -> ToolOutcome {
@@ -10032,6 +10050,30 @@ mod tests {
             calls[0]["caller"].as_str().unwrap().contains("legein"),
             "{logged}"
         );
+        // The MCP methods do not go through dispatch: they call gated and gated_call.
+        tools
+            .gated("status", &Caller::local("s", Some("amber")), |_, _| async {
+                ToolOutcome::of(json!({ "status": "ok" }))
+            })
+            .await;
+        tools
+            .gated_call(
+                "mouse_move",
+                &json!({}),
+                &Caller::local("s", Some("amber")),
+                |_, _| async { ToolOutcome::of(json!({ "status": "ok" })) },
+            )
+            .await;
+        let calls = crate::calls::read(&dir.join("calls.jsonl"), None, 10);
+        let last: Vec<(&str, &str)> = calls[2..]
+            .iter()
+            .map(|c| (c["tool"].as_str().unwrap(), c["code"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            last,
+            [("status", "ok"), ("mouse_move", code::POLICY_DENIED)]
+        );
+        assert!(calls[2]["caller"].as_str().unwrap().contains("amber"));
     }
 
     #[tokio::test]
