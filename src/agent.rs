@@ -304,6 +304,38 @@ fn local_drive(address: &str) -> Option<char> {
     }
 }
 
+/// The drive of a file `screen_save` writes: a path that starts with a drive letter, a colon and a
+/// separator. `None` for a UNC path (`\\server\share`), a device path or a relative one, so a
+/// capture never goes to a network share (Codex on #339).
+fn save_drive(path: &str) -> Option<char> {
+    let mut chars = path.chars();
+    match (chars.next(), chars.next(), chars.next()) {
+        (Some(drive), Some(':'), Some('\\' | '/')) if drive.is_ascii_alphabetic() => Some(drive),
+        _ => None,
+    }
+}
+
+/// Whether `objective` names `path` as a whole: the path appears (ASCII case ignored) with no path
+/// character right before it, and right after it the end, a character that is not part of a path,
+/// or a period that ends the sentence. `a.png` is not named by `a.png.bak` (Codex on #339).
+fn names_path(objective: &str, path: &str) -> bool {
+    let in_path = |c: char| c.is_alphanumeric() || matches!(c, '\\' | '/' | '_' | '-' | '.' | ':');
+    let (text, wanted) = (objective.to_ascii_lowercase(), path.to_ascii_lowercase());
+    if wanted.is_empty() {
+        return false;
+    }
+    text.match_indices(&wanted).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let mut after = text[at + wanted.len()..].chars();
+        let clear_after = match after.next() {
+            None => true,
+            Some('.') => after.next().is_none_or(|c| !in_path(c)),
+            Some(c) => !in_path(c),
+        };
+        before.is_none_or(|c| !in_path(c)) && clear_after
+    })
+}
+
 /// The longest address `browser_go` types.
 const BROWSER_ADDRESS_CHARS: usize = 2048;
 /// The programs `browser_go` drives: the file name `windows_list` gives as `process`.
@@ -467,8 +499,9 @@ fn opened_windows(before: &[i64], after: &Value) -> Vec<Value> {
 }
 
 /// The readings that name a window by the id a list gave (BUG-117).
-const UNLISTED_READS: [&str; 4] = [
+const UNLISTED_READS: [&str; 5] = [
     "screen_text",
+    "screen_save",
     "screen_read_back",
     "screen_ask",
     "windows_inspect",
@@ -926,6 +959,16 @@ fn offered_by_definition() -> Vec<Value> {
                 "notches": { "type": "integer", "description": "Wheel notches up between two views, 1 to 20; 5 when absent." },
             }),
             &["window", "x", "y"],
+        ),
+        tool(
+            "screen_save",
+            "Save a picture of one window, or of the whole screen with screen true, to a new .png file: path is the absolute file name the objective gives (ending in .png). An existing file is never replaced. The picture goes to no model and is not returned; the answer has the path. Use it when the objective asks to keep a capture as evidence.",
+            json!({
+                "window": { "type": "integer", "description": "A window id." },
+                "screen": { "type": "boolean", "description": "true for the whole screen instead of a window." },
+                "path": { "type": "string", "description": "Absolute file name ending in .png; it must not exist yet." },
+            }),
+            &["path"],
         ),
         tool(
             "screen_changed",
@@ -4125,6 +4168,62 @@ pub async fn run_as<M: Model, W: World>(
                     "control_drag" => state.wheel_or_drag("control_drag", &call.arguments).await,
                     // Only the wheel moves: as control_scroll, a read-only objective may use it.
                     "screen_read_back" => state.read_back(&call.arguments).await,
+                    // A new file, never a replaced one: a read-only objective may keep its evidence
+                    // (BUG-202); an acquisition keeps no picture of the desktop.
+                    "screen_save" if limits.acquisition => refused(
+                        "mutation_not_allowed",
+                        "an acquisition keeps no picture of the desktop",
+                    ),
+                    "screen_save" => {
+                        let path = call.arguments["path"]
+                            .as_str()
+                            .filter(|p| !p.trim().is_empty());
+                        let window = call.arguments["window"].as_i64();
+                        let screen = call.arguments["screen"] == true;
+                        match (path, window, screen) {
+                            (None, _, _) => refused(
+                                "invalid",
+                                "path is required: an absolute file name ending in .png",
+                            ),
+                            (Some(_), None, false) => refused(
+                                "invalid",
+                                "window is required, or screen true for the whole screen",
+                            ),
+                            (Some(path), _, _)
+                                if !save_drive(path).is_some_and(win32::system::drive_is_fixed) =>
+                            {
+                                refused(
+                                    "invalid",
+                                    "path is a file on a fixed disk of this machine (a drive letter, as C:\\), never a network share or a removable drive",
+                                )
+                            }
+                            // Only the file the person named: the model does not choose where a
+                            // picture of the desktop is written (Codex on #339).
+                            (Some(path), _, _) if !names_path(objective, path) => refused(
+                                "invalid",
+                                "path is the file name the objective gives, written as it gives it",
+                            ),
+                            (Some(path), window, _) => {
+                                let mut look = json!({ "save_to": path });
+                                if let Some(window) = window {
+                                    look["window"] = json!(window);
+                                }
+                                let report = world.call("screen_capture", look).await;
+                                let saved = report["code"] == "ok";
+                                // Only the path and the outcome: the picture is not returned.
+                                json!({
+                                    "status": if saved { "completed" } else { "failed" },
+                                    "code": report["code"].as_str().unwrap_or("failed"),
+                                    "path": if saved { json!(path) } else { Value::Null },
+                                    "detail": if saved {
+                                        "saved; the picture went to no model".to_owned()
+                                    } else {
+                                        report["detail"].as_str().unwrap_or("not saved").to_owned()
+                                    },
+                                })
+                            }
+                        }
+                    }
                     "screen_ask" => match ask_target(&call.arguments, state.last_ask.as_ref()) {
                         // Two empty answers for one window: a third picture question costs the
                         // same and answers the same, so the window is read as text (BUG-204).
@@ -8009,6 +8108,128 @@ mod tests {
             .to_owned();
         assert!(told.contains("screen_text"), "{told}");
         assert!(told.contains("model_call_skipped"), "{told}");
+    }
+
+    /// BUG-202: a read-only objective keeps a capture in the file it names; the model is told the
+    /// path, never given the picture; a missing path or window is refused before any capture.
+    /// Codex on #339: the objective names the path as a whole, never as the start or the end of
+    /// a longer one.
+    #[test]
+    fn the_objective_names_the_whole_path() {
+        let path = r"C:\evidence\a.png";
+        for named in [
+            r"save it to C:\evidence\a.png",
+            r"save it to c:\EVIDENCE\a.png.",
+            r#"save it to "C:\evidence\a.png", then stop"#,
+            r"C:\evidence\a.png",
+        ] {
+            assert!(names_path(named, path), "{named:?}");
+        }
+        for not_named in [
+            r"save it to C:\evidence\a.png.bak",
+            r"save it to C:\evidence\a.png2",
+            r"save it to D:\old\C:\evidence\a.png",
+            r"save it to X\C:\evidence\a.png",
+            "save it somewhere",
+        ] {
+            assert!(!names_path(not_named, path), "{not_named:?}");
+        }
+        assert!(!names_path("anything", ""));
+    }
+
+    #[test]
+    fn a_capture_is_saved_only_on_a_drive_letter_path() {
+        assert_eq!(save_drive(r"C:\evidence\a.png"), Some('C'));
+        assert_eq!(save_drive("d:/x.png"), Some('d'));
+        for bad in [
+            r"\\server\share\a.png",
+            r"\\?\C:\a.png",
+            "a.png",
+            "C:a.png",
+            "",
+        ] {
+            assert_eq!(save_drive(bad), None, "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_objective_saves_a_capture_to_the_file_it_names() {
+        struct Camera(Mutex<Vec<Value>>);
+        impl World for Camera {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                assert_eq!(tool, "screen_capture");
+                self.0.lock().unwrap().push(arguments);
+                json!({ "status": "completed", "code": "ok", "hash": "h1",
+                    "image_base64": "PNGBYTES" })
+            }
+        }
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["screen_save".into()]),
+            allow_clarification: false,
+        };
+        let script = Script::of(vec![
+            Ok(vec![("screen_save", json!({ "window": 7 }))]),
+            Ok(vec![(
+                "screen_save",
+                json!({ "path": r"C:\evidence\a.png" }),
+            )]),
+            // A network share, and a file the objective does not name (Codex on #339).
+            Ok(vec![(
+                "screen_save",
+                json!({ "window": 7, "path": r"\\server\share\a.png" }),
+            )]),
+            Ok(vec![(
+                "screen_save",
+                json!({ "window": 7, "path": r"C:\other\b.png" }),
+            )]),
+            Ok(vec![(
+                "screen_save",
+                json!({ "window": 7, "path": r"C:\evidence\a.png" }),
+            )]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let camera = Camera(Mutex::new(Vec::new()));
+        let reading = Limits {
+            clipboard_secret: false,
+            browse: false,
+            allow_mutations: false,
+            ..limits()
+        };
+        let report = run_as(
+            &brief,
+            "save a capture of the window to C:\\evidence\\a.png",
+            reading,
+            "motus-exec-test",
+            &script,
+            &camera,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(
+            *camera.0.lock().unwrap(),
+            [json!({ "window": 7, "save_to": r"C:\evidence\a.png" })],
+            "{report}"
+        );
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            &codes[..5],
+            ["invalid", "invalid", "invalid", "invalid", "ok"],
+            "{report}"
+        );
+        let told = script.seen.lock().unwrap()[5].last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(told.contains(r"a.png"), "{told}");
+        assert!(!told.contains("PNGBYTES"), "{told}");
     }
 
     /// BUG-175: screen true asks about the whole desktop: the capture names no window, and an

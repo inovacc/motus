@@ -17,7 +17,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 27] = [
+pub(crate) const TOOLS: [&str; 28] = [
+    // Saves a picture to a new .png file the objective names; the picture goes to no model (BUG-202).
+    "screen_save",
     // Reads only; a run whose clipboard holds the caller's secret is refused (BUG-184).
     "clipboard_read",
     "pointer_move",
@@ -76,7 +78,9 @@ pub(crate) const DEFAULT_TOOLS: [&str; 3] =
 /// model (`screen_ask`, only while `[ai] pictures_to_model` allows it; BUG-101). Nothing that runs
 /// a program and waits for it, or moves files; a terminal of a fixed table it opens with
 /// `program_start`, without Start (M-70).
-pub(crate) const DESKTOP_TOOLS: [&str; 21] = [
+pub(crate) const DESKTOP_TOOLS: [&str; 22] = [
+    // A capture kept in a new .png file the objective names, for the person (BUG-202).
+    "screen_save",
     // The text a copy put on the clipboard, read for the objective (BUG-184).
     "clipboard_read",
     "windows_list",
