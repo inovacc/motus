@@ -24,6 +24,11 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
+      # The tests that open windows and act on them are left out of this gate (operator, 2026-12-17:
+      # the check that decides a release does not drive a desktop). They are built as ignored, so
+      # the test set of `task package:tests` carries them and the Windows test VM runs each alone.
+      # The flag is read only by `#[cfg_attr(motus_ci, ignore)]` on tests; motus.exe is the same.
+      RUSTFLAGS: --cfg motus_ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

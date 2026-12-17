@@ -2107,6 +2107,10 @@ mod tests {
     /// M-79: a window is listed, its texts read and its lists and trees read with no AutoItX DLL
     /// on the machine (tests run without it): the same lists fixture the DLL test reads.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_window_is_listed_and_read_without_the_dll() {
         let fixture = test_support::Window::lists().expect("the lists fixture");
         let read = window_controls(WindowId(fixture.window_id())).expect("listed without the DLL");
@@ -2147,6 +2151,10 @@ mod tests {
 
     /// M-79: a control's text is read, and a check box acted on, with no AutoItX DLL.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_text_is_read_and_a_box_checked_without_the_dll() {
         let form = test_support::Window::form().expect("the form fixture");
         let read = |selector| control_text(WindowId(form.window_id()), selector).map(|t| t.text);
@@ -2539,6 +2547,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_push_button_is_pressed_without_moving_the_pointer() {
         use windows::Win32::Foundation::POINT;
         use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -2593,6 +2605,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_check_box_an_edit_and_a_list_are_changed_without_the_pointer_and_read_back() {
         let form = test_support::Window::form().expect("create the form fixture");
         let window = WindowId(form.window_id());

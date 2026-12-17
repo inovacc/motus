@@ -43,6 +43,13 @@ tasks:
     cmds:
       - cargo test -j{{.JOBS}} {{.CLI_ARGS}}
 
+  test:ci:
+    desc: The tests as the GitHub release gate runs them, with the desktop tests left to the test VM (--cfg motus_ci); use its own CARGO_TARGET_DIR, the flag rebuilds everything
+    env:
+      RUSTFLAGS: --cfg motus_ci
+    cmds:
+      - cargo test -j{{.JOBS}} {{.CLI_ARGS}}
+
   lint:
     desc: Clippy on every target, warnings are errors
     cmds:

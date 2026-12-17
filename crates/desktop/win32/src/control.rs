@@ -1093,6 +1093,10 @@ mod tests {
     /// Vectors tv-1 to tv-4 on the tree fixture (Root with Child A and Child B, then Other, never
     /// expanded): an item that exists and one that does not, a text, and no such item.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_tree_view_answers_as_the_vectors_say() {
         let fixture = crate::autoitx::test_support::Window::lists().expect("the list fixture");
         let tree = child(&fixture, 101);
@@ -1148,6 +1152,10 @@ mod tests {
     /// b.txt / 2 KB): the counts, a cell, a row past the count, and the selection with none, one
     /// and every row selected.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_list_view_answers_as_the_vectors_say() {
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
         const LVM_SETITEMSTATE: u32 = 0x102B;
@@ -1272,6 +1280,10 @@ mod tests {
     /// Vectors sb-1, sb-2, sb-3 and sb-4 on a bar holding one, two, three: part 2 is "two", part
     /// 5 is past the count, part 0 is not a part, and a minimised window is still read.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_status_bar_part_is_read_as_the_vectors_say() {
         let fixture = crate::autoitx::test_support::Window::status_bar(&["one", "two", "three"])
             .expect("the status bar fixture");
@@ -1297,6 +1309,10 @@ mod tests {
 
     /// A window with no status bar has no part to read.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_window_without_a_status_bar_has_no_part() {
         let fixture = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
         assert_eq!(
@@ -1329,6 +1345,10 @@ mod tests {
     /// fixture: one left click at the centre is one BN_CLICKED from it, and the pointer does not
     /// move; an unknown button, a coordinate outside i16 and zero clicks reach nothing.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_click_reaches_the_parent_as_the_vectors_say() {
         use windows::Win32::Foundation::POINT;
         use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -1356,7 +1376,10 @@ mod tests {
     /// Vector click-4: two clicks on an auto check box are two BN_CLICKED, and the box is back
     /// where it started; clicks the specification does not settle are refused.
     #[test]
-    #[ignore = "requires an interactive desktop: the GitHub runner of release run 50157316255 saw no BN_CLICKED from the check box (BUG-225); run in the Windows test VM"]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn two_clicks_on_a_check_box_toggle_it_twice() {
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
         const BM_GETCHECK: u32 = 0x00F0;
@@ -1420,6 +1443,10 @@ mod tests {
     /// Vector focus-1: the second edit has the focus, the answer is its ClassNN. The same name,
     /// looked up in the rows of `window_controls`, is the control whose id was focused.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn the_focused_control_is_named_by_class_and_instance() {
         use crate::autoitx::test_support::Window;
         let fixture = Window::edits().expect("the two-edit fixture");
@@ -1441,6 +1468,10 @@ mod tests {
 
     /// Vector focus-2: a window never focused has no focused descendant: `""`, not an error.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_window_never_focused_has_no_focused_control() {
         use crate::autoitx::test_support::Window;
         let fixture = Window::edits().expect("the two-edit fixture");
@@ -1449,6 +1480,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn the_rust_reader_reads_an_edit_and_says_what_it_did_not_find() {
         let fixture = EditControl::new("text read by Rust: á 你 ✓").expect("the Edit fixture");
         let window = WindowId(fixture.window_id());
@@ -1483,6 +1518,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn the_rust_reader_finds_a_control_by_its_id() {
         assert_eq!(by_id("[ID:100]"), Some((None, 100, 1)));
         assert_eq!(by_id(" [id: 7] "), Some((None, 7, 1)));
@@ -1811,6 +1850,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn the_rust_map_lists_the_controls_of_the_form_with_their_places() {
         let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
         let (map, more) = window_map(WindowId(form.window_id())).expect("the map");
@@ -1847,6 +1890,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn the_rust_map_gives_each_control_its_state_and_text_and_no_password() {
         let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
         let (controls, more) = window_controls(WindowId(form.window_id())).expect("the map");
@@ -1935,6 +1982,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn the_rust_acts_check_uncheck_and_write_and_read_the_control_back() {
         use crate::autoitx::{Act, ActError, Acted, Check};
         let form = crate::autoitx::test_support::Window::form().expect("the form fixture");

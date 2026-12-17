@@ -231,6 +231,10 @@ mod tests {
     /// A block in this process: what is written is read back, and a write or read longer than
     /// the block is refused.
     #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
     fn a_block_reads_back_what_was_written() {
         let fixture = crate::autoitx::test_support::Window::framed().expect("a window");
         let hwnd = HWND(fixture.window_id() as isize as *mut core::ffi::c_void);

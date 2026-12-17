@@ -12,6 +12,8 @@ resolver = "3"
 rust_2018_idioms = { level = "deny", priority = -1 }
 unsafe_op_in_unsafe_fn = "deny"
 unused_lifetimes = "deny"
+# `motus_ci`: set by the release workflow to leave desktop tests to the test VM.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(motus_ci)'] }
 
 [package]
 name = "motus"
