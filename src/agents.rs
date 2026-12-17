@@ -431,10 +431,10 @@ pub(crate) fn pick_for<'a>(
 }
 
 /// Whether a lowercase objective names something only seen on the screen: a window, a browser
-/// or its page or tab, a button, a click (English, Spanish, Portuguese). Such an objective is
+/// or a dialog, a button, a click (English, Spanish, Portuguese). Such an objective is
 /// given only an agent that [`Definition::can_see_screen`] (BUG-205).
 fn names_the_screen(objective: &str) -> bool {
-    const WORDS: [&str; 30] = [
+    const WORDS: [&str; 26] = [
         "window",
         "ventana",
         "janela",
@@ -443,10 +443,6 @@ fn names_the_screen(objective: &str) -> bool {
         "chrome",
         "edge",
         "firefox",
-        "page",
-        "página",
-        "pagina",
-        "tab",
         "pestaña",
         "aba",
         "button",
@@ -779,6 +775,9 @@ mod tests {
             !super::names_the_screen("the tabular data"),
             "whole words only"
         );
+        // Codex on #324: a page or a tab belongs to a document too, so neither names the screen.
+        assert!(!super::names_the_screen("organize pdfs by page count"));
+        assert!(!super::names_the_screen("sort the tab separated files"));
     }
 
     /// BUG-053: an objective that may act is not given, by keywords, an agent that can only read.
