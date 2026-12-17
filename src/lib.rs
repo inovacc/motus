@@ -1619,6 +1619,121 @@ pub fn quiz(lines: Lines) -> Outcome {
     Ok(0)
 }
 
+#[cfg(all(windows, feature = "server"))]
+/// `motus quiz answer <letter or text>` (BACKLOG M-87, Wave 1, design 5.4): selects the one option
+/// the person names on the question `motus quiz` wrote last today, and sends nothing. The page is
+/// read again first and must be the same question (its fingerprint), and the answer must name one
+/// option exactly; otherwise nothing is clicked. Motus never chooses: no nearness, no meaning.
+/// Exit code 0 when the option was seen selected, 1 otherwise. The person's words are not printed
+/// or written: the file names the option by its label or position.
+pub fn quiz_answer(lines: Lines, given: &str) -> Outcome {
+    let (day, _) = win32::local_date_and_offset();
+    let folder = quiz::day_folder(&data_dir()?, day);
+    let last = quiz::last_number(&folder);
+    let file = quiz::question_file(&folder, last);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) if last > 0 => text,
+        _ => {
+            lines("STALE_QUESTION: no question was read today; read it first with motus quiz");
+            return Ok(1);
+        }
+    };
+    if !quiz::unanswered(&text) {
+        lines(&format!(
+            "STALE_QUESTION: {} already has an answer; read the question again with motus quiz",
+            file.display()
+        ));
+        return Ok(1);
+    }
+    let Some(recorded) = quiz::recorded_fingerprint(&text).map(str::to_owned) else {
+        lines(&format!(
+            "STALE_QUESTION: {} holds no fingerprint",
+            file.display()
+        ));
+        return Ok(1);
+    };
+    // The page is read again before anything is clicked (design 5.3).
+    let arguments = do_arguments(quiz::READ_OBJECTIVE, true, false, false, None, None, None);
+    let report = engine_call("motus-quiz", "motus_execute", &arguments)?;
+    let read = (report["status"] == "completed")
+        .then(|| quiz::parse_read(report["summary"].as_str().unwrap_or("")).ok())
+        .flatten();
+    let Some(read) = read.filter(|read| {
+        read.status == quiz::Status::QuestionFound && quiz::fingerprint(read) == recorded
+    }) else {
+        lines(&format!(
+            "STALE_QUESTION: the page in front is not the question of {}; nothing was clicked",
+            file.display()
+        ));
+        return Ok(1);
+    };
+    let index = match quiz::resolve(&read.options, given) {
+        quiz::Resolved::Option(index) => index,
+        quiz::Resolved::NotFound => {
+            lines(
+                "ANSWER_NOT_FOUND: the answer is not the label or the whole text of an option; nothing was clicked",
+            );
+            return Ok(1);
+        }
+        quiz::Resolved::Ambiguous => {
+            lines(
+                "ANSWER_AMBIGUOUS: the answer names more than one option; give its label; nothing was clicked",
+            );
+            return Ok(1);
+        }
+    };
+    let reference = quiz::reference(&read.options, index);
+    let objective = quiz::select_objective(&read.options, index);
+    let arguments = do_arguments(&objective, false, false, false, None, None, None);
+    let report = engine_call("motus-quiz", "motus_execute", &arguments)?;
+    let operation = report["operation_id"].as_str().unwrap_or("-").to_owned();
+    let selection = if report["status"] == "completed" {
+        quiz::parse_selection(report["summary"].as_str().unwrap_or(""))
+    } else {
+        Err("the selection did not complete".into())
+    };
+    let (state, evidence, code) = match selection {
+        Ok(quiz::Selection::Selected(evidence)) => ("SELECTED", evidence, 0),
+        Ok(quiz::Selection::Uncertain(evidence)) => ("SUBMISSION_UNCERTAIN", evidence, 1),
+        Ok(quiz::Selection::NotSelected(_)) | Err(_) => {
+            for line in objective_lines(&report) {
+                lines(&line);
+            }
+            lines(&format!(
+                "option {reference} was not seen selected; {} still waits for an answer",
+                file.display()
+            ));
+            return Ok(1);
+        }
+    };
+    let updated = quiz::answered_markdown(
+        &text,
+        state,
+        &reference,
+        quiz::unix_ms(),
+        &operation,
+        &evidence,
+    );
+    // Written beside it and moved over it, so the file is either the old one or the new one.
+    let fresh = file.with_extension("md.new");
+    std::fs::write(&fresh, updated)?;
+    std::fs::rename(&fresh, &file)?;
+    lines(&format!(
+        "{state}: option {reference}; file: {}{}",
+        file.display(),
+        if state == "SELECTED" {
+            "; nothing was sent"
+        } else {
+            "; the page moved on after the click: it may have been sent, and nothing is sent again"
+        }
+    ));
+    lines(&format!(
+        "5. Motus ends: {} (operation {operation})",
+        utc_text(quiz::unix_ms())
+    ));
+    Ok(code)
+}
+
 /// A time kept as milliseconds since 1970-01-01 as UTC text with milliseconds,
 /// `2026-12-17T16:37:24.123Z`.
 #[cfg(all(windows, feature = "server"))]

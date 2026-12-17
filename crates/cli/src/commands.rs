@@ -43,8 +43,11 @@ pub enum Command {
         #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(0..=960_000))]
         queue_ms: Option<u64>,
     },
-    /// Read the question in front, read-only, into today's quiz folder (quiz\<date>\<NNN>.md in the data folder). Motus never chooses or suggests an answer. Exit code 0 read, or no question on the page; 1 nothing written.
-    Quiz,
+    /// Read the question in front, read-only, into today's quiz folder (quiz\<date>\<NNN>.md in the data folder). Motus never chooses or suggests an answer; `motus quiz answer` selects the option you name. Exit code 0 read, or no question on the page; 1 nothing written.
+    Quiz {
+        #[command(subcommand)]
+        action: Option<QuizAction>,
+    },
     /// Serve the MCP tools on 127.0.0.1 until Ctrl+C or Quit in the tray menu.
     // `serve` was its name before 0.1.0; kept until 2027-01-31 for a tray or a Run key that
     // still starts `motus serve` (docs/BACKLOG.md).
@@ -996,4 +999,14 @@ mod tests {
             "docs/COMMANDS.md differs from `motus commands`"
         );
     }
+}
+
+/// What `motus quiz` does besides reading.
+#[derive(Debug, Subcommand)]
+pub enum QuizAction {
+    /// Select the option you name on the question motus quiz read last today: its label (A, b, C)) or its whole text, exactly. The page is read again first and must be the same question. Nothing is sent. Exit code 0 the option was seen selected, 1 otherwise.
+    Answer {
+        /// The option's label, or its whole text
+        choice: String,
+    },
 }
