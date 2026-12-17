@@ -2186,10 +2186,24 @@ impl ServerHandler for MotusMcp {
             _ => Vec::new(),
         };
         let tool = request.name.to_string();
+        let started = std::time::Instant::now();
+        let label = serving.caller().label();
         let call = ToolCallContext::new(&serving, request, context);
-        let mut response = self.tool_router.call(call).await?;
-        if let CallToolResponse::Complete(result) = &mut response {
-            crate::tools::refuse_unparsed_arguments(&tool, result);
+        // M-83: a call refused before its tool runs (arguments that do not fit the schema, an
+        // unknown tool) never reaches gated or dispatch, so it is logged here.
+        let mut response = match self.tool_router.call(call).await {
+            Ok(response) => response,
+            Err(error) => {
+                self.tools
+                    .log_call(&label, &tool, crate::code::INVALID, started);
+                return Err(error);
+            }
+        };
+        if let CallToolResponse::Complete(result) = &mut response
+            && crate::tools::refuse_unparsed_arguments(&tool, result)
+        {
+            self.tools
+                .log_call(&label, &tool, crate::code::INVALID, started);
         }
         if let (false, CallToolResponse::Complete(result)) = (unknown.is_empty(), &mut response) {
             crate::tools::note_ignored_in(&tool, &mut result.content, &unknown);

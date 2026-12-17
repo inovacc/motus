@@ -672,7 +672,7 @@ impl Tools {
             Ok(_) => body(Arc::clone(&self.desktop), caller.clone()).await,
             Err(refused) => refused,
         };
-        self.log_call(&caller.label(), name, &outcome, started);
+        self.log_call(&caller.label(), name, outcome.code(), started);
         outcome
     }
 
@@ -694,7 +694,7 @@ impl Tools {
             Ok(_) => body(Arc::clone(&self.desktop), caller.clone()).await,
             Err(refused) => refused,
         };
-        self.log_call(&caller.label(), name, &outcome, started);
+        self.log_call(&caller.label(), name, outcome.code(), started);
         outcome
     }
 
@@ -709,18 +709,18 @@ impl Tools {
         let started = std::time::Instant::now();
         let label = caller.label();
         let outcome = self.dispatch_unlogged(name, arguments, caller).await;
-        self.log_call(&label, name, &outcome, started);
+        self.log_call(&label, name, outcome.code(), started);
         outcome
     }
 
     /// The log of every call (M-83): who, which tool, how it ended and how long it took; never an
     /// argument. Every way into a tool (the MCP methods through [`Self::gated`] and
     /// [`Self::gated_call`], `motus tool` and the rest through [`Self::dispatch`]) ends here once.
-    fn log_call(
+    pub(crate) fn log_call(
         &self,
         caller: &str,
         name: &str,
-        outcome: &ToolOutcome,
+        code: &str,
         started: std::time::Instant,
     ) {
         if let Some(trail) = &self.guard.trail {
@@ -730,7 +730,7 @@ impl Tools {
                     crate::coordination::Now::real().unix_ms,
                     caller,
                     name,
-                    outcome.code(),
+                    code,
                     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     None,
                 ),
@@ -803,16 +803,20 @@ const RMCP_ARGUMENTS_REFUSED: &str = "failed to deserialize parameters:";
 /// answered with rmcp's plain text, no `code`, so a harness could not tell a refusal from a done
 /// act. That answer becomes Motus's own refusal: `invalid`, with the parser's reason. Any other
 /// result is left as it is.
-pub(crate) fn refuse_unparsed_arguments(tool: &str, result: &mut rmcp::model::CallToolResult) {
+/// True when the call was refused here: its arguments never reached the tool (nor its gate).
+pub(crate) fn refuse_unparsed_arguments(
+    tool: &str,
+    result: &mut rmcp::model::CallToolResult,
+) -> bool {
     if result.is_error != Some(true) || result.content.len() != 1 {
-        return;
+        return false;
     }
     let Some(why) = result.content[0]
         .as_text()
         .and_then(|text| text.text.strip_prefix(RMCP_ARGUMENTS_REFUSED))
         .map(|why| why.trim().to_owned())
     else {
-        return;
+        return false;
     };
     let report = code::refused(
         tool,
@@ -821,6 +825,7 @@ pub(crate) fn refuse_unparsed_arguments(tool: &str, result: &mut rmcp::model::Ca
     result.content = vec![rmcp::model::ContentBlock::text(
         serde_json::to_string_pretty(&report).unwrap_or_default(),
     )];
+    true
 }
 
 pub(crate) fn note_ignored_in(
@@ -7159,7 +7164,8 @@ mod argument_tests {
             ),
         ] {
             let mut result = CallToolResult::error(vec![ContentBlock::text(said)]);
-            super::refuse_unparsed_arguments(tool, &mut result);
+            // M-83: the router logs the call when this says it refused it.
+            assert!(super::refuse_unparsed_arguments(tool, &mut result));
             let report = answer(&result);
             assert_eq!(report["action"], tool);
             assert_eq!(report["status"], "refused");
@@ -7178,12 +7184,12 @@ mod argument_tests {
     #[test]
     fn other_answers_are_left_as_they_are() {
         let mut own = CallToolResult::error(vec![ContentBlock::text("{\"code\":\"busy\"}")]);
-        super::refuse_unparsed_arguments("wait_change", &mut own);
+        assert!(!super::refuse_unparsed_arguments("wait_change", &mut own));
         assert_eq!(answer(&own)["code"], "busy");
         let mut done = CallToolResult::success(vec![ContentBlock::text(
             "failed to deserialize parameters: but not an error",
         )]);
-        super::refuse_unparsed_arguments("wait_change", &mut done);
+        assert!(!super::refuse_unparsed_arguments("wait_change", &mut done));
         assert!(
             done.content[0]
                 .as_text()
