@@ -615,27 +615,9 @@ fn look(hwnd: HWND) -> Look {
 /// The second way to press: the pointer over the control, the button down, the button up, each
 /// posted to the control at its centre. Some dialogs act only on these (BUG-029).
 fn press_with_button_messages(control: HWND) {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PostMessageW};
-    const WM_MOUSEMOVE: u32 = 0x0200;
-    const WM_LBUTTONDOWN: u32 = 0x0201;
-    const WM_LBUTTONUP: u32 = 0x0202;
-    const MK_LBUTTON: usize = 0x0001;
-    let mut rect = RECT::default();
-    // SAFETY: the rectangle is a local; posting only queues a message, a stale handle fails.
-    unsafe {
-        let _ = GetClientRect(control, &mut rect);
-        let centre =
-            LPARAM((((rect.bottom / 2) as isize) << 16) | ((rect.right / 2) as isize & 0xFFFF));
-        let _ = PostMessageW(Some(control), WM_MOUSEMOVE, WPARAM(0), centre);
-        let _ = PostMessageW(Some(control), WM_LBUTTONDOWN, WPARAM(MK_LBUTTON), centre);
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        let _ = PostMessageW(Some(control), WM_LBUTTONUP, WPARAM(0), centre);
-    }
+    let centre = crate::control::CLICK_CENTRE;
+    let _ = crate::control::click(control, "left", 1, centre, centre);
 }
-
-/// AutoItX's "use the default" for a coordinate: the centre of the control.
-const AU3_INTDEFAULT: i32 = -2_147_483_647;
 
 /// Carries out `act` on one control of the window identified by a `windows_list` id, without
 /// moving the pointer and without activating the window. The control is found and its state read
@@ -681,11 +663,6 @@ fn act_on(
         let get_control = dll
             .get::<unsafe extern "system" fn(HWND, PCWSTR) -> HWND>(b"AU3_ControlGetHandle\0")
             .map_err(|_| incompatible("AU3_ControlGetHandle"))?;
-        let click = dll
-            .get::<unsafe extern "system" fn(HWND, HWND, PCWSTR, i32, i32, i32) -> i32>(
-                b"AU3_ControlClickByHandle\0",
-            )
-            .map_err(|_| incompatible("AU3_ControlClickByHandle"))?;
         let control = get_control(hwnd, PCWSTR(wide.as_ptr()));
         if control.0.is_null() {
             return Err(ActError::Window(if IsWindow(Some(hwnd)).as_bool() {
@@ -739,7 +716,11 @@ fn act_on(
         };
         let before = (act == Act::Press).then(|| look(hwnd));
         let sent = match act {
-            Act::Press => click(hwnd, control, w!("left"), 1, AU3_INTDEFAULT, AU3_INTDEFAULT) == 1,
+            // The click is Motus's own, the AutoItX ControlClick no longer (M-79 O9, behaviour B6).
+            Act::Press => {
+                let centre = crate::control::CLICK_CENTRE;
+                crate::control::click(control, "left", 1, centre, centre).is_ok()
+            }
             // An owner-drawn check box or radio button takes its mark through UI Automation:
             // it does not answer the button messages AutoItX's command uses (BUG-031).
             Act::Check | Act::Uncheck if owner_drawn_control(control) => {
