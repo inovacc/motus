@@ -4629,9 +4629,13 @@ pub async fn run_as<M: Model, W: World>(
                         );
                     }
                 }
-                // An argument the model gave wrong is its to fix in the next step, not the person's:
-                // a repeat does not end the run, and the step limit still bounds it (BUG-194 b).
-                let fixable = code == "invalid";
+                // A reading that named no window is the model's to fix in the next step, not the
+                // person's: a repeat does not end the run, and the step limit still bounds it
+                // (BUG-194 b). Only that one: another invalid request (a give_up without a reason)
+                // still ends at its second refusal (Codex on #316).
+                let fixable = code == "invalid"
+                    && WINDOW_READS.contains(&call.name.as_str())
+                    && call.arguments["window"].is_null();
                 let seen = (call.name.clone(), call.arguments.to_string(), code.clone());
                 if !fixable && refusals.contains(&seen) {
                     break 'run (
@@ -9140,6 +9144,37 @@ a" })]
         // Only the third reached the world, with its window under the reading's own name.
         assert_eq!(reader.0.lock().unwrap().len(), 1, "{report}");
         assert_eq!(reader.0.lock().unwrap()[0]["window"], 7, "{report}");
+
+        // Another invalid request (a window that is not a number) still ends at its second
+        // refusal: only a reading with no window at all is exempt (Codex on #316).
+        let script = Script::of(vec![
+            Ok(vec![("windows_inspect", json!({ "window": "x" }))]),
+            Ok(vec![("windows_inspect", json!({ "window": "x" }))]),
+            Ok(vec![("give_up", json!({ "reason": "read" }))]),
+        ]);
+        let reader = Reader(Mutex::new(Vec::new()));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["windows_inspect".into()]),
+                ..Brief::default()
+            },
+            "read the window",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &reader,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"].as_array().unwrap().len(), 2, "{report}");
+        assert!(
+            report["summary"]
+                .as_str()
+                .unwrap()
+                .contains("twice for the same request"),
+            "{report}"
+        );
     }
 
     /// M-70: the desktop agent opens a terminal in one act, without Start; only the name reaches
