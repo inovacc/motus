@@ -872,6 +872,10 @@ pub(crate) fn list_view(
         }
         "GetText" => {
             let row = list_index(one, "row")?;
+            // The message takes the row as a signed int (Codex on #346).
+            if i32::try_from(row).is_err() {
+                return Err(ControlTextError::Unsupported(format!("row {one:?}")));
+            }
             let column = list_index(two, "column")?;
             if row >= count()? {
                 return Ok(String::new());
@@ -979,6 +983,14 @@ mod tests {
         ));
         assert!(matches!(
             ask("GetText", "x", "0"),
+            Err(ControlTextError::Unsupported(_))
+        ));
+        assert!(matches!(
+            ask("GetText", "2147483648", "0"),
+            Err(ControlTextError::Unsupported(_))
+        ));
+        assert!(matches!(
+            ask("GetText", "0", "2147483648"),
             Err(ControlTextError::Unsupported(_))
         ));
         assert_eq!(
