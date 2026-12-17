@@ -304,6 +304,17 @@ fn local_drive(address: &str) -> Option<char> {
     }
 }
 
+/// The drive of a file `screen_save` writes: a path that starts with a drive letter, a colon and a
+/// separator. `None` for a UNC path (`\\server\share`), a device path or a relative one, so a
+/// capture never goes to a network share (Codex on #339).
+fn save_drive(path: &str) -> Option<char> {
+    let mut chars = path.chars();
+    match (chars.next(), chars.next(), chars.next()) {
+        (Some(drive), Some(':'), Some('\\' | '/')) if drive.is_ascii_alphabetic() => Some(drive),
+        _ => None,
+    }
+}
+
 /// The longest address `browser_go` types.
 const BROWSER_ADDRESS_CHARS: usize = 2048;
 /// The programs `browser_go` drives: the file name `windows_list` gives as `process`.
@@ -4157,6 +4168,24 @@ pub async fn run_as<M: Model, W: World>(
                                 "invalid",
                                 "window is required, or screen true for the whole screen",
                             ),
+                            (Some(path), _, _)
+                                if !save_drive(path).is_some_and(win32::system::drive_is_fixed) =>
+                            {
+                                refused(
+                                    "invalid",
+                                    "path is a file on a fixed disk of this machine (a drive letter, as C:\\), never a network share or a removable drive",
+                                )
+                            }
+                            // Only the file the person named: the model does not choose where a
+                            // picture of the desktop is written (Codex on #339).
+                            (Some(path), _, _)
+                                if !objective.to_lowercase().contains(&path.to_lowercase()) =>
+                            {
+                                refused(
+                                    "invalid",
+                                    "path is the file name the objective gives, written as it gives it",
+                                )
+                            }
                             (Some(path), window, _) => {
                                 let mut look = json!({ "save_to": path });
                                 if let Some(window) = window {
@@ -8066,6 +8095,21 @@ mod tests {
 
     /// BUG-202: a read-only objective keeps a capture in the file it names; the model is told the
     /// path, never given the picture; a missing path or window is refused before any capture.
+    #[test]
+    fn a_capture_is_saved_only_on_a_drive_letter_path() {
+        assert_eq!(save_drive(r"C:\evidence\a.png"), Some('C'));
+        assert_eq!(save_drive("d:/x.png"), Some('d'));
+        for bad in [
+            r"\\server\share\a.png",
+            r"\\?\C:\a.png",
+            "a.png",
+            "C:a.png",
+            "",
+        ] {
+            assert_eq!(save_drive(bad), None, "{bad:?}");
+        }
+    }
+
     #[tokio::test]
     async fn a_read_only_objective_saves_a_capture_to_the_file_it_names() {
         struct Camera(Mutex<Vec<Value>>);
@@ -8088,6 +8132,15 @@ mod tests {
             Ok(vec![(
                 "screen_save",
                 json!({ "path": r"C:\evidence\a.png" }),
+            )]),
+            // A network share, and a file the objective does not name (Codex on #339).
+            Ok(vec![(
+                "screen_save",
+                json!({ "window": 7, "path": r"\\server\share\a.png" }),
+            )]),
+            Ok(vec![(
+                "screen_save",
+                json!({ "window": 7, "path": r"C:\other\b.png" }),
             )]),
             Ok(vec![(
                 "screen_save",
@@ -8124,8 +8177,12 @@ mod tests {
             .iter()
             .map(|s| s["code"].as_str().unwrap())
             .collect();
-        assert_eq!(&codes[..3], ["invalid", "invalid", "ok"], "{report}");
-        let told = script.seen.lock().unwrap()[3].last().unwrap()["content"]
+        assert_eq!(
+            &codes[..5],
+            ["invalid", "invalid", "invalid", "invalid", "ok"],
+            "{report}"
+        );
+        let told = script.seen.lock().unwrap()[5].last().unwrap()["content"]
             .as_str()
             .unwrap()
             .to_owned();
