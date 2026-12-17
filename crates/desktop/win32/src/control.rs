@@ -941,6 +941,9 @@ pub(crate) fn list_view(
     }
 }
 
+/// The largest sibling index a tree path may name, plus one.
+const TREE_INDEX_MOST: usize = 10_000;
+
 /// The size of `TVITEMW` on x64.
 const TVITEM_BYTES: usize = 56;
 
@@ -966,6 +969,9 @@ fn tree_path(path: &str) -> Result<Vec<usize>, ControlTextError> {
             step.trim()
                 .strip_prefix('#')
                 .and_then(|index| index.parse::<usize>().ok())
+                // No list or tree here holds more items than this; a larger index is refused before it
+                // costs one message per sibling (Codex on #347).
+                .filter(|index| *index < TREE_INDEX_MOST)
                 .ok_or_else(unsupported)
         })
         .collect()
@@ -1105,7 +1111,7 @@ mod tests {
         assert_eq!(ask("GetText", "#0"), Ok("Root".to_owned()));
         assert_eq!(ask("GetText", "#1"), Ok("Other".to_owned()));
         assert_eq!(ask("GetText", "#5"), Err(ControlTextError::ControlNotFound));
-        for path in ["", "Root", "#", "#-1", "#0|", "0"] {
+        for path in ["", "Root", "#", "#-1", "#0|", "0", "#10000"] {
             assert!(
                 matches!(ask("GetText", path), Err(ControlTextError::Unsupported(_))),
                 "{path:?}"

@@ -1034,13 +1034,22 @@ fn read_items(control: HWND, kind: Kind) -> Option<Items> {
             crate::control::list_view(control, command, one, two).ok()
         }),
         Kind::TreeView => {
-            let mut ask = |command: &str, path: &str, _: &str| {
-                crate::control::tree_view(control, command, path).ok()
+            // A question that failed (the window hung, another bitness, the memory read) makes the
+            // whole reading `None`, never an empty or cut tree (Codex on #347).
+            let mut failed = false;
+            let mut ask = |command: &str, path: &str, _: &str| match crate::control::tree_view(
+                control, command, path,
+            ) {
+                Ok(answer) => Some(answer),
+                Err(_) => {
+                    failed = true;
+                    None
+                }
             };
             let mut nodes = Vec::new();
             let mut truncated = false;
             walk_tree(&mut ask, "", 0, &mut nodes, &mut truncated);
-            Some(Items::Tree { nodes, truncated })
+            (!failed).then_some(Items::Tree { nodes, truncated })
         }
         _ => None,
     }
