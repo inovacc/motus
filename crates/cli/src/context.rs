@@ -559,6 +559,61 @@ mod tests {
         }
     }
 
+    /// Codex on #328: every option of every command reaches the aicontext JSON, by its long
+    /// name or, for a positional, its id.
+    #[test]
+    fn every_option_of_every_command_is_in_the_aicontext_json() {
+        fn walk(command: &clap::Command, node: &Value, path: &str) {
+            let names: Vec<&str> = node["flags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f["name"].as_str())
+                .collect();
+            for arg in command
+                .get_arguments()
+                .filter(|a| !matches!(a.get_id().as_str(), "help" | "version"))
+            {
+                let name = arg
+                    .get_long()
+                    .map_or_else(|| arg.get_id().to_string(), str::to_string);
+                assert!(
+                    names.contains(&name.as_str()),
+                    "`{path}` misses `{name}` in {names:?}"
+                );
+            }
+            for child in command.get_subcommands().filter(|c| !c.is_hide_set()) {
+                let found = node["subcommands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|n| n["name"] == child.get_name())
+                    .unwrap_or_else(|| panic!("`{path}` misses `{}`", child.get_name()));
+                walk(child, found, &format!("{path} {}", child.get_name()));
+            }
+        }
+        let ai: Value = serde_json::from_str(&aicontext(true, false)).unwrap();
+        let root = crate::commands::Cli::command();
+        for command in root.get_subcommands().filter(|c| !c.is_hide_set()) {
+            let node = ai["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["name"] == command.get_name())
+                .unwrap_or_else(|| panic!("aicontext misses `{}`", command.get_name()));
+            walk(command, node, &format!("motus {}", command.get_name()));
+        }
+    }
+
+    /// An empty or blank --command names no command.
+    #[test]
+    fn an_empty_command_name_is_refused() {
+        for blank in ["", "   "] {
+            assert!(cmdtree(false, false, Some(blank)).is_err(), "{blank:?}");
+            assert!(cmdtree(true, false, Some(blank)).is_err(), "{blank:?}");
+        }
+    }
+
     #[test]
     fn the_aicontext_json_has_the_keys_and_every_command_has_the_three_fields() {
         let ai: Value = serde_json::from_str(&aicontext(true, false)).unwrap();
