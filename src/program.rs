@@ -12,7 +12,7 @@
 //! start and belongs to the started process or to a console host.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -84,6 +84,33 @@ pub(crate) fn new_window(
         .map(|(id, _, _)| *id)
 }
 
+/// What is started to open `name`, found at `path`. Where Windows Terminal (`wt`) is installed it
+/// opens the console in a window of its own (`-w new`): a console started on its own is handed to
+/// Windows Terminal, which may open it as a tab of the person's window (BUG-198, 6e9b2a96: the run
+/// typed into the operator's terminal). Without Windows Terminal, the program alone in a console of
+/// its own. The path comes from the fixed table; no argument comes from the caller.
+pub(crate) fn launch(
+    name: &str,
+    path: &Path,
+    wt: Option<&Path>,
+    home: Option<&str>,
+) -> (PathBuf, Vec<String>) {
+    let new_window = || vec!["-w".to_owned(), "new".to_owned()];
+    match (name, wt) {
+        ("terminal", _) => (path.to_path_buf(), new_window()),
+        (_, Some(wt)) => {
+            let mut args = new_window();
+            args.push("new-tab".to_owned());
+            if let Some(home) = home {
+                args.extend(["-d".to_owned(), home.to_owned()]);
+            }
+            args.push(path.to_string_lossy().into_owned());
+            (wt.to_path_buf(), args)
+        }
+        (_, None) => (path.to_path_buf(), Vec::new()),
+    }
+}
+
 fn windows_now() -> Vec<(i64, u32, Option<String>)> {
     win32::window::list_windows()
         .map(|all| {
@@ -117,10 +144,17 @@ pub(crate) fn start(name: &str) -> Value {
             format!("{name} is not installed on this machine"),
         );
     };
+    let wt = locate(
+        "terminal",
+        |var| std::env::var(var).ok(),
+        |p| p.symlink_metadata().is_ok_and(|m| m.is_file()),
+    );
+    let home = std::env::var("USERPROFILE").ok();
+    let (program, args) = launch(name, &path, wt.as_deref(), home.as_deref());
     let before: HashSet<i64> = windows_now().into_iter().map(|(id, _, _)| id).collect();
-    let mut command = std::process::Command::new(&path);
-    command.creation_flags(CREATE_NEW_CONSOLE);
-    if let Some(home) = std::env::var_os("USERPROFILE") {
+    let mut command = std::process::Command::new(&program);
+    command.args(&args).creation_flags(CREATE_NEW_CONSOLE);
+    if let Some(home) = &home {
         command.current_dir(home);
     }
     let child = match command.spawn() {
@@ -246,5 +280,47 @@ mod tests {
             None
         );
         assert_eq!(new_window(&before, &[], 42), None);
+    }
+
+    /// BUG-198 (6e9b2a96): with Windows Terminal installed, a console is opened in a window of
+    /// its own (`-w new`), never handed to the person's window; without it, the program alone.
+    #[test]
+    fn a_console_opens_in_a_new_window_of_windows_terminal_and_alone_without_it() {
+        let wt = PathBuf::from(r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\wt.exe");
+        let pwsh = PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
+        assert_eq!(
+            launch("pwsh", &pwsh, Some(&wt), Some(r"C:\Users\u")),
+            (
+                wt.clone(),
+                vec![
+                    "-w".to_owned(),
+                    "new".into(),
+                    "new-tab".into(),
+                    "-d".into(),
+                    r"C:\Users\u".into(),
+                    r"C:\Program Files\PowerShell\7\pwsh.exe".into(),
+                ]
+            )
+        );
+        assert_eq!(
+            launch(
+                "cmd",
+                &PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+                Some(&wt),
+                None
+            )
+            .1,
+            ["-w", "new", "new-tab", r"C:\Windows\System32\cmd.exe"]
+        );
+        // Windows Terminal itself: a new window, never the last one.
+        assert_eq!(
+            launch("terminal", &wt, Some(&wt), None),
+            (wt.clone(), vec!["-w".to_owned(), "new".into()])
+        );
+        // No Windows Terminal: the program alone, no argument.
+        assert_eq!(
+            launch("powershell", &pwsh, None, Some(r"C:\Users\u")),
+            (pwsh, Vec::new())
+        );
     }
 }
