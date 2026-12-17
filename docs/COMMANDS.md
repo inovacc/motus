@@ -524,7 +524,7 @@ Describe this program to an AI assistant: every command with its usage, descript
 
 | Option | What it does |
 |---|---|
-| `--json` | Write JSON: tool, version, description, global_flags and commands with their flags and subcommands |
+| `--json` | Write JSON: tool, version, description, commands with their flags and subcommands, and global_flags when there are any. A positional argument is marked positional |
 | `--compact` | Shorter Markdown: one line per command |
 
 ## `motus cmdtree`

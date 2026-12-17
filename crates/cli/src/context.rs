@@ -139,6 +139,10 @@ fn flag_json(f: &Flag, global: bool) -> Value {
     if global {
         m.insert("global".into(), true.into());
     }
+    // A positional argument is given by its place, never as `--name` (BUG-212).
+    if f.positional {
+        m.insert("positional".into(), true.into());
+    }
     Value::Object(m)
 }
 
@@ -612,6 +616,34 @@ mod tests {
             assert!(cmdtree(false, false, Some(blank)).is_err(), "{blank:?}");
             assert!(cmdtree(true, false, Some(blank)).is_err(), "{blank:?}");
         }
+    }
+
+    /// BUG-212: a positional argument is marked, a flag is not, and `global_flags` appears only
+    /// when a global flag exists (Motus has none), as the help of `--json` says.
+    #[test]
+    fn a_positional_argument_is_marked_and_global_flags_only_when_there_are_any() {
+        let ai: Value = serde_json::from_str(&aicontext(true, false)).unwrap();
+        let run = ai["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "do")
+            .expect("do");
+        let flag = |name: &str| {
+            run["flags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == name)
+                .cloned()
+                .unwrap_or_else(|| panic!("{name}"))
+        };
+        assert_eq!(flag("objective")["positional"], true);
+        assert!(flag("read-only").get("positional").is_none());
+        let globals = crate::commands::Cli::command()
+            .get_arguments()
+            .any(|a| a.is_global_set());
+        assert_eq!(ai.get("global_flags").is_some(), globals);
     }
 
     #[test]

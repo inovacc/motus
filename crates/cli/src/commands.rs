@@ -193,7 +193,7 @@ pub enum Command {
     Commands,
     /// Describe this program to an AI assistant: every command with its usage, description and options, as Markdown (the default), a shorter Markdown (--compact) or JSON (--json). Changes nothing.
     Aicontext {
-        /// Write JSON: tool, version, description, global_flags and commands with their flags and subcommands.
+        /// Write JSON: tool, version, description, commands with their flags and subcommands, and global_flags when there are any. A positional argument is marked positional.
         #[arg(long)]
         json: bool,
         /// Shorter Markdown: one line per command.
