@@ -144,7 +144,7 @@ impl Fixture {
             .name("motus-autoitx-observe".into())
             .spawn(move || own_window(kind, &ready))
             .map_err(|error| format!("start the fixture thread: {error}"))?;
-        match made.recv() {
+        match made.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok((window, thread_id))) => {
                 let fixture = Self {
                     window,
@@ -161,7 +161,7 @@ impl Fixture {
                 Ok(fixture)
             }
             Ok(Err(why)) => Err(why),
-            Err(_) => Err("the fixture thread ended before it made the window".into()),
+            Err(_) => Err("the fixture thread did not make the window within 10 s".into()),
         }
     }
 
