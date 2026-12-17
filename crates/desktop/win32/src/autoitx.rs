@@ -1026,54 +1026,24 @@ pub const MAX_LIST_COLUMNS: u32 = 16;
 pub const MAX_TREE_NODES: usize = 200;
 pub const MAX_TREE_DEPTH: usize = 8;
 
-/// Reads what a list view or tree view holds. `None` for another kind, and when AutoItX could
-/// not read it.
-fn read_items(dll: &Library, hwnd: HWND, control: HWND, kind: Kind) -> Option<Items> {
-    type Call = unsafe extern "system" fn(HWND, HWND, PCWSTR, PCWSTR, PCWSTR, PWSTR, i32);
-    let name: &[u8] = match kind {
-        // Motus's own reader, the AutoItX ControlListView no longer (M-79 O11, behaviour B8).
-        Kind::ListView => {
-            return list_items(&mut |command, one, two| {
-                crate::control::list_view(control, command, one, two).ok()
-            });
+/// Reads what a list view or tree view holds, with Motus's own readers (M-79 O11 and O12,
+/// behaviours B8 and B9). `None` for another kind, and when a list's rows cannot be counted.
+fn read_items(control: HWND, kind: Kind) -> Option<Items> {
+    match kind {
+        Kind::ListView => list_items(&mut |command, one, two| {
+            crate::control::list_view(control, command, one, two).ok()
+        }),
+        Kind::TreeView => {
+            let mut ask = |command: &str, path: &str, _: &str| {
+                crate::control::tree_view(control, command, path).ok()
+            };
+            let mut nodes = Vec::new();
+            let mut truncated = false;
+            walk_tree(&mut ask, "", 0, &mut nodes, &mut truncated);
+            Some(Items::Tree { nodes, truncated })
         }
-        Kind::TreeView => b"AU3_ControlTreeViewByHandle\0",
-        _ => return None,
-    };
-    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() };
-    let mut answer = vec![0u16; 4096];
-    let size = i32::try_from(answer.len()).unwrap_or(i32::MAX);
-    // SAFETY: the signatures match AutoItX3_DLL.h; the strings are NUL-terminated and outlive each
-    // call; the answer buffer stays valid and writable; the handles are the live ones looked up.
-    let (call, get_error) = unsafe {
-        (
-            dll.get::<Call>(name).ok()?,
-            dll.get::<unsafe extern "C" fn() -> i32>(b"AU3_error\0")
-                .ok()?,
-        )
-    };
-    let mut ask = |command: &str, one: &str, two: &str| -> Option<String> {
-        let (command, one, two) = (wide(command), wide(one), wide(two));
-        answer.fill(0);
-        // SAFETY: as above.
-        let error = unsafe {
-            call(
-                hwnd,
-                control,
-                PCWSTR(command.as_ptr()),
-                PCWSTR(one.as_ptr()),
-                PCWSTR(two.as_ptr()),
-                PWSTR(answer.as_mut_ptr()),
-                size,
-            );
-            get_error()
-        };
-        (error == 0).then(|| text_of(&answer).text)
-    };
-    let mut nodes = Vec::new();
-    let mut truncated = false;
-    walk_tree(&mut ask, "", 0, &mut nodes, &mut truncated);
-    Some(Items::Tree { nodes, truncated })
+        _ => None,
+    }
 }
 
 /// Reads what a list view holds, one question at a time through `ask` (AutoItX's
@@ -1227,7 +1197,7 @@ pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
                 } else {
                     read_control(dll, hwnd, &selector)
                 };
-                let items = state.and_then(|s| read_items(dll, hwnd, handle, s.kind));
+                let items = state.and_then(|s| read_items(handle, s.kind));
                 controls.push(Control {
                     class,
                     instance,
