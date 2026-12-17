@@ -785,8 +785,10 @@ pub(crate) fn statusbar_text_of(window: HWND, part: i32) -> Result<ControlText, 
     if length >= TEXT_BUFFER_UNITS {
         return Err(ControlTextError::ControlUnreadable(0));
     }
-    let units = length + 1;
-    let bytes = units
+    // SB_GETTEXTW takes no size: the bar may grow between the two messages, so the block is
+    // always the largest text one read carries, and a text found longer afterwards is refused
+    // (Codex on #345).
+    let bytes = TEXT_BUFFER_UNITS
         .checked_mul(2)
         .ok_or(ControlTextError::ControlUnreadable(0))?;
     let mut block = crate::remote::Block::open(bar, bytes)?;
@@ -794,11 +796,15 @@ pub(crate) fn statusbar_text_of(window: HWND, part: i32) -> Result<ControlText, 
     block.send(bar, SB_GETTEXTW, index)?;
     let mut raw = vec![0u8; bytes];
     block.read(&mut raw)?;
-    let wide: Vec<u16> = raw
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+    let (pairs, _) = raw.as_chunks::<2>();
+    let wide: Vec<u16> = pairs
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .take_while(|unit| *unit != 0)
         .collect();
+    if wide.len() >= TEXT_BUFFER_UNITS {
+        return Err(ControlTextError::ControlUnreadable(0));
+    }
     Ok(ControlText {
         text: String::from_utf16_lossy(&wide),
         truncated: false,
