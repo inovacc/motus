@@ -1824,11 +1824,18 @@ mod tests {
     #[test]
     fn a_dial_to_nowhere_is_unreachable() {
         let a = machine("alice");
-        let port = {
-            let (socket, addr) = loopback();
-            drop(socket);
-            addr.port()
-        };
+        // A port held by a socket that is bound and never listens: no other program can take it
+        // while the test runs, and a dial to it is refused (BUG-222).
+        let held =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        held.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
+            .unwrap();
+        let port = held
+            .local_addr()
+            .unwrap()
+            .as_socket()
+            .expect("an IPv4 address")
+            .port();
         let mut p = person(true, &[]);
         let err = dial(
             "127.0.0.1",
