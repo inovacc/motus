@@ -37,6 +37,7 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 win32 = { path = "../desktop/win32" }
 
 [dev-dependencies]
+socket2 = "0.6"
 tempfile = "3"
 tokio-stream = "0.1"
 
