@@ -109,7 +109,11 @@ pub fn focused() -> Result<Focused, Error> {
             Ok(t) if t == UIA_ComboBoxControlTypeId => FieldKind::ComboBox,
             _ => FieldKind::Other,
         };
-        let is_password = element.CurrentIsPassword().is_ok_and(|b| b.as_bool());
+        let password = element.CurrentIsPassword();
+        let is_password = password.as_ref().is_ok_and(|b| b.as_bool());
+        // The name leaves only when UIA says the field is not a password one: unknown withholds it
+        // (Codex on #326).
+        let withhold_name = password.map_or(true, |b| b.as_bool());
         let class = element
             .CurrentClassName()
             .map(|b| b.to_string())
@@ -129,8 +133,8 @@ pub fn focused() -> Result<Focused, Error> {
         } else {
             (read_text(&element), read_value_pattern(&element))
         };
-        // The name is never read for a password field.
-        let name = if is_password {
+        // The name is never read for a password field, nor when that cannot be told.
+        let name = if withhold_name {
             None
         } else {
             element

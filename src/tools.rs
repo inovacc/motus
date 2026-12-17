@@ -7142,6 +7142,8 @@ pub(crate) async fn keyboard_press_keys(
             // keys and their release, and added to this answer only: the operation journal and the
             // step history never hold it, because a control's name is screen content.
             if report["status"] == "completed" {
+                // Let a Tab's target take the focus before it is read (Codex on #326).
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 let read = tokio::task::spawn_blocking(win32::uia::focused)
                     .await
                     .ok()
