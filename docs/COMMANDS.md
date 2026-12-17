@@ -85,7 +85,7 @@ Whether they appear in screen captures and recordings (off by default)
 
 | Option | What it does |
 |---|---|
-| `<state>` |  |
+| `<state>` | on to let captures and recordings hold them, off to keep them out |
 
 ## `motus keycast status`
 

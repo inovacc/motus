@@ -359,6 +359,7 @@ pub enum KeycastCommand {
     Hide,
     /// Whether they appear in screen captures and recordings (off by default).
     Capture {
+        /// on to let captures and recordings hold them, off to keep them out.
         #[arg(value_parser = ["on", "off"])]
         state: String,
     },

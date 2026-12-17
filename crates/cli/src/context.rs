@@ -618,6 +618,33 @@ mod tests {
         }
     }
 
+    /// BUG-213: every argument and option of every command says what it takes; an empty one
+    /// leaves the reader of `--help`, `aicontext` and COMMANDS.md guessing; hidden ones too, since
+    /// both pages list them.
+    #[test]
+    fn every_argument_of_every_command_has_a_description() {
+        fn walk(cmd: &clap::Command, path: &str, empty: &mut Vec<String>) {
+            for arg in cmd.get_arguments() {
+                let id = arg.get_id().as_str();
+                if matches!(id, "help" | "version") {
+                    continue;
+                }
+                if arg
+                    .get_help()
+                    .is_none_or(|h| h.to_string().trim().is_empty())
+                {
+                    empty.push(format!("{path} {id}"));
+                }
+            }
+            for sub in cmd.get_subcommands() {
+                walk(sub, &format!("{path} {}", sub.get_name()), empty);
+            }
+        }
+        let mut empty = Vec::new();
+        walk(&crate::commands::Cli::command(), "motus", &mut empty);
+        assert!(empty.is_empty(), "no description: {empty:?}");
+    }
+
     /// BUG-212: a positional argument is marked, a flag is not, and `global_flags` appears only
     /// when a global flag exists (Motus has none), as the help of `--json` says.
     #[test]
