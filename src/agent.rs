@@ -528,10 +528,14 @@ fn pasted(text: &str) -> bool {
     text.contains('\n') || text.chars().count() > PASTE_ABOVE_CHARS
 }
 
-/// Whether `text` reads as a web address: a scheme, a `www.` start, or one word with a dot whose
-/// last part is two or more letters (`support.atlassian.com/path`).
+/// Whether `text` reads as a web address: a scheme, a `www.` start, or a host whose last part is
+/// two or more letters followed by a path (`support.atlassian.com/path`). A bare dotted word
+/// (`hunter2.example`) is not one: it may be a password, which is typed (Codex on #322). Punctuation
+/// a sentence leaves at the end (`example.com/a.`) is not part of it.
 fn an_address(text: &str) -> bool {
-    let text = text.trim();
+    let text = text
+        .trim()
+        .trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
     // An email address is typed at sign-in, as a person would (operator, 2026-12-17).
     if text.is_empty() || text.contains(char::is_whitespace) || text.contains('@') {
         return false;
@@ -540,7 +544,9 @@ fn an_address(text: &str) -> bool {
     if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.") {
         return true;
     }
-    let host = lower.split(['/', '?', '#']).next().unwrap_or_default();
+    let Some((host, _path)) = lower.split_once('/') else {
+        return false;
+    };
     let host = host.split(':').next().unwrap_or_default();
     match host.rsplit_once('.') {
         Some((name, tld)) => {
@@ -5923,6 +5929,8 @@ mod tests {
             "www.google.com",
             "support.atlassian.com/subscriptions-and-billing/docs/cancel-a-subscription/",
             "localhost.test:8080/a",
+            "https://example.com.",
+            "example.com/a,",
         ] {
             assert!(an_address(address), "{address}");
             assert_eq!(send_by(address, None), "paste", "{address}");
@@ -5937,6 +5945,10 @@ mod tests {
             "file.7z",
             "3.14",
             "person@example.com",
+            // A password shaped like a host is typed, never pasted unasked (Codex on #322).
+            "hunter2.example",
+            "example.com",
+            "example.com,",
         ] {
             assert!(!an_address(not), "{not:?}");
         }
