@@ -1271,6 +1271,9 @@ struct Run<'a, W> {
     /// An act was refused because its window was not in front, and no act has put one there since:
     /// keys would land wherever the focus is (BUG-130).
     not_in_front: bool,
+    /// The window that refused act named, when it named one: the activate_first refusal names it
+    /// and the exact call to make, so the model does not send keys again (BUG-189).
+    behind: Option<i64>,
     /// The windows the input of this objective went to: keys, the pointer, a control act (BUG-085).
     acted_in: Vec<i64>,
     /// At a `finish` that passed: the window in front and whether an input act went to it.
@@ -3780,6 +3783,7 @@ pub async fn run_as<M: Model, W: World>(
         not_held: false,
         not_held_in: None,
         not_in_front: false,
+        behind: None,
         acted_in: Vec::new(),
         front: None,
         listed: None,
@@ -4354,12 +4358,24 @@ pub async fn run_as<M: Model, W: World>(
                     "keyboard_press_keys" | "keyboard_type_text"
                         if state.not_in_front && brief.offers("windows_activate") =>
                     {
-                        refused(
-                            "activate_first",
-                            "the last act was refused because its window was not in front, and nothing \
-                         has put a window in front since: keys now would go wherever the focus is. \
-                         Use windows_activate on the window you mean first",
-                        )
+                        let why = "the last act was refused because its window was not in front, and nothing \
+                         has put a window in front since: keys now would go wherever the focus is.";
+                        match state.behind {
+                            Some(id) => {
+                                let mut answer = refused(
+                                    "activate_first",
+                                    format!(
+                                        "{why} Call windows_activate with window_id {id} now, then send the keys again"
+                                    ),
+                                );
+                                answer["next"] = json!({ "tool": "windows_activate", "arguments": { "window_id": id } });
+                                answer
+                            }
+                            None => refused(
+                                "activate_first",
+                                format!("{why} Use windows_activate on the window you mean first"),
+                            ),
+                        }
                     }
                     // Enter right after a typing the field did not hold sends what is not there:
                     // refused once, read in between or not (BUG-129).
@@ -4820,12 +4836,22 @@ pub async fn run_as<M: Model, W: World>(
             let code = report["code"].as_str().unwrap_or("ok").to_owned();
             if code == "window_not_foreground" || code == "window_closed" {
                 state.not_in_front = true;
+                // A closed window cannot be put in front: only a window that is there is named.
+                state.behind = (code == "window_not_foreground")
+                    .then(|| {
+                        call.arguments["window_id"]
+                            .as_i64()
+                            .or_else(|| call.arguments["window"].as_i64())
+                            .or_else(|| report["window_id"].as_i64())
+                    })
+                    .flatten();
             } else if answered_ok(&report)
                 && (call.name == "windows_activate"
                     || (FRONTING_TOOLS.contains(&call.name.as_str())
                         && !KEY_TOOLS.contains(&call.name.as_str())))
             {
                 state.not_in_front = false;
+                state.behind = None;
             }
             let mut step = json!({
                 "tool": call.name,
@@ -11429,6 +11455,73 @@ a" })]
         .await;
         assert_eq!(*world.0.lock().unwrap(), [None, Some(131)], "{report}");
         assert_eq!(report["steps"][1]["code"], "window_closed", "{report}");
+    }
+
+    /// BUG-189: the activate_first refusal names the window the refused act named and the call
+    /// to make, so the model is told what to do instead of sending keys again.
+    #[tokio::test]
+    async fn the_activate_first_refusal_names_the_window_and_the_call() {
+        struct Behind;
+        impl World for Behind {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                match tool {
+                    "keyboard_press_keys" => {
+                        json!({ "status": "refused", "code": "window_not_foreground" })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+                }
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![(
+                "keyboard_press_keys",
+                json!({ "keys": "enter", "window_id": 42 }),
+            )]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "tab" }))]),
+            // Codex on #342: after an activation, a refusal that names no window does not bring
+            // back the window of the earlier one.
+            Ok(vec![("windows_activate", json!({ "window_id": 42 }))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "tab" }))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "tab" }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "keyboard_press_keys".into(),
+                    "windows_activate".into(),
+                ]),
+                ..Brief::default()
+            },
+            "send it",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Behind,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][1]["code"], "activate_first", "{report}");
+        let told = |at: usize| {
+            script.seen.lock().unwrap()[at].last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let named = told(2);
+        assert!(
+            named.contains("windows_activate with window_id 42"),
+            "{named}"
+        );
+        assert!(named.contains(r#""window_id":42"#), "{named}");
+        assert_eq!(report["steps"][4]["code"], "activate_first", "{report}");
+        let unnamed = report["steps"][4]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(!unnamed.contains("42"), "{unnamed}");
+        assert!(unnamed.contains("on the window you mean"), "{unnamed}");
     }
 
     /// BUG-130: after a refusal for a window not in front, keys are refused until windows_activate.
