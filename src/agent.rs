@@ -6350,9 +6350,17 @@ mod tests {
         assert_eq!(report["usage"]["model_calls"], 4);
         // M-87: the run's marks and one entry per model call, for the quiz file's trace.
         let marks = &report["marks"];
-        assert!(marks["started_unix_ms"].as_u64().is_some_and(|ms| ms > 1_700_000_000_000), "{marks}");
+        assert!(
+            marks["started_unix_ms"]
+                .as_u64()
+                .is_some_and(|ms| ms > 1_700_000_000_000),
+            "{marks}"
+        );
         let first = marks["first_answer_ms"].as_u64().expect("a first answer");
-        assert!(first <= marks["ended_ms"].as_u64().expect("an end"), "{marks}");
+        assert!(
+            first <= marks["ended_ms"].as_u64().expect("an end"),
+            "{marks}"
+        );
         assert_eq!(report["usage"]["calls"].as_array().map(Vec::len), Some(4));
         // BUG-167: the act's step names its video; a reading's does not.
         assert!(

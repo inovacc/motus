@@ -51,6 +51,9 @@ impl Status {
 /// One answer option as read: the label printed before it, when there is one, and its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choice {
+    /// The label as printed, trimmed (`A)`); the fingerprint takes this one.
+    pub printed: Option<String>,
+    /// The label without its `)` or `.` (`A`); an answer names this one.
     pub label: Option<String>,
     pub text: String,
 }
@@ -105,9 +108,17 @@ pub(crate) fn parse_read(answer: &str) -> Result<Read, String> {
     }
     let mut options = Vec::with_capacity(listed.len());
     for option in &listed {
-        let label = option["label"]
+        // Each option is an object with a text and a label or null (Codex on #352).
+        if !option.is_object() || !(option["label"].is_null() || option["label"].is_string()) {
+            return Err("an option is not an object with a text and a label or null".into());
+        }
+        let printed = option["label"]
             .as_str()
-            .map(|l| l.trim().trim_end_matches([')', '.']).trim().to_owned())
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty());
+        let label = printed
+            .as_deref()
+            .map(|l| l.trim_end_matches([')', '.']).trim().to_owned())
             .filter(|l| !l.is_empty());
         let text = option["text"].as_str().unwrap_or("").trim().to_owned();
         if text.is_empty() {
@@ -116,7 +127,11 @@ pub(crate) fn parse_read(answer: &str) -> Result<Read, String> {
         if text.chars().count() > OPTION_MOST {
             return Err(format!("an option has more than {OPTION_MOST} characters"));
         }
-        options.push(Choice { label, text });
+        options.push(Choice {
+            printed,
+            label,
+            text,
+        });
     }
     let mut labels: Vec<String> = options
         .iter()
@@ -141,7 +156,11 @@ pub(crate) fn parse_read(answer: &str) -> Result<Read, String> {
             Status::Unsupported
         }
         Status::QuestionFound
-            if object["complete"] != true || question.is_empty() || options.len() < 2 =>
+            // The agent's word that it saw everything counts only with what it saw (Codex on #352).
+            if object["complete"] != true
+                || text("completeness_evidence").is_empty()
+                || question.is_empty()
+                || options.len() < 2 =>
         {
             Status::Incomplete
         }
@@ -164,7 +183,7 @@ pub(crate) fn fingerprint(read: &Read) -> String {
     let options: Vec<Value> = read
         .options
         .iter()
-        .map(|o| json!([o.label, o.text]))
+        .map(|o| json!([o.printed, o.text]))
         .collect();
     let canonical = json!([FINGERPRINT_FORM, read.question, options]).to_string();
     sha2::Sha256::digest(canonical.as_bytes())
@@ -396,6 +415,13 @@ mod tests {
         let mut answer = found();
         answer["question_type"] = json!("free_text");
         assert_eq!(read_of(&answer).unwrap().status, Status::Unsupported);
+        let mut answer = found();
+        answer["completeness_evidence"] = json!(" ");
+        assert_eq!(
+            read_of(&answer).unwrap().status,
+            Status::Incomplete,
+            "complete with nothing to show for it"
+        );
         let answer = json!({ "status": "NO_QUESTION", "options": [] });
         assert_eq!(read_of(&answer).unwrap().status, Status::NoQuestion);
     }
@@ -408,6 +434,15 @@ mod tests {
         let mut answer = found();
         answer["options"][1]["label"] = json!("a.");
         assert!(read_of(&answer).is_err(), "two options labelled A");
+        for odd in [
+            json!(null),
+            json!("A) Stop"),
+            json!({ "label": 1, "text": "Stop" }),
+        ] {
+            let mut answer = found();
+            answer["options"][0] = odd.clone();
+            assert!(read_of(&answer).is_err(), "{odd}");
+        }
         let mut answer = found();
         answer["options"][0]["text"] = json!(" ");
         assert!(read_of(&answer).is_err(), "an empty option");
@@ -441,8 +476,15 @@ mod tests {
         other.options.swap(0, 1);
         assert_ne!(fingerprint(&other), print, "the order");
         let mut other = read.clone();
-        other.options[0].label = Some("B".into());
+        other.options[0].printed = Some("B)".into());
         assert_ne!(fingerprint(&other), print, "a label");
+        let mut other = read.clone();
+        other.options[0].printed = Some("A.".into());
+        assert_ne!(
+            fingerprint(&other),
+            print,
+            "a label as printed (Codex on #352)"
+        );
         let mut other = read.clone();
         other.question.push('!');
         assert_ne!(fingerprint(&other), print, "the question");
