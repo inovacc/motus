@@ -1136,6 +1136,25 @@ fn refused(code: &str, detail: impl Into<String>) -> Value {
     json!({ "status": "refused", "code": code, "detail": detail.into() })
 }
 
+/// The readings whose window argument is `window`; `window_id`, the acts' name, is taken too
+/// (BUG-194).
+const WINDOW_READS: [&str; 3] = ["windows_inspect", "screen_text", "screen_changed"];
+
+/// A reading that names no window: told where its id comes from and, when there is one, the last
+/// window this objective acted in. Ids only, never a title (BUG-194 a).
+fn window_required(acted_in: &[i64]) -> Value {
+    refused(
+        "invalid",
+        match acted_in.last() {
+            Some(last) => format!(
+                "window is required: the id of a window from windows_list; the last window this \
+                 objective acted in is {last}"
+            ),
+            None => "window is required: the id of a window from windows_list".to_owned(),
+        },
+    )
+}
+
 /// The text of a report for the model, cut when it is too long.
 /// What stands in the history for a reading of a window that a later one replaced.
 const OLD_READING: &str = r#"{"status":"completed","code":"ok","note":"an older reading of this window; a later one in this conversation replaced it"}"#;
@@ -3572,6 +3591,20 @@ pub async fn run_as<M: Model, W: World>(
             if cancel.load(Ordering::Relaxed) {
                 break 'run cancelled();
             }
+            // A reading that names its window `window_id`, as the acts do, reads that window
+            // (BUG-194: d4ad45d9 ended on a reading refused twice for want of `window`).
+            let renamed;
+            let call = if WINDOW_READS.contains(&call.name.as_str())
+                && call.arguments["window"].is_null()
+                && call.arguments["window_id"].is_i64()
+            {
+                let mut named = call.clone();
+                named.arguments["window"] = named.arguments["window_id"].clone();
+                renamed = named;
+                &renamed
+            } else {
+                call
+            };
             // An act on a named window: its picture is taken before (unless Motus holds one) and
             // compared after, so an act that changed nothing says so (M-50). The pictures stay in Motus.
             // Only where the act may run: never reading only, browsing or acquiring.
@@ -3724,7 +3757,7 @@ pub async fn run_as<M: Model, W: World>(
                     }
                     "windows_inspect" => match call.arguments["window"].as_i64() {
                         Some(window) => state.inspect(window).await,
-                        None => refused("invalid", "window is required"),
+                        None => window_required(&state.acted_in),
                     },
                     "windows_control_act" => state.act(&call.arguments).await,
                     "screen_click_label" => state.click_label(&call.arguments).await,
@@ -3929,7 +3962,7 @@ pub async fn run_as<M: Model, W: World>(
                             asked_from.as_u64().and_then(|n| usize::try_from(n).ok())
                         };
                         match (call.arguments["window"].as_i64(), from_line) {
-                            (None, _) => refused("invalid", "window is required"),
+                            (None, _) => window_required(&state.acted_in),
                             (_, None) => {
                                 refused("invalid", "from_line is a whole number, 0 or more")
                             }
@@ -3968,7 +4001,7 @@ pub async fn run_as<M: Model, W: World>(
                                 report
                             }
                         }
-                        None => refused("invalid", "window is required"),
+                        None => window_required(&state.acted_in),
                     },
                     // A program may change anything: only where the caller allowed changes.
                     "command_run" if !limits.allow_mutations => refused(
@@ -4596,8 +4629,11 @@ pub async fn run_as<M: Model, W: World>(
                         );
                     }
                 }
+                // An argument the model gave wrong is its to fix in the next step, not the person's:
+                // a repeat does not end the run, and the step limit still bounds it (BUG-194 b).
+                let fixable = code == "invalid";
                 let seen = (call.name.clone(), call.arguments.to_string(), code.clone());
-                if refusals.contains(&seen) {
+                if !fixable && refusals.contains(&seen) {
                     break 'run (
                         "failed",
                         "needs_operator".into(),
@@ -4609,9 +4645,11 @@ pub async fn run_as<M: Model, W: World>(
                         Vec::new(),
                     );
                 }
-                refusals.push(seen);
-                // The model is told what a repeat does, so it takes another way (BUG-126).
-                report["if_asked_again"] = json!(ASKED_AGAIN);
+                if !fixable {
+                    refusals.push(seen);
+                    // The model is told what a repeat does, so it takes another way (BUG-126).
+                    report["if_asked_again"] = json!(ASKED_AGAIN);
+                }
             }
             // A window brought to the front on purpose: answers that named no window start again, and
             // they no longer count against the window that answered last.
@@ -9043,6 +9081,65 @@ a" })]
         let desk = Desk::new();
         let report = go(&script, &desk, limits()).await;
         assert_eq!(report["steps"][0]["code"], "unknown_tool", "{report}");
+    }
+
+    /// BUG-194 (d4ad45d9): a reading with no window is told where an id comes from and the last
+    /// window acted in; the same wrong request again does not end the run; `window_id` reads.
+    #[tokio::test]
+    async fn a_reading_with_no_window_is_told_which_to_use_and_does_not_end_the_run() {
+        let told = window_required(&[]);
+        assert_eq!(told["code"], "invalid");
+        assert!(
+            told["detail"].as_str().unwrap().contains("windows_list"),
+            "{told}"
+        );
+        let told = window_required(&[3, 9]);
+        assert!(
+            told["detail"].as_str().unwrap().ends_with("acted in is 9"),
+            "{told}"
+        );
+
+        struct Reader(Mutex<Vec<Value>>);
+        impl World for Reader {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                assert_eq!(tool, "windows_inspect");
+                self.0.lock().unwrap().push(arguments);
+                json!({ "status": "completed", "code": "ok", "controls": [] })
+            }
+        }
+        let script = Script::of(vec![
+            Ok(vec![("windows_inspect", json!({}))]),
+            Ok(vec![("windows_inspect", json!({}))]),
+            Ok(vec![("windows_inspect", json!({ "window_id": 7 }))]),
+            Ok(vec![("give_up", json!({ "reason": "read" }))]),
+        ]);
+        let reader = Reader(Mutex::new(Vec::new()));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["windows_inspect".into()]),
+                ..Brief::default()
+            },
+            "read the window",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &reader,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let codes: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["code"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(codes[..3], ["invalid", "invalid", "ok"], "{report}");
+        // Not cut as refused twice: the run reached the model's own ending.
+        assert_eq!(report["steps"][3]["tool"], "give_up", "{report}");
+        // Only the third reached the world, with its window under the reading's own name.
+        assert_eq!(reader.0.lock().unwrap().len(), 1, "{report}");
+        assert_eq!(reader.0.lock().unwrap()[0]["window"], 7, "{report}");
     }
 
     /// M-70: the desktop agent opens a terminal in one act, without Start; only the name reaches
