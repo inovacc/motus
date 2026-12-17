@@ -1140,7 +1140,27 @@ impl ServerHandler for ForwardMcp {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
-        let arguments = evidence_arguments(&request.uri)?;
+        let arguments = match evidence_arguments(&request.uri) {
+            Ok(arguments) => arguments,
+            Err(error) => {
+                // M-83: refused here, so the running Motus never sees it; logged in the same file.
+                if let Ok(paths) = crate::config::Paths::locate() {
+                    let client = declared_client(&context);
+                    crate::calls::record(
+                        &crate::calls::beside(&paths.audit),
+                        &crate::calls::entry(
+                            crate::coordination::Now::real().unix_ms,
+                            &Caller::local("stdio", client.as_deref()).label(),
+                            "motus_operation",
+                            crate::code::INVALID,
+                            0,
+                            None,
+                        ),
+                    );
+                }
+                return Err(error);
+            }
+        };
         match self
             .forward
             .call("motus_operation", arguments, declared_client(&context))
