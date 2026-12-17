@@ -1124,6 +1124,48 @@ pub fn objective_queued(
     vision_route: Option<String>,
     queue_ms: Option<u64>,
 ) -> Outcome {
+    objective_budgeted(
+        lines,
+        text,
+        read_only,
+        browse,
+        clipboard_secret,
+        agent,
+        paste,
+        vision_route,
+        queue_ms,
+        Budget::default(),
+    )
+}
+
+#[cfg(feature = "server")]
+/// How much one objective of `motus do` may spend (BUG-199 c, BUG-191): its tokens and its time.
+/// A value not given is the engine's default (200000 tokens, 180000 ms); the engine keeps it in
+/// its own bounds (1000 to 2000000 tokens, 1000 to 600000 ms).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Budget {
+    pub max_tokens: Option<u64>,
+    pub timeout_ms: Option<u64>,
+}
+
+#[cfg(feature = "server")]
+/// [`objective_queued`] with a [`Budget`] (`motus do --max-tokens`, `--timeout-ms`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one value per option of motus do; a struct would only rename them"
+)]
+pub fn objective_budgeted(
+    lines: Lines,
+    text: String,
+    read_only: bool,
+    browse: bool,
+    clipboard_secret: bool,
+    agent: Option<String>,
+    paste: Option<std::path::PathBuf>,
+    vision_route: Option<String>,
+    queue_ms: Option<u64>,
+    budget: Budget,
+) -> Outcome {
     // A payload longer than an objective may be goes on the clipboard, never into the objective's
     // text; the objective is told to paste it (BUG-071).
     let (text, payload) = match paste {
@@ -1162,14 +1204,17 @@ pub fn objective_queued(
         }
         None => None,
     };
-    let arguments = do_arguments(
-        &text,
-        read_only,
-        browse,
-        clipboard_secret,
-        agent,
-        vision_route,
-        queue_ms,
+    let arguments = with_budget(
+        do_arguments(
+            &text,
+            read_only,
+            browse,
+            clipboard_secret,
+            agent,
+            vision_route,
+            queue_ms,
+        ),
+        budget,
     );
     let report = engine_call("motus-do", "motus_execute", &arguments);
     if let Some(pasted) = pasted.as_mut() {
@@ -1180,6 +1225,18 @@ pub fn objective_queued(
         lines(&line);
     }
     Ok(u8::from(report["status"] != "completed"))
+}
+
+#[cfg(feature = "server")]
+/// `arguments` with the budget's values that were given; the others are left to the engine.
+fn with_budget(mut arguments: serde_json::Value, budget: Budget) -> serde_json::Value {
+    if let Some(tokens) = budget.max_tokens {
+        arguments["max_tokens"] = serde_json::json!(tokens);
+    }
+    if let Some(ms) = budget.timeout_ms {
+        arguments["timeout_ms"] = serde_json::json!(ms);
+    }
+    arguments
 }
 
 #[cfg(feature = "server")]
@@ -2596,6 +2653,28 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(args.queue_ms, Some(200));
+    }
+
+    /// BUG-199 c: `motus do --max-tokens` and `--timeout-ms` reach motus_execute under its own
+    /// keys; not given, the keys are left out and the engine keeps its defaults.
+    #[cfg(feature = "server")]
+    #[test]
+    fn motus_do_sends_its_budget_only_when_given() {
+        let plain = do_arguments("x", true, false, false, None, None, None);
+        let same = with_budget(plain.clone(), Budget::default());
+        assert_eq!(same, plain);
+        let given = with_budget(
+            plain,
+            Budget {
+                max_tokens: Some(400_000),
+                timeout_ms: Some(600_000),
+            },
+        );
+        let args: crate::mcp::ExecuteArgs = serde_json::from_value(given).unwrap();
+        assert_eq!(
+            (args.max_tokens, args.timeout_ms),
+            (Some(400_000), Some(600_000))
+        );
     }
 
     /// BUG-071: the file is taken as UTF-8 text up to what the clipboard holds, the edge and one

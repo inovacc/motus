@@ -42,6 +42,12 @@ pub enum Command {
         /// How long, in milliseconds, the objective waits for the desktop when another program is using it (0 to 960000). Not given: 16 minutes.
         #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(0..=960_000))]
         queue_ms: Option<u64>,
+        /// The most tokens the objective may spend on the model, 1000 to 2000000. Not given: 200000.
+        #[arg(long, value_name = "TOKENS", value_parser = clap::value_parser!(u64).range(1_000..=2_000_000))]
+        max_tokens: Option<u64>,
+        /// The most time the objective may take, in milliseconds, 1000 to 600000. Not given: 180000.
+        #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1_000..=600_000))]
+        timeout_ms: Option<u64>,
     },
     /// Read the question in front, read-only, into today's quiz folder (quiz\<date>\<NNN>.md in the data folder). Motus never chooses or suggests an answer; `motus quiz answer` selects the option you name. Exit code 0 read, or no question on the page; 1 nothing written.
     Quiz {
@@ -687,6 +693,41 @@ mod tests {
             none.command,
             Some(super::Command::Do { queue_ms: None, .. })
         ));
+    }
+
+    /// BUG-199 c: --max-tokens takes 1000 to 2000000 and --timeout-ms 1000 to 600000, the engine's
+    /// bounds; the edge and one past it, a sign or nothing is refused before any objective starts.
+    #[test]
+    fn motus_do_takes_a_token_and_time_budget_inside_the_engine_bounds() {
+        use clap::Parser as _;
+        let budget = |flag: &str, value: &str| {
+            super::Cli::try_parse_from(["motus", "do", "x", flag, value]).map(|cli| {
+                match cli.command {
+                    Some(super::Command::Do {
+                        max_tokens,
+                        timeout_ms,
+                        ..
+                    }) => (max_tokens, timeout_ms),
+                    _ => panic!("not do"),
+                }
+            })
+        };
+        assert_eq!(budget("--max-tokens", "1000").unwrap(), (Some(1_000), None));
+        assert_eq!(
+            budget("--max-tokens", "2000000").unwrap(),
+            (Some(2_000_000), None)
+        );
+        assert_eq!(budget("--timeout-ms", "1000").unwrap(), (None, Some(1_000)));
+        assert_eq!(
+            budget("--timeout-ms", "600000").unwrap(),
+            (None, Some(600_000))
+        );
+        for wrong in ["999", "2000001", "-1", "", "+", "1.5"] {
+            assert!(budget("--max-tokens", wrong).is_err(), "{wrong}");
+        }
+        for wrong in ["999", "600001", "-1", "", "+"] {
+            assert!(budget("--timeout-ms", wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]
