@@ -940,6 +940,14 @@ pub fn frame_actions(style: u32, minimized: bool, maximized: bool) -> Vec<&'stat
     actions
 }
 
+/// The selector of the control of `controls` that a ClassNN (`Edit2`) names, if any.
+fn focus_selector(named: &str, controls: &[Control]) -> Option<String> {
+    controls
+        .iter()
+        .find(|c| !named.is_empty() && format!("{}{}", c.class, c.instance) == named)
+        .map(|c| c.selector.clone())
+}
+
 /// Reads the facts of the window. `controls` are the ones just listed, to name the focused one.
 fn window_facts(
     dll: &Library,
@@ -974,9 +982,6 @@ fn window_facts(
             })
             .map(|c| c.selector.clone());
 
-        let get_focus = dll
-            .get::<unsafe extern "system" fn(HWND, PWSTR, i32)>(b"AU3_ControlGetFocusByHandle\0")
-            .map_err(|_| ControlTextError::Incompatible("AU3_ControlGetFocusByHandle"))?;
         let get_status = dll
             .get::<unsafe extern "system" fn(HWND, i32, PWSTR, i32)>(
                 b"AU3_StatusbarGetTextByHandle\0",
@@ -988,13 +993,8 @@ fn window_facts(
 
         let mut buffer = vec![0u16; 1024];
         let size = i32::try_from(buffer.len()).unwrap_or(i32::MAX);
-        get_focus(hwnd, PWSTR(buffer.as_mut_ptr()), size);
-        // AutoItX names the focused control as class and instance together (`Edit1`).
-        let named = text_of(&buffer).text;
-        let focus = controls
-            .iter()
-            .find(|c| format!("{}{}", c.class, c.instance) == named)
-            .map(|c| c.selector.clone());
+        // The focused control is named as class and instance together (`Edit1`), read in Rust.
+        let focus = focus_selector(&crate::control::focused_classnn_of(hwnd), controls);
 
         let mut status_bar = Vec::new();
         for part in 1..=MAX_STATUS_PARTS {
@@ -1645,6 +1645,39 @@ pub mod test_support {
             )
         }
 
+        /// A window of the dialog class with two edits: id 104 (text "alpha") and id 105 (empty),
+        /// as the two edits of the observation fixture F1.
+        pub fn edits() -> Result<Self, String> {
+            let child = |text: &str, id, top| Child {
+                class: "EDIT",
+                text: text.to_owned(),
+                style: WS_VISIBLE,
+                id,
+                place: [20, top, 100, 30],
+                checked: false,
+            };
+            Self::styled(
+                WS_POPUP,
+                true,
+                vec![child("alpha", 104, 80), child("", 105, 120)],
+            )
+        }
+
+        /// Gives the focus to the child with this control id, from the window's own thread.
+        /// Nothing is activated and no input is sent.
+        pub fn focus(&self, id: i32) {
+            let hwnd = HWND(self.window as isize as *mut core::ffi::c_void);
+            // SAFETY: a synchronous send to a window of this process, whose thread answers it.
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_FOCUS_CHILD,
+                    Some(WPARAM(usize::try_from(id).unwrap_or(0))),
+                    None,
+                );
+            }
+        }
+
         /// A window with a list view in report mode (id 100: columns Name and Size, rows
         /// a.txt / 1 KB and b.txt / 2 KB) and a tree view (id 101: Root with Child A and
         /// Child B, then Other).
@@ -1786,12 +1819,36 @@ pub mod test_support {
         }
     }
 
+    /// Private message: the window's own thread gives the focus to the child whose id is wparam
+    /// (`SetFocus` works only from the thread of the window).
+    const WM_FOCUS_CHILD: u32 = 0x8001;
+
+    /// Answers [`WM_FOCUS_CHILD`]; true when the message was that one.
+    fn focus_child(hwnd: HWND, message: u32, w: WPARAM) -> bool {
+        if message != WM_FOCUS_CHILD {
+            return false;
+        }
+        // SAFETY: runs on the thread that owns the window and its children.
+        unsafe {
+            if let Ok(child) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(
+                Some(hwnd),
+                i32::try_from(w.0).unwrap_or(0),
+            ) {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(child));
+            }
+        }
+        true
+    }
+
     unsafe extern "system" fn dialog_proc(
         hwnd: HWND,
         message: u32,
         w: WPARAM,
         l: LPARAM,
     ) -> LRESULT {
+        if focus_child(hwnd, message, w) {
+            return LRESULT(1);
+        }
         note_press(hwnd, message, w, l);
         // SAFETY: the default procedure of the dialog class, with the arguments as received.
         unsafe { DefDlgProcW(hwnd, message, w, l) }
@@ -1803,6 +1860,9 @@ pub mod test_support {
         w: WPARAM,
         l: LPARAM,
     ) -> LRESULT {
+        if focus_child(hwnd, message, w) {
+            return LRESULT(1);
+        }
         note_press(hwnd, message, w, l);
         // SAFETY: the default window procedure, with the arguments as received.
         unsafe { DefWindowProcW(hwnd, message, w, l) }

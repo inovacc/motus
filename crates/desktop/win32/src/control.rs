@@ -212,6 +212,50 @@ fn children(window: HWND) -> Vec<(HWND, String)> {
     found
 }
 
+/// The ClassNN (`Edit2`: the class name and the 1-based position among the window's descendants
+/// of that class, in the order of [`children`], the order of `window_map`) of the control that
+/// has the keyboard focus in the window's thread, or `""` when none does or the focused window
+/// is not a descendant of `window`. Read with `GetGUIThreadInfo`: nothing is activated and no
+/// input queue is attached (behaviour B5 of the specification).
+pub fn focused_classnn(window: WindowId) -> String {
+    crate::autoitx::readable_window(window)
+        .map(focused_classnn_of)
+        .unwrap_or_default()
+}
+
+/// [`focused_classnn`] for a window handle already checked.
+pub(crate) fn focused_classnn_of(window: HWND) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, IsChild,
+    };
+    let mut info = GUITHREADINFO {
+        cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(u32::MAX),
+        ..Default::default()
+    };
+    // SAFETY: a window handle and an out-pointer to a local that outlives the calls; a gone
+    // handle gives thread 0, which is not asked.
+    let focus = unsafe {
+        let thread = GetWindowThreadProcessId(window, None);
+        if thread == 0 || GetGUIThreadInfo(thread, &mut info).is_err() {
+            return String::new();
+        }
+        info.hwndFocus
+    };
+    // SAFETY: both are window handles; IsChild answers false for a handle that is gone.
+    if focus.is_invalid() || !unsafe { IsChild(window, focus) }.as_bool() {
+        return String::new();
+    }
+    let mut seen: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+    for (control, class) in children(window) {
+        let instance = seen.entry(class.to_ascii_lowercase()).or_insert(0);
+        *instance += 1;
+        if control == focus {
+            return format!("{class}{instance}");
+        }
+    }
+    String::new()
+}
+
 /// One control in [`window_map`]: its class, its number among the controls of that class (from
 /// 1), and its rectangle in the window's client area (left, top, right, bottom: the four numbers
 /// of the AutoItX map, measured in VM run s109); `None` when Windows did not give the place.
@@ -637,6 +681,36 @@ mod tests {
         ] {
             assert_eq!(class_instance(other), None, "{other}");
         }
+    }
+
+    /// Vector focus-1: the second edit has the focus, the answer is its ClassNN. The same name,
+    /// looked up in the rows of `window_controls`, is the control whose id was focused.
+    #[test]
+    fn the_focused_control_is_named_by_class_and_instance() {
+        use crate::autoitx::test_support::Window;
+        let fixture = Window::edits().expect("the two-edit fixture");
+        let window = WindowId(fixture.window_id());
+        fixture.focus(105);
+        assert_eq!(focused_classnn(window), "Edit2");
+        fixture.focus(104);
+        assert_eq!(focused_classnn(window), "Edit1");
+        let (controls, _) = window_controls(window).expect("the controls");
+        let named = focused_classnn(window);
+        let row = controls
+            .iter()
+            .find(|c| format!("{}{}", c.class, c.instance) == named)
+            .expect("a row names the focused control");
+        assert_eq!(row.selector, "[CLASS:Edit; INSTANCE:1]");
+        assert_eq!(row.text.as_ref().map(|t| t.text.as_str()), Ok("alpha"));
+    }
+
+    /// Vector focus-2: a window never focused has no focused descendant: `""`, not an error.
+    #[test]
+    fn a_window_never_focused_has_no_focused_control() {
+        use crate::autoitx::test_support::Window;
+        let fixture = Window::edits().expect("the two-edit fixture");
+        assert_eq!(focused_classnn(WindowId(fixture.window_id())), "");
+        assert_eq!(focused_classnn(WindowId(1)), "");
     }
 
     #[test]
