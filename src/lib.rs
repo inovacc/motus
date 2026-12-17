@@ -1641,7 +1641,18 @@ pub fn trail(lines: Lines, tool: Option<String>, denied_only: bool, most: usize)
 pub fn calls(lines: Lines, caller: Option<String>, most: usize, follow: bool) -> Outcome {
     use std::io::{Read as _, Seek as _};
     let file = calls::beside(&config::Paths::locate()?.audit);
-    let shown = calls::read(&file, caller.as_deref(), most.clamp(1, 1000));
+    // One read gives both the lines shown and where following starts, so a call logged between the
+    // two is neither lost nor shown twice; a last line still being written is left for following.
+    let bytes = std::fs::read(&file).unwrap_or_default();
+    let whole = bytes
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |end| end + 1);
+    let shown = calls::parse(
+        &String::from_utf8_lossy(&bytes[..whole]),
+        caller.as_deref(),
+        most.clamp(1, 1000),
+    );
     if shown.is_empty() {
         lines("no call logged yet");
     }
@@ -1651,7 +1662,7 @@ pub fn calls(lines: Lines, caller: Option<String>, most: usize, follow: bool) ->
     if !follow {
         return Ok(0);
     }
-    let mut seen = std::fs::metadata(&file).map_or(0, |m| m.len());
+    let mut seen = u64::try_from(whole).unwrap_or(u64::MAX);
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
         let len = std::fs::metadata(&file).map_or(0, |m| m.len());

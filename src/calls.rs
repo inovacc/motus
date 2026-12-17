@@ -48,10 +48,16 @@ pub(crate) fn record(path: &Path, line: &Value) {
 
 /// The last `most` calls in the order they came, of `caller` only when one is named. A line that
 /// is not a call is skipped; no file is no call.
+#[cfg(test)]
 pub(crate) fn read(path: &Path, caller: Option<&str>, most: usize) -> Vec<Value> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
+    parse(&text, caller, most)
+}
+
+/// The last `most` calls of `text` (the content of a calls file), as [`read`] gives them.
+pub(crate) fn parse(text: &str, caller: Option<&str>, most: usize) -> Vec<Value> {
     let mut calls: Vec<Value> = text
         .lines()
         .rev()

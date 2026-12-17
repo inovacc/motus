@@ -10003,17 +10003,13 @@ mod tests {
         let tools = Tools::new(testing::desktop()).with_guard(guard);
         let secret = "do-not-log-this-text";
         tools
-            .dispatch(
-                "status",
-                json!({}),
-                Caller::local("s", Some("legein".into())),
-            )
+            .dispatch("status", json!({}), Caller::local("s", Some("legein")))
             .await;
         tools
             .dispatch(
                 "keyboard_type_text",
                 json!({ "text": secret }),
-                Caller::local("s", Some("legein".into())),
+                Caller::local("s", Some("legein")),
             )
             .await;
         let logged = std::fs::read_to_string(dir.join("calls.jsonl")).expect("calls.jsonl");
