@@ -31,6 +31,8 @@ mod gesture;
     allow(dead_code, reason = "used by the MCP server only")
 )]
 mod image;
+#[cfg(all(windows, feature = "server"))]
+mod intent;
 mod journal;
 mod keyboard;
 mod keys;

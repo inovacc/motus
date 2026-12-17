@@ -392,6 +392,8 @@ pub(crate) struct Tools {
     guard: crate::policy::Guard,
     /// Who drives the desktop through MCP: which tools are offered ([`offered_in`]).
     mode: crate::config::Mode,
+    /// Where the line of M-82 goes before an act: the keys band, or a test's list.
+    band: Band,
 }
 
 /// Whether `tool` is offered to an MCP caller in `mode`. Motus's own agent does not pass this
@@ -414,6 +416,26 @@ pub(crate) fn offered_in(mode: crate::config::Mode, tool: &str) -> bool {
 /// call waits on. A panic in it is caught and does not fail the call.
 pub(crate) type Announcer = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// M-82: puts the line for `name` on `band`, and waits a moment when the act opens a window.
+async fn intend_on(band: &(dyn Fn(String) + Send + Sync), name: &str, arguments: &Value) {
+    let Some(line) = crate::intent::line(name, arguments) else {
+        return;
+    };
+    band(line);
+    if crate::intent::opens_a_window(name) {
+        tokio::time::sleep(INTENT_SHOWN_FOR).await;
+    }
+}
+
+/// Where the line of M-82 goes: the keys band, or a test's list.
+pub(crate) type Band = Arc<dyn Fn(String) + Send + Sync>;
+
+/// How long the line of M-82 stays alone on screen before an act that opens a window runs.
+#[cfg(not(test))]
+const INTENT_SHOWN_FOR: std::time::Duration = std::time::Duration::from_millis(600);
+#[cfg(test)]
+const INTENT_SHOWN_FOR: std::time::Duration = std::time::Duration::from_millis(1);
+
 impl Tools {
     pub(crate) fn new(desktop: Arc<Desktop>) -> Self {
         Self::with_announcer(desktop, None)
@@ -421,6 +443,20 @@ impl Tools {
 
     /// The same tools under this policy. Without it every caller has the highest level and nothing
     /// is written down.
+    /// The same tools with the band of M-82 going to `band` instead of the keys band.
+    #[cfg(test)]
+    pub(crate) fn with_band(mut self, band: Band) -> Self {
+        self.band = band;
+        self
+    }
+
+    /// M-82: after an act is admitted and before it runs, the band says what Motus is about to
+    /// do. A reading gives no line. An act that opens a window waits a moment, so the line is on
+    /// screen before the window can cover it.
+    async fn intend(&self, name: &str, arguments: &Value) {
+        intend_on(&*self.band, name, arguments).await;
+    }
+
     pub(crate) fn with_guard(mut self, guard: crate::policy::Guard) -> Self {
         self.guard = guard;
         self
@@ -467,6 +503,7 @@ impl Tools {
             announcer,
             infos,
             mode: crate::config::Mode::default(),
+            band: Arc::new(win32::keycast::announce),
         }
     }
 
@@ -669,7 +706,11 @@ impl Tools {
     {
         let started = std::time::Instant::now();
         let outcome = match self.admit_at(name, caller, win32::tick_ms()) {
-            Ok(_) => body(Arc::clone(&self.desktop), caller.clone()).await,
+            Ok(_) => {
+                // The MCP method parsed its arguments itself: the line comes from the tool alone.
+                self.intend(name, &Value::Null).await;
+                body(Arc::clone(&self.desktop), caller.clone()).await
+            }
             Err(refused) => refused,
         };
         self.log_call(&caller.label(), name, outcome.code(), started);
@@ -691,7 +732,10 @@ impl Tools {
     {
         let started = std::time::Instant::now();
         let outcome = match self.admit_call(name, arguments, caller, win32::tick_ms()) {
-            Ok(_) => body(Arc::clone(&self.desktop), caller.clone()).await,
+            Ok(_) => {
+                self.intend(name, arguments).await;
+                body(Arc::clone(&self.desktop), caller.clone()).await
+            }
             Err(refused) => refused,
         };
         self.log_call(&caller.label(), name, outcome.code(), started);
@@ -761,6 +805,7 @@ impl Tools {
                 format!("unknown argument: {}", unknown.join(", ")),
             );
         }
+        self.intend(name, &arguments).await;
         let mut outcome = (entry.body)(Arc::clone(&self.desktop), caller, arguments).await;
         if name == "status"
             && let Value::Object(report) = &mut outcome.report
@@ -2041,6 +2086,8 @@ impl crate::agent::World for LiveTools {
         if let Err(busy) = self.turn.hold(tool, &self.caller).await {
             return busy;
         }
+        // M-82: the agent's steps say on the band what they are about to do, as the others do.
+        intend_on(&win32::keycast::announce, tool, &arguments).await;
         let outcome = match tool {
             // The text goes back to the agent, which gives it to the model only (BUG-184).
             "clipboard_read" if self.clipboard_secret => ToolOutcome::of(code::refusal(
@@ -10080,6 +10127,91 @@ mod tests {
             [("status", "ok"), ("mouse_move", code::POLICY_DENIED)]
         );
         assert!(calls[2]["caller"].as_str().unwrap().contains("amber"));
+    }
+
+    /// M-82: an admitted act puts its line on the band before its body runs; a reading and a
+    /// refused act put none.
+    #[tokio::test]
+    async fn an_admitted_act_says_what_it_will_do_before_it_runs_and_a_reading_says_nothing() {
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let band: Band = {
+            let said = Arc::clone(&said);
+            Arc::new(move |line| said.lock().unwrap().push(line))
+        };
+        let guard = |level| crate::policy::Guard {
+            policy: crate::policy::Policy {
+                level,
+                callers: Default::default(),
+                programs: Default::default(),
+            },
+            trail: None,
+            approvals: None,
+        };
+        let tools = Tools::new(testing::desktop())
+            .with_guard(guard(3))
+            .with_band(Arc::clone(&band));
+        tools
+            .dispatch("status", json!({}), Caller::local("s", None))
+            .await;
+        assert!(said.lock().unwrap().is_empty(), "a reading said something");
+        // The body sees the line already on the band.
+        let before = Arc::clone(&said);
+        let seen = tools
+            .gated_call(
+                "mouse_click",
+                &json!({ "x": 1, "y": 1 }),
+                &Caller::local("s", None),
+                |_, _| async move {
+                    ToolOutcome::of(
+                        json!({ "status": "ok", "lines": before.lock().unwrap().len() }),
+                    )
+                },
+            )
+            .await;
+        assert_eq!(seen.report["lines"], 1, "{}", seen.report);
+        assert_eq!(said.lock().unwrap().as_slice(), ["Motus va a hacer clic"]);
+        // Refused by the policy: nothing is announced.
+        let low = Tools::new(testing::desktop())
+            .with_guard(guard(0))
+            .with_band(band);
+        low.dispatch(
+            "keyboard_type_text",
+            json!({ "text": "abc" }),
+            Caller::local("s", None),
+        )
+        .await;
+        assert_eq!(said.lock().unwrap().len(), 1, "a refused act was announced");
+    }
+
+    /// M-82: every tool that changes something has a line, unless the band already shows it
+    /// (keys) or it is not a desktop act of its own (a job handed to Motus, a turn, a note).
+    #[test]
+    fn every_acting_tool_of_the_table_has_a_line() {
+        const NOT_ANNOUNCED: &[&str] = &[
+            "keyboard_press_keys",
+            "keyboard_hold_keys",
+            "clipboard_read",
+            "clipboard_history",
+            "desktop_acquire",
+            "desktop_release",
+            "desktop_queue",
+        ];
+        for entry in &TABLE {
+            let name = entry.name;
+            if crate::policy::impact(name) == crate::policy::Impact::Read
+                || NOT_ANNOUNCED.contains(&name)
+                || name.starts_with("motus_")
+                || name.starts_with("app_")
+                || name.starts_with("actions_")
+                || name.starts_with("files_") && name != "files_apply" && name != "files_rollback"
+            {
+                continue;
+            }
+            assert!(
+                crate::intent::line(name, &json!({})).is_some(),
+                "{name} acts and has no line in src/intent.rs"
+            );
+        }
     }
 
     #[tokio::test]
