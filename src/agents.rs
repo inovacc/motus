@@ -147,6 +147,26 @@ impl Definition {
                 .is_some_and(|tools| tools.iter().any(|t| t == "browser_go"))
     }
 
+    /// Whether this agent sees and works on the screen: with no list its tools are
+    /// [`DEFAULT_TOOLS`], which do; otherwise one of its tools is a window, control, screen,
+    /// pointer, keyboard or browser tool (BUG-205: the files agent, which has none, was given a
+    /// browser objective).
+    pub(crate) fn can_see_screen(&self) -> bool {
+        const SCREEN: [&str; 6] = [
+            "windows_",
+            "control_",
+            "screen_",
+            "pointer_",
+            "keyboard_",
+            "browser_",
+        ];
+        self.own_tools().is_none_or(|tools| {
+            tools
+                .iter()
+                .any(|tool| SCREEN.iter().any(|prefix| tool.starts_with(prefix)))
+        })
+    }
+
     pub(crate) fn can_act(&self) -> bool {
         self.allow_mutations != Some(false)
             && self
@@ -398,14 +418,49 @@ pub(crate) fn pick_for<'a>(
             .filter(|k| has_words(&objective, &k.trim().to_lowercase()))
             .count()
     };
+    let on_screen = names_the_screen(&objective);
     let best = agents
         .iter()
         .filter(|agent| !may_act || agent.can_act())
         .filter(|agent| !may_browse || agent.can_browse())
+        .filter(|agent| !on_screen || agent.can_see_screen())
         .map(|agent| (score(agent), agent))
         .filter(|(score, _)| *score > 0)
         .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.name.cmp(&a.1.name)));
     Ok(best.map_or(&agents[0], |(_, agent)| agent))
+}
+
+/// Whether a lowercase objective names something only seen on the screen: a window, a browser
+/// or a dialog, a button, a click (English, Spanish, Portuguese). Such an objective is
+/// given only an agent that [`Definition::can_see_screen`] (BUG-205).
+fn names_the_screen(objective: &str) -> bool {
+    const WORDS: [&str; 24] = [
+        "window",
+        "ventana",
+        "janela",
+        "browser",
+        "navegador",
+        "chrome",
+        "edge",
+        "firefox",
+        "button",
+        "botón",
+        "boton",
+        "botão",
+        "click",
+        "clic",
+        "clique",
+        "clica",
+        "screen",
+        "pantalla",
+        "tela",
+        "menu",
+        "menú",
+        "dialog",
+        "diálogo",
+        "dialogo",
+    ];
+    WORDS.iter().any(|word| has_words(objective, word))
 }
 
 /// Whether `text` holds `words` as whole words: not inside a longer word (BUG-162: the files
@@ -675,6 +730,54 @@ mod tests {
         ];
         let picked = pick(&agents, None, "haz clic con coordenadas en la fila", true).unwrap();
         assert_eq!(picked.name, "desktop");
+    }
+
+    /// BUG-205: objectives about a browser page went to the files agent by "the plan" / "plan".
+    /// An objective that names the screen is given only an agent that sees it. "the plan" stays a
+    /// files keyword: applying an approved plan is that agent's work (BUG-026).
+    #[test]
+    fn an_objective_about_the_screen_goes_to_an_agent_that_sees_it() {
+        let agents = [Definition::built_in(), Definition::files()];
+        for objective in [
+            "In the Chrome window, cancel the plan of the inovacc organization",
+            "En la página de Atlassian, haz clic en Manage Plan de la primera fila",
+            "Selecionar Free no navegador e confirmar o plan",
+            "click the Organize button",
+        ] {
+            assert_eq!(
+                pick(&agents, None, objective, true).unwrap().name,
+                "desktop",
+                "{objective}"
+            );
+        }
+        assert_eq!(
+            pick(
+                &agents,
+                None,
+                "organiza la carpeta C:\\Users\\x\\Downloads",
+                true
+            )
+            .unwrap()
+            .name,
+            "files",
+            "a folder objective still goes to the files agent"
+        );
+        assert!(Definition::built_in().can_see_screen());
+        assert!(!Definition::files().can_see_screen());
+        assert!(
+            agent("custom", &[]).can_see_screen(),
+            "no list: the default tools see it"
+        );
+        assert!(!super::names_the_screen("organiza la carpeta descargas"));
+        assert!(
+            !super::names_the_screen("the tabular data"),
+            "whole words only"
+        );
+        // Codex on #324: a page or a tab belongs to a document too, so neither names the screen.
+        assert!(!super::names_the_screen("organize pdfs by page count"));
+        assert!(!super::names_the_screen("sort the tab separated files"));
+        assert!(!super::names_the_screen("ordena las hojas por pestaña"));
+        assert!(!super::names_the_screen("organiza os arquivos pela aba"));
     }
 
     /// BUG-053: an objective that may act is not given, by keywords, an agent that can only read.
