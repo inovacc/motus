@@ -61,11 +61,23 @@ fn program(name: Option<&str>) -> String {
     let Some(name) = name else {
         return "un programa".to_owned();
     };
-    let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
-    let stem = file
-        .strip_suffix(".exe")
-        .or_else(|| file.strip_suffix(".EXE"))
-        .unwrap_or(file);
+    let file = name
+        .trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(name)
+        .trim();
+    // The extension of a program, in any case, is not part of the name the person knows.
+    let stem = match file.rsplit_once('.') {
+        Some((stem, ext))
+            if ["exe", "cmd", "bat", "com"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known)) =>
+        {
+            stem
+        }
+        _ => file,
+    };
     match stem.to_ascii_lowercase().as_str() {
         "powershell" | "pwsh" => "PowerShell".to_owned(),
         "cmd" => "el símbolo del sistema".to_owned(),
@@ -109,6 +121,11 @@ mod tests {
             ("cmd.exe", "Motus va a abrir el símbolo del sistema"),
             ("notepad", "Motus va a abrir el Bloc de notas"),
             ("myapp.exe", "Motus va a abrir myapp"),
+            ("powershell.exe ", "Motus va a abrir PowerShell"),
+            ("PowerShell.Exe", "Motus va a abrir PowerShell"),
+            ("tool.bar.EXE", "Motus va a abrir tool.bar"),
+            ("run.cmd", "Motus va a abrir run"),
+            ("notes.txt", "Motus va a abrir notes.txt"),
         ] {
             assert_eq!(
                 line("program_start", &json!({ "name": name })).as_deref(),
