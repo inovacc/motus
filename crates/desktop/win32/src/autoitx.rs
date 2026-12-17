@@ -1213,28 +1213,6 @@ pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
     })
 }
 
-/// The class names AutoItX listed (one per line, a class once per control) as `(class, instance)`
-/// pairs, at most `limit` of them, and whether there were more.
-fn number_classes(listed: &str, limit: usize) -> (Vec<(String, u32)>, bool) {
-    let mut seen: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
-    let mut out = Vec::new();
-    let mut more = false;
-    for class in listed
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        if out.len() == limit {
-            more = true;
-            break;
-        }
-        let instance = seen.entry(class).or_insert(0);
-        *instance += 1;
-        out.push((class.to_owned(), *instance));
-    }
-    (out, more)
-}
-
 /// The checks every read makes before the DLL is touched: the window exists, answers, and is
 /// not above this process.
 pub(crate) fn readable_window(window: WindowId) -> Result<HWND, ControlTextError> {
@@ -2151,8 +2129,10 @@ mod tests {
     #[test]
     fn a_text_is_read_and_a_box_checked_without_the_dll() {
         let form = test_support::Window::form().expect("the form fixture");
-        let read = control_text(WindowId(form.window_id()), "[CLASS:Edit; INSTANCE:1]");
-        assert!(read.is_ok(), "{read:?}");
+        let read = |selector| control_text(WindowId(form.window_id()), selector).map(|t| t.text);
+        assert_eq!(read("[CLASS:Edit; INSTANCE:1]"), Ok("old".to_owned()));
+        // A password field is never read, by this route either (Codex on #348).
+        assert_eq!(read("[CLASS:Edit; INSTANCE:2]"), Ok(String::new()));
         let listed = window_controls(WindowId(form.window_id())).expect("listed");
         if let Some(check) = listed
             .controls
@@ -2920,22 +2900,7 @@ mod tests {
     }
 
     #[test]
-    fn listed_classes_are_numbered_per_class_and_cut_at_the_limit() {
-        let (named, more) = number_classes("Edit\nButton\n\nEdit\r\nStatic\n", 10);
-        assert_eq!(
-            named,
-            [
-                ("Edit".to_owned(), 1),
-                ("Button".to_owned(), 1),
-                ("Edit".to_owned(), 2),
-                ("Static".to_owned(), 1)
-            ]
-        );
-        assert!(!more);
-        let (named, more) = number_classes("Edit\nEdit\nEdit\n", 2);
-        assert_eq!(named.len(), 2);
-        assert!(more);
-        assert_eq!(number_classes("", 5), (Vec::new(), false));
+    fn a_window_that_is_gone_lists_nothing() {
         assert_eq!(
             window_controls(WindowId(0)),
             Err(ControlTextError::WindowGone)

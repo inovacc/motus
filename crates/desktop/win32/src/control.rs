@@ -338,7 +338,16 @@ pub fn control_text(
     window: WindowId,
     selector: &str,
 ) -> Option<Result<ControlText, ControlTextError>> {
-    Some(found(window, selector)?.and_then(|(_, control, _)| read_text(control)))
+    Some(found(window, selector)?.and_then(|(_, control, class)| {
+        // What a password field holds is never read (Codex on #348).
+        if crate::autoitx::control_state(control, &class).kind == crate::autoitx::Kind::Password {
+            return Ok(ControlText {
+                text: String::new(),
+                truncated: false,
+            });
+        }
+        read_text(control)
+    }))
 }
 
 /// Where on the screen the control `selector` names in `window` is, read now: the rectangle the
