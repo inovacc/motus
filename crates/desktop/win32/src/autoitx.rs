@@ -948,8 +948,19 @@ fn focus_selector(named: &str, controls: &[Control]) -> Option<String> {
         .map(|c| c.selector.clone())
 }
 
+/// The focused ClassNN to name, from a read before the controls were listed and one after.
+/// Agreeing reads give that name; an empty second read keeps the first (BUG-211); two different
+/// names mean the focus or the numbering moved during the listing, so no control is named.
+fn settled_focus(before: String, after: String) -> String {
+    if after.is_empty() || before == after {
+        before
+    } else {
+        String::new()
+    }
+}
+
 /// Reads the facts of the window. `controls` are the ones just listed, and `focused` the ClassNN
-/// of the focused control, read before them, to name it.
+/// of the focused control, read around them (`settled_focus`), to name it.
 fn window_facts(
     dll: &Library,
     hwnd: HWND,
@@ -1258,6 +1269,10 @@ pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
                     items,
                 });
             }
+            // Read again after the listing. A control added, removed or reordered in between can
+            // shift the instance numbers, so a focus is named only when both reads agree, or
+            // when only the first one answered (the CI runner, BUG-211).
+            let focused = settled_focus(focused, crate::control::focused_classnn_of(hwnd));
             let window = window_facts(dll, hwnd, &controls, &focused)?;
             Ok(Controls {
                 window,
@@ -2100,6 +2115,18 @@ mod observe;
 mod tests {
     use super::test_support::EditControl;
     use super::*;
+
+    /// BUG-211: the focus read before the listing is kept when the read after agrees or is
+    /// empty, and dropped when the two name different controls.
+    #[test]
+    fn the_focus_is_named_only_when_the_reads_around_the_listing_agree() {
+        let s = |v: &str| v.to_string();
+        assert_eq!(settled_focus(s("Edit2"), s("Edit2")), "Edit2");
+        assert_eq!(settled_focus(s("Edit2"), s("")), "Edit2");
+        assert_eq!(settled_focus(s("Edit2"), s("Edit3")), "");
+        assert_eq!(settled_focus(s(""), s("Edit1")), "");
+        assert_eq!(settled_focus(s(""), s("")), "");
+    }
 
     #[test]
     fn a_bad_selector_is_refused_before_anything_else_is_looked_at() {
