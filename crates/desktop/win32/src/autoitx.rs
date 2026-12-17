@@ -2574,14 +2574,15 @@ mod tests {
         );
 
         // The OK button (id 1): the window receives the press as a click of that control.
+        // Through Motus's own act, so no DLL can answer for it (M-79).
         assert_eq!(
-            control_act(window, "[CLASS:Button; INSTANCE:2]", Act::Press),
-            Ok(Acted {
+            crate::control::control_act(window, "[CLASS:Button; INSTANCE:2]", Act::Press, None),
+            Some(Ok(Acted {
                 window_open: true,
                 change_seen: true,
                 second_way: false,
                 password: false,
-            })
+            }))
         );
         assert_eq!(
             fixture.presses(),
