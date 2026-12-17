@@ -1683,6 +1683,13 @@ pub fn quiz_answer(lines: Lines, given: &str) -> Outcome {
         }
     };
     let reference = quiz::reference(&read.options, index);
+    // Written beside it and moved over it, so the file is either the old one or the new one.
+    let replace = |body: &str| -> std::io::Result<()> {
+        let fresh = file.with_extension("md.new");
+        std::fs::write(&fresh, body)?;
+        std::fs::rename(&fresh, &file)
+    };
+    replace(&quiz::started_markdown(&text, &reference, quiz::unix_ms()))?;
     let objective = quiz::select_objective(&read.options, index);
     let arguments = do_arguments(&objective, false, false, false, None, None, None);
     let report = engine_call("motus-quiz", "motus_execute", &arguments)?;
@@ -1695,12 +1702,21 @@ pub fn quiz_answer(lines: Lines, given: &str) -> Outcome {
     let (state, evidence, code) = match selection {
         Ok(quiz::Selection::Selected(evidence)) => ("SELECTED", evidence, 0),
         Ok(quiz::Selection::Uncertain(evidence)) => ("SUBMISSION_UNCERTAIN", evidence, 1),
-        Ok(quiz::Selection::NotSelected(_)) | Err(_) => {
+        Ok(quiz::Selection::NotSelected(_)) => {
+            // The agent looked after the click and saw nothing selected and the page in place.
+            replace(&text)?;
+            lines(&format!(
+                "option {reference} was not seen selected; {} still waits for an answer",
+                file.display()
+            ));
+            return Ok(1);
+        }
+        Err(_) => {
             for line in objective_lines(&report) {
                 lines(&line);
             }
             lines(&format!(
-                "option {reference} was not seen selected; {} still waits for an answer",
+                "SUBMISSION_UNCERTAIN: the click's outcome is not known; {} keeps the intent and is not clicked again",
                 file.display()
             ));
             return Ok(1);
@@ -1714,10 +1730,7 @@ pub fn quiz_answer(lines: Lines, given: &str) -> Outcome {
         &operation,
         &evidence,
     );
-    // Written beside it and moved over it, so the file is either the old one or the new one.
-    let fresh = file.with_extension("md.new");
-    std::fs::write(&fresh, updated)?;
-    std::fs::rename(&fresh, &file)?;
+    replace(&updated)?;
     lines(&format!(
         "{state}: option {reference}; file: {}{}",
         file.display(),

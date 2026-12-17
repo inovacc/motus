@@ -386,20 +386,21 @@ pub(crate) enum Resolved {
     Ambiguous,
 }
 
-/// Resolves the person's answer to one option, exactly: a printed label (letters in any case, with
-/// or without its `)` or `.`), a local reference `#n` of an option printed without a label, or the
+/// Resolves the person's answer to one option, exactly: a printed label as printed, with or
+/// without one `)` or `.` after it (Codex on #353: no other case, no repeated marks), a local reference `#n` of an option printed without a label, or the
 /// option's whole text after folding spaces. No nearness, translation or meaning. An answer that
 /// names two options, as a label of one and the text of another, is ambiguous and is not guessed.
 pub(crate) fn resolve(options: &[Choice], given: &str) -> Resolved {
     let given = spaces_folded(given);
-    let bare = given.trim_end_matches([')', '.']).trim();
+    let bare = given
+        .strip_suffix(')')
+        .or_else(|| given.strip_suffix('.'))
+        .unwrap_or(&given)
+        .trim();
     let mut found: Vec<usize> = Vec::new();
     for (index, option) in options.iter().enumerate() {
-        let by_label = !bare.is_empty()
-            && option
-                .label
-                .as_deref()
-                .is_some_and(|label| label.to_lowercase() == bare.to_lowercase());
+        let by_label =
+            !bare.is_empty() && option.label.as_deref().is_some_and(|label| label == bare);
         let by_reference = option.label.is_none() && given == format!("#{}", index + 1);
         let by_text = spaces_folded(&option.text) == given;
         if by_label || by_reference || by_text {
@@ -458,6 +459,38 @@ pub(crate) fn unanswered(file_text: &str) -> bool {
         .any(|line| line.starts_with("- State: ") && line.ends_with(", not answered"))
 }
 
+/// The question file with the first `- State:` line, the file's own, set to `state`.
+fn with_state(file_text: &str, state: &str) -> String {
+    let mut done = false;
+    file_text
+        .lines()
+        .map(|line| {
+            if !done && line.starts_with("- State: ") {
+                done = true;
+                format!("- State: {state}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The question file as it is kept while the click runs: the intent to select is recorded before
+/// it, so a click that moved the page on and a Motus that stopped before writing the outcome do
+/// not leave a question that looks unanswered and is clicked again (design 5.4, Codex on #353).
+pub(crate) fn started_markdown(file_text: &str, reference: &str, at_ms: i64) -> String {
+    let mut text = with_state(
+        file_text,
+        &format!(
+            "SELECTION_STARTED, option {reference} at {}; the outcome was not recorded, so nothing is clicked again",
+            utc_text(at_ms)
+        ),
+    );
+    text.push('\n');
+    text
+}
+
 /// The question file after an answer: its state line changed and an `## Answer` section added.
 /// The person's own words are not copied: the option is named by its reference.
 pub(crate) fn answered_markdown(
@@ -468,17 +501,7 @@ pub(crate) fn answered_markdown(
     operation: &str,
     evidence: &str,
 ) -> String {
-    let mut text: String = file_text
-        .lines()
-        .map(|line| {
-            if line.starts_with("- State: ") && line.ends_with(", not answered") {
-                format!("- State: {state}")
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut text = with_state(file_text, state);
     text.push_str(&format!(
         "\n\n## Answer\n\n- Option: {reference}, as the person gave it\n- State: {state}\n- At: {}\n- Operation: {operation} (`motus operations show {operation}`)\n- Evidence: {}\n",
         utc_text(at_ms),
@@ -508,7 +531,18 @@ mod tests {
             (Some("B)"), "Go  now"),
             (Some("C)"), "Slow"),
         ]);
-        assert_eq!(resolve(&options, "b"), Resolved::Option(1));
+        assert_eq!(resolve(&options, "B"), Resolved::Option(1));
+        assert_eq!(
+            resolve(&options, "b"),
+            Resolved::NotFound,
+            "a label as printed (Codex on #353)"
+        );
+        assert_eq!(
+            resolve(&options, "B))"),
+            Resolved::NotFound,
+            "one mark after a label at most"
+        );
+        assert_eq!(resolve(&options, "B.)"), Resolved::NotFound);
         assert_eq!(resolve(&options, " B) "), Resolved::Option(1));
         assert_eq!(resolve(&options, "B."), Resolved::Option(1));
         assert_eq!(
@@ -604,6 +638,24 @@ mod tests {
         );
         assert!(after.contains("## Answer\n\n- Option: B, as the person gave it\n- State: SELECTED\n- At: 1970-01-01T00:00:00.000Z\n- Operation: op9"));
         assert!(!unanswered("# Question\n"));
+        let started = started_markdown(file, "B", 0);
+        assert!(
+            !unanswered(&started),
+            "a started selection is not clicked again: {started}"
+        );
+        assert!(
+            started.contains("- State: SELECTION_STARTED, option B at 1970-01-01T00:00:00.000Z")
+        );
+        assert!(
+            started.contains("## Question\n\nQ\n"),
+            "the rest is kept: {started}"
+        );
+        let after = answered_markdown(&started, "SELECTED", "B", 0, "op9", "x");
+        assert_eq!(
+            after.matches("- State: SELECTED").count(),
+            2,
+            "the file's line and the answer's"
+        );
     }
 
     fn read_of(answer: &Value) -> Result<Read, String> {
