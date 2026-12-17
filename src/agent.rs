@@ -1467,6 +1467,164 @@ fn drop_older_readings(
     gone
 }
 
+/// What stands in the history for an answer of changed lines that a later reading of the same
+/// window replaced (BUG-199).
+const OLD_CHANGES: &str = r#"{"status":"completed","code":"ok","note":"the lines that changed at an older reading of this window; a later reading in this conversation replaced them"}"#;
+
+/// BUG-199: a reading of text shorter than this many lines is answered whole; a few lines cost
+/// less whole than as changes with their explanation.
+const CHANGES_FROM_LINES: usize = 8;
+
+/// BUG-199: the answer to a `screen_text` of a window whose last whole reading, `before`, is still in
+/// the conversation: only the lines of `after` that the model has not seen there, with how many it
+/// has; or `None` when they share less than half of `after`'s lines, or a reading was cut or did
+/// not start at the first line, and `after` is answered whole. A terminal that printed more moves
+/// its text up: the lines of `before` from some line on are the first lines of `after`. A form that
+/// changed one field keeps its first lines. Each is tried, and the one that shares more is used.
+fn changed_lines(before: &Value, after: &Value) -> Option<Value> {
+    let whole = |r: &Value| {
+        r["code"] == "ok" && r["truncated"] == false && r["from_line"] == 0 && r["lines"].is_array()
+    };
+    if !whole(before) || !whole(after) {
+        return None;
+    }
+    let (old, new) = (before["lines"].as_array()?, after["lines"].as_array()?);
+    if new.len() < CHANGES_FROM_LINES {
+        return None;
+    }
+    let text = |l: &Value| l["text"].as_str().map(str::to_owned);
+    let top = |l: &Value| l["place"][1].as_i64();
+    // The same first lines, at the same places (Codex: text alone would keep a place that moved).
+    let kept = old
+        .iter()
+        .zip(new)
+        .take_while(|(a, b)| text(a) == text(b) && a["place"] == b["place"])
+        .count();
+    // The text moved up by `up` lines: old[up..] is the start of new, every line moved by the same
+    // number of pixels. A terminal whose lines repeat may match at more than one `up`; then which
+    // lines are new is not known, and the reading is answered whole (Codex).
+    let moves = |up: usize| -> Option<i64> {
+        let same = old.len() - up;
+        if same > new.len() {
+            return None;
+        }
+        let shift = top(&old[up])?.checked_sub(top(&new[0])?)?;
+        // The same text, at the same left and right, its top and bottom `shift` pixels higher
+        // (Codex: a place is checked whole, and a subtraction that overflows is no move).
+        let moved_by = |a: &Value, b: &Value| -> bool {
+            let (Some(a), Some(b)) = (a["place"].as_array(), b["place"].as_array()) else {
+                return false;
+            };
+            let at = |p: &[Value], i: usize| p.get(i).and_then(Value::as_i64);
+            a.len() == 4
+                && b.len() == 4
+                && at(a, 0) == at(b, 0)
+                && at(a, 2) == at(b, 2)
+                && [1, 3].iter().all(|&i| {
+                    at(a, i).zip(at(b, i)).and_then(|(a, b)| a.checked_sub(b)) == Some(shift)
+                })
+        };
+        old[up..]
+            .iter()
+            .zip(&new[..same])
+            .all(|(a, b)| text(a) == text(b) && moved_by(a, b))
+            .then_some(shift)
+    };
+    let mut ups = (1..old.len()).filter_map(|up| moves(up).map(|shift| (up, shift)));
+    let moved = match (ups.next(), ups.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    };
+    let (up, shift, same) = match moved {
+        Some((up, shift)) if old.len() - up > kept => (up, shift, old.len() - up),
+        _ => (0, 0, kept),
+    };
+    if same * 2 < new.len() {
+        return None;
+    }
+    let lines: Vec<Value> = new[same..].to_vec();
+    let mut changes = json!({
+        "status": "completed",
+        "code": "ok",
+        "window": after["window"],
+        "changes_only": true,
+        "lines_unchanged": same,
+        "lines_total": new.len(),
+        "places": after["places"],
+        "lines": lines,
+    });
+    changes["note"] = json!(if up == 0 {
+        // Lines are said to be gone only when every line of the window now is one already seen
+        // (Codex): a shorter reading that also changed a line may have lost others or not.
+        let gone = if same == new.len() {
+            old.len().saturating_sub(new.len())
+        } else {
+            0
+        };
+        if gone > 0 {
+            changes["lines_gone"] = json!(gone);
+        }
+        format!(
+            "only what changed since the last whole reading of this window, which is still above: its first {same} lines are the same, at the same places, and are not repeated; these are lines {} to {} of the window now{}",
+            same + 1,
+            new.len(),
+            if gone > 0 {
+                format!("; its last {gone} lines are no longer in the window")
+            } else {
+                String::new()
+            }
+        )
+    } else {
+        changes["moved_up_pixels"] = json!(shift);
+        format!(
+            "only what is new since the last whole reading of this window, which is still above: the text moved up {up} lines, so that reading's lines {} to {} are now the window's first {same} lines and are not repeated; their places are now moved_up_pixels higher; these are the lines after them",
+            up + 1,
+            old.len()
+        )
+    });
+    Some(changes)
+}
+
+/// The last whole reading of `window` by `tool` still in `messages`, as the model got it.
+fn last_whole_reading(
+    messages: &[Value],
+    readings: &[(String, String, usize)],
+    tool: &str,
+    window: &Value,
+) -> Option<Value> {
+    if window.is_null() {
+        return None;
+    }
+    let window = window.to_string();
+    let (_, _, at) = readings
+        .iter()
+        .rev()
+        .find(|(t, w, _)| t == tool && *w == window)?;
+    serde_json::from_str(messages.get(*at)?["content"].as_str()?).ok()
+}
+
+/// The earlier answers of changed lines of `window` become one line each: the model keeps the
+/// last whole reading and the newest changes only. Answers how many characters left the history.
+fn drop_changes(
+    messages: &mut [Value],
+    changes_at: &mut Vec<(String, usize)>,
+    window: &str,
+) -> usize {
+    let mut gone = 0;
+    changes_at.retain(|(w, at)| {
+        if w != window {
+            return true;
+        }
+        gone += messages[*at]["content"]
+            .as_str()
+            .map_or(0, str::len)
+            .saturating_sub(OLD_CHANGES.len());
+        messages[*at]["content"] = json!(OLD_CHANGES);
+        false
+    });
+    gone
+}
+
 /// How many readings (`windows_inspect`, `screen_text`, `windows_list`) the history carries whole.
 const READINGS_KEPT: usize = 4;
 /// What stands for a reading older than the newest [`READINGS_KEPT`].
@@ -3901,6 +4059,8 @@ pub async fn run_as<M: Model, W: World>(
     let mut last_elevated: Option<i64> = None;
     // Where the readings of windows are in `messages`: (tool, window, index).
     let mut readings: Vec<(String, String, usize)> = Vec::new();
+    // Where answers of changed lines are in `messages`: (window, index) (BUG-199).
+    let mut changes_at: Vec<(String, usize)> = Vec::new();
     // What old readings took out of the history so far, and over the model calls: the characters
     // of the conversation that went, and the ones that did not go because of it.
     let (mut dropped, mut history_sent, mut history_not_sent) = (0usize, 0u64, 0u64);
@@ -5234,7 +5394,35 @@ pub async fn run_as<M: Model, W: World>(
                     // Nothing changed since the last reading of this kind: it stays, and this one
                     // is a line (BUG-131).
                     content = SAME_READING.to_owned();
+                } else if let Some(changes) = (call.name == "screen_text")
+                    .then(|| {
+                        last_whole_reading(
+                            &messages,
+                            &readings,
+                            "screen_text",
+                            &call.arguments["window"],
+                        )
+                    })
+                    .flatten()
+                    .and_then(|before| {
+                        changed_lines(&before, &serde_json::from_str(&content).ok()?)
+                    })
+                {
+                    // BUG-199: the last whole reading stays; this answer is what changed since.
+                    let window = call.arguments["window"].to_string();
+                    dropped += drop_changes(&mut messages, &mut changes_at, &window);
+                    let before = content.len();
+                    content = changes.to_string();
+                    dropped += before.saturating_sub(content.len());
+                    changes_at.push((window, messages.len()));
                 } else {
+                    if call.name == "screen_text" {
+                        dropped += drop_changes(
+                            &mut messages,
+                            &mut changes_at,
+                            &call.arguments["window"].to_string(),
+                        );
+                    }
                     dropped += drop_older_readings(
                         &mut messages,
                         &mut readings,
@@ -5443,7 +5631,7 @@ fn last_readings(messages: &[Value]) -> String {
         .rev()
         .filter(|m| m["role"] == "tool")
         .filter_map(|m| m["content"].as_str())
-        .filter(|c| ![OLD_READING, SAME_READING, OUT_OF_SIGHT_READING].contains(c))
+        .filter(|c| ![OLD_READING, SAME_READING, OUT_OF_SIGHT_READING, OLD_CHANGES].contains(c))
         .take(PARTIAL_READINGS)
         .map(|c| c.chars().take(PARTIAL_READING_CHARS).collect())
         .collect();
@@ -7779,6 +7967,65 @@ mod tests {
         let seen = script.seen.lock().unwrap();
         let told = seen[2].last().unwrap()["content"].as_str().unwrap();
         assert!(told.contains("\"read_anew\":true"), "{told}");
+    }
+
+    /// BUG-199: in a run, the second reading of a terminal reaches the model as its new lines, the
+    /// first stays whole, and a third replaces the second.
+    #[tokio::test]
+    async fn a_run_reading_a_terminal_three_times_sends_its_whole_text_once() {
+        struct Terminal(Mutex<usize>);
+        impl World for Terminal {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                let mut printed = self.0.lock().unwrap();
+                let first = *printed;
+                *printed += 3;
+                let lines: Vec<Value> = (first..first + 20)
+                    .map(|n| json!({ "text": format!("PS C:\\w> out {n}"), "place": [0, n, 10, n + 1] }))
+                    .collect();
+                json!({ "status": "completed", "code": "ok", "scale": 1.0,
+                    "text": { "lines": lines, "truncated": false } })
+            }
+        }
+        let read = || Ok(vec![("screen_text", json!({ "window": 7 }))]);
+        let script = Script::of(vec![read(), read(), read(), Ok(vec![finish(json!([]))])]);
+        run_as(
+            &Brief {
+                tools: Some(vec!["screen_text".into()]),
+                ..Brief::default()
+            },
+            "read the terminal",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Terminal(Mutex::new(0)),
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let seen = script.seen.lock().unwrap();
+        let tools = |call: usize| -> Vec<String> {
+            seen[call]
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .map(|m| m["content"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let second = tools(2);
+        assert!(
+            second[0].contains("out 19") && !second[0].contains("changes_only"),
+            "{second:?}"
+        );
+        assert!(
+            second[1].contains("\"changes_only\":true") && !second[1].contains("out 19"),
+            "{second:?}"
+        );
+        let third = tools(3);
+        assert!(
+            third[0].contains("out 0"),
+            "the first reading stays whole: {third:?}"
+        );
+        assert_eq!(third[1], OLD_CHANGES);
+        assert!(third[2].contains("\"lines_unchanged\":14"), "{third:?}");
     }
 
     /// BUG-184: the agent reads the clipboard; the text goes to the model and never into the step,
@@ -10474,6 +10721,123 @@ a" })]
         let odd = json!({ "status": "completed", "scale": 2.0, "area": { "x": 0, "y": 0 },
             "text": { "lines": [{ "text": "a", "place": [1, 2] }], "truncated": false } });
         assert_eq!(text_seen(7, &odd, 0)["lines"][0]["place"], json!([1, 2]));
+    }
+
+    /// BUG-199: a terminal read again answers the lines the model has not seen, with how many it
+    /// has; a reading that shares less than half, is short, or was cut is answered whole.
+    #[test]
+    fn a_terminal_read_again_answers_only_its_new_lines() {
+        let reading = |lines: &[String], truncated: bool| {
+            json!({ "status": "completed", "code": "ok", "window": 7, "truncated": truncated,
+                "from_line": 0, "lines_total": lines.len(), "places": "screen pixels",
+                "lines": lines.iter().enumerate().map(|(n, t)| json!({ "text": t, "place": [0, n, 10, n + 1] })).collect::<Vec<_>>() })
+        };
+        let line = |n: usize| format!("PS C:\\w> line {n}");
+        let old: Vec<String> = (0..20).map(line).collect();
+        // A command printed three lines: the text moved up three.
+        let new: Vec<String> = (3..23).map(line).collect();
+        let changes = changed_lines(&reading(&old, false), &reading(&new, false)).unwrap();
+        assert_eq!(changes["lines_unchanged"], 17);
+        assert_eq!(changes["lines_total"], 20);
+        let told: Vec<&str> = changes["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(told, [line(20), line(21), line(22)]);
+        assert!(
+            changes["note"]
+                .as_str()
+                .unwrap()
+                .contains("moved up 3 lines")
+        );
+        // The last line changed in place (a prompt that got a command typed).
+        let mut typed = old.clone();
+        typed[19] = "PS C:\\w> .\\warden.exe".to_owned();
+        let changes = changed_lines(&reading(&old, false), &reading(&typed, false)).unwrap();
+        assert_eq!(
+            (
+                changes["lines_unchanged"].as_u64(),
+                changes["lines"].as_array().map(Vec::len)
+            ),
+            (Some(19), Some(1))
+        );
+        // Exactly half shared is still changes; one line less is whole.
+        let half: Vec<String> = (10..30).map(line).collect();
+        assert_eq!(
+            changed_lines(&reading(&old, false), &reading(&half, false)).unwrap()["lines_unchanged"],
+            10
+        );
+        let less: Vec<String> = (11..31).map(line).collect();
+        assert!(changed_lines(&reading(&old, false), &reading(&less, false)).is_none());
+        // Short, cut, or not from the first line: whole.
+        let short: Vec<String> = (0..7).map(line).collect();
+        assert!(changed_lines(&reading(&short, false), &reading(&short[1..], false)).is_none());
+        assert!(changed_lines(&reading(&old, false), &reading(&new, true)).is_none());
+        let mut later = reading(&new, false);
+        later["from_line"] = json!(5);
+        assert!(changed_lines(&reading(&old, false), &later).is_none());
+        // Codex on #359: lines that repeat can line up at more than one move: answered whole.
+        let same_line: Vec<String> = (0..20).map(|_| "=====".to_owned()).collect();
+        let mut more = same_line.clone();
+        more.push("done".to_owned());
+        let mut scrolled = reading(&more[1..], false);
+        for (n, l) in scrolled["lines"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            l["place"] = json!([0, n + 100, 10, n + 101]);
+        }
+        assert!(changed_lines(&reading(&same_line, false), &scrolled).is_none());
+        // A line with the same text at another place is not kept.
+        let mut shifted = reading(&typed, false);
+        shifted["lines"][0]["place"] = json!([0, 50, 10, 51]);
+        assert!(changed_lines(&reading(&old, false), &shifted).is_none());
+        // A window that lost its last lines says how many.
+        let fewer: Vec<String> = (0..16).map(line).collect();
+        let gone = changed_lines(&reading(&old, false), &reading(&fewer, false)).unwrap();
+        assert_eq!(
+            (
+                gone["lines_unchanged"].as_u64(),
+                gone["lines_gone"].as_u64()
+            ),
+            (Some(16), Some(4))
+        );
+        // Shorter and changed: nothing is said about lines gone (Codex, round 2).
+        let mut fewer_changed = fewer.clone();
+        fewer_changed[15] = "PS C:\\w> typed".to_owned();
+        let changed =
+            changed_lines(&reading(&old, false), &reading(&fewer_changed, false)).unwrap();
+        assert_eq!(
+            (
+                changed["lines_unchanged"].as_u64(),
+                changed["lines_gone"].as_u64()
+            ),
+            (Some(15), None)
+        );
+        // A place at the edge of i64 is no move, never an overflow.
+        let mut edge = reading(&new, false);
+        edge["lines"][0]["place"] = json!([0, i64::MIN, 10, 1]);
+        let mut far = reading(&old, false);
+        far["lines"][3]["place"] = json!([0, i64::MAX, 10, 4]);
+        assert!(changed_lines(&far, &edge).is_none());
+        // A line that moved up but also sideways is not the same line.
+        let mut sideways = reading(&new, false);
+        sideways["lines"][5]["place"] = json!([3, 5, 10, 6]);
+        assert!(changed_lines(&reading(&old, false), &sideways).is_none());
+        // An earlier answer of changes of the same window becomes one line; another window's stays.
+        let mut messages = vec![
+            json!({ "content": "a" }),
+            json!({ "content": changes.to_string() }),
+            json!({ "content": "c" }),
+        ];
+        let mut at = vec![("7".to_owned(), 1), ("8".to_owned(), 2)];
+        assert!(drop_changes(&mut messages, &mut at, "7") > 0);
+        assert_eq!(messages[1]["content"], OLD_CHANGES);
+        assert_eq!((messages[2]["content"].as_str(), at.len()), (Some("c"), 1));
     }
 
     #[test]
