@@ -940,32 +940,13 @@ pub fn frame_actions(style: u32, minimized: bool, maximized: bool) -> Vec<&'stat
     actions
 }
 
-/// The selector of the control of `controls` that a ClassNN (`Edit2`) names, if any.
-fn focus_selector(named: &str, controls: &[Control]) -> Option<String> {
-    controls
-        .iter()
-        .find(|c| !named.is_empty() && format!("{}{}", c.class, c.instance) == named)
-        .map(|c| c.selector.clone())
-}
-
-/// The focused ClassNN to name, from a read before the controls were listed and one after.
-/// Agreeing reads give that name; an empty second read keeps the first (BUG-211); two different
-/// names mean the focus or the numbering moved during the listing, so no control is named.
-fn settled_focus(before: String, after: String) -> String {
-    if after.is_empty() || before == after {
-        before
-    } else {
-        String::new()
-    }
-}
-
-/// Reads the facts of the window. `controls` are the ones just listed, and `focused` the ClassNN
-/// of the focused control, read around them (`settled_focus`), to name it.
+/// Reads the facts of the window. `controls` are the ones just listed, and `focus` the selector
+/// of the listed control that has the keyboard focus, if one has it.
 fn window_facts(
     dll: &Library,
     hwnd: HWND,
     controls: &[Control],
-    focused: &str,
+    focus: Option<String>,
 ) -> Result<WindowFacts, ControlTextError> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, GetClassNameW, GetClientRect, GetWindowLongW, IsIconic, IsZoomed,
@@ -1006,9 +987,6 @@ fn window_facts(
 
         let mut buffer = vec![0u16; 1024];
         let size = i32::try_from(buffer.len()).unwrap_or(i32::MAX);
-        // The focused control is named as class and instance together (`Edit1`), read in Rust.
-        let focus = focus_selector(focused, controls);
-
         let mut status_bar = Vec::new();
         for part in 1..=MAX_STATUS_PARTS {
             buffer.fill(0);
@@ -1210,9 +1188,10 @@ pub const MAX_CONTROLS: usize = 200;
 /// [`control_text`] come first and end the same way.
 pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
     let hwnd = readable_window(window)?;
-    // The focus is read before the controls are listed: on the CI runner a read after the
-    // listing came back empty (BUG-211).
-    let focused = crate::control::focused_classnn_of(hwnd);
+    // The focused control is taken as a handle before the controls are listed (on the CI runner a
+    // read after the listing came back empty, BUG-211), and named by the listed control whose
+    // handle it is, so no instance numbering is compared across two reads.
+    let focused = crate::control::focused_child(hwnd);
     with_library(|dll| {
         let mut buffer = vec![0u16; TEXT_BUFFER_UNITS];
         // SAFETY: the signatures match AutoItX3_DLL.h; the buffers and the RECT stay valid and
@@ -1239,10 +1218,14 @@ pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
             let listed = text_of(&buffer);
             let (named, more) = number_classes(&listed.text, MAX_CONTROLS);
             let mut controls = Vec::with_capacity(named.len());
+            let mut focus = None;
             for (class, instance) in named {
                 let selector = format!("[CLASS:{class}; INSTANCE:{instance}]");
                 let wide: Vec<u16> = OsStr::new(&selector).encode_wide().chain(Some(0)).collect();
                 let handle = get_control(hwnd, PCWSTR(wide.as_ptr()));
+                if !handle.0.is_null() && focused == Some(handle) {
+                    focus = Some(selector.clone());
+                }
                 let position = (!handle.0.is_null()).then(|| {
                     let mut rect = RECT::default();
                     get_pos(hwnd, handle, &mut rect);
@@ -1269,11 +1252,7 @@ pub fn window_controls(window: WindowId) -> Result<Controls, ControlTextError> {
                     items,
                 });
             }
-            // Read again after the listing. A control added, removed or reordered in between can
-            // shift the instance numbers, so a focus is named only when both reads agree, or
-            // when only the first one answered (the CI runner, BUG-211).
-            let focused = settled_focus(focused, crate::control::focused_classnn_of(hwnd));
-            let window = window_facts(dll, hwnd, &controls, &focused)?;
+            let window = window_facts(dll, hwnd, &controls, focus)?;
             Ok(Controls {
                 window,
                 controls,
@@ -2116,18 +2095,6 @@ mod tests {
     use super::test_support::EditControl;
     use super::*;
 
-    /// BUG-211: the focus read before the listing is kept when the read after agrees or is
-    /// empty, and dropped when the two name different controls.
-    #[test]
-    fn the_focus_is_named_only_when_the_reads_around_the_listing_agree() {
-        let s = |v: &str| v.to_string();
-        assert_eq!(settled_focus(s("Edit2"), s("Edit2")), "Edit2");
-        assert_eq!(settled_focus(s("Edit2"), s("")), "Edit2");
-        assert_eq!(settled_focus(s("Edit2"), s("Edit3")), "");
-        assert_eq!(settled_focus(s(""), s("Edit1")), "");
-        assert_eq!(settled_focus(s(""), s("")), "");
-    }
-
     #[test]
     fn a_bad_selector_is_refused_before_anything_else_is_looked_at() {
         for bad in [
@@ -2415,6 +2382,19 @@ mod tests {
         assert_eq!(actions_of(&gone), Err("hidden"));
         assert_eq!(actions_of(&state(0, Kind::Label)), Err("no_action"));
         assert_eq!(actions_of(&state(0, Kind::Other)), Err("unknown_kind"));
+    }
+
+    /// BUG-211: the focused control is named by the listed control whose handle it is.
+    #[test]
+    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    fn the_listing_names_the_focused_control_by_its_handle() {
+        let fixture = test_support::Window::edits().expect("the two-edit fixture");
+        fixture.focus(105);
+        let listed = window_controls(WindowId(fixture.window_id())).expect("list the controls");
+        assert_eq!(
+            listed.window.focus.as_deref(),
+            Some("[CLASS:Edit; INSTANCE:2]")
+        );
     }
 
     #[test]
