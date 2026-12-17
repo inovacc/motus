@@ -2029,6 +2029,9 @@ pub mod test_support {
 }
 
 #[cfg(test)]
+mod observe;
+
+#[cfg(test)]
 mod tests {
     use super::test_support::EditControl;
     use super::*;
