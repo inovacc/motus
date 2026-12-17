@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 /// The file rolls over to `calls.jsonl.1` past this size.
 pub(crate) const ROLL_AT: u64 = 5 * 1024 * 1024;
 
+/// The longest tool name written; a real tool name is far shorter.
+const TOOL_MAX: usize = 64;
+
 /// Where the calls are logged, beside the policy's trail file.
 pub(crate) fn beside(trail: &Path) -> PathBuf {
     trail.with_file_name("calls.jsonl")
@@ -23,6 +26,12 @@ pub(crate) fn entry(
     ms: u64,
     operation: Option<&str>,
 ) -> Value {
+    // A tool the client names that does not exist is its own text: kept short and on one line.
+    let tool: String = tool
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(TOOL_MAX)
+        .collect();
     let mut line =
         json!({ "at_ms": unix_ms, "caller": caller, "tool": tool, "code": code, "ms": ms });
     if let Some(operation) = operation {
@@ -134,6 +143,18 @@ mod tests {
             show(&all[0]),
             "00:00:01Z  legein                   program_start              ok                   120 ms"
         );
+    }
+
+    #[test]
+    fn a_tool_name_the_client_made_up_is_cut_and_kept_on_one_line() {
+        let long = format!("x{}\nnext", "y".repeat(200));
+        let line = entry(1, "c", &long, "invalid", 0, None);
+        let tool = line["tool"].as_str().unwrap();
+        assert_eq!(tool.chars().count(), TOOL_MAX);
+        assert!(!tool.contains('\n'));
+        assert_eq!(entry(1, "c", "a\nb\tc", "invalid", 0, None)["tool"], "abc");
+        let exact = "z".repeat(TOOL_MAX);
+        assert_eq!(entry(1, "c", &exact, "ok", 0, None)["tool"], exact);
     }
 
     #[test]

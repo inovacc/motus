@@ -1050,6 +1050,24 @@ pub trait Forward: Send + Sync + 'static {
 
 /// The MCP server that has no engine: it publishes and runs the tools of a [`Forward`]. It never
 /// falls back to an engine of its own in the middle of a session.
+/// M-83: a call the forwarding server refuses itself never reaches the running Motus, whose
+/// handler writes the calls log; it is written here, in the same file of the same data folder.
+fn log_refused_here(client: Option<&str>, tool: &str) {
+    if let Ok(paths) = crate::config::Paths::locate() {
+        crate::calls::record(
+            &crate::calls::beside(&paths.audit),
+            &crate::calls::entry(
+                crate::coordination::Now::real().unix_ms,
+                &Caller::local("stdio", client).label(),
+                tool,
+                crate::code::INVALID,
+                0,
+                None,
+            ),
+        );
+    }
+}
+
 pub(crate) struct ForwardMcp {
     forward: Arc<dyn Forward>,
     /// The version of the running Motus, given to the client as the server's: the tools it
@@ -1144,20 +1162,7 @@ impl ServerHandler for ForwardMcp {
             Ok(arguments) => arguments,
             Err(error) => {
                 // M-83: refused here, so the running Motus never sees it; logged in the same file.
-                if let Ok(paths) = crate::config::Paths::locate() {
-                    let client = declared_client(&context);
-                    crate::calls::record(
-                        &crate::calls::beside(&paths.audit),
-                        &crate::calls::entry(
-                            crate::coordination::Now::real().unix_ms,
-                            &Caller::local("stdio", client.as_deref()).label(),
-                            "motus_operation",
-                            crate::code::INVALID,
-                            0,
-                            None,
-                        ),
-                    );
-                }
+                log_refused_here(declared_client(&context).as_deref(), "motus_operation");
                 return Err(error);
             }
         };
@@ -1206,6 +1211,7 @@ impl ServerHandler for ForwardMcp {
         match self.forward.tools().await {
             Ok(infos) => {
                 if let Some(error) = unknown_tool(&infos, &tool) {
+                    log_refused_here(client.as_deref(), &tool);
                     return Err(error);
                 }
             }
