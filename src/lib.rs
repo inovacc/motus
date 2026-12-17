@@ -1486,6 +1486,21 @@ fn not_offered(tool: &str, mode: Option<&str>) -> String {
     }
 }
 
+/// A time kept as milliseconds since 1970-01-01 as UTC text with milliseconds,
+/// `2026-12-17T16:37:24.123Z`.
+#[cfg(all(windows, feature = "server"))]
+fn utc_text(ms: i64) -> String {
+    let (year, month, day) = crate::acquisition::civil_from_days(ms.div_euclid(86_400_000));
+    let of_day = ms.rem_euclid(86_400_000);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        of_day / 3_600_000,
+        of_day / 60_000 % 60,
+        of_day / 1000 % 60,
+        of_day % 1000
+    )
+}
+
 /// One operation as lines for the person: what was asked, how it ended, what it cost, each step.
 #[cfg(all(windows, feature = "server"))]
 fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
@@ -1504,6 +1519,38 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
         ),
         format!("objective: {}", text(&operation["objective"])),
     ];
+    // When it started and when it ended, in UTC (BUG-223): a live one has no end yet.
+    if let (Some(started), Some(changed)) = (
+        operation["created_ms"].as_i64(),
+        operation["updated_ms"].as_i64(),
+    ) {
+        // Only a state nothing resumes has an end; queued, running, waiting and interrupted (which
+        // an acquisition resumes) have a last change (Codex on #351). A resumed operation that
+        // ended counts from its first start to its last end.
+        let ended = matches!(
+            operation["state"].as_str(),
+            Some(
+                operations::COMPLETED
+                    | operations::FAILED
+                    | operations::CANCELLED
+                    | operations::EXPIRED
+            )
+        );
+        out.push(if !ended {
+            format!(
+                "started: {}  (not ended; last change {})",
+                utc_text(started),
+                utc_text(changed)
+            )
+        } else {
+            format!(
+                "started: {}  ended: {}  ({} ms)",
+                utc_text(started),
+                utc_text(changed),
+                changed.saturating_sub(started)
+            )
+        });
+    }
     if let Some(summary) = report["summary"].as_str().filter(|s| !s.is_empty()) {
         out.push(format!("summary: {summary}"));
     }
@@ -2093,6 +2140,35 @@ mod operation_tests {
             with.last().map(String::as_str),
             Some("in front at the end: window 9, which this objective typed or clicked in: no")
         );
+    }
+
+    /// BUG-223 (2): `motus operations show` says when the operation started and ended, in UTC
+    /// with milliseconds; a live one says it has not ended.
+    #[test]
+    fn an_operation_shows_its_start_and_end_in_utc() {
+        assert_eq!(super::utc_text(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(super::utc_text(-1), "1969-12-31T23:59:59.999Z");
+        assert_eq!(super::utc_text(86_399_999), "1970-01-01T23:59:59.999Z");
+        assert_eq!(super::utc_text(86_400_000), "1970-01-02T00:00:00.000Z");
+        let mut operation = serde_json::json!({ "operation_id": "op9", "objective": "x",
+            "state": "failed", "code": "needs_operator", "created_ms": 1_797_525_444_123_i64,
+            "updated_ms": 1_797_525_477_655_i64, "steps": [] });
+        let ended =
+            "started: 2026-12-17T16:37:24.123Z  ended: 2026-12-17T16:37:57.655Z  (33532 ms)";
+        assert_eq!(super::operation_lines(&operation)[2], ended);
+        operation["state"] = serde_json::json!("running");
+        assert_eq!(
+            super::operation_lines(&operation)[2],
+            "started: 2026-12-17T16:37:24.123Z  (not ended; last change 2026-12-17T16:37:57.655Z)"
+        );
+        // Interrupted and queued are not an end either (Codex on #351).
+        for state in ["interrupted", "queued", "waiting_for_desktop"] {
+            operation["state"] = serde_json::json!(state);
+            assert!(
+                super::operation_lines(&operation)[2].contains("not ended"),
+                "{state}"
+            );
+        }
     }
 
     /// BUG-191 (c): a run cut at a limit that kept a partial answer says so in `motus do` and in
