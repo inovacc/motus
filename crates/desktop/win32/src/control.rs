@@ -811,6 +811,131 @@ pub(crate) fn statusbar_text_of(window: HWND, part: i32) -> Result<ControlText, 
     })
 }
 
+/// The bytes of an `LVITEMW` for x64 that asks for the text of `sub_item` into `text`, a buffer of
+/// `units` UTF-16 units: mask `LVIF_TEXT`, iSubItem, pszText and cchTextMax, the rest zero.
+fn list_item_bytes(sub_item: i32, text: isize, units: i32) -> [u8; LVITEM_BYTES] {
+    const LVIF_TEXT: u32 = 0x0001;
+    let mut item = [0u8; LVITEM_BYTES];
+    item[0..4].copy_from_slice(&LVIF_TEXT.to_le_bytes());
+    item[8..12].copy_from_slice(&sub_item.to_le_bytes());
+    item[24..32].copy_from_slice(&(text as i64).to_le_bytes());
+    item[32..36].copy_from_slice(&units.to_le_bytes());
+    item
+}
+
+/// The size of `LVITEMW` on x64.
+const LVITEM_BYTES: usize = 88;
+
+/// A row or column number given as text, counted from 0; anything else is `Unsupported`.
+fn list_index(text: &str, what: &str) -> Result<usize, ControlTextError> {
+    text.trim()
+        .parse::<usize>()
+        .map_err(|_| ControlTextError::Unsupported(format!("{what} {text:?}")))
+}
+
+/// One question to a list view (behaviour B8 of the specification, M-79 O11), answered as
+/// AutoItX's `ControlListView` answers it, in decimal text:
+/// - `GetItemCount`: the rows.
+/// - `GetSubItemCount`: the header's columns, `0` with no header.
+/// - `GetText row col`: the text of the cell, both counted from 0; a row at or past the count is
+///   `""`. Read through a block in the window's process (B2).
+/// - `GetSelected 1`: every selected row, joined by `|`; `GetSelected` with `""` or `0`: the
+///   first one; `""` when none is selected.
+///
+/// Any other command is `Unsupported`.
+pub(crate) fn list_view(
+    list: HWND,
+    command: &str,
+    one: &str,
+    two: &str,
+) -> Result<String, ControlTextError> {
+    const LVM_GETITEMCOUNT: u32 = 0x1004;
+    const LVM_GETNEXTITEM: u32 = 0x100C;
+    const LVM_GETHEADER: u32 = 0x101F;
+    const LVM_GETITEMTEXTW: u32 = 0x1073;
+    const HDM_GETITEMCOUNT: u32 = 0x1200;
+    const LVNI_SELECTED: isize = 0x0002;
+    let count = || crate::remote::send(list, LVM_GETITEMCOUNT, 0, 0);
+    match command {
+        "GetItemCount" => Ok(count()?.to_string()),
+        "GetSubItemCount" => {
+            let header = crate::remote::send(list, LVM_GETHEADER, 0, 0)?;
+            if header == 0 {
+                return Ok("0".to_owned());
+            }
+            let header = HWND(header as *mut core::ffi::c_void);
+            let columns = crate::remote::send(header, HDM_GETITEMCOUNT, 0, 0)?.cast_signed();
+            if columns < 0 {
+                return Err(ControlTextError::ControlUnreadable(0));
+            }
+            Ok(columns.to_string())
+        }
+        "GetText" => {
+            let row = list_index(one, "row")?;
+            let column = list_index(two, "column")?;
+            if row >= count()? {
+                return Ok(String::new());
+            }
+            let sub_item = i32::try_from(column)
+                .map_err(|_| ControlTextError::Unsupported(format!("column {two:?}")))?;
+            let units = i32::try_from(TEXT_BUFFER_UNITS).unwrap_or(i32::MAX);
+            let text_bytes = TEXT_BUFFER_UNITS
+                .checked_mul(2)
+                .ok_or(ControlTextError::ControlUnreadable(0))?;
+            let bytes = LVITEM_BYTES
+                .checked_add(text_bytes)
+                .ok_or(ControlTextError::ControlUnreadable(0))?;
+            let mut block = crate::remote::Block::open(list, bytes)?;
+            let text_at = block
+                .address()
+                .checked_add(isize::try_from(LVITEM_BYTES).unwrap_or(isize::MAX))
+                .ok_or(ControlTextError::ControlUnreadable(0))?;
+            let mut first = vec![0u8; bytes];
+            first[..LVITEM_BYTES].copy_from_slice(&list_item_bytes(sub_item, text_at, units));
+            block.write(&first)?;
+            block.send(list, LVM_GETITEMTEXTW, row)?;
+            let mut raw = vec![0u8; bytes];
+            block.read(&mut raw)?;
+            let (pairs, _) = raw[LVITEM_BYTES..].as_chunks::<2>();
+            let wide: Vec<u16> = pairs
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
+                .take_while(|unit| *unit != 0)
+                .collect();
+            Ok(String::from_utf16_lossy(&wide))
+        }
+        "GetSelected" => {
+            let every = match one.trim() {
+                "1" => true,
+                "" | "0" => false,
+                other => {
+                    return Err(ControlTextError::Unsupported(format!(
+                        "GetSelected {other:?}"
+                    )));
+                }
+            };
+            let rows = count()?;
+            let mut selected = Vec::new();
+            // -1 starts the search; each answer is the next selected row, -1 the end. A list
+            // never has more selected rows than rows, so the loop is bounded.
+            let mut from = usize::MAX;
+            for _ in 0..rows {
+                let next = crate::remote::send(list, LVM_GETNEXTITEM, from, LVNI_SELECTED)?;
+                if next.cast_signed() < 0 || next >= rows || (from != usize::MAX && next <= from) {
+                    break;
+                }
+                selected.push(next.to_string());
+                if !every {
+                    break;
+                }
+                from = next;
+            }
+            Ok(selected.join("|"))
+        }
+        other => Err(ControlTextError::Unsupported(format!("ListView {other:?}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// The check reads indexes only: the same index matches, a different one, an error (-1) or a
@@ -827,6 +952,83 @@ mod tests {
     }
 
     use super::*;
+
+    /// Vectors lv-1 to lv-7 on the list fixture (columns Name and Size; rows a.txt / 1 KB and
+    /// b.txt / 2 KB): the counts, a cell, a row past the count, and the selection with none, one
+    /// and every row selected.
+    #[test]
+    fn a_list_view_answers_as_the_vectors_say() {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        const LVM_SETITEMSTATE: u32 = 0x102B;
+        const LVIS_SELECTED: u32 = 0x0002;
+        let fixture = crate::autoitx::test_support::Window::lists().expect("the list fixture");
+        let list = child(&fixture, 100);
+        let ask = |command, one, two| list_view(list, command, one, two);
+        assert_eq!(ask("GetItemCount", "", ""), Ok("2".to_owned()));
+        assert_eq!(ask("GetSubItemCount", "", ""), Ok("2".to_owned()));
+        assert_eq!(ask("GetText", "1", "1"), Ok("2 KB".to_owned()));
+        assert_eq!(ask("GetText", "0", "0"), Ok("a.txt".to_owned()));
+        assert_eq!(
+            ask("GetText", "2", "0"),
+            Ok(String::new()),
+            "one past the count"
+        );
+        assert!(matches!(
+            ask("GetText", "-1", "0"),
+            Err(ControlTextError::Unsupported(_))
+        ));
+        assert!(matches!(
+            ask("GetText", "x", "0"),
+            Err(ControlTextError::Unsupported(_))
+        ));
+        assert_eq!(
+            ask("GetSelected", "1", ""),
+            Ok(String::new()),
+            "none selected"
+        );
+        let select = |row: usize| {
+            let mut item = [0u8; LVITEM_BYTES];
+            item[12..16].copy_from_slice(&LVIS_SELECTED.to_le_bytes());
+            item[16..20].copy_from_slice(&LVIS_SELECTED.to_le_bytes());
+            // SAFETY: a synchronous send to a list of this process; the item outlives the call.
+            unsafe {
+                SendMessageW(
+                    list,
+                    LVM_SETITEMSTATE,
+                    Some(WPARAM(row)),
+                    Some(LPARAM(item.as_ptr() as isize)),
+                );
+            }
+        };
+        select(1);
+        assert_eq!(ask("GetSelected", "1", ""), Ok("1".to_owned()));
+        select(0);
+        assert_eq!(ask("GetSelected", "1", ""), Ok("0|1".to_owned()));
+        assert_eq!(
+            ask("GetSelected", "", ""),
+            Ok("0".to_owned()),
+            "the first only"
+        );
+        assert!(matches!(
+            ask("GetSelected", "2", ""),
+            Err(ControlTextError::Unsupported(_))
+        ));
+        assert!(matches!(
+            ask("Bogus", "", ""),
+            Err(ControlTextError::Unsupported(_))
+        ));
+    }
+
+    /// The item asks for one sub-item's text into the given buffer, the rest zero.
+    #[test]
+    fn a_list_item_names_the_column_and_the_buffer() {
+        let item = list_item_bytes(3, 0x1000, 64);
+        assert_eq!(item[0..4], 1u32.to_le_bytes());
+        assert_eq!(item[8..12], 3i32.to_le_bytes());
+        assert_eq!(item[24..32], 0x1000i64.to_le_bytes());
+        assert_eq!(item[32..36], 64i32.to_le_bytes());
+        assert!(item[36..].iter().all(|byte| *byte == 0));
+    }
 
     /// B6.1: the button names, swapped or not; an unknown name is no button.
     #[test]

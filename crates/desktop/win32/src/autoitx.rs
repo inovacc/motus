@@ -1031,7 +1031,12 @@ pub const MAX_TREE_DEPTH: usize = 8;
 fn read_items(dll: &Library, hwnd: HWND, control: HWND, kind: Kind) -> Option<Items> {
     type Call = unsafe extern "system" fn(HWND, HWND, PCWSTR, PCWSTR, PCWSTR, PWSTR, i32);
     let name: &[u8] = match kind {
-        Kind::ListView => b"AU3_ControlListViewByHandle\0",
+        // Motus's own reader, the AutoItX ControlListView no longer (M-79 O11, behaviour B8).
+        Kind::ListView => {
+            return list_items(&mut |command, one, two| {
+                crate::control::list_view(control, command, one, two).ok()
+            });
+        }
         Kind::TreeView => b"AU3_ControlTreeViewByHandle\0",
         _ => return None,
     };
@@ -1065,47 +1070,48 @@ fn read_items(dll: &Library, hwnd: HWND, control: HWND, kind: Kind) -> Option<It
         };
         (error == 0).then(|| text_of(&answer).text)
     };
-    if kind == Kind::ListView {
-        let row_count: u32 = ask("GetItemCount", "", "")?.trim().parse().ok()?;
-        let columns: u32 = ask("GetSubItemCount", "", "")
-            .and_then(|n| n.trim().parse().ok())
-            .unwrap_or(0);
-        // A list without a header still has one text per row.
-        let column_count = columns.max(1);
-        let read_columns = column_count.min(MAX_LIST_COLUMNS);
-        let mut truncated = read_columns < column_count;
-        let mut rows = Vec::new();
-        for row in 0..row_count {
-            if (rows.len() + 1) * read_columns as usize > MAX_LIST_CELLS {
-                truncated = true;
-                break;
-            }
-            let cells = (0..read_columns)
-                .map(|column| {
-                    ask("GetText", &row.to_string(), &column.to_string()).unwrap_or_default()
-                })
-                .collect();
-            rows.push(cells);
-        }
-        let selected = ask("GetSelected", "1", "")
-            .map(|list| {
-                list.split('|')
-                    .filter_map(|n| n.trim().parse().ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-        return Some(Items::List {
-            row_count,
-            column_count,
-            rows,
-            selected,
-            truncated,
-        });
-    }
     let mut nodes = Vec::new();
     let mut truncated = false;
     walk_tree(&mut ask, "", 0, &mut nodes, &mut truncated);
     Some(Items::Tree { nodes, truncated })
+}
+
+/// Reads what a list view holds, one question at a time through `ask` (AutoItX's
+/// `ControlListView` commands, answered in decimal text).
+fn list_items(ask: &mut dyn FnMut(&str, &str, &str) -> Option<String>) -> Option<Items> {
+    let row_count: u32 = ask("GetItemCount", "", "")?.trim().parse().ok()?;
+    let columns: u32 = ask("GetSubItemCount", "", "")
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0);
+    // A list without a header still has one text per row.
+    let column_count = columns.max(1);
+    let read_columns = column_count.min(MAX_LIST_COLUMNS);
+    let mut truncated = read_columns < column_count;
+    let mut rows = Vec::new();
+    for row in 0..row_count {
+        if (rows.len() + 1) * read_columns as usize > MAX_LIST_CELLS {
+            truncated = true;
+            break;
+        }
+        let cells = (0..read_columns)
+            .map(|column| ask("GetText", &row.to_string(), &column.to_string()).unwrap_or_default())
+            .collect();
+        rows.push(cells);
+    }
+    let selected = ask("GetSelected", "1", "")
+        .map(|list| {
+            list.split('|')
+                .filter_map(|n| n.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Items::List {
+        row_count,
+        column_count,
+        rows,
+        selected,
+        truncated,
+    })
 }
 
 /// Lists the children of the node at `parent` (the roots for an empty path), depth first.
