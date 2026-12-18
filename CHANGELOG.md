@@ -19,7 +19,8 @@ uploaded. `motus --version` prints the number.
 
 - `motus grid show` draws the grid Motus names places by over the window in front, with the cell it acts in lit, and
   `motus targets show` outlines the component just before each act. Both are off by default, let clicks through, are in
-  no capture, and are taken by the running Motus within a second (`indicator.grid`, `indicator.targets`). The agent can
+  no capture, and are taken by the running Motus within a second (`indicator.grid`, `indicator.targets`). While either is on, an act waits up to
+  0.75 s so that its mark is seen first. The agent can
   also save a picture of a window with the grid on it.
 - `motus status` says who is using the desktop, for how long, and who waits for it, in order.
 - The rectangle turns grey while the person touches the mouse or the keyboard, and takes its colour back when Motus

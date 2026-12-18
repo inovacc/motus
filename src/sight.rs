@@ -53,6 +53,9 @@ struct Mark {
 #[derive(Debug, Default)]
 pub struct Marks {
     on: AtomicBool,
+    /// A component is being looked for: a program that does not answer holds one search, not one for
+    /// each act.
+    finding: Arc<AtomicBool>,
     mark: Mutex<Option<Mark>>,
 }
 
@@ -81,7 +84,15 @@ impl Marks {
         }
         let Some(place) = place else { return };
         // UI Automation asks the program itself, which may not answer.
-        let found = tokio::task::spawn_blocking(move || part_at(&place));
+        if self.finding.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let finding = Arc::clone(&self.finding);
+        let found = tokio::task::spawn_blocking(move || {
+            let part = part_at(&place);
+            finding.store(false, Ordering::Release);
+            part
+        });
         let Ok(Ok(Some(part))) = tokio::time::timeout(FIND_MOST, found).await else {
             return;
         };
