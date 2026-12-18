@@ -5295,11 +5295,18 @@ pub async fn run_as<M: Model, W: World>(
                         } else if let Some(why) = brief.output_broken(&summary) {
                             lacks.add("output_contract", why);
                         }
+                        let missing = left_out(&call.arguments);
+                        if limits.acquisition && !missing.is_empty() {
+                            lacks.add(
+                                "not_done",
+                                "an acquisition says what it could not acquire with evidence_limit, \
+                                 not in not_done",
+                            );
+                        }
                         match state.verify(&call.arguments).await {
                             Ok(held) if lacks.is_empty() => {
                                 // Nothing was changed and nothing was asked to be checked: an answer.
-                                let missing = left_out(&call.arguments);
-                                let code = if !missing.is_empty() && !limits.acquisition {
+                                let code = if !missing.is_empty() {
                                     "partly_done"
                                 } else if held.is_empty() && !files_moved {
                                     "answered"
@@ -5327,7 +5334,7 @@ pub async fn run_as<M: Model, W: World>(
                                 state.note(json!({ "tool": "finish",
                                 "arguments": recorded_finish(&call.arguments),
                                 "status": "completed", "code": code }));
-                                if !missing.is_empty() && !limits.acquisition {
+                                if !missing.is_empty() {
                                     // It was taken: the ending does not call it unchecked.
                                     offered = None;
                                     break 'run (
