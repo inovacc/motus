@@ -1,59 +1,280 @@
-/// Replaces a place, with a margin (what Windows says of a word's box cuts a letter's edge at times), by
-/// what looks like its own pixels scrambled and is not: the real ones in another order could be put
-/// back, or tell how much ink there was. Each small block takes a shade by where it is, between the
-/// colour just outside the place and its opposite, so nothing of what is covered takes part.
-fn paint(shot: &mut Bgra, [left, top, right, bottom]: [i32; 4]) {
-    const BLOCK: usize = 3;
-    let margin = (bottom.saturating_sub(top) / 4).max(3);
-    let within = |at: i32, side: u32| usize::try_from(at.max(0)).unwrap_or(0).min(side as usize);
-    let (x0, x1) = (
-        within(left.saturating_sub(margin), shot.width),
-        within(right.saturating_add(margin), shot.width),
-    );
-    let (y0, y1) = (
-        within(top.saturating_sub(margin), shot.height),
-        within(bottom.saturating_add(margin), shot.height),
-    );
-    let width = shot.width as usize;
-    let outside = match (y0.checked_sub(1), x0.checked_sub(1)) {
-        (Some(y), x) => Some((x.unwrap_or(0), y)),
-        (None, Some(x)) => Some((x, 0)),
-        (None, None) => None,
-    };
-    let paper = outside
-        .and_then(|(x, y)| {
-            shot.pixels
-                .get((y * width + x) * 4..(y * width + x) * 4 + 3)
-        })
-        .map_or([128; 3], |p| [p[0], p[1], p[2]]);
-    let light = paper.iter().map(|c| u32::from(*c)).sum::<u32>() > 3 * 127;
-    let ink: u32 = if light { 24 } else { 232 };
-    for y in y0..y1 {
-        let Some(pixels) = shot
-            .pixels
-            .get_mut((y * width + x0) * 4..(y * width + x1) * 4)
-        else {
-            continue;
-        };
-        for (x, pixel) in (x0..).zip(pixels.as_chunks_mut::<4>().0) {
-            // Eighths of ink, as uneven as text: most blocks are near the paper.
-            let part = [0, 5, 1, 7, 0, 3, 2, 6][scattered(x / BLOCK, y / BLOCK)];
-            let shade = |c: u8| {
-                u8::try_from((u32::from(c) * (8 - part) + ink * part) / 8).unwrap_or(u8::MAX)
-            };
-            *pixel = [shade(paper[0]), shade(paper[1]), shade(paper[2]), 255];
-        }
-    }
-}
+//! The mask over personal data and secrets in a picture (BACKLOG M-96; operator, 2026-12-18): the text
+//! Windows reads in it is compared with a fixed list, on this machine and with no model, and what it
+//! finds is replaced by a pattern before the picture is made smaller, answered, saved or sent. It
+//! looks like the same pixels scrambled and is made from the place and the colour beside it: nothing of
+//! what was there stays in it. There is no setting that turns it off.
+//!
+//! Two ways to find a datum: the name of its field ([`ANYWHERE`], [`WHOLE`]), which covers what follows it
+//! however it was read, and its own shape (an e-mail address, a card, a CPF, a CNPJ, a telephone, a
+//! key). A name or an address inside a sentence has neither and stays visible.
 
-/// A number under 8 that looks drawn by lot and is always the same for a block.
-fn scattered(x: usize, y: usize) -> usize {
-    let mut mixed = (x as u64)
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        .wrapping_add((y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
-    mixed ^= mixed >> 29;
-    mixed = mixed.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    usize::try_from(mixed >> 61).unwrap_or(0)
+use std::ops::Range;
+
+use win32::capture::Bgra;
+use win32::ocr::{Line, Word};
+
+/// The words that name a credential, in the languages Motus's people write.
+pub(crate) const SECRET_WORDS: [&str; 10] = [
+    "password",
+    "passwd",
+    "pwd",
+    "contraseña",
+    "senha",
+    "token",
+    "secret",
+    "api key",
+    "apikey",
+    "api_key",
+];
+
+/// The names of fields that hold personal data or a secret, in English, Spanish and Portuguese, found
+/// also at the end of a longer name ("Your passport number:").
+const ANYWHERE: &[&str] = &[
+    // Who the person is.
+    "full name",
+    "first name",
+    "last name",
+    "surname",
+    "nombre completo",
+    "apellido",
+    "apellidos",
+    "nome completo",
+    "sobrenome",
+    "passport",
+    "passport number",
+    "passport no",
+    "pasaporte",
+    "numero de pasaporte",
+    "passaporte",
+    "numero do passaporte",
+    "cpf",
+    "cnpj",
+    "cpf/cnpj",
+    "dni",
+    "nie",
+    "nif",
+    "cuit",
+    "cuil",
+    "curp",
+    "rfc",
+    "ssn",
+    "social security",
+    "social security number",
+    "seguro social",
+    "national id",
+    "id number",
+    "identity document",
+    "documento de identidad",
+    "documento de identidade",
+    "identidad",
+    "identidade",
+    "cedula",
+    "tax id",
+    "ein",
+    "pis",
+    "nis",
+    "titulo de eleitor",
+    "titulo eleitoral",
+    "voter id",
+    "driver license",
+    "driving licence",
+    "driver's license",
+    "driver license number",
+    "licencia de conducir",
+    "cnh",
+    "date of birth",
+    "birth date",
+    "birthday",
+    "dob",
+    "fecha de nacimiento",
+    "data de nascimento",
+    "nascimento",
+    "place of birth",
+    "lugar de nacimiento",
+    "local de nascimento",
+    "naturalidade",
+    "mother's name",
+    "father's name",
+    "mother's maiden name",
+    "nombre de la madre",
+    "nombre del padre",
+    "nome da mae",
+    "nome do pai",
+    "filiacao",
+    "license plate",
+    "matricula",
+    "placa",
+    "signature",
+    "firma",
+    "assinatura",
+    // Where to find them.
+    "home address",
+    "street address",
+    "billing address",
+    "shipping address",
+    "direccion",
+    "domicilio",
+    "endereco",
+    "logradouro",
+    "zip code",
+    "postal code",
+    "postcode",
+    "codigo postal",
+    "cep",
+    "e-mail",
+    "email",
+    "e-mail address",
+    "correo",
+    "correo electronico",
+    "phone",
+    "phone number",
+    "telephone",
+    "mobile",
+    "telefono",
+    "telefone",
+    "celular",
+    "whatsapp",
+    // Money.
+    "card",
+    "card number",
+    "credit card",
+    "debit card",
+    "tarjeta",
+    "numero de tarjeta",
+    "cartao",
+    "numero do cartao",
+    "cvv",
+    "cvc",
+    "security code",
+    "codigo de seguridad",
+    "codigo de seguranca",
+    "expiry",
+    "expiry date",
+    "expiration date",
+    "valid thru",
+    "vencimiento",
+    "validade",
+    "account number",
+    "numero de cuenta",
+    "numero da conta",
+    "conta corrente",
+    "iban",
+    "routing number",
+    "agencia",
+    "pix",
+    "chave pix",
+    "clave pix",
+    // Health.
+    "health plan",
+    "insurance number",
+    "medical record",
+    "diagnosis",
+    "plan de salud",
+    "diagnostico",
+    "plano de saude",
+    "carteirinha",
+    "cartao sus",
+    "blood type",
+    "tipo de sangre",
+    "tipo sanguineo",
+    // Access.
+    "username",
+    "user name",
+    "usuario",
+    "password",
+    "passwd",
+    "passphrase",
+    "pwd",
+    "contrasena",
+    "clave",
+    "senha",
+    "pin",
+    "otp",
+    "one-time code",
+    "verification code",
+    "codigo de verificacion",
+    "codigo de verificacao",
+    "recovery code",
+    "codigo de recuperacion",
+    "codigo de recuperacao",
+    "security answer",
+    "respuesta de seguridad",
+    "resposta de seguranca",
+    "token",
+    "secret",
+    "api key",
+    "private key",
+    "seed phrase",
+];
+
+/// Names of fields that are common words too: only when they are the field's whole name ("Name:", and
+/// not "File name:").
+const WHOLE: &[&str] = &[
+    "name",
+    "nombre",
+    "nome",
+    "address",
+    "rg",
+    "id",
+    "account",
+    "cuenta",
+    "conta",
+    "user",
+    "login",
+    "zip",
+    "tel",
+    "cell",
+    "document",
+    "documento",
+    "city of birth",
+];
+
+/// The widest piece read at once, and how much of it the next one repeats, so that a datum on the
+/// edge is whole in one of them.
+const PIECE: u32 = 3_000;
+const REPEATED: u32 = 600;
+
+/// Covers the sensitive data in `shot`, and answers how many places were covered. `Err` when the text
+/// could not be read, or not all of it: such a picture is never given.
+///
+/// It is read twice, as it is and twice as large: Windows reads small text wrong and skips lines of
+/// it, and not the same ones each time (measured 2026-12-18, `how_small_text_is_read`).
+#[cfg_attr(
+    not(feature = "capture"),
+    allow(dead_code, reason = "used by the screen capture")
+)]
+pub(crate) fn cover(shot: &mut Bgra) -> Result<usize, String> {
+    let mut found: Vec<[i32; 4]> = Vec::new();
+    let mut left = 0;
+    loop {
+        let piece = cut(shot, left, PIECE);
+        for times in [1, 2] {
+            let (lines, more) = win32::ocr::read(&win32::ocr::enlarged(&piece, times))
+                .map_err(|e| format!("the text of the picture was not read ({e:?})"))?;
+            if more {
+                return Err("the picture has more lines of text than are read at once".to_owned());
+            }
+            for [l, t, r, b] in places(&lines, piece.width.saturating_mul(times)) {
+                let (times, left) = (times.cast_signed(), left.cast_signed());
+                found.push([
+                    l / times + left,
+                    t / times,
+                    r / times + 1 + left,
+                    b / times + 1,
+                ]);
+            }
+        }
+        if left + piece.width >= shot.width {
+            break;
+        }
+        left += PIECE - REPEATED;
+    }
+    // Every datum is found in the text before the first is covered.
+    let found = apart(found);
+    for place in &found {
+        paint(shot, *place);
+    }
+    Ok(found.len())
 }
 
 /// The columns of `shot` from `left`, at most `width` of them.
@@ -326,10 +547,11 @@ fn of_shape(words: &[Word]) -> Vec<[i32; 4]> {
 }
 
 /// Replaces a place, with a margin (what Windows says of a word's box cuts a letter's edge at times), by
-/// blocks of grey chosen by where each block is and by nothing else.
+/// what looks like its own pixels scrambled and is not: the real ones in another order could be put
+/// back, or tell how much ink there was. Each small block takes a shade by where it is, between the
+/// colour just outside the place and its opposite, so nothing of what is covered takes part.
 fn paint(shot: &mut Bgra, [left, top, right, bottom]: [i32; 4]) {
-    const BLOCK: usize = 6;
-    const GREYS: [u8; 5] = [72, 96, 120, 84, 108];
+    const BLOCK: usize = 3;
     let margin = (bottom.saturating_sub(top) / 4).max(3);
     let within = |at: i32, side: u32| usize::try_from(at.max(0)).unwrap_or(0).min(side as usize);
     let (x0, x1) = (
@@ -340,15 +562,46 @@ fn paint(shot: &mut Bgra, [left, top, right, bottom]: [i32; 4]) {
         within(top.saturating_sub(margin), shot.height),
         within(bottom.saturating_add(margin), shot.height),
     );
-    let row = shot.width as usize * 4;
+    let width = shot.width as usize;
+    let outside = match (y0.checked_sub(1), x0.checked_sub(1)) {
+        (Some(y), x) => Some((x.unwrap_or(0), y)),
+        (None, Some(x)) => Some((x, 0)),
+        (None, None) => None,
+    };
+    let paper = outside
+        .and_then(|(x, y)| {
+            shot.pixels
+                .get((y * width + x) * 4..(y * width + x) * 4 + 3)
+        })
+        .map_or([128; 3], |p| [p[0], p[1], p[2]]);
+    let light = paper.iter().map(|c| u32::from(*c)).sum::<u32>() > 3 * 127;
+    let ink: u32 = if light { 24 } else { 232 };
     for y in y0..y1 {
-        if let Some(pixels) = shot.pixels.get_mut(y * row + x0 * 4..y * row + x1 * 4) {
-            for (x, pixel) in (x0..).zip(pixels.as_chunks_mut::<4>().0) {
-                let grey = GREYS[(x / BLOCK * 7 + y / BLOCK * 3) % GREYS.len()];
-                *pixel = [grey, grey, grey, 255];
-            }
+        let Some(pixels) = shot
+            .pixels
+            .get_mut((y * width + x0) * 4..(y * width + x1) * 4)
+        else {
+            continue;
+        };
+        for (x, pixel) in (x0..).zip(pixels.as_chunks_mut::<4>().0) {
+            // Eighths of ink, as uneven as text: most blocks are near the paper.
+            let part = [0, 5, 1, 7, 0, 3, 2, 6][scattered(x / BLOCK, y / BLOCK)];
+            let shade = |c: u8| {
+                u8::try_from((u32::from(c) * (8 - part) + ink * part) / 8).unwrap_or(u8::MAX)
+            };
+            *pixel = [shade(paper[0]), shade(paper[1]), shade(paper[2]), 255];
         }
     }
+}
+
+/// A number under 8 that looks drawn by lot and is always the same for a block.
+fn scattered(x: usize, y: usize) -> usize {
+    let mut mixed = (x as u64)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add((y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
+    mixed ^= mixed >> 29;
+    mixed = mixed.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    usize::try_from(mixed >> 61).unwrap_or(0)
 }
 
 /// The sensitive data in a line of text, as ranges of its characters, joined where they meet.
@@ -846,11 +1099,22 @@ mod tests {
         assert!(one.pixels == other.pixels);
         let at = |x: usize, y: usize| one.pixels[(y * 100 + x) * 4];
         assert_eq!((at(36, 15), at(60, 6), at(60, 23)), (200, 200, 200));
-        assert!(at(37, 7) != 200 && at(82, 22) != 200);
-        // Past every edge of the picture.
-        let mut shot = one;
-        paint(&mut shot, [-50, -50, 5000, 5000]);
-        assert!(shot.pixels.as_chunks::<4>().0.iter().all(|p| p[0] != 200));
+        // Inside it there are blocks of several shades.
+        let mut shades: Vec<u8> = (37..83).map(|x| at(x, 15)).collect();
+        shades.sort_unstable();
+        shades.dedup();
+        assert!(shades.len() > 3, "{shades:?}");
+        // Past every edge of the picture, where nothing is outside: the same whatever was there.
+        let whole = |fill: u8| {
+            let mut shot = Bgra {
+                width: 100,
+                height: 30,
+                pixels: vec![fill; 100 * 30 * 4],
+            };
+            paint(&mut shot, [-50, -50, 5000, 5000]);
+            shot.pixels
+        };
+        assert!(whole(0) == whole(255));
     }
 
     #[test]
