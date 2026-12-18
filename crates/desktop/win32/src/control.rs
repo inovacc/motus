@@ -747,7 +747,8 @@ pub fn click(control: HWND, button: &str, clicks: i32, x: i32, y: i32) -> Result
         std::thread::sleep(std::time::Duration::from_millis(120));
         // The control has the capture while held: a move of the real pointer in those 120 ms
         // reaches it as a move outside, and a button let go there clicks nothing (BUG-225). Back
-        // on the point, with the release queued right behind it. AutoItX sends no such move.
+        // on the point, with the release queued right behind it. The same point as the press, so
+        // it starts no drag. AutoItX sends no such move.
         post(WM_MOUSEMOVE, flag)?;
         post(up, 0)?;
     }

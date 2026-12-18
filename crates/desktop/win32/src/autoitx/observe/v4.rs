@@ -456,7 +456,11 @@ fn ask_where(folder: &Path) -> Option<PathBuf> {
     // SAFETY: the strings and the structure outlive the call, which runs its own message loop on
     // this thread; COM is started and ended here, in pairs.
     let accepted = unsafe {
-        let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let started = com.is_ok();
+        if !started {
+            println!("F8: COM did not start on the dialog's thread: {com:?}");
+        }
         let accepted = GetSaveFileNameW(&mut ask).as_bool();
         if started {
             CoUninitialize();
@@ -530,6 +534,22 @@ impl SaveAs {
         false
     }
 
+    /// What the closed dialog gave back: a path in the folder, one elsewhere (not written down),
+    /// or none. The dialog must have closed.
+    fn returned(&mut self) -> String {
+        let Some(thread) = self.thread.take_if(|thread| thread.is_finished()) else {
+            return "returned=still_open".into();
+        };
+        match thread.join() {
+            Ok(Some(path)) => match path.strip_prefix(&self.folder) {
+                Ok(name) => format!("returned=<temp>\\{}", name.display()),
+                Err(_) => "returned=elsewhere".into(),
+            },
+            Ok(None) => "returned=none".into(),
+            Err(_) => "returned=panic".into(),
+        }
+    }
+
     /// The file's size, or that it is not there.
     fn file(&self, name: &str) -> String {
         match std::fs::metadata(self.folder.join(name)) {
@@ -561,9 +581,12 @@ impl Drop for SaveAs {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        if let Some(thread) = self.thread.take()
-            && thread.is_finished()
-        {
+        if let Some(thread) = self.thread.take() {
+            if !thread.is_finished() {
+                // It ends with this process; its folder may still be in use.
+                println!("F8: the dialog did not close within 10 s; its folder is left");
+                return;
+            }
             let _ = thread.join();
         }
         // The folder this harness made, with what it wrote there.
@@ -591,7 +614,7 @@ fn save_selector(more: &More, selector: &str) -> Outcome {
 }
 
 fn save_case(more: &More, case: u8) -> Outcome {
-    let dialog = SaveAs::open()?;
+    let mut dialog = SaveAs::open()?;
     let parent = dialog.hwnd();
     let click = |selector: &str| {
         let button = more.api.handle(parent, selector);
@@ -637,6 +660,7 @@ fn save_case(more: &More, case: u8) -> Outcome {
             fields.push("click:".into());
             fields.extend(click("[ID:1]"));
             fields.push(format!("dialog_closed={}", dialog.closed()));
+            fields.push(dialog.returned());
             fields.push(dialog.file("out1.txt"));
         }
         4 => {
@@ -672,6 +696,7 @@ fn save_case(more: &More, case: u8) -> Outcome {
         6 => {
             fields.extend(click("[ID:2]"));
             fields.push(format!("dialog_closed={}", dialog.closed()));
+            fields.push(dialog.returned());
             fields.push(dialog.file("start.txt"));
         }
         _ => {}
@@ -737,33 +762,40 @@ fn cases_v4() -> Vec<Case<'static>> {
     all
 }
 
-fn observe_v4(dll: &Library) -> Result<Vec<String>, String> {
+/// Runs every case and writes each line as it happens, so that a run cut short leaves what it saw;
+/// the last line says the run is whole. Gives the number of cases.
+fn observe_v4(dll: &Library, path: &Path) -> Result<usize, String> {
     let more = More::bind(dll)?;
-    let mut lines = Vec::new();
+    let mut out = std::fs::File::create(path).map_err(|error| format!("the output: {error}"))?;
+    let mut keep = |line: &str| {
+        println!("{line}");
+        writeln!(out, "{line}")
+            .and_then(|()| out.sync_data())
+            .map_err(|error| format!("write a line: {error}"))
+    };
+    let mut count = 0;
     for (id, run) in cases_v4() {
         let line = match run(&more) {
             Ok(fields) => format!("{id}: {}", fields.join(" ")),
             Err(why) => format!("{id}: not run: {why}"),
         };
-        println!("{line}");
-        lines.push(line);
+        keep(&line)?;
+        count += 1;
     }
-    Ok(lines)
+    keep(&format!("complete: {count} cases"))?;
+    Ok(count)
 }
 
 #[test]
 #[ignore = "puts AutoItX fixture windows and Save As dialogs on the real desktop; run in the test VM"]
 fn observe_autoitx_plan_v4() {
-    let outcome = super::super::with_library(|dll| Ok(observe_v4(dll)));
-    let lines = match outcome {
-        Ok(Ok(lines)) => lines,
-        Ok(Err(why)) => panic!("the harness could not run: {why}"),
-        Err(error) => panic!("the AutoItX DLL could not be loaded: {error}"),
-    };
     let path = std::env::var_os("MOTUS_OBSERVE_OUT").map_or_else(
         || std::env::temp_dir().join("observe-v4.txt"),
         PathBuf::from,
     );
-    std::fs::write(&path, lines.join("\n") + "\n").expect("write the observation file");
-    println!("wrote {} lines to {}", lines.len(), path.display());
+    match super::super::with_library(|dll| Ok(observe_v4(dll, &path))) {
+        Ok(Ok(count)) => println!("wrote {count} cases to {}", path.display()),
+        Ok(Err(why)) => panic!("the harness could not run: {why}"),
+        Err(error) => panic!("the AutoItX DLL could not be loaded: {error}"),
+    }
 }
