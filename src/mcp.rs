@@ -176,7 +176,7 @@ pub struct CaptureArgs {
     pub unless_same_as: Option<String>,
     /// With `unless_same_as`: the changed pixels per thousand (1 to 50) up to which the picture taken
     /// now still counts as unchanged, measured against the picture that hash names when Motus still
-    /// holds it (its last 8 pictures). A blinking caret changes a few pixels and no meaning. The answer
+    /// holds it (its last 24 pictures). A blinking caret changes a few pixels and no meaning. The answer
     /// carries `changed_per_thousand` whenever it was measured. Not given: only the same hash is unchanged.
     pub unchanged_up_to_per_thousand: Option<u32>,
     /// true: the answer carries the text of the picture in `text` (`lines`, each with its `text`

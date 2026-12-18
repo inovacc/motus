@@ -2465,6 +2465,10 @@ impl Drop for BorderHold {
     fn drop(&mut self) {
         let desktop = &self.desktop;
         let last = desktop.border_holds.fetch_sub(1, Ordering::SeqCst) == 1;
+        #[cfg(feature = "server")]
+        if last {
+            crate::sight::Marks::found(desktop, Vec::new());
+        }
         if last
             && !desktop.executing.load(Ordering::SeqCst)
             && let Some(border) = desktop.border()

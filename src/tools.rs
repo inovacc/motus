@@ -2013,6 +2013,10 @@ fn started_run_report(id: &str, report: &Value) -> Value {
 }
 
 impl crate::agent::World for LiveTools {
+    fn found(&self, places: Vec<(String, i32, i32)>) {
+        crate::sight::Marks::found(&self.desktop, places);
+    }
+
     fn machine(&self) -> Option<String> {
         Some(crate::machine::line())
     }
@@ -3547,7 +3551,7 @@ fn compact_execute_report(report: &Value) -> Value {
     for step in &steps {
         if let Some(code) = step["code"]
             .as_str()
-            .filter(|code| !["ok", "done", "answered"].contains(code))
+            .filter(|code| !crate::agent::worked(code) && !["done", "answered"].contains(code))
         {
             let tool = step["tool"].as_str().unwrap_or("-").to_owned();
             *failed.entry((tool, code.to_owned())).or_default() += 1;
@@ -6734,7 +6738,7 @@ const LOOK_TOKENS: u32 = 2_000;
 /// The most changed pixels per thousand a caller may still call unchanged.
 const MOST_UNCHANGED_PER_THOUSAND: u32 = 50;
 /// How many of the last pictures Motus holds to measure a later one against.
-const RECENT_PICTURES: usize = 8;
+const RECENT_PICTURES: usize = 24;
 /// The most bytes those pictures may hold together; a larger picture is not kept (Codex on #117).
 const RECENT_BYTES: usize = 32 * 1024 * 1024;
 
@@ -10039,7 +10043,7 @@ mod tests {
         };
         let png = crate::image::png(&plain).unwrap();
         let (drawn, grid) = with_grid(&png, (1920, 1080)).expect("a picture");
-        assert_eq!((grid.columns, grid.rows), (20, 11));
+        assert_eq!((grid.columns, grid.rows), (40, 23));
         let drawn = crate::image::decode(&drawn).unwrap();
         assert_eq!((drawn.width, drawn.height), (960, 540));
         assert_ne!(drawn.pixels, plain.pixels);

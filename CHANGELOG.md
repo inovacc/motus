@@ -17,6 +17,13 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A window that closed is counted as done, not as "not ok"; a picture saved with the grid says its columns and rows; and
+  `program_start` is told to the agent as for a terminal only (the Calculator had a terminal opened before it).
+- The grid has twice the columns and twice the rows, so four cells where there was one, and the names of its cells are
+  half as large.
+- `screen_find`: an objective finds up to eight things of one window in one picture and clicks them one after another
+  without another picture question. Before each click that place is compared on this machine with what was seen; one that
+  changed is not clicked. With `motus targets show`, everything found is outlined on the screen with its name.
 - Every picture question of an operation is sent with its own id. They shared one, so from the second on the platform gave
   back the answer to the first, whatever was asked and whatever the screen showed.
 - Two pictures with the grid that name the same cell now tell the agent the place is confirmed; it took the second for a

@@ -8,22 +8,25 @@ use crate::image::Rgb;
 /// The profiles, smallest to largest: up to this many screen pixels on the longer side, this many
 /// cells along it. The other side gets the number that keeps a cell nearest to a square.
 const PROFILES: [(u32, u32); 8] = [
-    (320, 4),
-    (640, 8),
-    (1024, 12),
-    (1366, 16),
-    (1920, 20),
-    (2560, 26),
-    (3840, 32),
-    (5120, 40),
+    (320, 8),
+    (640, 16),
+    (1024, 24),
+    (1366, 32),
+    (1920, 40),
+    (2560, 52),
+    (3840, 64),
+    (5120, 80),
 ];
 /// The cells along the longer side of anything larger.
-const LARGEST: u32 = 48;
+const LARGEST: u32 = 96;
 
 const LINE: [u8; 3] = [0xE6, 0x00, 0x7A];
 /// How much of a line's and of a label's ground covers the picture, of 100.
 const LINE_COVERS: u32 = 45;
 const LABEL_COVERS: u32 = 65;
+/// The dots of a cell's name, in pixels: the smallest, so that it hides as little as can be of what is
+/// under it (operator, 2026-12-18: half of what it was, in cells a quarter of what they were).
+const CELL_NAME_SIZE: u32 = 1;
 /// The cell Motus is acting in, on the person's screen.
 const LIT: [u8; 3] = [0xFF, 0x8C, 0x00];
 const LIT_COVERS: u32 = 40;
@@ -186,21 +189,65 @@ impl Grid {
             let y = edge(row, self.rows, height);
             (0..width).for_each(|x| blend(image, x, y, LINE, LINE_COVERS));
         }
-        // One size of letter for the whole picture: the larger one when the longest name fits.
-        let longest = u32::try_from(name_of(self.columns - 1, self.rows - 1).len()).unwrap_or(4);
-        let size = if width / self.columns > longest * 12 + 4 && height / self.rows > 24 {
-            2
-        } else {
-            1
-        };
         for row in 0..self.rows {
             for column in 0..self.columns {
                 let corner = (
                     edge(column, self.columns, width) + 1,
                     edge(row, self.rows, height) + 1,
                 );
-                label(image, corner, &name_of(column, row), size);
+                label(image, corner, &name_of(column, row), CELL_NAME_SIZE);
             }
+        }
+    }
+}
+
+/// The letters of a name beside an outline: their size, and the area this many of them take.
+const NAME_SIZE: u32 = 2;
+
+pub(crate) fn name_size(letters: usize) -> (i32, i32) {
+    let wide = i32::try_from(letters).unwrap_or(0).saturating_mul(6) + 1;
+    (wide.saturating_mul(2), 18)
+}
+
+/// Writes a name on a picture laid over the screen (premultiplied `0xAARRGGBB`), solid so that it is
+/// read over anything. A letter with an accent is shown without it.
+pub(crate) fn write_name(
+    pixels: &mut [u32],
+    (width, height): (u32, u32),
+    (left, top): (u32, u32),
+    name: &str,
+) {
+    let plain: String = name
+        .chars()
+        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'A',
+            'é' | 'è' | 'ê' | 'ë' => 'E',
+            'í' | 'ì' | 'î' | 'ï' => 'I',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'O',
+            'ú' | 'ù' | 'û' | 'ü' => 'U',
+            'ç' => 'C',
+            'ñ' => 'N',
+            c if c.is_ascii() => c.to_ascii_uppercase(),
+            _ => ' ',
+        })
+        .collect();
+    let (wide, high) = name_size(plain.len());
+    let (Ok(wide), Ok(high)) = (u32::try_from(wide), u32::try_from(high)) else {
+        return;
+    };
+    let mut image = Rgb {
+        width: wide,
+        height: high,
+        pixels: vec![0; wide as usize * high as usize * 3],
+    };
+    label(&mut image, (0, 0), &plain, NAME_SIZE);
+    for (n, rgb) in (0u32..).zip(image.pixels.as_chunks::<3>().0) {
+        let (x, y) = (left + n % wide, top + n / wide);
+        if x < width
+            && y < height
+            && let Some(pixel) = pixels.get_mut(y as usize * width as usize + x as usize)
+        {
+            *pixel = u32::from_be_bytes([0xFF, rgb[0], rgb[1], rgb[2]]);
         }
     }
 }
@@ -321,13 +368,13 @@ mod tests {
     fn a_point_is_in_the_cell_whose_name_places_it() {
         let size = (1921, 1080);
         let grid = Grid::of(size.0, size.1).expect("a grid");
-        for cell in [(0, 0), (5, 11), (25, 14)] {
+        for cell in [(0, 0), (5, 11), (51, 28)] {
             let at = grid
                 .place(&name_of(cell.0, cell.1), size.0, size.1)
                 .expect("a place");
             assert_eq!(grid.cell_at(at, size), Some(cell));
         }
-        assert_eq!(grid.cell_at((1920, 1079), size), Some((25, 14)));
+        assert_eq!(grid.cell_at((1920, 1079), size), Some((51, 28)));
         assert_eq!(grid.cell_at((1921, 0), size), None, "one past the last");
         assert_eq!(grid.cell_at((0, 1080), size), None);
     }
@@ -358,17 +405,17 @@ mod tests {
     #[test]
     fn every_size_has_its_profile_and_cells_near_a_square() {
         for (width, height, columns, rows) in [
-            (1, 1, 4, 4),
-            (320, 200, 4, 3),
-            (321, 200, 8, 5),
-            (1366, 768, 16, 9),
-            (1920, 1080, 20, 11),
-            (1921, 1080, 26, 15),
-            (1080, 1920, 11, 20),
-            (3840, 2160, 32, 18),
-            (5120, 1440, 40, 11),
-            (5121, 1440, 48, 13),
-            (u32::MAX, 1, 48, 1),
+            (1, 1, 8, 8),
+            (320, 200, 8, 5),
+            (321, 200, 16, 10),
+            (1366, 768, 32, 18),
+            (1920, 1080, 40, 23),
+            (1921, 1080, 52, 29),
+            (1080, 1920, 23, 40),
+            (3840, 2160, 64, 36),
+            (5120, 1440, 80, 23),
+            (5121, 1440, 96, 27),
+            (u32::MAX, 1, 96, 1),
         ] {
             let grid = Grid::of(width, height).expect("a size with pixels");
             assert_eq!(
@@ -419,7 +466,7 @@ mod tests {
 
     #[test]
     fn every_cell_drawn_has_a_name_that_leads_back_into_it() {
-        for (width, height) in [(7, 5), (640, 480), (2560, 1440), (5200, 1440)] {
+        for (width, height) in [(17, 12), (640, 480), (2560, 1440), (5200, 1440)] {
             let grid = Grid::of(width, height).expect("a size with pixels");
             for row in 0..grid.rows {
                 for column in 0..grid.columns {
