@@ -64,7 +64,6 @@ fn main() -> ExitCode {
             motus::Sight::Targets,
             action.and_then(commands::SightCommand::on),
         ),
-        Command::Mask { action } => motus::mask(out, action.and_then(commands::MaskCommand::on)),
         Command::Debug { export, sizes } => motus::debug(out, export, sizes),
         Command::Approvals { action } => match action {
             Some(commands::ApprovalAction::Show { id }) => motus::approval_preview(out, id),

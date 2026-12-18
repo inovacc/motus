@@ -1,15 +1,17 @@
-//! The mask over sensitive data in a picture (BACKLOG M-96; operator, 2026-12-18): the text Windows
-//! reads in it is compared with fixed shapes, on this machine and with no model, and every word
-//! of a datum is painted over before the picture is made smaller, answered, saved or sent. Solid, not a
-//! blur: nothing of what was there stays in the pixels.
+//! The mask over personal data and secrets in a picture (BACKLOG M-96; operator, 2026-12-18): the text
+//! Windows reads in it is compared with a fixed list, on this machine and with no model, and what it
+//! finds is replaced by a pattern before the picture is made smaller, answered, saved or sent. The
+//! pattern comes from the place alone: nothing of what was there stays in the pixels. There is no
+//! setting that turns it off.
 //!
-//! Known shapes only: an e-mail address, a card, a CPF, a CNPJ, a telephone, a key or token, and what
-//! follows the name of a credential. A name or an address in free text has none and stays visible.
+//! Two ways to find a datum: the name of its field ([`ANYWHERE`], [`WHOLE`]), which covers what follows it
+//! however it was read, and its own shape (an e-mail address, a card, a CPF, a CNPJ, a telephone, a
+//! key). A name or an address inside a sentence has neither and stays visible.
 
 use std::ops::Range;
 
 use win32::capture::Bgra;
-use win32::ocr::Word;
+use win32::ocr::{Line, Word};
 
 /// The words that name a credential, in the languages Motus's people write.
 pub(crate) const SECRET_WORDS: [&str; 10] = [
@@ -25,40 +27,452 @@ pub(crate) const SECRET_WORDS: [&str; 10] = [
     "api_key",
 ];
 
-/// Whether the person turned the mask on, read for each picture. Settings that cannot be read leave it on.
-#[cfg_attr(
-    not(feature = "capture"),
-    allow(dead_code, reason = "used by the screen capture")
-)]
-pub(crate) fn on() -> bool {
-    crate::engine::load().map_or(true, |(_, config)| config.privacy.mask)
-}
+/// The names of fields that hold personal data or a secret, in English, Spanish and Portuguese, found
+/// also at the end of a longer name ("Your passport number:").
+const ANYWHERE: &[&str] = &[
+    // Who the person is.
+    "full name",
+    "first name",
+    "last name",
+    "surname",
+    "nombre completo",
+    "apellido",
+    "apellidos",
+    "nome completo",
+    "sobrenome",
+    "passport",
+    "passport number",
+    "passport no",
+    "pasaporte",
+    "numero de pasaporte",
+    "passaporte",
+    "numero do passaporte",
+    "cpf",
+    "cnpj",
+    "cpf/cnpj",
+    "dni",
+    "nie",
+    "nif",
+    "cuit",
+    "cuil",
+    "curp",
+    "rfc",
+    "ssn",
+    "social security",
+    "social security number",
+    "seguro social",
+    "national id",
+    "id number",
+    "identity document",
+    "documento de identidad",
+    "documento de identidade",
+    "identidad",
+    "identidade",
+    "cedula",
+    "tax id",
+    "ein",
+    "pis",
+    "nis",
+    "titulo de eleitor",
+    "titulo eleitoral",
+    "voter id",
+    "driver license",
+    "driving licence",
+    "driver's license",
+    "driver license number",
+    "licencia de conducir",
+    "cnh",
+    "date of birth",
+    "birth date",
+    "birthday",
+    "dob",
+    "fecha de nacimiento",
+    "data de nascimento",
+    "nascimento",
+    "place of birth",
+    "lugar de nacimiento",
+    "local de nascimento",
+    "naturalidade",
+    "mother's name",
+    "father's name",
+    "mother's maiden name",
+    "nombre de la madre",
+    "nombre del padre",
+    "nome da mae",
+    "nome do pai",
+    "filiacao",
+    "license plate",
+    "matricula",
+    "placa",
+    "signature",
+    "firma",
+    "assinatura",
+    // Where to find them.
+    "home address",
+    "street address",
+    "billing address",
+    "shipping address",
+    "direccion",
+    "domicilio",
+    "endereco",
+    "logradouro",
+    "zip code",
+    "postal code",
+    "postcode",
+    "codigo postal",
+    "cep",
+    "e-mail",
+    "email",
+    "e-mail address",
+    "correo",
+    "correo electronico",
+    "phone",
+    "phone number",
+    "telephone",
+    "mobile",
+    "telefono",
+    "telefone",
+    "celular",
+    "whatsapp",
+    // Money.
+    "card",
+    "card number",
+    "credit card",
+    "debit card",
+    "tarjeta",
+    "numero de tarjeta",
+    "cartao",
+    "numero do cartao",
+    "cvv",
+    "cvc",
+    "security code",
+    "codigo de seguridad",
+    "codigo de seguranca",
+    "expiry",
+    "expiry date",
+    "expiration date",
+    "valid thru",
+    "vencimiento",
+    "validade",
+    "account number",
+    "numero de cuenta",
+    "numero da conta",
+    "conta corrente",
+    "iban",
+    "routing number",
+    "agencia",
+    "pix",
+    "chave pix",
+    "clave pix",
+    // Health.
+    "health plan",
+    "insurance number",
+    "medical record",
+    "diagnosis",
+    "plan de salud",
+    "diagnostico",
+    "plano de saude",
+    "carteirinha",
+    "cartao sus",
+    "blood type",
+    "tipo de sangre",
+    "tipo sanguineo",
+    // Access.
+    "username",
+    "user name",
+    "usuario",
+    "password",
+    "passwd",
+    "passphrase",
+    "pwd",
+    "contrasena",
+    "clave",
+    "senha",
+    "pin",
+    "otp",
+    "one-time code",
+    "verification code",
+    "codigo de verificacion",
+    "codigo de verificacao",
+    "recovery code",
+    "codigo de recuperacion",
+    "codigo de recuperacao",
+    "security answer",
+    "respuesta de seguridad",
+    "resposta de seguranca",
+    "token",
+    "secret",
+    "api key",
+    "private key",
+    "seed phrase",
+];
 
-/// Covers the sensitive data in `shot`, and answers how many data were covered. `Err` when the text
+/// Names of fields that are common words too: only when they are the field's whole name ("Name:", and
+/// not "File name:").
+const WHOLE: &[&str] = &[
+    "name",
+    "nombre",
+    "nome",
+    "address",
+    "rg",
+    "id",
+    "account",
+    "cuenta",
+    "conta",
+    "user",
+    "login",
+    "zip",
+    "tel",
+    "cell",
+    "document",
+    "documento",
+    "city of birth",
+];
+
+/// The widest piece read at once, and how much of it the next one repeats, so that a datum on the
+/// edge is whole in one of them.
+const PIECE: u32 = 3_000;
+const REPEATED: u32 = 600;
+
+/// Covers the sensitive data in `shot`, and answers how many places were covered. `Err` when the text
 /// could not be read, or not all of it: such a picture is never given.
+///
+/// It is read twice, as it is and twice as large: Windows reads small text wrong and skips lines of
+/// it, and not the same ones each time (measured 2026-12-18, `how_small_text_is_read`).
 #[cfg_attr(
     not(feature = "capture"),
     allow(dead_code, reason = "used by the screen capture")
 )]
 pub(crate) fn cover(shot: &mut Bgra) -> Result<usize, String> {
-    let (lines, more) = win32::ocr::read(shot)
-        .map_err(|e| format!("the text of the picture was not read ({e:?})"))?;
-    if more {
-        return Err("the picture has more lines of text than are read at once".to_owned());
-    }
-    let mut covered = 0;
-    for line in &lines {
-        let (places, data) = places(&line.words);
-        covered += data;
-        for place in places {
-            paint(shot, place);
+    let mut found: Vec<[i32; 4]> = Vec::new();
+    let mut left = 0;
+    loop {
+        let piece = cut(shot, left, PIECE);
+        for times in [1, 2] {
+            let (lines, more) = win32::ocr::read(&win32::ocr::enlarged(&piece, times))
+                .map_err(|e| format!("the text of the picture was not read ({e:?})"))?;
+            if more {
+                return Err("the picture has more lines of text than are read at once".to_owned());
+            }
+            for [l, t, r, b] in places(&lines, piece.width.saturating_mul(times)) {
+                let (times, left) = (times.cast_signed(), left.cast_signed());
+                found.push([
+                    l / times + left,
+                    t / times,
+                    r / times + 1 + left,
+                    b / times + 1,
+                ]);
+            }
         }
+        if left + piece.width >= shot.width {
+            break;
+        }
+        left += PIECE - REPEATED;
     }
-    Ok(covered)
+    // Every datum is found in the text before the first is covered.
+    let found = apart(found);
+    for place in &found {
+        paint(shot, *place);
+    }
+    Ok(found.len())
 }
 
-/// The places to cover in one line of text, and how many data they are.
-fn places(words: &[Word]) -> (Vec<[i32; 4]>, usize) {
+/// The columns of `shot` from `left`, at most `width` of them.
+fn cut(shot: &Bgra, left: u32, width: u32) -> Bgra {
+    let width = width.min(shot.width.saturating_sub(left));
+    let row = shot.width as usize * 4;
+    let (from, to) = (left as usize * 4, (left + width) as usize * 4);
+    Bgra {
+        width,
+        height: shot.height,
+        pixels: if row == 0 {
+            Vec::new()
+        } else {
+            shot.pixels
+                .chunks_exact(row)
+                .flat_map(|line| &line[from..to])
+                .copied()
+                .collect()
+        },
+    }
+}
+
+/// The places with those that meet joined into one.
+fn apart(places: Vec<[i32; 4]>) -> Vec<[i32; 4]> {
+    let mut apart: Vec<[i32; 4]> = Vec::with_capacity(places.len());
+    for mut place in places {
+        while let Some(n) = apart.iter().position(|other| {
+            place[0] < other[2] && other[0] < place[2] && place[1] < other[3] && other[1] < place[3]
+        }) {
+            let other = apart.swap_remove(n);
+            place = [
+                place[0].min(other[0]),
+                place[1].min(other[1]),
+                place[2].max(other[2]),
+                place[3].max(other[3]),
+            ];
+        }
+        apart.push(place);
+    }
+    apart
+}
+
+/// The places to cover in a picture `width` wide, from the lines read in it. Windows gives the name of a
+/// field and its value as two lines at times, so the words of one height are put together first.
+fn places(lines: &[Line], width: u32) -> Vec<[i32; 4]> {
+    let mut found = Vec::new();
+    for row in rows(lines) {
+        let height = row
+            .iter()
+            .map(|word| word.place[3] - word.place[1])
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        // Words with a wide space between them are of different columns.
+        let mut start = 0;
+        for end in 1..=row.len() {
+            let far = |gap: i32| gap > height * 3;
+            if end == row.len() || far(row[end].place[0] - row[end - 1].place[2]) {
+                found.extend(of_shape(&row[start..end]));
+                start = end;
+            }
+        }
+        found.extend(after_names(&row, height, width));
+    }
+    found
+}
+
+/// The words of all the lines, those of one height together, each row from left to right.
+fn rows(lines: &[Line]) -> Vec<Vec<Word>> {
+    let mut rows: Vec<Vec<Word>> = Vec::new();
+    let middle = |word: &Word| i32::midpoint(word.place[1], word.place[3]);
+    for word in lines.iter().flat_map(|line| &line.words) {
+        match rows.iter_mut().find(|row| {
+            let [_, top, _, bottom] = row[0].place;
+            (top..bottom).contains(&middle(word))
+                && (word.place[1]..word.place[3]).contains(&middle(&row[0]))
+        }) {
+            Some(row) => row.push(word.clone()),
+            None => rows.push(vec![word.clone()]),
+        }
+    }
+    for row in &mut rows {
+        row.sort_by_key(|word| word.place[0]);
+    }
+    rows
+}
+
+/// What follows the name of a field of the list, as one place from its first word to its last. When
+/// Windows read nothing there, the space where the value would be: it does skip a value at times.
+fn after_names(row: &[Word], height: i32, width: u32) -> Vec<[i32; 4]> {
+    let width = i32::try_from(width).unwrap_or(i32::MAX);
+    let top = row.iter().map(|w| w.place[1]).min().unwrap_or(0);
+    let bottom = row.iter().map(|w| w.place[3]).max().unwrap_or(0);
+    let mut found = Vec::new();
+    for at in 0..row.len() {
+        let text = row[at].text.as_str();
+        // The sign after the name: at the end of its word, alone in the next one, or inside the word when
+        // the value was read joined to it.
+        let (name, joined) = match text.split_once([':', '=']) {
+            Some((name, value)) => (name, !value.trim().is_empty()),
+            None => (text, false),
+        };
+        let signed = text.contains([':', '=']);
+        if !names_a_field(row, at, name, height, signed) {
+            continue;
+        }
+        let from = if joined { at } else { at + 1 };
+        let mut end = from;
+        while end < row.len() {
+            let gap = row[end].place[0] - if end == 0 { 0 } else { row[end - 1].place[2] };
+            // The value may stand in a column of its own, so the first space may be wide.
+            if end > from && gap > height * 3 || end == from && !joined && gap > height * 40 {
+                break;
+            }
+            end += 1;
+        }
+        let value = &row[from.min(end)..end];
+        // With no sign after it the name may be of a sentence: a number has to follow.
+        let digits = value
+            .iter()
+            .flat_map(|w| w.text.chars())
+            .filter(char::is_ascii_digit)
+            .count();
+        if !signed && digits < 4 {
+            continue;
+        }
+        let place = match (value.first(), value.last()) {
+            (Some(first), Some(last)) => [first.place[0], top, last.place[2], bottom],
+            _ => {
+                let next = row.get(at + 1).map_or(width, |w| w.place[0]);
+                let start = row[at].place[2] + height / 2;
+                [
+                    start,
+                    top,
+                    next.min(start.saturating_add(height * 25)).min(width),
+                    bottom,
+                ]
+            }
+        };
+        if place[0] < place[2] {
+            // Its width says how long the datum is: rounded up.
+            let step = height * 3;
+            let wide = (place[2] - place[0] + step - 1) / step * step;
+            found.push([
+                place[0],
+                top,
+                place[0].saturating_add(wide).min(width),
+                bottom,
+            ]);
+        }
+    }
+    found
+}
+
+/// Whether the words of `row` up to `at` (its own part, `last`) are the name of a field of the list.
+/// `signed` says that a `:` or `=` follows. Windows splits a word and changes a letter at times, so
+/// the words are compared joined and with the letters it mixes up made one ([`plain`]).
+fn names_a_field(row: &[Word], at: usize, last: &str, height: i32, signed: bool) -> bool {
+    let mut joined = last.to_owned();
+    let mut first = at;
+    loop {
+        let plain_name = plain(&joined);
+        let starts = first == 0 || row[first].place[0] - row[first - 1].place[2] > height;
+        let is_in = |list: &[&str]| list.iter().any(|name| plain(name) == plain_name);
+        if !plain_name.is_empty() && (is_in(ANYWHERE) || (signed && starts && is_in(WHOLE))) {
+            return true;
+        }
+        if starts || at - first == 7 {
+            return false;
+        }
+        first -= 1;
+        joined.insert_str(0, &row[first].text);
+    }
+}
+
+/// A text as it is compared: small letters with no accent, space or sign, and the letters and digits
+/// Windows takes one for another made the same.
+fn plain(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        plain.push(match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' => 'e',
+            'í' | 'ì' | 'i' | '1' | '|' => 'l',
+            'ó' | 'ò' | 'ô' | 'õ' | '0' => 'o',
+            'ú' | 'ù' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            '5' => 's',
+            c if c.is_alphanumeric() => c,
+            _ => continue,
+        });
+    }
+    plain.replace("cl", "d").replace("rn", "m")
+}
+
+/// The places of the words of one piece of a row that a datum with a known shape touches.
+fn of_shape(words: &[Word]) -> Vec<[i32; 4]> {
     let mut text = Vec::new();
     let mut spans = Vec::with_capacity(words.len());
     for word in words {
@@ -70,7 +484,7 @@ fn places(words: &[Word]) -> (Vec<[i32; 4]>, usize) {
         spans.push(start..text.len());
     }
     let data = sensitive(&text);
-    let places = words
+    words
         .iter()
         .zip(&spans)
         .filter(|(_, span)| {
@@ -78,13 +492,14 @@ fn places(words: &[Word]) -> (Vec<[i32; 4]>, usize) {
                 .any(|datum| datum.start < span.end && span.start < datum.end)
         })
         .map(|(word, _)| word.place)
-        .collect();
-    (places, data.len())
+        .collect()
 }
 
-/// Paints a word's place black, with a margin: what Windows says of a word's box cuts a letter's
-/// edge at times.
+/// Replaces a place, with a margin (what Windows says of a word's box cuts a letter's edge at times), by
+/// blocks of grey chosen by where each block is and by nothing else.
 fn paint(shot: &mut Bgra, [left, top, right, bottom]: [i32; 4]) {
+    const BLOCK: usize = 6;
+    const GREYS: [u8; 5] = [72, 96, 120, 84, 108];
     let margin = (bottom.saturating_sub(top) / 4).max(3);
     let within = |at: i32, side: u32| usize::try_from(at.max(0)).unwrap_or(0).min(side as usize);
     let (x0, x1) = (
@@ -98,8 +513,9 @@ fn paint(shot: &mut Bgra, [left, top, right, bottom]: [i32; 4]) {
     let row = shot.width as usize * 4;
     for y in y0..y1 {
         if let Some(pixels) = shot.pixels.get_mut(y * row + x0 * 4..y * row + x1 * 4) {
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                *pixel = [0, 0, 0, 255];
+            for (x, pixel) in (x0..).zip(pixels.as_chunks_mut::<4>().0) {
+                let grey = GREYS[(x / BLOCK * 7 + y / BLOCK * 3) % GREYS.len()];
+                *pixel = [grey, grey, grey, 255];
             }
         }
     }
@@ -132,7 +548,11 @@ fn emails(text: &[char]) -> Vec<Range<usize>> {
             if start > 1 && text[start - 1] == ' ' {
                 start -= 1;
             }
-            while start > 0 && part(text[start - 1]) {
+            // A space is read beside a point too.
+            let space = |n: usize| {
+                text[n] == ' ' && (n > 0 && text[n - 1] == '.' || text.get(n + 1) == Some(&'.'))
+            };
+            while start > 0 && (part(text[start - 1]) || space(start - 1)) {
                 start -= 1;
             }
             let mut from = at + 1;
@@ -140,7 +560,7 @@ fn emails(text: &[char]) -> Vec<Range<usize>> {
                 from += 1;
             }
             let mut end = from;
-            while end < text.len() && part(text[end]) {
+            while end < text.len() && (part(text[end]) || space(end)) {
                 end += 1;
             }
             let named = text[start..at].iter().any(|c| part(*c));
@@ -233,13 +653,19 @@ fn digit_groups(text: &[char]) -> Vec<Group> {
     for word in text.split(|c| *c == ' ') {
         let digits = word.iter().filter(|c| c.is_ascii_digit()).count();
         let letters = word.iter().filter(|c| c.is_alphabetic()).count();
+        // A word of nothing but digits and letters taken for one is a number whatever its share.
+        let number = digits > letters
+            || word.len() > 2
+                && word
+                    .iter()
+                    .all(|c| c.is_ascii_digit() || "OoIlSB".contains(*c));
         for (n, c) in word.iter().enumerate() {
             let digit = match c {
                 c if c.is_ascii_digit() => Some(*c),
-                'O' | 'o' if digits > letters => Some('0'),
-                'l' | 'I' if digits > letters => Some('1'),
-                'S' if digits > letters => Some('5'),
-                'B' if digits > letters => Some('8'),
+                'O' | 'o' if number => Some('0'),
+                'l' | 'I' if number => Some('1'),
+                'S' if number => Some('5'),
+                'B' if number => Some('8'),
                 _ => None,
             };
             let at = start + n;
@@ -451,32 +877,149 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_covered_word_is_black_and_the_next_one_untouched() {
-        let word = |text: &str, place| Word {
+    /// A word as Windows gives it, 7 pixels a letter and 12 high.
+    fn at(text: &str, left: i32, top: i32) -> Word {
+        let wide = i32::try_from(text.chars().count()).unwrap() * 7;
+        Word {
             text: text.to_owned(),
-            place,
+            place: [left, top, left + wide, top + 12],
+        }
+    }
+
+    /// Each piece of text as a line of its own, the way Windows gives the columns of a form.
+    fn lines(pieces: &[(&str, i32, i32)]) -> Vec<Line> {
+        pieces
+            .iter()
+            .map(|(text, left, top)| {
+                let mut next = *left;
+                let words: Vec<Word> = text
+                    .split(' ')
+                    .map(|part| {
+                        let word = at(part, next, *top);
+                        next = word.place[2] + 7;
+                        word
+                    })
+                    .collect();
+                Line {
+                    text: (*text).to_owned(),
+                    place: [*left, *top, next, *top + 12],
+                    words,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the whole of a word is under one of the places.
+    fn under(places: &[[i32; 4]], word: &Word) -> bool {
+        let [l, t, r, b] = word.place;
+        places
+            .iter()
+            .any(|p| p[0] <= l && p[1] <= t && p[2] >= r && p[3] >= b)
+    }
+
+    /// What Windows read of small text on 2026-12-18 (`how_small_text_is_read`): the value wrong, the name
+    /// split or with a letter changed. The value is covered all the same.
+    #[test]
+    fn what_follows_the_name_of_a_field_is_covered_however_it_was_read() {
+        for (name, value) in [
+            ("Name:", "Ana Example"),
+            ("E-mail :", "ana. examp14examp1e. com"),
+            ("CPF:", "529.982247-25"),
+            ("CPF:", "529.982.247 25"),
+            ("Ca rd :", "5500 eeee"),
+            ("Carcl:", "55(X) (xxx) (xxx)"),
+            ("Phone:", "(11) 91B4-5678"),
+            ("P assword :", "op en -sesame"),
+            ("Passworcl:", "open-sesame"),
+            ("Passport", "ABI 23456"),
+            ("Your passport number:", "AB123456"),
+            ("Contraseña:", "dos palabras"),
+            ("Endereço:", "Rua Exemplo 10"),
+            ("Data de nascimento:", "01/02/1990"),
+        ] {
+            let read = lines(&[(name, 10, 100), (value, 180, 101)]);
+            let found = places(&read, 800);
+            for word in &read[1].words {
+                assert!(under(&found, word), "{name} {value}: {found:?}");
+            }
+            for word in &read[0].words {
+                assert!(!under(&found, word), "{name} itself: {found:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_windows_did_not_read_is_covered_by_its_space() {
+        let found = places(&lines(&[("Card:", 10, 100)]), 800);
+        assert_eq!(found.len(), 1);
+        assert!(found[0][0] < 60 && found[0][2] > 300, "{found:?}");
+        // At the edge of the picture there is no such space.
+        assert!(places(&lines(&[("Card:", 10, 100)]), 45).is_empty());
+        assert!(places(&[], 800).is_empty());
+    }
+
+    #[test]
+    fn names_that_are_not_of_personal_data_cover_nothing() {
+        for text in [
+            "File name: report",
+            "Order: 3 items",
+            "City: Sample Town",
+            "the card was sent",
+            "Name Size Type",
+            ":",
+            "= 59",
+        ] {
+            assert!(places(&lines(&[(text, 10, 100)]), 800).is_empty(), "{text}");
+        }
+        // Nor does a name reach the row below it.
+        let found = places(&lines(&[("CPF:", 10, 100), ("Sample Town", 10, 130)]), 800);
+        assert!(found.iter().all(|p| p[3] <= 112), "{found:?}");
+    }
+
+    #[test]
+    fn the_pattern_does_not_depend_on_what_it_covers() {
+        let covered = |fill: u8| {
+            let mut shot = Bgra {
+                width: 100,
+                height: 30,
+                pixels: vec![200; 100 * 30 * 4],
+            };
+            for y in 10..20 {
+                shot.pixels[(y * 100 + 40) * 4..(y * 100 + 80) * 4].fill(fill);
+            }
+            paint(&mut shot, [40, 10, 80, 20]);
+            shot
         };
-        let words = [
-            word("mail", [0, 10, 20, 20]),
-            word("a@example.com", [40, 10, 80, 20]),
-        ];
-        let (places, data) = places(&words);
-        assert_eq!(
-            (places.as_slice(), data),
-            ([[40, 10, 80, 20]].as_slice(), 1)
-        );
-        let mut shot = Bgra {
-            width: 100,
-            height: 30,
-            pixels: vec![200; 100 * 30 * 4],
-        };
-        paint(&mut shot, places[0]);
-        let at = |x: usize, y: usize| shot.pixels[(y * 100 + x) * 4];
-        assert_eq!((at(10, 15), at(60, 15), at(37, 7)), (200, 0, 0));
+        let (one, other) = (covered(0), covered(255));
+        assert!(one.pixels == other.pixels);
+        let at = |x: usize, y: usize| one.pixels[(y * 100 + x) * 4];
         assert_eq!((at(36, 15), at(60, 6), at(60, 23)), (200, 200, 200));
+        assert!(at(37, 7) != 200 && at(82, 22) != 200);
         // Past every edge of the picture.
+        let mut shot = one;
         paint(&mut shot, [-50, -50, 5000, 5000]);
-        assert!(shot.pixels.as_chunks::<4>().0.iter().all(|p| p[0] == 0));
+        assert!(shot.pixels.as_chunks::<4>().0.iter().all(|p| p[0] != 200));
+    }
+
+    #[test]
+    fn a_wide_picture_is_cut_in_pieces_that_overlap() {
+        let shot = Bgra {
+            width: 5,
+            height: 2,
+            pixels: (0..40).collect(),
+        };
+        let piece = cut(&shot, 3, 4);
+        assert_eq!((piece.width, piece.height), (2, 2));
+        assert_eq!(
+            piece.pixels,
+            [
+                12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39
+            ]
+        );
+        assert_eq!(cut(&shot, 9, 4).width, 0);
+        assert_eq!(
+            apart(vec![[0, 0, 10, 10], [20, 0, 30, 10], [5, 5, 25, 8]]),
+            [[0, 0, 30, 10]]
+        );
     }
 }

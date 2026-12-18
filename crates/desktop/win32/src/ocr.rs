@@ -49,6 +49,41 @@ pub fn read(image: &Bgra) -> Result<(Vec<Line>, bool), OcrError> {
         )))
 }
 
+/// The picture `times` larger on each side, smoothly. Windows reads small text wrong, and larger it
+/// reads it better.
+pub fn enlarged(image: &Bgra, times: u32) -> Bgra {
+    let (width, height) = (image.width as usize, image.height as usize);
+    let times = times.max(1) as usize;
+    let mut pixels = Vec::with_capacity(image.pixels.len() * times * times);
+    // Where a point of the large side falls on the small one: the two pixels around it and how much
+    // of the second, in parts of 2 * times.
+    let between = |at: usize, side: usize| {
+        let twice = (2 * at + 1).saturating_sub(times);
+        let (first, part) = (twice / (2 * times), twice % (2 * times));
+        (first.min(side - 1), (first + 1).min(side - 1), part)
+    };
+    let columns: Vec<_> = (0..width * times).map(|x| between(x, width)).collect();
+    let whole = 2 * times;
+    for y in 0..height * times {
+        let (y0, y1, down) = between(y, height);
+        for (x0, x1, right) in &columns {
+            for channel in 0..4 {
+                let of =
+                    |x: usize, y: usize| usize::from(image.pixels[(y * width + x) * 4 + channel]);
+                let top = of(*x0, y0) * (whole - right) + of(*x1, y0) * right;
+                let low = of(*x0, y1) * (whole - right) + of(*x1, y1) * right;
+                let mixed = (top * (whole - down) + low * down) / (whole * whole);
+                pixels.push(u8::try_from(mixed).unwrap_or(u8::MAX));
+            }
+        }
+    }
+    Bgra {
+        width: image.width * times as u32,
+        height: image.height * times as u32,
+        pixels,
+    }
+}
+
 /// The tags of the OCR languages Windows has installed (`en-US`, ...); empty when there is none
 /// or they cannot be listed.
 pub fn languages() -> Vec<String> {
@@ -158,6 +193,25 @@ mod tests {
 
     /// A white picture with `text` drawn in black, in memory: no window and nothing of the screen.
     fn drawn(text: &str, width: i32, height: i32) -> Bgra {
+        drawn_as(
+            text,
+            width,
+            height,
+            56,
+            windows::core::w!("Segoe UI"),
+            false,
+        )
+    }
+
+    /// [`drawn`], in a font `size` pixels high, its lines one under the other; `dark`, light on dark.
+    fn drawn_as(
+        text: &str,
+        width: i32,
+        height: i32,
+        size: i32,
+        face: windows::core::PCWSTR,
+        dark: bool,
+    ) -> Bgra {
         use windows::Win32::Foundation::{COLORREF, RECT};
         use windows::Win32::Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
@@ -185,9 +239,13 @@ mod tests {
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
             let section = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
                 .expect("a DIB section");
-            std::slice::from_raw_parts_mut(bits.cast::<u8>(), count).fill(255);
+            std::slice::from_raw_parts_mut(bits.cast::<u8>(), count).fill(if dark {
+                39
+            } else {
+                255
+            });
             let font = CreateFontW(
-                56,
+                size,
                 0,
                 0,
                 0,
@@ -200,12 +258,17 @@ mod tests {
                 FONT_CLIP_PRECISION(0),
                 FONT_QUALITY(4),
                 0,
-                windows::core::w!("Segoe UI"),
+                face,
             );
             let old_bitmap = SelectObject(dc, section.into());
             let old_font = SelectObject(dc, font.into());
-            SetBkColor(dc, COLORREF(0x00FF_FFFF));
-            SetTextColor(dc, COLORREF(0));
+            let (ink, paper) = if dark {
+                (0x00FF_FFFF, 0x0027_2727)
+            } else {
+                (0, 0x00FF_FFFF)
+            };
+            SetBkColor(dc, COLORREF(paper));
+            SetTextColor(dc, COLORREF(ink));
             let mut wide: Vec<u16> = text.encode_utf16().collect();
             let mut rect = RECT {
                 left: 20,
@@ -213,7 +276,16 @@ mod tests {
                 right: width - 20,
                 bottom: height - 20,
             };
-            DrawTextW(dc, &mut wide, &mut rect, DT_LEFT | DT_SINGLELINE);
+            DrawTextW(
+                dc,
+                &mut wide,
+                &mut rect,
+                if text.contains('\n') {
+                    DT_LEFT
+                } else {
+                    DT_LEFT | DT_SINGLELINE
+                },
+            );
             let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), count).to_vec();
             SelectObject(dc, old_font);
             SelectObject(dc, old_bitmap);
@@ -254,6 +326,31 @@ mod tests {
             pixels: vec![255; 200 * 100 * 4],
         };
         assert_eq!(read(&blank).expect("a reading"), (Vec::new(), false));
+    }
+
+    #[test]
+    #[ignore = "prints how Windows reads small text, as it is and enlarged; a measurement"]
+    fn how_small_text_is_read() {
+        let form = "Name:        Ana Example\nE-mail:      ana.example@example.com\nCPF:         529.982.247-25\nCard:        4111 1111 1111 1111\nCard:        5500 0000 0000 0004\nPhone:       (11) 91234-5678\nPassword:    open-sesame\nPassport:    AB123456\nCity:        Sample Town\nOrder:       2026-12-18, 3 items";
+        for (face, name) in [
+            (windows::core::w!("Consolas"), "Consolas"),
+            (windows::core::w!("Segoe UI"), "Segoe UI"),
+        ] {
+            for (size, dark) in [(-13, true), (-13, false), (-16, true)] {
+                let shot = drawn_as(form, 500, 280, size, face, dark);
+                for times in [1, 2, 3] {
+                    let start = std::time::Instant::now();
+                    let (lines, _) = read(&enlarged(&shot, times)).expect("a reading");
+                    println!(
+                        "== {name} {size} dark={dark} x{times} {} ms",
+                        start.elapsed().as_millis()
+                    );
+                    for line in lines {
+                        println!("{:?} {}", line.place, line.text);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

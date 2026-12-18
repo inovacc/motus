@@ -6834,7 +6834,6 @@ async fn screen_capture_for_operation(
             (false, true) => Some(1024),
             (false, false) => None,
         }),
-        mask: crate::mask::on(),
     };
     let (mut png, mut meta) = match d.capture(request, caller.clone()).await {
         CaptureOutcome::Taken { png, meta } => (png, meta),
@@ -7238,7 +7237,6 @@ pub(crate) async fn wait_change(
         window: w.window,
         region: w.region.map(|r| (r.x, r.y, r.width, r.height)),
         max_side: None,
-        mask: false,
     };
     ToolOutcome::of(d.wait_change(request, w.timeout_ms, caller.clone()).await)
 }

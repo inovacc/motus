@@ -101,11 +101,6 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<SightCommand>,
     },
-    /// The mask over sensitive data in the pictures Motus takes (off unless turned on here). Without an action, the state.
-    Mask {
-        #[command(subcommand)]
-        action: Option<MaskCommand>,
-    },
     /// Show the configuration in effect and where it lives.
     Config,
     /// The debugger mode: whether Motus records its model calls (debug.record_prompts), where, and how many records there are.
@@ -399,27 +394,6 @@ impl SightCommand {
         match self {
             Self::Show => Some(true),
             Self::Hide => Some(false),
-            Self::Status => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Subcommand)]
-pub enum MaskCommand {
-    /// Cover e-mail addresses, cards, CPF, CNPJ, telephones and keys; the next picture is taken with it.
-    On,
-    /// Stop covering them (the default).
-    Off,
-    /// Say whether it is on.
-    Status,
-}
-
-impl MaskCommand {
-    /// What to turn it to; `None` only asks.
-    pub fn on(self) -> Option<bool> {
-        match self {
-            Self::On => Some(true),
-            Self::Off => Some(false),
             Self::Status => None,
         }
     }
