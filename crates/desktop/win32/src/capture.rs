@@ -1,4 +1,4 @@
-//! Screen capture through GDI. [`capture`] copies the screen (`BitBlt` from the screen DC): it
+//! Screen cashot.pixels.as_chunks::<4>().0.iter().map(|p| &p[..3])ixels.as_chunks::<4>().0.iter().map(|p| &p[..3])ture through GDI. [`capture`] copies the screen (`BitBlt` from the screen DC): it
 //! reads what is on screen, so a window covered by another shows the cover.
 //! [`capture_window`] asks one window for its own picture (`PrintWindow`), covered or not.
 //! Minimized windows and DRM-protected content come out black or absent. Windows Graphics
