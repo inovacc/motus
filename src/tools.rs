@@ -6672,6 +6672,7 @@ async fn look(
     operation_id: &str,
     mission_budget: Option<&MissionAiBudget>,
     vision_route: Option<&str>,
+    most_tokens: u32,
 ) -> Result<crate::ai::Answer, crate::ai::AiError> {
     use base64::Engine as _;
     let loaded = crate::engine::load().map_err(|e| e.to_string());
@@ -6699,11 +6700,11 @@ async fn look(
         ] }),
     ];
     let reservation = mission_budget
-        .map(|budget| budget.begin_request(LOOK_TOKENS, MissionAiModality::Visual))
+        .map(|budget| budget.begin_request(most_tokens, MissionAiModality::Visual))
         .transpose()?;
     let max_output_tokens = reservation
         .as_ref()
-        .map_or(LOOK_TOKENS, MissionAiReservation::output_allowance);
+        .map_or(most_tokens, MissionAiReservation::output_allowance);
     let operation = look_id(operation_id);
     let answer = tokio::task::spawn_blocking(move || {
         client.chat(&operation, &messages, &[], max_output_tokens)
@@ -6735,6 +6736,19 @@ fn look_id(operation_id: &str) -> String {
 /// The most a model answers about a picture, its thinking included: at 700 a question over the grid
 /// was all thinking and no answer (BUG-243).
 const LOOK_TOKENS: u32 = 2_000;
+/// The same for a question over the grid: five keys asked at once spent all 2,000 on thinking and
+/// answered nothing (BUG-254). Only what is used is paid for.
+const GRID_LOOK_TOKENS: u32 = 8_000;
+
+/// The most one picture question may answer.
+fn look_tokens(gridded: bool) -> u32 {
+    if gridded {
+        GRID_LOOK_TOKENS
+    } else {
+        LOOK_TOKENS
+    }
+}
+
 /// The most changed pixels per thousand a caller may still call unchanged.
 const MOST_UNCHANGED_PER_THOUSAND: u32 = 50;
 /// How many of the last pictures Motus holds to measure a later one against.
@@ -6978,6 +6992,7 @@ async fn screen_capture_for_operation(
             operation_id,
             mission_budget.map(Arc::as_ref),
             vision_route,
+            look_tokens(gridded),
         )
         .await
         {
