@@ -1044,6 +1044,9 @@ fn text_seen(window: i64, capture: &Value, from_line: usize) -> Value {
             seen["note"] = capture["note"].clone();
         }
     }
+    if let Some(note) = capture["masked_note"].as_str() {
+        seen["masked_note"] = json!(note);
+    }
     // An acquisition keeps the whole reading under an id; the model names its lines by it.
     if let Some(id) = capture["reading_id"].as_str() {
         seen["reading_id"] = json!(id);

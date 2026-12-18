@@ -596,8 +596,8 @@ fn beside(shot: &Bgra, place: [i32; 4], all: &[[i32; 4]]) -> [u8; 3] {
     [
         (left.saturating_sub(1), middle),
         (right, middle),
-        (left, top.saturating_sub(1)),
-        (left, bottom),
+        (left.max(0), top.saturating_sub(1)),
+        (left.max(0), bottom),
     ]
     .into_iter()
     .filter(|(x, y)| {
