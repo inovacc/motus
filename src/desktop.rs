@@ -2044,6 +2044,17 @@ fn read_back(before: Option<&uia::Focused>, typed: &str) -> &'static str {
         if now.pid != before.pid || now.class != before.class {
             return "focus_moved";
         }
+        // A console's reading is its whole buffer (BUG-229).
+        if verify::CONSOLE_CLASSES.contains(&before.class.as_str()) {
+            let Some((was, is)) = before.text.as_deref().zip(now.text.as_deref()) else {
+                return "not_available";
+            };
+            verdict = verify::check_console(was, is, typed);
+            if verdict == verify::Verdict::Verified {
+                break;
+            }
+            continue;
+        }
         // Both readings: the text range, and the value a map counts (BUG-140).
         let Some(v) = verify::check_readings(
             before.text.as_deref().zip(now.text.as_deref()),

@@ -1883,6 +1883,16 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
             report["agent"]["name"].as_str().unwrap_or("-"), usage["model_calls"], usage["input_tokens"], usage["output_tokens"],
             numbers["tool_calls"], numbers["tool_calls_not_ok"], numbers["recovered"], numbers["model_ms"], report["elapsed_ms"]
         ));
+        // Each model call with its tokens and time (BUG-228): which calls grew the run.
+        for (at, call) in usage["calls"].as_array().into_iter().flatten().enumerate() {
+            out.push(format!(
+                "  model call {:>2}: {} + {} tokens, {} ms",
+                at + 1,
+                call["input_tokens"],
+                call["output_tokens"],
+                call["ms"]
+            ));
+        }
     }
     for step in operation["steps"].as_array().into_iter().flatten() {
         let body = &step["step"];
@@ -2543,6 +2553,28 @@ mod operation_tests {
                 .any(|l| l.contains("secret line") || l.contains("\"equals\":\"")),
             "{lines:?}"
         );
+    }
+
+    /// BUG-228: warden could not read the tokens of each model call; `operations show` lists them
+    /// under the totals, in order, counts only.
+    #[test]
+    fn an_operation_lists_each_model_call_with_its_tokens() {
+        let operation = serde_json::json!({
+            "operation_id": "op2", "objective": "x", "state": "failed", "code": "token_limit", "steps": [],
+            "report": { "agent": { "name": "default" }, "elapsed_ms": 50,
+                "usage": { "model_calls": 2, "input_tokens": 30, "output_tokens": 5, "calls": [
+                    { "ms": 10, "input_tokens": 12, "output_tokens": 2 },
+                    { "ms": 20, "input_tokens": 18, "output_tokens": 3 } ] },
+                "numbers": {} },
+        });
+        let lines = super::operation_lines(&operation);
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with("agent default"))
+            .expect("the totals line");
+        assert_eq!(lines[at + 1], "  model call  1: 12 + 2 tokens, 10 ms");
+        assert_eq!(lines[at + 2], "  model call  2: 18 + 3 tokens, 20 ms");
+        assert_eq!(lines.len(), at + 3, "{lines:?}");
     }
 
     #[test]
