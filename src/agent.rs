@@ -1583,6 +1583,8 @@ struct Run<'a, W> {
     skipped: u32,
     /// Credential-shaped values left out of what the model told its caller (BUG-069).
     secrets_withheld: usize,
+    /// The personal data the model got names for.
+    names: crate::mask::Names,
     /// A `give_up` with no reason was refused once already (BUG-127).
     asked_for_reason: bool,
     /// The runs of other agents this objective started.
@@ -5012,6 +5014,7 @@ pub async fn run_as<M: Model, W: World>(
         empty_asks: std::collections::HashMap::new(),
         skipped: 0,
         secrets_withheld: 0,
+        names: crate::mask::Names::default(),
         asked_for_reason: false,
         started: 0,
         steps: Vec::new(),
@@ -5242,6 +5245,9 @@ pub async fn run_as<M: Model, W: World>(
             } else {
                 call
             };
+            let mut own = call.clone();
+            state.names.restore_selectors(&mut own.arguments);
+            let call = &own;
             // An act on a named window: its picture is taken before (unless Motus holds one) and
             // compared after, so an act that changed nothing says so (M-50). The pictures stay in Motus.
             // Only where the act may run: never reading only, browsing or acquiring.
@@ -6384,6 +6390,10 @@ pub async fn run_as<M: Model, W: World>(
             } else {
                 call.arguments["window"].clone()
             };
+            // The model gets names in place of personal data and secrets; what Motus compares and acts on
+            // keeps the report as it is (BUG-259).
+            let mut private = report.clone();
+            state.names.hide(&mut private);
             // A reading that answered what the last one of its tool and window did: the step says
             // so, and the model gets one line for it (BUG-131, BUG-133).
             let same_reading = code == "ok"
@@ -6392,7 +6402,7 @@ pub async fn run_as<M: Model, W: World>(
                     &readings,
                     &call.name,
                     &read_of,
-                    &for_model(&report),
+                    &for_model(&private),
                 );
             if same_reading {
                 step["same_as_last_reading"] = json!(true);
@@ -6559,7 +6569,10 @@ pub async fn run_as<M: Model, W: World>(
                 elevated.remove(&None);
                 last_elevated = None;
             }
-            let mut content = for_model(&report);
+            // Again, with what the report gained since; a datum keeps its name.
+            let mut private = report.clone();
+            state.names.hide(&mut private);
+            let mut content = for_model(&private);
             if code == "ok" {
                 if same_reading {
                     // Nothing changed since the last reading of this kind: it stays, and this one
