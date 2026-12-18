@@ -1069,10 +1069,11 @@ pub(crate) struct Names {
 
 #[cfg(feature = "server")]
 impl Names {
-    /// What of a report is Motus's own words, or an id: never screen content.
+    /// What of a report is an id or a word of a fixed list: never screen content. A reason is not among
+    /// them: it may repeat what it was given (Codex).
     const OF_MOTUS: &[&str] = &[
-        "status", "code", "detail", "note", "kind", "actions", "cell", "reader", "process",
-        "program", "state", "space", "method", "path",
+        "status", "code", "kind", "actions", "cell", "reader", "process", "program", "state",
+        "space", "method", "path",
     ];
 
     /// Gives every sensitive datum in the texts of `report` its name.
@@ -1089,11 +1090,7 @@ impl Names {
                     .filter(|name| is_a_field(name))
                     .map(str::to_owned);
                 for (key, value) in fields.iter_mut() {
-                    if Self::OF_MOTUS.contains(&key.as_str())
-                        || key.ends_with("id")
-                        || key.ends_with("_note")
-                        || key.ends_with("_reason")
-                    {
+                    if Self::OF_MOTUS.contains(&key.as_str()) || key.ends_with("id") {
                         continue;
                     }
                     match (key.as_str(), &mut *value, &field) {
@@ -1148,6 +1145,14 @@ impl Names {
     /// The text with the name of each datum in its place: what follows the name of a field, on its line
     /// or under it, and what has a known shape.
     pub(crate) fn hide_text(&mut self, text: &str) -> String {
+        // A datum already named is known wherever it stands again; a short one could be part of a word.
+        let mut known = text.to_owned();
+        for (name, datum) in &self.given {
+            if datum.chars().count() >= 5 {
+                known = known.replace(datum.as_str(), name);
+            }
+        }
+        let text = known.as_str();
         // As it would stand on a screen: a character eight wide, a line sixteen high.
         const WIDE: usize = 8;
         const LINE: usize = 16;
@@ -1347,6 +1352,14 @@ mod tests {
         // The same datum keeps its name, and a text already told stays as it is.
         assert_eq!(names.hide_text("to ana@example.com"), "to [E_MAIL_1]");
         assert_eq!(names.hide_text(&told), told);
+        assert_eq!(
+            names.hide_text("no field holds hunter two"),
+            "no field holds [SENHA_1]"
+        );
+        let mut refused =
+            serde_json::json!({ "code": "not_found", "detail": "no hunter two here" });
+        names.hide(&mut refused);
+        assert_eq!(refused["detail"], "no [SENHA_1] here");
         for plain in ["", "\n", "Save", "File name: notes.txt", ":", "12"] {
             assert_eq!(names.hide_text(plain), plain);
         }

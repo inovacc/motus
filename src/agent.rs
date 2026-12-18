@@ -6206,7 +6206,7 @@ pub async fn run_as<M: Model, W: World>(
             if step["status"] != "completed"
                 && let Some(why) = step_reason(&report)
             {
-                step["detail"] = json!(why);
+                step["detail"] = json!(state.names.hide_text(&why));
             }
             // What a map held, by counts only, so a missing control can be told from a reading
             // that did not look for it (BUG-128).
