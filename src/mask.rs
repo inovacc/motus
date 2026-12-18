@@ -322,13 +322,10 @@ fn apart(places: Vec<[i32; 4]>) -> Vec<[i32; 4]> {
 /// field and its value as two lines at times, so the words of one height are put together first.
 fn places(lines: &[Line], width: u32) -> Vec<[i32; 4]> {
     let mut found = Vec::new();
-    for row in rows(lines) {
-        let height = row
-            .iter()
-            .map(|word| word.place[3] - word.place[1])
-            .max()
-            .unwrap_or(0)
-            .max(1);
+    let mut rows = rows(lines);
+    rows.sort_by_key(|row| row[0].place[1]);
+    for (n, row) in rows.iter().enumerate() {
+        let height = height_of(row);
         // Words with a wide space between them are of different columns.
         let mut start = 0;
         for end in 1..=row.len() {
@@ -338,9 +335,22 @@ fn places(lines: &[Line], width: u32) -> Vec<[i32; 4]> {
                 start = end;
             }
         }
-        found.extend(after_names(&row, height, width));
+        found.extend(after_names(
+            row,
+            rows.get(n + 1).map(Vec::as_slice),
+            height,
+            width,
+        ));
     }
     found
+}
+
+fn height_of(row: &[Word]) -> i32 {
+    row.iter()
+        .map(|word| word.place[3] - word.place[1])
+        .max()
+        .unwrap_or(0)
+        .max(1)
 }
 
 /// The words of all the lines, those of one height together, each row from left to right.
@@ -365,7 +375,8 @@ fn rows(lines: &[Line]) -> Vec<Vec<Word>> {
 
 /// What follows the name of a field of the list, as one place from its first word to its last. When
 /// Windows read nothing there, the space where the value would be: it does skip a value at times.
-fn after_names(row: &[Word], height: i32, width: u32) -> Vec<[i32; 4]> {
+/// The value may stand under its name too, so the text right below it goes with that space.
+fn after_names(row: &[Word], below: Option<&[Word]>, height: i32, width: u32) -> Vec<[i32; 4]> {
     let width = i32::try_from(width).unwrap_or(i32::MAX);
     let top = row.iter().map(|w| w.place[1]).min().unwrap_or(0);
     let bottom = row.iter().map(|w| w.place[3]).max().unwrap_or(0);
@@ -379,15 +390,23 @@ fn after_names(row: &[Word], height: i32, width: u32) -> Vec<[i32; 4]> {
             None => (text, false),
         };
         let signed = text.contains([':', '=']);
-        if !names_a_field(row, at, name, height, signed) {
+        let Some(first) = names_a_field(row, at, name, height, signed) else {
             continue;
-        }
+        };
         let from = if joined { at } else { at + 1 };
         let mut end = from;
         while end < row.len() {
             let gap = row[end].place[0] - if end == 0 { 0 } else { row[end - 1].place[2] };
             // The value may stand in a column of its own, so the first space may be wide.
             if end > from && gap > height * 3 || end == from && !joined && gap > height * 40 {
+                break;
+            }
+            // The name of the next field ends this one.
+            if let Some((name, _)) = row[end].text.split_once([':', '='])
+                && let Some(next) = names_a_field(row, end, name, height, true)
+                && next > at
+            {
+                end = next.max(from);
                 break;
             }
             end += 1;
@@ -407,10 +426,11 @@ fn after_names(row: &[Word], height: i32, width: u32) -> Vec<[i32; 4]> {
             _ => {
                 let next = row.get(at + 1).map_or(width, |w| w.place[0]);
                 let start = row[at].place[2] + height / 2;
+                found.extend(below.and_then(|below| under_name(row, first, at, below, height)));
                 [
                     start,
                     top,
-                    next.min(start.saturating_add(height * 25)).min(width),
+                    next.min(start.saturating_add(height * 60)).min(width),
                     bottom,
                 ]
             }
@@ -419,21 +439,51 @@ fn after_names(row: &[Word], height: i32, width: u32) -> Vec<[i32; 4]> {
             // Its width says how long the datum is: rounded up.
             let step = height * 3;
             let wide = (place[2] - place[0] + step - 1) / step * step;
-            found.push([
-                place[0],
-                top,
-                place[0].saturating_add(wide).min(width),
-                bottom,
-            ]);
+            let next = row.get(end).map_or(width, |word| word.place[0]);
+            let right = place[0].saturating_add(wide).min(next).min(width);
+            found.push([place[0], top, right.max(place[2]), bottom]);
         }
     }
     found
 }
 
-/// Whether the words of `row` up to `at` (its own part, `last`) are the name of a field of the list.
+/// The text right under the name of a field, when it is close, starts where the name does and is not the
+/// name of another field.
+fn under_name(
+    row: &[Word],
+    first: usize,
+    at: usize,
+    below: &[Word],
+    height: i32,
+) -> Option<[i32; 4]> {
+    let (left, right) = (row[first].place[0] - height, row[at].place[2]);
+    let from = below
+        .iter()
+        .position(|word| word.place[2] > left && word.place[0] < right)?;
+    if below[from].place[1] - row[at].place[3] > height * 2 {
+        return None;
+    }
+    let mut end = from + 1;
+    while end < below.len() && below[end].place[0] - below[end - 1].place[2] <= height * 3 {
+        end += 1;
+    }
+    let value = &below[from..end];
+    if value.iter().any(|word| word.text.ends_with([':', '='])) {
+        return None;
+    }
+    Some([
+        value[0].place[0],
+        value.iter().map(|w| w.place[1]).min()?,
+        value[value.len() - 1].place[2],
+        value.iter().map(|w| w.place[3]).max()?,
+    ])
+}
+
+/// The first of the words of `row` up to `at` (its own part, `last`) that are the name of a field of the
+/// list; `None` when they are not one.
 /// `signed` says that a `:` or `=` follows. Windows splits a word and changes a letter at times, so
 /// the words are compared joined and with the letters it mixes up made one ([`plain`]).
-fn names_a_field(row: &[Word], at: usize, last: &str, height: i32, signed: bool) -> bool {
+fn names_a_field(row: &[Word], at: usize, last: &str, height: i32, signed: bool) -> Option<usize> {
     let mut joined = last.to_owned();
     let mut first = at;
     loop {
@@ -441,10 +491,10 @@ fn names_a_field(row: &[Word], at: usize, last: &str, height: i32, signed: bool)
         let starts = first == 0 || row[first].place[0] - row[first - 1].place[2] > height;
         let is_in = |list: &[&str]| list.iter().any(|name| plain(name) == plain_name);
         if !plain_name.is_empty() && (is_in(ANYWHERE) || (signed && starts && is_in(WHOLE))) {
-            return true;
+            return Some(first);
         }
         if starts || at - first == 7 {
-            return false;
+            return None;
         }
         first -= 1;
         joined.insert_str(0, &row[first].text);
@@ -972,9 +1022,31 @@ mod tests {
         ] {
             assert!(places(&lines(&[(text, 10, 100)]), 800).is_empty(), "{text}");
         }
-        // Nor does a name reach the row below it.
-        let found = places(&lines(&[("CPF:", 10, 100), ("Sample Town", 10, 130)]), 800);
-        assert!(found.iter().all(|p| p[3] <= 112), "{found:?}");
+    }
+
+    #[test]
+    fn a_value_under_its_name_is_covered_and_the_next_name_is_not() {
+        let read = lines(&[("Password:", 10, 100), ("open sesame", 10, 118)]);
+        let found = places(&read, 800);
+        assert!(read[1].words.iter().all(|w| under(&found, w)), "{found:?}");
+        // A list of names with their values beside them, not read: no name is covered.
+        let read = lines(&[
+            ("CPF:", 10, 100),
+            ("Card:", 10, 118),
+            ("Town square", 10, 180),
+        ]);
+        let found = places(&read, 800);
+        assert!(!under(&found, &read[1].words[0]), "{found:?}");
+        assert!(!under(&found, &read[2].words[0]), "{found:?}");
+        // Two fields on one row: each value, and not the name between them.
+        let read = lines(&[("CPF: 529 Phone: 555-0100", 10, 100)]);
+        let found = places(&read, 800);
+        let words = &read[0].words;
+        assert!(
+            under(&found, &words[1]) && under(&found, &words[3]),
+            "{found:?}"
+        );
+        assert!(!under(&found, &words[2]), "{found:?}");
     }
 
     #[test]
