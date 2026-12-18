@@ -82,6 +82,10 @@ pub fn check_readings(
 /// operation 0050a940 of 2026-12-17) and the classic console's window.
 pub const CONSOLE_CLASSES: [&str; 2] = ["TermControl", "ConsoleWindowClass"];
 
+/// How much may follow the typed line at the end of a console's buffer, whitespace left out: a
+/// suggestion PSReadLine draws after the cursor, a prompt's right part.
+const CONSOLE_TAIL_BYTES: usize = 256;
+
 /// A console's text after typing (BUG-229). Its reading is the whole screen buffer: a long line
 /// wraps, padding fills each row, and the shell may draw a suggestion after the cursor, so the
 /// buffer is never the old one with the typed text inserted. The typed text is held when it
@@ -95,7 +99,14 @@ pub fn check_console(before: &str, after: &str, typed: &str) -> Verdict {
         return Verdict::Mismatch;
     }
     let (before, after) = (bare(before), bare(after));
-    if after.matches(typed.as_str()).count() > before.matches(typed.as_str()).count() {
+    // And its last copy sits at the end of the buffer, where the cursor is: an older copy
+    // further up, or one in output, is not the line just typed (Codex). What may follow it there
+    // is a suggestion the shell draws, which is short.
+    let at_the_end = after
+        .rfind(typed.as_str())
+        .is_some_and(|at| after.len() - (at + typed.len()) <= CONSOLE_TAIL_BYTES);
+    if at_the_end && after.matches(typed.as_str()).count() > before.matches(typed.as_str()).count()
+    {
         Verdict::Verified
     } else {
         Verdict::Mismatch
@@ -126,6 +137,9 @@ mod tests {
         assert_eq!(check_console(&once, &once, typed), Verdict::Mismatch);
         let twice = format!("{once}{typed}");
         assert_eq!(check_console(&once, &twice, typed), Verdict::Verified);
+        // A copy that is not at the end, where the cursor is (output after it): not the line typed.
+        let in_output = format!("PS C:\\> \r\n{typed}\r\n{}", "output line\r\n".repeat(40));
+        assert_eq!(check_console(before, &in_output, typed), Verdict::Mismatch);
         // Nothing to look for: not held.
         assert_eq!(
             check_console(before, "PS C:\\> x", " \r\n"),

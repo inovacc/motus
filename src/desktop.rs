@@ -2046,7 +2046,13 @@ fn read_back(before: Option<&uia::Focused>, typed: &str) -> &'static str {
         }
         // A console's reading is its whole buffer (BUG-229).
         if verify::CONSOLE_CLASSES.contains(&before.class.as_str()) {
-            let Some((was, is)) = before.text.as_deref().zip(now.text.as_deref()) else {
+            // The text range, or the value where the console gives only that (Codex).
+            let reading = before
+                .text
+                .as_deref()
+                .zip(now.text.as_deref())
+                .or_else(|| before.value.as_deref().zip(now.value.as_deref()));
+            let Some((was, is)) = reading else {
                 return "not_available";
             };
             verdict = verify::check_console(was, is, typed);
