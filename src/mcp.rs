@@ -132,6 +132,10 @@ pub struct InspectArgs {
     /// A window id returned by windows_list.
     #[serde(alias = "window_id")]
     pub window: i64,
+    /// Words of a name: the answer then holds only the controls and elements whose name or text has
+    /// every one of them, from the whole window, its part past the first 200 elements included.
+    #[serde(default)]
+    pub find: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

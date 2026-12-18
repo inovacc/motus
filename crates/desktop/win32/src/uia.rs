@@ -236,6 +236,11 @@ pub struct Elements {
 pub const MAX_ELEMENTS: usize = 200;
 pub const MAX_DEPTH: u32 = 12;
 pub const WALK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+/// What a search by name lists at most, how deep it goes and how long it looks: it passes every
+/// element and keeps only those whose name matches, so it is not cut where a map is (BUG-235).
+pub const MAX_FOUND: usize = 50;
+pub const FIND_DEPTH: u32 = 60;
+pub const FIND_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
 /// The most characters of a value kept.
 pub const MAX_VALUE_CHARS: usize = 2000;
 
@@ -398,6 +403,87 @@ pub fn mark(control: isize, on: bool) -> bool {
 /// control view. Read-only. The caller has already checked that the window exists, answers and
 /// is not elevated.
 pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, Error> {
+    let look = Look {
+        until: std::time::Instant::now() + WALK_BUDGET,
+        most: MAX_ELEMENTS,
+        depth: MAX_DEPTH,
+        words: Vec::new(),
+    };
+    read_elements(window, &look)
+}
+
+/// The elements of a window whose name holds every word of `words`, whatever their case and
+/// accents, from its whole tree and not only from its first [`MAX_ELEMENTS`] (BUG-235).
+/// Read-only; the caller has checked the window, as for [`windowless_elements`]. With no word,
+/// nothing is found.
+pub fn elements_named(window: crate::window::WindowId, words: &str) -> Result<Elements, Error> {
+    let words: Vec<String> = plain(words).split_whitespace().map(str::to_owned).collect();
+    if words.is_empty() {
+        return Ok(Elements {
+            window_visible: true,
+            ..Elements::default()
+        });
+    }
+    let look = Look {
+        until: std::time::Instant::now() + FIND_BUDGET,
+        most: MAX_FOUND,
+        depth: FIND_DEPTH,
+        words,
+    };
+    read_elements(window, &look)
+}
+
+/// How far one reading of a window goes, and what it keeps.
+struct Look {
+    until: std::time::Instant,
+    most: usize,
+    /// The depth of the window's own controls, and again of each document below it.
+    depth: u32,
+    /// The words a name must hold; none keeps every element.
+    words: Vec<String>,
+}
+
+impl Look {
+    fn spent(&self, count: usize) -> bool {
+        spent(count, self.most, std::time::Instant::now(), self.until)
+    }
+
+    fn keeps(&self, name: &str) -> bool {
+        if self.words.is_empty() {
+            return true;
+        }
+        let name = plain(name);
+        self.words.iter().all(|word| name.contains(word.as_str()))
+    }
+}
+
+/// Whether `text` holds every word of `words`, whatever the case and the accents; no word holds
+/// in nothing.
+#[must_use]
+pub fn holds_words(text: &str, words: &str) -> bool {
+    let (text, words) = (plain(text), plain(words));
+    let mut words = words.split_whitespace().peekable();
+    words.peek().is_some() && words.all(|word| text.contains(word))
+}
+
+/// A text in small letters and without the accents of the Latin letters, to compare names.
+fn plain(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
+fn read_elements(window: crate::window::WindowId, look: &Look) -> Result<Elements, Error> {
     let uia = automation()?;
     let hwnd = windows::Win32::Foundation::HWND(window.0 as isize as *mut core::ffi::c_void);
     // SAFETY: two reads of a window's state by its handle.
@@ -421,7 +507,6 @@ pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, 
             window_visible: true,
             ..Elements::default()
         };
-        let until = std::time::Instant::now() + WALK_BUDGET;
         // The window's own controls first, then what its documents hold: a page of hundreds of
         // elements used up the 200 before a browser's address bar was reached (BUG-062).
         let mut documents = Vec::new();
@@ -429,8 +514,8 @@ pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, 
             &walker,
             &root,
             1,
-            MAX_DEPTH,
-            until,
+            look.depth,
+            look,
             &mut out,
             Some(&mut documents),
         );
@@ -440,20 +525,20 @@ pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, 
         // (Codex).
         let mut queue = std::collections::VecDeque::from(documents);
         while let Some((document, depth)) = queue.pop_front() {
-            if spent(out.elements.len(), std::time::Instant::now(), until) {
+            if look.spent(out.elements.len()) {
                 out.truncated = true;
                 break;
             }
             // A page's content is counted from its document: inside a browser's frame it
             // starts deep already (BUG-128, rc.13: every page walk ended at depth 12).
-            let limit = depth.saturating_add(MAX_DEPTH);
+            let limit = depth.saturating_add(look.depth);
             let mut nested = Vec::new();
             walk(
                 &walker,
                 &document,
                 depth.saturating_add(1),
                 limit,
-                until,
+                look,
                 &mut out,
                 Some(&mut nested),
             );
@@ -464,8 +549,8 @@ pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, 
 }
 
 /// Whether the reading has used up its elements or its time: then it ends, everywhere.
-fn spent(count: usize, now: std::time::Instant, until: std::time::Instant) -> bool {
-    count >= MAX_ELEMENTS || now >= until
+fn spent(count: usize, most: usize, now: std::time::Instant, until: std::time::Instant) -> bool {
+    count >= most || now >= until
 }
 
 /// Lists the children of `parent`, each before its own children, down to depth `limit`. With
@@ -477,7 +562,7 @@ unsafe fn walk(
     parent: &IUIAutomationElement,
     depth: u32,
     limit: u32,
-    until: std::time::Instant,
+    look: &Look,
     out: &mut Elements,
     mut documents: Option<&mut Vec<(IUIAutomationElement, u32)>>,
 ) {
@@ -485,7 +570,7 @@ unsafe fn walk(
     unsafe {
         let mut next = walker.GetFirstChildElement(parent).ok();
         while let Some(element) = next {
-            if spent(out.elements.len(), std::time::Instant::now(), until) {
+            if look.spent(out.elements.len()) {
                 out.truncated = true;
                 return;
             }
@@ -498,7 +583,7 @@ unsafe fn walk(
                 let own_window = element
                     .CurrentNativeWindowHandle()
                     .is_ok_and(|h| !h.0.is_null());
-                if !own_window && !says_nothing(kind, &name) {
+                if !own_window && !says_nothing(kind, &name) && look.keeps(&name) {
                     let password = element.CurrentIsPassword().is_ok_and(|b| b.as_bool());
                     let value = if password { None } else { read_value(&element) };
                     let position = element
@@ -544,11 +629,11 @@ unsafe fn walk(
                         &element,
                         depth.saturating_add(1),
                         limit,
-                        until,
+                        look,
                         out,
                         documents.as_deref_mut(),
                     );
-                    if spent(out.elements.len(), std::time::Instant::now(), until) {
+                    if look.spent(out.elements.len()) {
                         out.truncated = true;
                         return;
                     }
@@ -664,11 +749,56 @@ mod tests {
     fn a_reading_ends_on_its_count_or_its_time_only() {
         let now = std::time::Instant::now();
         let later = now + std::time::Duration::from_secs(1);
-        assert!(!spent(0, now, later));
-        assert!(!spent(MAX_ELEMENTS - 1, now, later));
-        assert!(spent(MAX_ELEMENTS, now, later));
-        assert!(spent(0, later, later));
-        assert!(spent(0, later, now));
+        assert!(!spent(0, MAX_ELEMENTS, now, later));
+        assert!(!spent(MAX_ELEMENTS - 1, MAX_ELEMENTS, now, later));
+        assert!(spent(MAX_ELEMENTS, MAX_ELEMENTS, now, later));
+        assert!(spent(0, MAX_ELEMENTS, later, later));
+        assert!(spent(0, MAX_ELEMENTS, later, now));
+    }
+
+    #[test]
+    fn a_name_holds_the_words_whatever_their_case_order_and_accents() {
+        let name = "Diseño del motor de EFICIENCIA, chat in project Motus";
+        assert!(holds_words(name, "diseno motor eficiencia"));
+        assert!(holds_words(name, "  Motus   chat "));
+        assert!(!holds_words(name, "motor reusabilidad"));
+        assert!(!holds_words(name, ""));
+        assert!(!holds_words(name, "   "));
+        assert!(!holds_words("", "motor"));
+    }
+
+    /// Reads a window that is open now, changing nothing: `MOTUS_FIND_WINDOW` its id and
+    /// `MOTUS_FIND_WORDS` words of a name. Prints counts and times, never a name.
+    #[test]
+    #[ignore = "reads a real window named by MOTUS_FIND_WINDOW; changes nothing"]
+    fn a_name_is_found_in_an_open_window() {
+        let window = std::env::var("MOTUS_FIND_WINDOW").expect("a window id");
+        let words = std::env::var("MOTUS_FIND_WORDS").expect("words of a name");
+        let window = crate::window::WindowId(window.parse().expect("a number"));
+        for _ in 0..2 {
+            let start = std::time::Instant::now();
+            let map = windowless_elements(window).expect("the map");
+            let in_map = map
+                .elements
+                .iter()
+                .filter(|e| holds_words(&e.name, &words))
+                .count();
+            println!(
+                "map: {} elements, cut {}, {in_map} with the words, {} ms",
+                map.elements.len(),
+                map.truncated,
+                start.elapsed().as_millis()
+            );
+            let start = std::time::Instant::now();
+            let found = elements_named(window, &words).expect("the search");
+            println!(
+                "find: {} elements, cut {}, depths {:?}, {} ms",
+                found.elements.len(),
+                found.truncated,
+                found.elements.iter().map(|e| e.depth).collect::<Vec<_>>(),
+                start.elapsed().as_millis()
+            );
+        }
     }
 
     #[test]
