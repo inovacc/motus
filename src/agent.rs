@@ -11590,8 +11590,8 @@ mod tests {
             .filter(|(tool, _)| tool.starts_with("mouse_"))
             .map(|(tool, a)| (*tool, a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap()))
             .collect();
-        // 20 by 11 cells: F is the sixth column, its last third; row 3, its last third.
-        assert_eq!(acts, [("mouse_move", 460, 328), ("mouse_click", 460, 328)]);
+        // 40 by 23 cells: F is the sixth column, its last third; row 3, its last third.
+        assert_eq!(acts, [("mouse_move", 180, 183), ("mouse_click", 180, 183)]);
         let pressed = screen.0.lock().unwrap();
         let (_, last) = pressed.iter().rfind(|(t, _)| *t == "mouse_click").unwrap();
         assert_eq!(

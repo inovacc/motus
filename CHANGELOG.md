@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- The grid has twice the columns and twice the rows, so four cells where there was one, and the names of its cells are
+  half as large.
 - `screen_find`: an objective finds up to eight things of one window in one picture and clicks them one after another
   without another picture question. Before each click that place is compared on this machine with what was seen; one that
   changed is not clicked. With `motus targets show`, everything found is outlined on the screen with its name.
