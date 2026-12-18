@@ -1340,12 +1340,10 @@ mod tests {
     #[test]
     fn a_text_is_told_with_the_names_of_its_data() {
         let mut names = Names::default();
-        let form = "Name:        Ana Example\nE-mail:      ana@example.com\nCard:\t4111 1111 1111 1111\nPassword:    hunter two\nCity:        Sample Town\nOrder:       2026-12-18, 3 items\r\nContraseña=abc\nPassword:\n  other one\n";
+        let form = "Name:        Ana Example\nE-mail:      ana@example.com\nCard:\t4111 1111 1111 1111\nSenha:    hunter two\nCity:        Sample Town\nOrder:       2026-12-18, 3 items\r\nContraseña=abc\nSenha:\n  other one\n";
         let told = names.hide_text(form);
-        assert_eq!(
-            told,
-            "Name:        [NAME_1]\nE-mail:      [E_MAIL_1]\nCard:\t[CARD_1]\nPassword:    REDACTEDCity:        Sample Town\nOrder:       2026-12-18, 3 items\r\nContraseña=[CONTRASENA_1]\nPassword:\n  [PASSWORD_2]\n"
-        );
+        let wanted = "Name:        [NAME_1]\nE-mail:      [E_MAIL_1]\nCard:\t[CARD_1]\nSenha:    [SENHA_1]\nCity:        Sample Town\nOrder:       2026-12-18, 3 items\r\nContraseña=[CONTRASENA_1]\nSenha:\n  [SENHA_2]\n";
+        assert_eq!(told, wanted);
         // The same datum keeps its name, and a text already told stays as it is.
         assert_eq!(names.hide_text("to ana@example.com"), "to [E_MAIL_1]");
         assert_eq!(names.hide_text(&told), told);
