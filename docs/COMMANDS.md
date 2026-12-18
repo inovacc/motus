@@ -24,6 +24,7 @@ Give Motus an objective, here, without any other program. It answers when the ob
 | `--queue-ms` | How long, in milliseconds, the objective waits for the desktop when another program is using it (0 to 960000). Not given: 16 minutes |
 | `--max-tokens` | The most tokens the objective may spend on the model, 1000 to 2000000. Not given: 200000 |
 | `--timeout-ms` | The most time the objective may take, in milliseconds, 1000 to 600000. Not given: 180000 |
+| `--max-steps` | The most requests to the model, 1 to 40. Not given: 24, or the chosen agent's own cap |
 
 ## `motus quiz`
 
