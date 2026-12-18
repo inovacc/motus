@@ -279,7 +279,8 @@ pub(crate) fn cover(shot: &mut Bgra) -> Result<usize, String> {
 
 /// The columns of `shot` from `left`, at most `width` of them.
 fn cut(shot: &Bgra, left: u32, width: u32) -> Bgra {
-    let width = width.min(shot.width.saturating_sub(left));
+    let left = left.min(shot.width);
+    let width = width.min(shot.width - left);
     let row = shot.width as usize * 4;
     let (from, to) = (left as usize * 4, (left + width) as usize * 4);
     Bgra {
@@ -398,7 +399,7 @@ fn after_names(row: &[Word], height: i32, width: u32) -> Vec<[i32; 4]> {
             .flat_map(|w| w.text.chars())
             .filter(char::is_ascii_digit)
             .count();
-        if !signed && digits < 4 {
+        if !signed && (digits < 4 || value.iter().any(|w| w.text.contains([':', '=']))) {
             continue;
         }
         let place = match (value.first(), value.last()) {

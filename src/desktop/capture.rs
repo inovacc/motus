@@ -142,6 +142,8 @@ struct Shot {
     screen: win32::Rect,
     /// How many places with personal data were covered.
     masked: usize,
+    /// How long finding and covering them took.
+    mask_ms: u64,
 }
 
 /// What a capture that was taken answers. It says `completed` and `ok` like every other report:
@@ -163,6 +165,7 @@ fn taken_meta(operation_id: &str, at_unix_ms: u128, shot: &Shot) -> Value {
         "method": if shot.own { "print_window" } else { "gdi_bitblt" },
     });
     meta["masked"] = json!(shot.masked);
+    meta["mask_ms"] = json!(shot.mask_ms);
     if shot.own {
         meta["covered"] = json!(true);
         meta["note"] = json!(OWN_PICTURE);
@@ -350,12 +353,14 @@ fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTake
     secret_over(area)?;
     // In the pixels as they were taken: made smaller first, a text too small for Windows to read could
     // still be read by a model.
+    let begun = Instant::now();
     let masked = crate::mask::cover(&mut shot).map_err(|why| {
         NotTaken::Refused(
             code::MASK_FAILED,
             format!("{why}: personal data could not be covered, so no picture is returned"),
         )
     })?;
+    let mask_ms = u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut side = side;
     loop {
         let (img, scale) = image::fit(shot.width, shot.height, &shot.pixels, side);
@@ -371,6 +376,7 @@ fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTake
                 scale,
                 screen,
                 masked,
+                mask_ms,
             });
         }
         side = next_side(side).ok_or_else(|| {
@@ -609,6 +615,7 @@ mod tests {
         };
         let shot = Shot {
             masked: 0,
+            mask_ms: 0,
             png: Vec::new(),
             own: false,
             area: r,
