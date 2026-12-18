@@ -595,8 +595,10 @@ fn names_a_field(row: &[Word], at: usize, last: &str, height: i32, signed: bool)
     loop {
         let plain_name = plain(&joined);
         let starts = first == 0 || row[first].place[0] - row[first - 1].place[2] > height;
-        let is_in = |list: &[&str]| list.iter().any(|name| plain(name) == plain_name);
-        if !plain_name.is_empty() && (is_in(ANYWHERE) || (signed && starts && is_in(WHOLE))) {
+        if !plain_name.is_empty()
+            && (FIELDS[0].contains(&plain_name)
+                || (signed && starts && FIELDS[1].contains(&plain_name)))
+        {
             return Some(first);
         }
         if starts || at - first == 7 {
@@ -611,21 +613,30 @@ fn names_a_field(row: &[Word], at: usize, last: &str, height: i32, signed: bool)
 /// Windows takes one for another made the same.
 fn plain(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
-    for c in text.chars().flat_map(char::to_lowercase) {
+    for c in text.chars().flat_map(char::to_lowercase).map(unaccented) {
         plain.push(match c {
-            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
-            'é' | 'è' | 'ê' => 'e',
-            'í' | 'ì' | 'i' | '1' | '|' => 'l',
-            'ó' | 'ò' | 'ô' | 'õ' | '0' => 'o',
-            'ú' | 'ù' | 'ü' => 'u',
-            'ç' => 'c',
-            'ñ' => 'n',
+            'i' | '1' | '|' => 'l',
+            '0' => 'o',
             '5' => 's',
             c if c.is_alphanumeric() => c,
             _ => continue,
         });
     }
     plain.replace("cl", "d").replace("rn", "m")
+}
+
+/// A small letter with no accent.
+fn unaccented(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+        'é' | 'è' | 'ê' => 'e',
+        'í' | 'ì' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' => 'o',
+        'ú' | 'ù' | 'ü' => 'u',
+        'ç' => 'c',
+        'ñ' => 'n',
+        c => c,
+    }
 }
 
 /// The places of the words of one piece of a row that a datum with a known shape touches.
@@ -822,7 +833,15 @@ fn credentials(text: &[char]) -> Vec<Range<usize>> {
         let end = start + word.len();
         in_key = holds_a_secret(&word.iter().collect::<String>()) || (in_key && by_lot(word));
         if in_key {
-            found.push(start..end);
+            // The name of the credential joined to its value stays.
+            let named = word
+                .iter()
+                .position(|c| matches!(c, ':' | '='))
+                .filter(|sign| {
+                    let name: String = lower[start..start + sign].iter().collect();
+                    SECRET_WORDS.iter().any(|known| name.ends_with(known))
+                });
+            found.push(named.map_or(start, |sign| start + sign + 1)..end);
         }
         start = end + 1;
     }
@@ -1039,6 +1058,276 @@ pub(crate) fn holds_a_secret(text: &str) -> bool {
     named || prefixed || long_run
 }
 
+/// The personal data and secrets of one operation, each with the name a model gets for it
+/// (`[PASSWORD_1]`). The data stays here: no record, log or message holds this table (BUG-259).
+#[cfg(feature = "server")]
+#[derive(Default)]
+pub(crate) struct Names {
+    /// The name and the datum it stands for.
+    given: Vec<(String, String)>,
+}
+
+#[cfg(feature = "server")]
+impl Names {
+    /// What of a report is an id or a word of a fixed list: never screen content. A reason is not among
+    /// them: it may repeat what it was given (Codex).
+    const OF_MOTUS: &[&str] = &[
+        "status", "code", "kind", "actions", "cell", "reader", "process", "program", "state",
+        "space", "method", "path",
+    ];
+
+    /// Gives every sensitive datum in the texts of `report` its name.
+    pub(crate) fn hide(&mut self, report: &mut serde_json::Value) {
+        use serde_json::Value;
+        match report {
+            Value::String(text) => *text = self.hide_text(text),
+            Value::Array(items) => items.iter_mut().for_each(|item| self.hide(item)),
+            Value::Object(fields) => {
+                // A control says its own name beside what it holds.
+                let field = fields
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| is_a_field(name))
+                    .map(str::to_owned);
+                for (key, value) in fields.iter_mut() {
+                    if Self::OF_MOTUS.contains(&key.as_str()) || key.ends_with("id") {
+                        continue;
+                    }
+                    match (key.as_str(), &mut *value, &field) {
+                        ("selector", Value::String(selector), _) => {
+                            *selector = self.hide_selector(selector);
+                        }
+                        ("value" | "text", Value::String(held), Some(field)) => {
+                            *held = self.name_of(held, field);
+                        }
+                        _ => self.hide(value),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts the data back in the selectors a model gives: it got them with names.
+    pub(crate) fn restore_selectors(&self, arguments: &mut serde_json::Value) {
+        use serde_json::Value;
+        match arguments {
+            Value::Array(items) => items.iter_mut().for_each(|i| self.restore_selectors(i)),
+            Value::Object(fields) => {
+                for (key, value) in fields.iter_mut() {
+                    if let ("selector", Value::String(selector)) = (key.as_str(), &mut *value) {
+                        for (name, datum) in &self.given {
+                            *selector = selector.replace(name.as_str(), datum);
+                        }
+                    } else {
+                        self.restore_selectors(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Only the name of the element inside a selector is screen content.
+    fn hide_selector(&mut self, selector: &str) -> String {
+        let Some((kind, rest)) = selector.split_once("NAME:") else {
+            return self.hide_text(selector);
+        };
+        let name = rest.strip_suffix(']').unwrap_or(rest);
+        let name = match name.rsplit_once("; N:") {
+            Some((name, n)) if n.bytes().all(|b| b.is_ascii_digit()) => name,
+            _ => name,
+        };
+        let end = &rest[name.len()..];
+        format!("{kind}NAME:{}{end}", self.hide_text(name))
+    }
+
+    /// The text with the name of each datum in its place: what follows the name of a field, on its line
+    /// or under it, and what has a known shape.
+    pub(crate) fn hide_text(&mut self, text: &str) -> String {
+        // A datum already named is known wherever it stands again; a short one could be part of a word.
+        let mut known = text.to_owned();
+        for (name, datum) in &self.given {
+            if datum.chars().count() >= 5 {
+                known = known.replace(datum.as_str(), name);
+            }
+        }
+        let text = known.as_str();
+        // As it would stand on a screen: a character eight wide, a line sixteen high.
+        const WIDE: usize = 8;
+        const LINE: usize = 16;
+        const HIGH: usize = 12;
+        let side = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+        let lines: Vec<Vec<char>> = text
+            .split('\n')
+            .map(|line| line.chars().collect())
+            .collect();
+        let mut rows: Vec<Vec<Word>> = Vec::with_capacity(lines.len());
+        let mut spans: Vec<Vec<Range<usize>>> = Vec::with_capacity(lines.len());
+        for (n, line) in lines.iter().enumerate() {
+            let (mut row, mut of_row) = (Vec::new(), Vec::new());
+            // A tab is a column of its own.
+            let (mut column, mut at) = (0, 0);
+            for piece in line.split_inclusive(|c| c.is_whitespace()) {
+                let word: String = piece.iter().filter(|c| !c.is_whitespace()).collect();
+                let long = word.chars().count();
+                if long > 0 {
+                    row.push(Word {
+                        text: word,
+                        place: [
+                            side(column * WIDE),
+                            side(n * LINE),
+                            side((column + long) * WIDE),
+                            side(n * LINE + HIGH),
+                        ],
+                    });
+                    of_row.push(at..at + long);
+                }
+                at += piece.len();
+                column += long
+                    + match piece.last() {
+                        Some('\t') => 4,
+                        Some(c) if c.is_whitespace() => 1,
+                        _ => 0,
+                    };
+            }
+            rows.push(row);
+            spans.push(of_row);
+        }
+        // For each line, what is hidden and the field it is of.
+        let mut hidden: Vec<Vec<(Range<usize>, String)>> = vec![Vec::new(); lines.len()];
+        for (n, row) in rows.iter().enumerate() {
+            let below = rows.get(n + 1).filter(|row| !row.is_empty());
+            let found = after_names(row, below.map(Vec::as_slice), side(HIGH), u32::MAX);
+            for place in found {
+                let line = if place[1] == side(n * LINE) { n } else { n + 1 };
+                let under = |w: &Word| w.place[0] < place[2] && place[0] < w.place[2];
+                let Some(first) = rows[line].iter().position(under) else {
+                    continue;
+                };
+                let last = rows[line].iter().rposition(under).unwrap_or(first);
+                let mut from = spans[line][first].start;
+                // The value joined to the sign after the name.
+                let start = &rows[line][first].text;
+                if line == n
+                    && let Some((name, _)) = start.split_once([':', '='])
+                    && names_a_field(row, first, name, side(HIGH), true).is_some()
+                {
+                    from += name.chars().count() + 1;
+                }
+                let field: String = if line == n {
+                    let before: String = lines[n][..from].iter().collect();
+                    let before = before.trim_end_matches([' ', '\t', ':', '=', '"', '\'']);
+                    before
+                        .rsplit(['\t', ':', '=', ','])
+                        .next()
+                        .and_then(|rest| rest.rsplit("  ").next())
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    row.iter()
+                        .map(|w| w.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                hidden[line].push((from..spans[line][last].end, field));
+            }
+        }
+        for (n, line) in lines.iter().enumerate() {
+            for (found, kind) in [
+                (emails(line), "email"),
+                (numbers(line), "number"),
+                (credentials(line), "secret"),
+            ] {
+                hidden[n].extend(found.into_iter().map(|range| (range, kind.to_owned())));
+            }
+        }
+        let told: Vec<String> = lines
+            .iter()
+            .zip(hidden)
+            .map(|(line, mut hidden)| {
+                hidden.retain(|(range, _)| range.start < range.end);
+                // The name of a field comes first among those that begin together.
+                hidden.sort_by_key(|(range, _)| range.start);
+                let mut told = String::new();
+                let mut at = 0;
+                let mut n = 0;
+                while n < hidden.len() {
+                    let (Range { start, mut end }, field) = hidden[n].clone();
+                    n += 1;
+                    while n < hidden.len() && hidden[n].0.start < end {
+                        end = end.max(hidden[n].0.end);
+                        n += 1;
+                    }
+                    let start = start.max(at);
+                    told.extend(&line[at..start]);
+                    let datum: String = line[start..end].iter().collect();
+                    let value = datum.trim();
+                    let lead = datum.len() - datum.trim_start().len();
+                    told.push_str(&datum[..lead]);
+                    told.push_str(&self.name_of(value, &field));
+                    told.push_str(&datum[lead + value.len()..]);
+                    at = end;
+                }
+                told.extend(&line[at..]);
+                told
+            })
+            .collect();
+        told.join("\n")
+    }
+
+    /// The name of `datum`: the one it has already, or a new one after its field.
+    fn name_of(&mut self, datum: &str, field: &str) -> String {
+        if !datum.chars().any(char::is_alphanumeric)
+            || self.given.iter().any(|(name, _)| name == datum)
+        {
+            return datum.to_owned();
+        }
+        if let Some((name, _)) = self.given.iter().find(|(_, held)| held == datum) {
+            return name.clone();
+        }
+        let mut kind = String::new();
+        for c in field.chars().flat_map(char::to_lowercase).map(unaccented) {
+            if c.is_ascii_alphanumeric() {
+                kind.push(c.to_ascii_uppercase());
+            } else if !kind.is_empty() && !kind.ends_with('_') {
+                kind.push('_');
+            }
+        }
+        let kind: String = kind.chars().take(24).collect();
+        let kind = match kind.trim_matches('_') {
+            "" => "DATUM",
+            kind => kind,
+        };
+        let begins = format!("[{kind}_");
+        let count = self
+            .given
+            .iter()
+            .filter(|(name, _)| {
+                name.strip_prefix(&begins)
+                    .and_then(|rest| rest.strip_suffix(']'))
+                    .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .count();
+        let name = format!("{begins}{}]", count + 1);
+        self.given.push((name.clone(), datum.to_owned()));
+        name
+    }
+}
+
+/// Whether a control's whole name is the name of a field that holds personal data or a secret.
+#[cfg(feature = "server")]
+fn is_a_field(name: &str) -> bool {
+    let name = plain(name);
+    !name.is_empty() && (FIELDS[0].contains(&name) || FIELDS[1].contains(&name))
+}
+
+/// The names of [`ANYWHERE`] and of [`WHOLE`] as [`plain`] writes them.
+static FIELDS: std::sync::LazyLock<[std::collections::HashSet<String>; 2]> =
+    std::sync::LazyLock::new(|| {
+        [ANYWHERE, WHOLE].map(|list| list.iter().map(|name| plain(name)).collect())
+    });
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1050,6 +1339,58 @@ mod tests {
             chars[range].fill('#');
         }
         chars.into_iter().collect()
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_text_is_told_with_the_names_of_its_data() {
+        let mut names = Names::default();
+        let form = "Name:        Ana Example\nE-mail:      ana@example.com\nCard:\t4111 1111 1111 1111\nSenha:    hunter two\nCity:        Sample Town\nOrder:       2026-12-18, 3 items\r\nContraseña=abc\nSenha:\n  other one\n";
+        let told = names.hide_text(form);
+        let wanted = "Name:        [NAME_1]\nE-mail:      [E_MAIL_1]\nCard:\t[CARD_1]\nSenha:    [SENHA_1]\nCity:        Sample Town\nOrder:       2026-12-18, 3 items\r\nContraseña=[CONTRASENA_1]\nSenha:\n  [SENHA_2]\n";
+        assert_eq!(told, wanted);
+        // The same datum keeps its name, and a text already told stays as it is.
+        assert_eq!(names.hide_text("to ana@example.com"), "to [E_MAIL_1]");
+        assert_eq!(names.hide_text(&told), told);
+        assert_eq!(
+            names.hide_text("no field holds hunter two"),
+            "no field holds [SENHA_1]"
+        );
+        let mut refused =
+            serde_json::json!({ "code": "not_found", "detail": "no hunter two here" });
+        names.hide(&mut refused);
+        assert_eq!(refused["detail"], "no [SENHA_1] here");
+        for plain in ["", "\n", "Save", "File name: notes.txt", ":", "12"] {
+            assert_eq!(names.hide_text(plain), plain);
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_control_is_told_by_names_and_its_selector_comes_back() {
+        let mut names = Names::default();
+        let real = "[ELEMENT:list_item; NAME:ana@example.com; N:2]";
+        let mut report = serde_json::json!({ "status": "completed", "window_id": 7, "elements": [
+            { "kind": "edit", "name": "Password", "value": "hunter2", "selector": "[ELEMENT:edit; NAME:Password]" },
+            { "kind": "list_item", "name": "ana@example.com", "selector": real },
+            { "kind": "button", "name": "Save", "selector": "[ELEMENT:button; NAME:Save]" },
+        ] });
+        names.hide(&mut report);
+        assert_eq!(report["elements"][0]["value"], "[PASSWORD_1]");
+        assert_eq!(
+            report["elements"][0]["selector"],
+            "[ELEMENT:edit; NAME:Password]"
+        );
+        assert_eq!(
+            report["elements"][2]["selector"],
+            "[ELEMENT:button; NAME:Save]"
+        );
+        let told = &report["elements"][1]["selector"];
+        assert_eq!(told, "[ELEMENT:list_item; NAME:[EMAIL_1]; N:2]");
+        let mut call = serde_json::json!({ "window_id": 7, "selector": told, "text": "[EMAIL_1]" });
+        names.restore_selectors(&mut call);
+        assert_eq!(call["selector"], real);
+        assert_eq!(call["text"], "[EMAIL_1]");
     }
 
     #[test]
