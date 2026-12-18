@@ -1378,6 +1378,8 @@ struct Run<'a, W> {
     /// Where the last gridded picture of a window (or of the whole screen) was taken on the screen:
     /// left, top, width, height. Given up at the next act: what a cell shows may have moved (M-91).
     grids: BTreeMap<i64, [i64; 4]>,
+    /// The place the last gridded picture of each window was answered with, until the next act.
+    named_places: BTreeMap<i64, String>,
     /// Where each browser window draws its page on the screen, from its last map (BUG-137).
     pages: BTreeMap<i64, (i64, i64, i64, i64)>,
     /// The last click Motus placed on a control or a label: its window and the point (BUG-137).
@@ -2836,6 +2838,26 @@ impl<W: World> Run<'_, W> {
             self.inspect(window).await;
         }
         report
+    }
+
+    /// Two readings of a gridded picture that name one place confirm it: an agent took the second for
+    /// a stored answer and gave the place up (BUG-244).
+    fn note_place(&mut self, window: i64, report: &mut Value) {
+        let place = self.grids.get(&window).and_then(|[_, _, width, height]| {
+            let size = (u32::try_from(*width).ok()?, u32::try_from(*height).ok()?);
+            crate::grid::Grid::of(size.0, size.1)?.named(report["answer"].as_str()?, size)
+        });
+        let Some(place) = place else {
+            self.named_places.remove(&window);
+            return;
+        };
+        if self.named_places.insert(window, place.clone()).as_ref() == Some(&place) {
+            report["place_confirmed"] = json!(true);
+            report["detail"] = json!(format!(
+                "two separate pictures, each read anew, gave {place}: if both questions were about \
+                 the same thing its place is confirmed, so act on that cell now and do not ask again"
+            ));
+        }
     }
 
     /// The screen point of a cell of the last gridded picture of a window, or of the whole screen
@@ -4627,6 +4649,7 @@ pub async fn run_as<M: Model, W: World>(
         origins: BTreeMap::new(),
         frames: BTreeMap::new(),
         grids: BTreeMap::new(),
+        named_places: BTreeMap::new(),
         pages: BTreeMap::new(),
         last_click: None,
         keyed: false,
@@ -5063,7 +5086,20 @@ pub async fn run_as<M: Model, W: World>(
                     "control_click" => state.click(&call.arguments).await,
                     "pointer_move" => state.move_pointer(&call.arguments).await,
                     "control_scroll" => {
-                        state.wheel_or_drag("control_scroll", &call.arguments).await
+                        let mut report =
+                            state.wheel_or_drag("control_scroll", &call.arguments).await;
+                        // The way the wheel went, in words: a summary told it the wrong way round
+                        // (BUG-244).
+                        if let Some(dy) = call.arguments["dy"].as_i64().filter(|dy| *dy != 0)
+                            && answered_ok(&report)
+                        {
+                            report["turned"] = json!(if dy < 0 {
+                                "down, toward what comes later"
+                            } else {
+                                "up, toward what came before"
+                            });
+                        }
+                        report
                     }
                     "control_drag" => state.wheel_or_drag("control_drag", &call.arguments).await,
                     // Only the wheel moves: as control_scroll, a read-only objective may use it.
@@ -5185,6 +5221,9 @@ pub async fn run_as<M: Model, W: World>(
                                     // was taken for a cached one (BUG-133, rc.13).
                                     if report["code"] == "empty_answer" {
                                         *state.empty_asks.entry(window).or_insert(0) += 1;
+                                    }
+                                    if gridded && answered_ok(&report) {
+                                        state.note_place(window, &mut report);
                                     }
                                     if fresh && answered_ok(&report) {
                                         report["read_anew"] = json!(true);
@@ -5763,6 +5802,7 @@ pub async fn run_as<M: Model, W: World>(
                 && ACTING_TOOLS.contains(&call.name.as_str())
             {
                 state.grids.clear();
+                state.named_places.clear();
             }
             // Which window an input act went to: the one the engine names in its report, or the one
             // the act named (BUG-085). An id only.
@@ -6017,6 +6057,7 @@ pub async fn run_as<M: Model, W: World>(
                     "changed_per_thousand",
                     "read_anew",
                     "same_answer_as_before",
+                    "place_confirmed",
                 ] {
                     if !report[flag].is_null() {
                         step[flag] = report[flag].clone();
@@ -9047,6 +9088,48 @@ mod tests {
     /// unchanged, model_call_skipped and changed_per_thousand. Asked fresh, it was read anew, and
     /// says whether the answer is the one this question got before (rc.13: the model took an equal
     /// answer for "a cached description"). A map equal to the last one is marked on its step.
+    /// BUG-244: the second reading that names the same cell says the place is confirmed; another cell
+    /// does not.
+    #[tokio::test]
+    async fn two_gridded_readings_that_agree_confirm_the_place() {
+        struct Cells(std::sync::Mutex<Vec<&'static str>>);
+        impl World for Cells {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                let answer = self.0.lock().unwrap().remove(0);
+                json!({ "status": "completed", "code": "ok", "hash": "h", "answer": answer,
+                    "area": { "x": 0, "y": 0, "width": 1921, "height": 1080 } })
+            }
+        }
+        let ask = |question: &str| {
+            let asked = json!({ "window": 7, "question": question, "grid": true });
+            Ok(vec![("screen_ask", asked)])
+        };
+        let script = Script::of(vec![
+            ask("where is the copy icon?"),
+            ask("which cell holds the copy icon?"),
+            ask("and now?"),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["screen_ask".into()]),
+                ..Brief::default()
+            },
+            "see the icon",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Cells(std::sync::Mutex::new(vec!["F10.3", "Cell F10.3.", "G2.1"])),
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let steps = report["steps"].as_array().unwrap();
+        assert!(steps[0]["place_confirmed"].is_null(), "{report}");
+        assert_eq!(steps[1]["place_confirmed"], true, "{report}");
+        assert!(steps[2]["place_confirmed"].is_null(), "{report}");
+    }
+
     #[tokio::test]
     async fn a_screen_ask_step_says_how_it_was_answered() {
         struct Same;

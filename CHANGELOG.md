@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Two pictures with the grid that name the same cell now tell the agent the place is confirmed; it took the second for a
+  stored answer and gave up. A scroll says in words which way the wheel went.
 - `motus grid show` draws the grid Motus names places by over the window in front, with the cell it acts in lit, and
   `motus targets show` outlines the component just before each act. Both are off by default, let clicks through, are in
   no capture, and are taken by the running Motus within a second (`indicator.grid`, `indicator.targets`). While either is on, an act waits up to

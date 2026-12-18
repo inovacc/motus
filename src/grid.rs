@@ -106,6 +106,19 @@ impl Grid {
         ))
     }
 
+    /// The one place of this grid an answer names, as it writes it; `None` when it names none, or
+    /// more than one.
+    pub fn named(self, answer: &str, (width, height): (u32, u32)) -> Option<String> {
+        let mut places = answer
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+            .map(|word| word.trim_matches('.'))
+            .filter(|word| self.place(word, width, height).is_some());
+        let first = places.next()?;
+        places
+            .all(|other| other.eq_ignore_ascii_case(first))
+            .then(|| first.to_ascii_uppercase())
+    }
+
     /// The cell (column, row, from 0) that holds a point of an area of this size.
     pub fn cell_at(self, (x, y): (u32, u32), (width, height): (u32, u32)) -> Option<(u32, u32)> {
         let cell = |at: u32, side: u32, cells: u32| {
@@ -286,6 +299,22 @@ fn glyph(letter: u8) -> [u8; 7] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-244: an answer is read for the one place it names.
+    #[test]
+    fn an_answer_names_one_place_or_none() {
+        let size = (1921, 1080);
+        let grid = Grid::of(size.0, size.1).expect("a grid");
+        let named = |answer| grid.named(answer, size);
+        assert_eq!(named("F10.3").as_deref(), Some("F10.3"));
+        assert_eq!(named("It is in cell f10.3.").as_deref(), Some("F10.3"));
+        assert_eq!(named("F10.3 (that is, F10.3)").as_deref(), Some("F10.3"));
+        assert_eq!(named("F10.3 or F10.2"), None, "two places");
+        assert_eq!(named("ZZ99"), None, "not of this grid");
+        assert_eq!(named("not in view"), None);
+        assert_eq!(named(""), None);
+        assert_eq!(named("."), None);
+    }
 
     /// M-93: the cell under a point is the one its name leads back to, up to the last pixel.
     #[test]
