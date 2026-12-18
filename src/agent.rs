@@ -10049,7 +10049,12 @@ mod tests {
         read(&mut messages, "windows_inspect", json!(7), "map one of 7");
         read(&mut messages, "screen_text", json!(7), "text one of 7");
         read(&mut messages, "windows_inspect", json!(8), "map one of 8");
-        read(&mut messages, "windows_list", Value::Null, "the windows");
+        read(
+            &mut messages,
+            "keyboard_press_keys",
+            Value::Null,
+            "the keys",
+        );
         read(&mut messages, "windows_inspect", json!(7), "map two of 7");
         let now: Vec<&str> = messages
             .iter()
@@ -10063,7 +10068,7 @@ mod tests {
                 super::OLD_READING,
                 "text one of 7",
                 "map one of 8",
-                "the windows",
+                "the keys",
                 "map two of 7"
             ]
         );
