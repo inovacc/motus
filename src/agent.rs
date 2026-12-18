@@ -6345,7 +6345,7 @@ mod tests {
         // A report with no map is told whole.
         let other = json!({ "status": "completed", "code": "ok", "text": "x", "position": 3 });
         assert_eq!(super::told(&other), other);
-        assert!(super::for_model(&report).len() < report.to_string().len() / 2);
+        assert!(super::for_model(&report).len() < report.to_string().len());
     }
 
     /// BUG-238: what every element of a page repeats is said once, and nothing it is acted by or
@@ -6387,6 +6387,25 @@ mod tests {
                 .unwrap()
                 .contains("in_page false")
         );
+        // Fifty links of a page, against the same rows told one by one.
+        let links: Vec<Value> = (0..50)
+            .map(|n| {
+                let name = format!("A chat of the list, number {n}");
+                row(
+                    "hyperlink",
+                    &name,
+                    &format!("[ELEMENT:hyperlink; NAME:{name}]"),
+                    true,
+                )
+            })
+            .collect();
+        let each: Vec<Value> = links.iter().filter_map(super::row_told).collect();
+        let (one_by_one, once) = (
+            json!({ "elements": each }).to_string().len(),
+            super::for_model(&json!({ "elements": links })).len(),
+        );
+        println!("50 links: {one_by_one} characters row by row, {once} said once");
+        assert!(once * 2 < one_by_one, "{once} of {one_by_one}");
         // No page: nothing is said of one, and an action of its own stays with its row.
         let mut odd = row("button", "Go", "[ELEMENT:button; NAME:Go]", false);
         odd["actions"] = json!(["press"]);
