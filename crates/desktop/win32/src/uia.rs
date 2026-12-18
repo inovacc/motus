@@ -9,8 +9,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationValuePattern, UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+    IUIAutomationValuePattern, TreeScope_Descendants, UIA_ComboBoxControlTypeId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 
 use crate::Error;
@@ -236,11 +237,8 @@ pub struct Elements {
 pub const MAX_ELEMENTS: usize = 200;
 pub const MAX_DEPTH: u32 = 12;
 pub const WALK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-/// What a search by name lists at most, how deep it goes and how long it looks: it passes every
-/// element and keeps only those whose name matches, so it is not cut where a map is (BUG-235).
+/// The most elements a search by name answers.
 pub const MAX_FOUND: usize = 50;
-pub const FIND_DEPTH: u32 = 60;
-pub const FIND_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
 /// The most characters of a value kept.
 pub const MAX_VALUE_CHARS: usize = 2000;
 
@@ -403,57 +401,139 @@ pub fn mark(control: isize, on: bool) -> bool {
 /// control view. Read-only. The caller has already checked that the window exists, answers and
 /// is not elevated.
 pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, Error> {
-    let look = Look {
-        until: std::time::Instant::now() + WALK_BUDGET,
-        most: MAX_ELEMENTS,
-        depth: MAX_DEPTH,
-        words: Vec::new(),
-    };
-    read_elements(window, &look)
+    let uia = automation()?;
+    let hwnd = windows::Win32::Foundation::HWND(window.0 as isize as *mut core::ffi::c_void);
+    if exists_and_not_shown(hwnd) {
+        return Ok(Elements::default());
+    }
+    // SAFETY: the calls read a live UIA tree through COM; failures are returned as errors.
+    unsafe {
+        let root = uia
+            .ElementFromHandle(hwnd)
+            .map_err(|e| Error::os("ElementFromHandle", &e))?;
+        let walker = uia
+            .ControlViewWalker()
+            .map_err(|e| Error::os("ControlViewWalker", &e))?;
+        let mut out = Elements {
+            window_visible: true,
+            ..Elements::default()
+        };
+        let until = std::time::Instant::now() + WALK_BUDGET;
+        // The window's own controls first, then what its documents hold: a page of hundreds of
+        // elements used up the 200 before a browser's address bar was reached (BUG-062).
+        let mut documents = Vec::new();
+        walk(
+            &walker,
+            &root,
+            1,
+            MAX_DEPTH,
+            until,
+            &mut out,
+            Some(&mut documents),
+        );
+        // A branch cut by depth does not end the reading: only the count or the time does
+        // (BUG-128: one deep branch of the frame used to leave every page unread).
+        // A document inside a document waits its turn the same way and gets its own depth too
+        // (Codex).
+        let mut queue = std::collections::VecDeque::from(documents);
+        while let Some((document, depth)) = queue.pop_front() {
+            if spent(out.elements.len(), std::time::Instant::now(), until) {
+                out.truncated = true;
+                break;
+            }
+            // A page's content is counted from its document: inside a browser's frame it
+            // starts deep already (BUG-128, rc.13: every page walk ended at depth 12).
+            let limit = depth.saturating_add(MAX_DEPTH);
+            let mut nested = Vec::new();
+            walk(
+                &walker,
+                &document,
+                depth.saturating_add(1),
+                limit,
+                until,
+                &mut out,
+                Some(&mut nested),
+            );
+            queue.extend(nested);
+        }
+        Ok(out)
+    }
 }
 
 /// The elements of a window whose name holds every word of `words`, whatever their case and
-/// accents, from its whole tree and not only from its first [`MAX_ELEMENTS`] (BUG-235).
-/// Read-only; the caller has checked the window, as for [`windowless_elements`]. With no word,
-/// nothing is found.
+/// accents, from its whole tree and not only from its first [`MAX_ELEMENTS`] (BUG-235). The
+/// names are asked for in one call: asked one by one, a page of ChatGPT took 4 to 5 seconds.
+/// Their depth is not known and is told as 0. Read-only; the caller has checked the window, as
+/// for [`windowless_elements`]. With no word, nothing is found.
 pub fn elements_named(window: crate::window::WindowId, words: &str) -> Result<Elements, Error> {
-    let words: Vec<String> = plain(words).split_whitespace().map(str::to_owned).collect();
-    if words.is_empty() {
-        return Ok(Elements {
-            window_visible: true,
-            ..Elements::default()
-        });
+    let hwnd = windows::Win32::Foundation::HWND(window.0 as isize as *mut core::ffi::c_void);
+    if exists_and_not_shown(hwnd) {
+        return Ok(Elements::default());
     }
-    let look = Look {
-        until: std::time::Instant::now() + FIND_BUDGET,
-        most: MAX_FOUND,
-        depth: FIND_DEPTH,
-        words,
+    let mut out = Elements {
+        window_visible: true,
+        ..Elements::default()
     };
-    read_elements(window, &look)
-}
-
-/// How far one reading of a window goes, and what it keeps.
-struct Look {
-    until: std::time::Instant,
-    most: usize,
-    /// The depth of the window's own controls, and again of each document below it.
-    depth: u32,
-    /// The words a name must hold; none keeps every element.
-    words: Vec<String>,
-}
-
-impl Look {
-    fn spent(&self, count: usize) -> bool {
-        spent(count, self.most, std::time::Instant::now(), self.until)
+    if words.trim().is_empty() {
+        return Ok(out);
     }
-
-    fn keeps(&self, name: &str) -> bool {
-        if self.words.is_empty() {
-            return true;
+    let uia = automation()?;
+    // SAFETY: the calls read a live UIA tree through COM; failures are returned as errors, and
+    // an element that went away meanwhile is left out.
+    unsafe {
+        let root = uia
+            .ElementFromHandle(hwnd)
+            .map_err(|e| Error::os("ElementFromHandle", &e))?;
+        let asked = uia
+            .CreateCacheRequest()
+            .map_err(|e| Error::os("CreateCacheRequest", &e))?;
+        for property in [
+            UIA_NamePropertyId,
+            UIA_ControlTypePropertyId,
+            UIA_NativeWindowHandlePropertyId,
+        ] {
+            asked
+                .AddProperty(property)
+                .map_err(|e| Error::os("AddProperty", &e))?;
         }
-        let name = plain(name);
-        self.words.iter().all(|word| name.contains(word.as_str()))
+        let shown = uia
+            .ControlViewCondition()
+            .map_err(|e| Error::os("ControlViewCondition", &e))?;
+        let all = root
+            .FindAllBuildCache(TreeScope_Descendants, &shown, &asked)
+            .map_err(|e| Error::os("FindAllBuildCache", &e))?;
+        for at in 0..all.Length().map_err(|e| Error::os("Length", &e))? {
+            let Ok(element) = all.GetElement(at) else {
+                continue;
+            };
+            let name = element
+                .CachedName()
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            let own_window = element
+                .CachedNativeWindowHandle()
+                .is_ok_and(|h| !h.0.is_null());
+            if own_window || !holds_words(&name, words) {
+                continue;
+            }
+            if out.elements.len() >= MAX_FOUND {
+                out.truncated = true;
+                break;
+            }
+            let kind = kind_name(element.CachedControlType().map(|t| t.0).unwrap_or(0));
+            out.elements.push(described(&element, 0, kind, name));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the window exists and nothing of it is drawn: hidden or minimized.
+fn exists_and_not_shown(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, IsWindowVisible};
+    // SAFETY: reads of a window's state by its handle.
+    unsafe {
+        IsWindow(Some(hwnd)).as_bool()
+            && !(IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool())
     }
 }
 
@@ -483,74 +563,54 @@ fn plain(text: &str) -> String {
         .collect()
 }
 
-fn read_elements(window: crate::window::WindowId, look: &Look) -> Result<Elements, Error> {
-    let uia = automation()?;
-    let hwnd = windows::Win32::Foundation::HWND(window.0 as isize as *mut core::ffi::c_void);
-    // SAFETY: two reads of a window's state by its handle.
-    let exists_and_not_shown = unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, IsWindowVisible};
-        IsWindow(Some(hwnd)).as_bool()
-            && !(IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool())
-    };
-    if exists_and_not_shown {
-        return Ok(Elements::default());
-    }
-    // SAFETY: the calls read a live UIA tree through COM; failures are returned as errors.
-    unsafe {
-        let root = uia
-            .ElementFromHandle(hwnd)
-            .map_err(|e| Error::os("ElementFromHandle", &e))?;
-        let walker = uia
-            .ControlViewWalker()
-            .map_err(|e| Error::os("ControlViewWalker", &e))?;
-        let mut out = Elements {
-            window_visible: true,
-            ..Elements::default()
-        };
-        // The window's own controls first, then what its documents hold: a page of hundreds of
-        // elements used up the 200 before a browser's address bar was reached (BUG-062).
-        let mut documents = Vec::new();
-        walk(
-            &walker,
-            &root,
-            1,
-            look.depth,
-            look,
-            &mut out,
-            Some(&mut documents),
-        );
-        // A branch cut by depth does not end the reading: only the count or the time does
-        // (BUG-128: one deep branch of the frame used to leave every page unread).
-        // A document inside a document waits its turn the same way and gets its own depth too
-        // (Codex).
-        let mut queue = std::collections::VecDeque::from(documents);
-        while let Some((document, depth)) = queue.pop_front() {
-            if look.spent(out.elements.len()) {
-                out.truncated = true;
-                break;
-            }
-            // A page's content is counted from its document: inside a browser's frame it
-            // starts deep already (BUG-128, rc.13: every page walk ended at depth 12).
-            let limit = depth.saturating_add(look.depth);
-            let mut nested = Vec::new();
-            walk(
-                &walker,
-                &document,
-                depth.saturating_add(1),
-                limit,
-                look,
-                &mut out,
-                Some(&mut nested),
-            );
-            queue.extend(nested);
-        }
-        Ok(out)
-    }
+/// Whether the reading has used up its elements or its time: then it ends, everywhere.
+fn spent(count: usize, now: std::time::Instant, until: std::time::Instant) -> bool {
+    count >= MAX_ELEMENTS || now >= until
 }
 
-/// Whether the reading has used up its elements or its time: then it ends, everywhere.
-fn spent(count: usize, most: usize, now: std::time::Instant, until: std::time::Instant) -> bool {
-    count >= most || now >= until
+/// What is told of one element, with the kind and the name already read.
+fn described(
+    element: &IUIAutomationElement,
+    depth: u32,
+    kind: &'static str,
+    name: String,
+) -> Element {
+    // SAFETY: property reads on a live element; a failed one is told as missing.
+    unsafe {
+        let password = element.CurrentIsPassword().is_ok_and(|b| b.as_bool());
+        Element {
+            depth,
+            kind,
+            name,
+            automation_id: element
+                .CurrentAutomationId()
+                .map(|b| b.to_string())
+                .unwrap_or_default(),
+            class: element
+                .CurrentClassName()
+                .map(|b| b.to_string())
+                .unwrap_or_default(),
+            position: element
+                .CurrentBoundingRectangle()
+                .ok()
+                .filter(|r| r.right > r.left && r.bottom > r.top)
+                .map(|r| [r.left, r.top, r.right, r.bottom]),
+            enabled: element.CurrentIsEnabled().is_ok_and(|b| b.as_bool()),
+            offscreen: element.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()),
+            password,
+            value: if password { None } else { read_value(element) },
+            state: if pressable(kind) {
+                turn_state(element)
+            } else {
+                None
+            },
+            selected: if selectable(kind) {
+                is_selected(element)
+            } else {
+                None
+            },
+        }
+    }
 }
 
 /// Lists the children of `parent`, each before its own children, down to depth `limit`. With
@@ -562,7 +622,7 @@ unsafe fn walk(
     parent: &IUIAutomationElement,
     depth: u32,
     limit: u32,
-    look: &Look,
+    until: std::time::Instant,
     out: &mut Elements,
     mut documents: Option<&mut Vec<(IUIAutomationElement, u32)>>,
 ) {
@@ -570,7 +630,7 @@ unsafe fn walk(
     unsafe {
         let mut next = walker.GetFirstChildElement(parent).ok();
         while let Some(element) = next {
-            if look.spent(out.elements.len()) {
+            if spent(out.elements.len(), std::time::Instant::now(), until) {
                 out.truncated = true;
                 return;
             }
@@ -583,42 +643,8 @@ unsafe fn walk(
                 let own_window = element
                     .CurrentNativeWindowHandle()
                     .is_ok_and(|h| !h.0.is_null());
-                if !own_window && !says_nothing(kind, &name) && look.keeps(&name) {
-                    let password = element.CurrentIsPassword().is_ok_and(|b| b.as_bool());
-                    let value = if password { None } else { read_value(&element) };
-                    let position = element
-                        .CurrentBoundingRectangle()
-                        .ok()
-                        .filter(|r| r.right > r.left && r.bottom > r.top)
-                        .map(|r| [r.left, r.top, r.right, r.bottom]);
-                    out.elements.push(Element {
-                        depth,
-                        kind,
-                        name,
-                        automation_id: element
-                            .CurrentAutomationId()
-                            .map(|b| b.to_string())
-                            .unwrap_or_default(),
-                        class: element
-                            .CurrentClassName()
-                            .map(|b| b.to_string())
-                            .unwrap_or_default(),
-                        position,
-                        enabled: element.CurrentIsEnabled().is_ok_and(|b| b.as_bool()),
-                        offscreen: element.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()),
-                        password,
-                        value,
-                        state: if pressable(kind) {
-                            turn_state(&element)
-                        } else {
-                            None
-                        },
-                        selected: if selectable(kind) {
-                            is_selected(&element)
-                        } else {
-                            None
-                        },
-                    });
+                if !own_window && !says_nothing(kind, &name) {
+                    out.elements.push(described(&element, depth, kind, name));
                 }
                 // A document is deferred, and its content later gets a depth of its own.
                 if let (true, Some(later)) = (deferred(kind), documents.as_deref_mut()) {
@@ -629,11 +655,11 @@ unsafe fn walk(
                         &element,
                         depth.saturating_add(1),
                         limit,
-                        look,
+                        until,
                         out,
                         documents.as_deref_mut(),
                     );
-                    if look.spent(out.elements.len()) {
+                    if spent(out.elements.len(), std::time::Instant::now(), until) {
                         out.truncated = true;
                         return;
                     }
@@ -749,11 +775,11 @@ mod tests {
     fn a_reading_ends_on_its_count_or_its_time_only() {
         let now = std::time::Instant::now();
         let later = now + std::time::Duration::from_secs(1);
-        assert!(!spent(0, MAX_ELEMENTS, now, later));
-        assert!(!spent(MAX_ELEMENTS - 1, MAX_ELEMENTS, now, later));
-        assert!(spent(MAX_ELEMENTS, MAX_ELEMENTS, now, later));
-        assert!(spent(0, MAX_ELEMENTS, later, later));
-        assert!(spent(0, MAX_ELEMENTS, later, now));
+        assert!(!spent(0, now, later));
+        assert!(!spent(MAX_ELEMENTS - 1, now, later));
+        assert!(spent(MAX_ELEMENTS, now, later));
+        assert!(spent(0, later, later));
+        assert!(spent(0, later, now));
     }
 
     #[test]
@@ -792,10 +818,10 @@ mod tests {
             let start = std::time::Instant::now();
             let found = elements_named(window, &words).expect("the search");
             println!(
-                "find: {} elements, cut {}, depths {:?}, {} ms",
+                "find: {} elements, cut {}, {} on the screen, {} ms",
                 found.elements.len(),
                 found.truncated,
-                found.elements.iter().map(|e| e.depth).collect::<Vec<_>>(),
+                found.elements.iter().filter(|e| !e.offscreen).count(),
                 start.elapsed().as_millis()
             );
         }
