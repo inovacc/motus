@@ -409,12 +409,7 @@ fn menu(hwnd: HWND) {
         }
         let _ = AppendMenuW(menu, MF_STRING, CMD_PANEL, w!("Open the Motus panel"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_CALLS, w!("Show calls"));
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            CMD_CREDENTIAL,
-            w!("Credencial de la plataforma…"),
-        );
+        let _ = AppendMenuW(menu, MF_STRING, CMD_CREDENTIAL, w!("Platform credential…"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_UPDATE, w!("Check for updates"));
         // The glow's submenu: its width (or off) and the colour of each mode, the current ones
         // checked. Each label is its own heap buffer, kept until the menu is destroyed below.

@@ -260,10 +260,7 @@ pub fn update_now() -> (String, bool) {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {
-            return (
-                format!("Where this program is could not be found: {e}"),
-                true,
-            );
+            return (format!("Could not locate this program: {e}"), true);
         }
     };
     if let Err(e) = install(&release, &exe) {

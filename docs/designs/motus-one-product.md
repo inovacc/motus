@@ -141,7 +141,7 @@ Each goal names the check that decides it.
 *   **Given**: A paired with B; B gave A `screen` and `desktop`; B's session is unlocked and B's tray is up.
 *   **When**: an agent on A calls `screen_capture`, then `mouse_click` with that capture's `view_id`, on the
     `motus-B` MCP server.
-*   **Then**: B's tray shows "A está actuando" ("A is acting"); the action border appears on B; the click lands on B.
+*   **Then**: B's tray shows "A is acting"; the action border appears on B; the click lands on B.
 
 ### CUJ 3b: The person at the target takes over
 
@@ -152,7 +152,7 @@ Each goal names the check that decides it.
 ### CUJ 3c: The person at the target stops one peer
 
 *   **Given**: CUJ 3, with a call from A in progress.
-*   **When**: the person at B picks "Detener A" ("stop A") in the tray.
+*   **When**: the person at B picks "Stop A" in the tray.
 *   **Then**: the call in progress returns code `stopped_by_person`; A's next desktop or capture call returns
     `peer_suspended`; A's messages still arrive; after a restart of Motus on B, A is still suspended.
 
@@ -411,16 +411,16 @@ it), and `actions_status` / `actions_history` beyond the peer's own operations.
 ### The person at the target
 
 - The tray gains a list of peer lines set by the node through `TrayHandle` (the fixed menu and `Copy` event of
-  `tray.rs:53-61` change to carry a string): "<peer> está actuando" ("is acting"), "<peer> está compilando" ("is
-  building"), "<peer>: tarea en curso" ("task running"), and "Detener <peer>" ("stop") per peer with activity.
-  Tray text stays Spanish, as today.
-- "Detener <peer>" sets `suspended` in the peer file: desktop and capture calls are refused, builds and the task
-  of that peer are killed. "Reanudar <peer>" or `motus peer resume` clears it. It survives a restart.
+  `tray.rs:53-61` change to carry a string): "<peer> is acting", "<peer> is building",
+  "<peer>: task running", and "Stop <peer>" per peer with activity.
+  Tray text is English (operator, 2026-12-17).
+- "Stop <peer>" sets `suspended` in the peer file: desktop and capture calls are refused, builds and the task
+  of that peer are killed. "Resume <peer>" or `motus peer resume` clears it. It survives a restart.
 - The emergency stop is written to disk and read at start, so a restart does not clear it.
 - Peer calls are recorded as MP4 like local ones. `[recording] max_total_mib` (default 2048) deletes the oldest
   clips, for every caller.
 - A long action by a peer holds the scheduler like a local one; a local agent waits for it. The person's input and
-  "Detener <peer>" end it.
+  "Stop <peer>" end it.
 
 ### Per-peer MCP servers
 
@@ -500,7 +500,7 @@ agent on A ── stdio MCP ──► motus mcp serve --peer B                  
                                │ tool on the peer list? view_id issued to A? tray up?    remote.jsonl line
                                ▼
               EngineHandle::call("mouse_click", args, Peer{A})  →  dispatch: rate limit, state
-                               │ Desktop::run, cancel flag registered for A              tray: "A está actuando"
+                               │ Desktop::run, cancel flag registered for A              tray: "A is acting"   
                                ▼
               report {status, code, operation_id}  →  remote.jsonl result  →  ToolCallReply to A
 ```
