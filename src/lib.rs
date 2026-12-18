@@ -1146,6 +1146,8 @@ pub fn objective_queued(
 pub struct Budget {
     pub max_tokens: Option<u64>,
     pub timeout_ms: Option<u64>,
+    /// Requests to the model, 1 to 40 (BUG-231); not given, the agent's own cap.
+    pub max_steps: Option<u32>,
 }
 
 #[cfg(feature = "server")]
@@ -1235,6 +1237,9 @@ fn with_budget(mut arguments: serde_json::Value, budget: Budget) -> serde_json::
     }
     if let Some(ms) = budget.timeout_ms {
         arguments["timeout_ms"] = serde_json::json!(ms);
+    }
+    if let Some(steps) = budget.max_steps {
+        arguments["max_steps"] = serde_json::json!(steps);
     }
     arguments
 }
@@ -2700,12 +2705,13 @@ mod tests {
             Budget {
                 max_tokens: Some(400_000),
                 timeout_ms: Some(600_000),
+                max_steps: Some(40),
             },
         );
         let args: crate::mcp::ExecuteArgs = serde_json::from_value(given).unwrap();
         assert_eq!(
-            (args.max_tokens, args.timeout_ms),
-            (Some(400_000), Some(600_000))
+            (args.max_tokens, args.timeout_ms, args.max_steps),
+            (Some(400_000), Some(600_000), Some(40))
         );
     }
 

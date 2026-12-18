@@ -1538,6 +1538,11 @@ pub mod test_support {
         pub fn window_id(&self) -> i64 {
             self.0.window_id()
         }
+
+        /// Shows the window, as [`Window::show`] does.
+        pub fn show(&self) -> Result<(), String> {
+            self.0.show()
+        }
     }
 
     impl Window {

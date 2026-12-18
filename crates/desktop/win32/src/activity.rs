@@ -22,8 +22,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetClipCursor, GetMessageW, HC_ACTION, HHOOK,
-    KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
+    KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
+    PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WM_TIMER,
 };
 
 use crate::{Error, tick_ms};
@@ -32,12 +33,46 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static LAST_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_KIND: AtomicU8 = AtomicU8::new(0);
+/// When a hook was last called, for any event, injected or not; also when the hooks were put in.
+static LAST_CALLED_MS: AtomicU64 = AtomicU64::new(0);
+/// How many times Windows had seen input the hooks were not called for.
+static MISSED: AtomicU64 = AtomicU64::new(0);
+
+/// How often the hook thread compares the hooks with the last input Windows saw.
+const WATCH_EVERY_MS: u32 = 250;
+/// How much later than a hook's call the time Windows keeps may be and still be the same input:
+/// the system tick moves in steps of up to 16 ms.
+const SAME_INPUT_MS: u64 = 50;
+
+/// Tells when Windows saw input the hooks were not called for (BUG-237). Windows takes a
+/// low-level hook away without saying so when it answers late, and calls none for input that
+/// goes to an elevated window: the person would be at the keyboard and Motus would count nothing.
+/// One look only notes the input, because Windows may keep its time before it calls the hook;
+/// the next look, when no hook was called since, says it was missed.
+#[derive(Debug, Default)]
+struct Watch {
+    owed: Option<u64>,
+}
+
+impl Watch {
+    /// `windows_last`: when Windows last saw input; `called_last`: when a hook was last called.
+    fn missed(&mut self, windows_last: u64, called_last: u64) -> bool {
+        let after = |at: u64| at > called_last.saturating_add(SAME_INPUT_MS);
+        if self.owed.take().is_some_and(after) {
+            return true;
+        }
+        self.owed = Some(windows_last).filter(|at| after(*at));
+        false
+    }
+}
 
 /// Which device the latest physical event came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Device {
     Mouse,
     Keyboard,
+    /// Windows saw input and called no hook for it: which device is not known.
+    Unseen,
 }
 
 /// The latest counted event: which message, and for a mouse event how far the pointer moved.
@@ -145,6 +180,7 @@ fn pack(device: Device, message: u32, delta: (i32, i32)) -> u64 {
     let kind: u64 = match device {
         Device::Mouse => 1,
         Device::Keyboard => 2,
+        Device::Unseen => 3,
     };
     let short = |v: i32| u64::from(v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 as u16);
     kind | (u64::from(message & 0xFFFF) << 2) | (short(delta.0) << 18) | (short(delta.1) << 34)
@@ -155,6 +191,7 @@ fn unpack(word: u64) -> Option<(Device, u32, (i32, i32))> {
     let device = match word & 0b11 {
         1 => Device::Mouse,
         2 => Device::Keyboard,
+        3 => Device::Unseen,
         _ => return None,
     };
     let short = |shift: u32| i32::from(((word >> shift) & 0xFFFF) as u16 as i16);
@@ -171,6 +208,7 @@ fn record(device: Device, message: u32, delta: (i32, i32)) {
         match device {
             Device::Mouse => 1,
             Device::Keyboard => 2,
+            Device::Unseen => 3,
         },
         Ordering::Release,
     );
@@ -180,6 +218,7 @@ fn record(device: Device, message: u32, delta: (i32, i32)) {
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
+        LAST_CALLED_MS.store(tick_ms(), Ordering::Release);
         // SAFETY: for WH_MOUSE_LL with HC_ACTION, lparam points to a valid MSLLHOOKSTRUCT for
         // the duration of this callback.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
@@ -207,6 +246,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
+        LAST_CALLED_MS.store(tick_ms(), Ordering::Release);
         // SAFETY: for WH_KEYBOARD_LL with HC_ACTION, lparam points to a valid KBDLLHOOKSTRUCT.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         // Every key, the person's and the put-in ones, is offered to the keys on screen
@@ -264,6 +304,7 @@ impl ActivityMonitor {
         LAST_EVENT.store(0, Ordering::Release);
         LAST_KIND.store(0, Ordering::Release);
         LAST_MS.store(0, Ordering::Release);
+        MISSED.store(0, Ordering::Release);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, Error>>(1);
         let thread = std::thread::Builder::new()
             .name("motus-activity".into())
@@ -308,11 +349,18 @@ impl ActivityMonitor {
         }
     }
 
+    /// How many times since the start Windows had seen input the hooks were not called for; each
+    /// time it counted as the person's and the hooks were put in again (BUG-237).
+    pub fn missed(&self) -> u64 {
+        MISSED.load(Ordering::Acquire)
+    }
+
     /// The device of the latest physical event.
     pub fn last_device(&self) -> Option<Device> {
         match LAST_KIND.load(Ordering::Acquire) {
             1 => Some(Device::Mouse),
             2 => Some(Device::Keyboard),
+            3 => Some(Device::Unseen),
             _ => None,
         }
     }
@@ -346,50 +394,103 @@ impl Drop for ActivityMonitor {
 }
 
 fn hook_thread(ready: &mpsc::SyncSender<Result<u32, Error>>) {
-    // SAFETY: GetModuleHandleW(None) returns this executable's module handle; no pointers kept.
-    let module = match unsafe { GetModuleHandleW(None) } {
-        Ok(m) => HINSTANCE(m.0),
+    let mut hooks = match Hooks::put() {
+        Ok(hooks) => hooks,
         Err(e) => {
-            let _ = ready.send(Err(Error::os("GetModuleHandleW", &e)));
+            let _ = ready.send(Err(e));
             return;
         }
     };
-    // SAFETY: the callbacks are 'static functions with the HOOKPROC signature; the hooks are
-    // removed below before this thread (which owns them) ends.
-    let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(module), 0) };
-    let mouse = match mouse {
-        Ok(h) => h,
-        Err(e) => {
-            let _ = ready.send(Err(Error::os("SetWindowsHookExW(WH_MOUSE_LL)", &e)));
-            return;
-        }
-    };
-    // SAFETY: as above.
-    let keyboard =
-        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(module), 0) };
-    let keyboard = match keyboard {
-        Ok(h) => h,
-        Err(e) => {
-            unhook(mouse);
-            let _ = ready.send(Err(Error::os("SetWindowsHookExW(WH_KEYBOARD_LL)", &e)));
-            return;
-        }
-    };
+    LAST_CALLED_MS.store(tick_ms(), Ordering::Release);
+    // SAFETY: no window and no callback: the timer posts WM_TIMER to this thread's own queue.
+    let timer = unsafe { SetTimer(None, 0, WATCH_EVERY_MS, None) };
     // SAFETY: no preconditions.
     let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
 
+    let mut watch = Watch::default();
     // Low-level hooks are called through this thread's message loop; it must keep pumping.
     let mut msg = MSG::default();
     // SAFETY: `msg` is a valid MSG; GetMessageW returns 0 on WM_QUIT and -1 on error.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        #[cfg(test)]
+        if msg.message == TAKE_AWAY {
+            unhook(hooks.keyboard);
+            unhook(hooks.mouse);
+            continue;
+        }
+        if msg.message == WM_TIMER {
+            look(&mut watch, &mut hooks);
+            continue;
+        }
         // SAFETY: `msg` was filled by GetMessageW.
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
-    unhook(keyboard);
-    unhook(mouse);
+    if timer != 0 {
+        // SAFETY: the timer of this thread, made above.
+        let _ = unsafe { KillTimer(None, timer) };
+    }
+}
+
+/// A test's message: takes the hooks away as Windows does, with the monitor not told.
+#[cfg(test)]
+const TAKE_AWAY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP;
+
+/// One look of the watch: input the hooks were not called for counts as the person's, and the
+/// hooks are put in again. Motus's own input sent while the hooks are gone counts too: which of
+/// the two it was cannot be told, and the person comes first.
+fn look(watch: &mut Watch, hooks: &mut Hooks) {
+    let Some(idle) = crate::input_idle_ms() else {
+        return;
+    };
+    let windows_last = tick_ms().saturating_sub(idle);
+    if !watch.missed(windows_last, LAST_CALLED_MS.load(Ordering::Acquire)) {
+        return;
+    }
+    record(Device::Unseen, 0, (0, 0));
+    MISSED.fetch_add(1, Ordering::AcqRel);
+    // This input is accounted for: the pause runs out when the person stops.
+    LAST_CALLED_MS.store(windows_last, Ordering::Release);
+    // The new ones first, so a failure leaves the old ones; the next miss tries again.
+    if let Ok(new) = Hooks::put() {
+        *hooks = new;
+    }
+}
+
+/// The two low-level hooks; dropping them, on the thread that put them in, takes them out.
+struct Hooks {
+    mouse: HHOOK,
+    keyboard: HHOOK,
+}
+
+impl Hooks {
+    fn put() -> Result<Self, Error> {
+        // SAFETY: GetModuleHandleW(None) returns this executable's module handle; no pointers kept.
+        let module = unsafe { GetModuleHandleW(None) }
+            .map(|m| HINSTANCE(m.0))
+            .map_err(|e| Error::os("GetModuleHandleW", &e))?;
+        // SAFETY: the callbacks are 'static functions with the HOOKPROC signature; the hooks are
+        // removed on drop, by the thread that owns them.
+        let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(module), 0) }
+            .map_err(|e| Error::os("SetWindowsHookExW(WH_MOUSE_LL)", &e))?;
+        // SAFETY: as above.
+        match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), Some(module), 0) } {
+            Ok(keyboard) => Ok(Self { mouse, keyboard }),
+            Err(e) => {
+                unhook(mouse);
+                Err(Error::os("SetWindowsHookExW(WH_KEYBOARD_LL)", &e))
+            }
+        }
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        unhook(self.keyboard);
+        unhook(self.mouse);
+    }
 }
 
 fn unhook(hook: HHOOK) {
@@ -403,6 +504,75 @@ mod tests {
 
     const LBUTTONDOWN: u32 = 0x0201;
     const WHEEL: u32 = 0x020A;
+
+    /// BUG-237: the person moves the mouse and no hook is called. The second look says so.
+    #[test]
+    fn input_no_hook_was_called_for_is_missed_at_the_second_look() {
+        let mut watch = Watch::default();
+        assert!(!watch.missed(10_000, 1_000), "the hook may still be called");
+        assert!(watch.missed(10_250, 1_000));
+        // Accounted for, as `look` does: nobody at the machine after it, nothing more is missed.
+        assert!(!watch.missed(10_250, 10_250));
+        assert!(!watch.missed(10_250, 10_250));
+    }
+
+    /// The real hooks, taken away as Windows takes them: the next input counts as the person's
+    /// within a second, and after it the hooks are back, so injected input is known again.
+    #[test]
+    #[ignore = "moves the pointer; nobody may touch the machine"]
+    fn hooks_windows_took_away_are_noticed_and_put_back() {
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(1_000));
+        let monitor = ActivityMonitor::start().expect("the hooks go in");
+        wait();
+        crate::input::move_to(301, 300).expect("a move");
+        wait();
+        assert_eq!(
+            monitor.missed(),
+            0,
+            "the hooks are called for injected input"
+        );
+        let before = monitor.epoch();
+        // SAFETY: a message of no pointer to a thread of this process.
+        unsafe { PostThreadMessageW(monitor.thread_id, TAKE_AWAY, WPARAM(0), LPARAM(0)) }
+            .expect("the message goes");
+        wait();
+        crate::input::move_to(302, 300).expect("a move");
+        wait();
+        assert_eq!(monitor.missed(), 1, "input no hook saw");
+        assert_eq!(monitor.epoch(), before + 1);
+        assert_eq!(monitor.last_device(), Some(Device::Unseen));
+        crate::input::move_to(301, 300).expect("a move");
+        wait();
+        assert_eq!(monitor.missed(), 1, "the hooks are back");
+        assert_eq!(monitor.epoch(), before + 1, "and know injected input");
+    }
+
+    #[test]
+    fn input_the_hook_is_called_for_a_moment_later_is_not_missed() {
+        let mut watch = Watch::default();
+        assert!(!watch.missed(10_000, 1_000));
+        assert!(!watch.missed(10_000, 10_001));
+        assert!(!watch.missed(10_000, 10_001));
+    }
+
+    /// The call for the first input arrives late, and a newer input gets none: the newer is missed.
+    #[test]
+    fn a_late_call_does_not_hide_a_newer_input_no_hook_was_called_for() {
+        let mut watch = Watch::default();
+        assert!(!watch.missed(10_000, 1_000));
+        assert!(!watch.missed(10_200, 10_010), "the newer one is noted");
+        assert!(watch.missed(10_200, 10_010));
+    }
+
+    #[test]
+    fn the_steps_of_the_system_tick_are_not_missed_input() {
+        let at = 1_000 + SAME_INPUT_MS;
+        let mut watch = Watch::default();
+        assert!(!watch.missed(at, 1_000));
+        assert!(!watch.missed(at, 1_000));
+        assert!(!watch.missed(at + 1, 1_000));
+        assert!(watch.missed(at + 1, 1_000));
+    }
 
     /// The test BUG-002 asks for: a non-injected move that does not move the pointer.
     #[test]

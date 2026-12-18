@@ -9664,6 +9664,7 @@ mod tests {
     async fn an_inspect_tool_call_returns_the_map_of_a_real_window() {
         let fixture = win32::autoitx::test_support::EditControl::new("in the map")
             .expect("create hidden Edit fixture");
+        fixture.show().expect("the fixture is shown");
         let ask = || async {
             testing::tools()
                 .dispatch(
@@ -9699,6 +9700,7 @@ mod tests {
     #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
     async fn an_inspect_tells_the_state_and_kind_of_each_control_of_a_dialog() {
         let fixture = win32::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        fixture.show().expect("the fixture is shown");
         let out = testing::tools()
             .dispatch(
                 "windows_inspect",
@@ -9750,6 +9752,7 @@ mod tests {
     #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
     async fn an_inspect_tells_what_the_frame_of_the_window_allows() {
         let fixture = win32::autoitx::test_support::Window::framed().expect("the framed fixture");
+        fixture.show().expect("the fixture is shown");
         let out = testing::tools()
             .dispatch(
                 "windows_inspect",
@@ -9780,6 +9783,7 @@ mod tests {
     #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
     async fn an_inspect_tells_the_actions_and_roles_of_a_dialog_and_tells_them_the_same_twice() {
         let fixture = win32::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        fixture.show().expect("the fixture is shown");
         let ask = || async {
             testing::tools()
                 .dispatch(
@@ -9869,6 +9873,7 @@ mod tests {
     #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
     async fn an_inspect_gives_the_rows_of_a_list_and_the_nodes_of_a_tree() {
         let fixture = win32::autoitx::test_support::Window::lists().expect("the lists fixture");
+        fixture.show().expect("the fixture is shown");
         let out = testing::tools()
             .dispatch(
                 "windows_inspect",
@@ -9943,7 +9948,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
-    async fn an_inspect_of_a_hidden_window_says_its_elements_were_not_looked_at() {
+    async fn an_inspect_of_a_hidden_window_is_refused() {
         let fixture = win32::autoitx::test_support::Window::lists().expect("the lists fixture");
         let out = testing::tools()
             .dispatch(
@@ -9952,15 +9957,9 @@ mod tests {
                 local("inspect-tool-test"),
             )
             .await;
-        assert!(!out.is_error, "{}", out.text());
-        let answer: Value = serde_json::from_str(&out.text()).expect("the answer is JSON");
-        assert_eq!(answer["elements_code"], "window_not_visible", "{answer}");
-        assert_eq!(answer["elements"], json!([]));
-        // The classic controls are read either way.
-        assert!(
-            answer["control_count"].as_u64().is_some_and(|n| n >= 2),
-            "{answer}"
-        );
+        // A window that exists and is not drawn is not read (BUG-154, BUG-234).
+        assert!(out.is_error, "{}", out.text());
+        assert_eq!(out.report["code"], "window_not_shown");
     }
 
     #[tokio::test]

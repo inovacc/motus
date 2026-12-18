@@ -86,6 +86,7 @@ fn main() -> ExitCode {
             queue_ms,
             max_tokens,
             timeout_ms,
+            max_steps,
         } => motus::objective_budgeted(
             out,
             objective,
@@ -99,6 +100,7 @@ fn main() -> ExitCode {
             motus::Budget {
                 max_tokens,
                 timeout_ms,
+                max_steps,
             },
         ),
         Command::Quiz { action: None } => motus::quiz(out),

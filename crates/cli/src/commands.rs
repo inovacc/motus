@@ -48,6 +48,9 @@ pub enum Command {
         /// The most time the objective may take, in milliseconds, 1000 to 600000. Not given: 180000.
         #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(1_000..=600_000))]
         timeout_ms: Option<u64>,
+        /// The most requests to the model, 1 to 40. Not given: 24, or the chosen agent's own cap.
+        #[arg(long, value_name = "STEPS", value_parser = clap::value_parser!(u32).range(1..=40))]
+        max_steps: Option<u32>,
     },
     /// Read the question in front, read-only, into today's quiz folder (quiz\<date>\<NNN>.md in the data folder). Motus never chooses or suggests an answer; `motus quiz answer` selects the option you name. Exit code 0 read, or no question on the page; 1 nothing written.
     Quiz {
@@ -727,6 +730,26 @@ mod tests {
         }
         for wrong in ["999", "600001", "-1", "", "+"] {
             assert!(budget("--timeout-ms", wrong).is_err(), "{wrong}");
+        }
+    }
+
+    /// BUG-231: --max-steps takes 1 to 40, the engine's bounds; the edges, one past each, a sign
+    /// or nothing is refused before any objective starts.
+    #[test]
+    fn motus_do_takes_a_cap_of_model_requests_inside_the_engine_bounds() {
+        use clap::Parser as _;
+        let steps = |value: &str| {
+            super::Cli::try_parse_from(["motus", "do", "x", "--max-steps", value]).map(|cli| {
+                match cli.command {
+                    Some(super::Command::Do { max_steps, .. }) => max_steps,
+                    _ => panic!("not do"),
+                }
+            })
+        };
+        assert_eq!(steps("1").unwrap(), Some(1));
+        assert_eq!(steps("40").unwrap(), Some(40));
+        for wrong in ["0", "41", "-1", "+", ""] {
+            assert!(steps(wrong).is_err(), "{wrong:?}");
         }
     }
 
