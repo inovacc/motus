@@ -1,4 +1,4 @@
-//! Observation harness for the AutoItX behavioural specification (plan v3, M-79).
+//! Observation harness for the AutoItX behavioural specification (plan v3, M-79; plan v4 is in `v4`).
 //!
 //! Test-only. It builds the plan's fixtures (F1 dialog, F2 with a `ComboBoxEx32`, F3 with a
 //! WinForms-style superclassed combo box), makes each of the plan's calls through the bound DLL
@@ -22,6 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_QUIT, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, PWSTR, w};
+
+mod v4;
 
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
@@ -55,6 +57,8 @@ const SB_SETTEXTW: u32 = 0x040B;
 const CENTER: i32 = -2_147_483_647;
 const BUFFER_UNITS: usize = 1024;
 const SETTLE: Duration = Duration::from_millis(300);
+/// `UDM_SETBUDDY`.
+const UDM_SETBUDDY: u32 = 0x0469;
 const WINFORMS_CLASS: &str = "WindowsForms10.COMBOBOX.app.0.141b42a_r6_ad1";
 
 /// One window message the fixture's dialog procedure saw: (message, low word, high word, code).
@@ -128,6 +132,10 @@ enum Kind {
     F1,
     F2,
     F3,
+    /// Plan v4: the selector fixture.
+    F4,
+    /// Plan v4: classes for the fallback read and act cases.
+    F7,
 }
 
 /// A fixture dialog on its own thread (as `test_support::Window` is), with the plan's children.
@@ -379,10 +387,10 @@ fn init_common_controls() -> Result<(), String> {
         let init = *library
             .get::<unsafe extern "system" fn(*const Icc) -> i32>(b"InitCommonControlsEx\0")
             .map_err(|error| format!("InitCommonControlsEx: {error}"))?;
-        // ICC_WIN95_CLASSES (0xFF) and ICC_USEREX_CLASSES (0x200).
+        // ICC_WIN95_CLASSES (0xFF), ICC_DATE_CLASSES (0x100) and ICC_USEREX_CLASSES (0x200).
         let icc = Icc {
             size: size_of::<Icc>() as u32,
-            classes: 0x2FF,
+            classes: 0x3FF,
         };
         let done = init(&icc);
         std::mem::forget(library);
@@ -432,6 +440,9 @@ fn own_window(kind: Kind, ready: &mpsc::Sender<Result<(isize, u32), String>>) {
     if let Err(why) = init_common_controls() {
         let _ = ready.send(Err(why));
         return;
+    }
+    if kind == Kind::F7 {
+        v4::load_rich_edit();
     }
     if kind == Kind::F3
         && let Err(why) = register_winforms_class()
@@ -495,6 +506,9 @@ fn own_window(kind: Kind, ready: &mpsc::Sender<Result<(isize, u32), String>>) {
             // The plan gives the status bar no rectangle: along the bottom edge.
             ("msctls_statusbar32", "", 0, 0, [0, 380, 600, 20]),
         ];
+        if matches!(kind, Kind::F4 | Kind::F7) {
+            children = v4::children(kind);
+        }
         if kind == Kind::F2 {
             children.push((
                 "ComboBoxEx32",
@@ -531,6 +545,11 @@ fn own_window(kind: Kind, ready: &mpsc::Sender<Result<(isize, u32), String>>) {
                 None,
             ) {
                 Ok(made) => made,
+                // F7 asks for classes this process may not have: the case says the child is missing.
+                Err(error) if kind == Kind::F7 => {
+                    println!("F7: no {class} child: {error}");
+                    continue;
+                }
                 Err(error) => {
                     let _ = DestroyWindow(parent);
                     let _ = ready.send(Err(format!("create a {class} child: {error}")));
@@ -589,6 +608,17 @@ fn own_window(kind: Kind, ready: &mpsc::Sender<Result<(isize, u32), String>>) {
                 }
                 _ => {}
             }
+        }
+        if kind == Kind::F7
+            && let (Ok(updown), Ok(buddy)) =
+                (GetDlgItem(Some(parent), 304), GetDlgItem(Some(parent), 305))
+        {
+            SendMessageW(
+                updown,
+                UDM_SETBUDDY,
+                Some(WPARAM(buddy.0 as usize)),
+                Some(LPARAM(0)),
+            );
         }
         let _ = ready.send(Ok((parent.0 as isize, GetCurrentThreadId())));
         let mut message = MSG::default();
