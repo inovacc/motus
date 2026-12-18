@@ -252,26 +252,28 @@ pub fn restart_from(exe: &Path) -> std::io::Result<()> {
 pub fn update_now() -> (String, bool) {
     let release = match check() {
         Ok(Checked::UpToDate(tag)) => {
-            return (format!("Motus está al día ({tag})."), false);
+            return (format!("Motus is up to date ({tag})."), false);
         }
         Ok(Checked::Newer(release)) => release,
-        Err(e) => return (format!("No se pudo buscar una actualización: {e}"), true),
+        Err(e) => return (format!("Could not check for an update: {e}"), true),
     };
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
-        Err(e) => return (format!("No se sabe dónde está este programa: {e}"), true),
+        Err(e) => {
+            return (format!("Could not locate this program: {e}"), true);
+        }
     };
     if let Err(e) = install(&release, &exe) {
-        return (format!("No se pudo instalar {}: {e}", release.tag), true);
+        return (format!("Could not install {}: {e}", release.tag), true);
     }
     match restart_from(&exe) {
         Ok(()) => (
-            format!("Motus {} instalado; se reinicia ahora.", release.tag),
+            format!("Motus {} installed; restarting now.", release.tag),
             false,
         ),
         Err(e) => (
             format!(
-                "Motus {} instalado, pero no se pudo reiniciar ({e}): sal de Motus y ábrelo otra vez.",
+                "Motus {} installed, but it could not restart ({e}): quit Motus and open it again.",
                 release.tag
             ),
             true,

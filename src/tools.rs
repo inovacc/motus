@@ -10369,7 +10369,7 @@ mod tests {
             )
             .await;
         assert_eq!(seen.report["lines"], 1, "{}", seen.report);
-        assert_eq!(said.lock().unwrap().as_slice(), ["scroll"]);
+        assert_eq!(said.lock().unwrap().as_slice(), ["scroll down"]);
         // Refused by the policy: nothing is announced.
         let low = Tools::new(testing::desktop())
             .with_guard(guard(0))
@@ -10831,7 +10831,7 @@ mod tests {
     }
 
     /// What an unnamed local caller whose session is not HTTP, stdio or in-process is told.
-    const LOCAL_KIND: &str = "Una aplicación de este equipo (local) está usando Motus";
+    const LOCAL_KIND: &str = "An application on this computer (local) is using Motus";
 
     #[test]
     fn a_second_caller_is_announced_by_its_own_sentence_after_the_floor() {
@@ -10850,8 +10850,8 @@ mod tests {
         assert_eq!(
             *seen.lock().expect("seen"),
             [
-                "first-client (en este equipo) está usando Motus",
-                "El equipo lab está usando Motus",
+                "first-client (on this computer) is using Motus",
+                "The computer lab is using Motus",
             ],
             "the second caller, held back inside the floor, is announced at its next use"
         );
@@ -10890,7 +10890,7 @@ mod tests {
         tools.dispatch("wait", json!({ "ms": 1 }), who).await;
         assert_eq!(
             *seen.lock().expect("seen"),
-            ["El equipo announce-late está usando Motus"]
+            ["The computer announce-late is using Motus"]
         );
     }
 
@@ -11209,11 +11209,11 @@ mod tests {
     #[tokio::test]
     async fn an_http_caller_is_announced_by_its_user_agent_product_else_as_http() {
         let call = json!({ "ms": 1 });
-        let unnamed = "Una aplicación de este equipo (HTTP) está usando Motus";
+        let unnamed = "An application on this computer (HTTP) is using Motus";
         for (user_agent, expected) in [
             (
                 Some("probe-agent/9.1 (test)"),
-                "probe-agent (en este equipo) está usando Motus",
+                "probe-agent (on this computer) is using Motus",
             ),
             (Some("/9.1"), unnamed),
             (None, unnamed),

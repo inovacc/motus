@@ -365,7 +365,7 @@ fn band_thread(
                 continue;
             }
             set_affinity(hwnd, in_capture.load(Ordering::Acquire), &mut affinity);
-            if show(hwnd, &format!("Motus \u{00B7} {line}"), INK_MOTUS).is_ok() {
+            if show(hwnd, &line, INK_MOTUS).is_ok() {
                 shown_until = Some(Instant::now() + LINGER);
             }
         }
@@ -403,11 +403,6 @@ fn band_thread(
                     INK_MOTUS
                 } else {
                     INK_PERSON
-                };
-                let line = if who == Who::Motus {
-                    format!("Motus \u{00B7} {line}")
-                } else {
-                    line
                 };
                 if show(hwnd, &line, ink).is_ok() {
                     shown_until = Some(Instant::now() + LINGER);

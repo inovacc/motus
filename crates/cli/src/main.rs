@@ -240,7 +240,7 @@ fn main() -> ExitCode {
         Err(error) => {
             if alone {
                 // Nobody reads a line: the reason Motus did not stay is said in a box.
-                motus::tell_person(&format!("Motus no pudo quedarse en marcha: {error}"));
+                motus::tell_person(&format!("Motus could not keep running: {error}"));
             } else {
                 eprintln!("motus: {error}");
             }
