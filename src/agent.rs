@@ -1759,8 +1759,24 @@ fn drop_changes(
     gone
 }
 
+/// What the model is told once, when about two requests are left (BUG-238).
+const NEAR_THE_END: &str =
+    "From Motus: this objective has room for about two more requests. If its 
+    acts are done, look once at what proves it, or call finish now with what you saw. If they are 
+    not, do not start anything new: call finish or give_up and say what was done and what is left.";
+
+/// Whether the request about to be made leaves room for at most two after it. `tokens`: used so far
+/// with the room kept for the request after a cut, the last request's, the budget. `requests`: made
+/// so far, the cap. Never before the first request, which has no size to go by.
+fn near_the_end(tokens: (u64, u64, u64), requests: (u32, u32)) -> bool {
+    let (used, last, budget) = tokens;
+    let (made, cap) = requests;
+    made > 0
+        && (used.saturating_add(last.saturating_mul(4)) > budget || made.saturating_add(3) > cap)
+}
+
 /// How many readings (`windows_inspect`, `screen_text`, `windows_list`) the history carries whole.
-const READINGS_KEPT: usize = 4;
+const READINGS_KEPT: usize = 3;
 /// What stands for a reading older than the newest [`READINGS_KEPT`].
 const OUT_OF_SIGHT_READING: &str = r#"{"status":"completed","code":"ok","note":"an older reading, dropped to keep the conversation short; read the window again if it is needed"}"#;
 
@@ -3732,6 +3748,11 @@ impl Seen {
     }
 }
 
+/// A word read from a picture without the punctuation around it.
+fn bare_word(word: &str) -> &str {
+    word.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '(' | ')'))
+}
+
 /// Resolve a whole OCR word sequence, never a model-provided point. `Err` is the refusal's code
 /// and reason, one per cause, with counts only (BUG-118): the reading was cut, the label empty,
 /// found nowhere, found more than once, or placed outside the picture. A scaled picture maps to
@@ -3768,17 +3789,29 @@ fn visual_label_point(
         return Err(("invalid", "label is empty".to_owned()));
     }
     let lines = capture["text"]["lines"].as_array().ok_or_else(unknown)?;
-    let mut matches: Vec<&[Value]> = lines
-        .iter()
-        .filter_map(|line| line["words"].as_array())
-        .flat_map(|words| words.windows(label.len()))
-        .filter(|words| {
-            words
-                .iter()
-                .zip(&label)
-                .all(|(word, expected)| word["text"].as_str() == Some(*expected))
-        })
-        .collect();
+    let runs = |same: fn(&str, &str) -> bool| -> Vec<&[Value]> {
+        lines
+            .iter()
+            .filter_map(|line| line["words"].as_array())
+            .flat_map(|words| words.windows(label.len()))
+            .filter(|words| {
+                words.iter().zip(&label).all(|(word, expected)| {
+                    word["text"]
+                        .as_str()
+                        .is_some_and(|read| same(read, expected))
+                })
+            })
+            .collect()
+    };
+    let mut matches = runs(|read, expected| read == expected);
+    // The reading keeps a sentence's full stop or comma on its word, and the label is asked without
+    // it: only when nothing is equal (BUG-242).
+    if matches.is_empty() {
+        matches = runs(|read, expected| {
+            let read = bare_word(read);
+            !read.is_empty() && read == bare_word(expected)
+        });
+    }
     // Reading order on the screen: by the top of the first word, then its left. A place that
     // cannot be read sorts last; the click itself refuses it below.
     let corner = |words: &&[Value]| {
@@ -4654,6 +4687,7 @@ pub async fn run_as<M: Model, W: World>(
     let (mut calls, mut input_tokens, mut output_tokens) = (0u32, 0u64, 0u64);
     // The tokens of the last request to the model: the next one is judged by it (BUG-125).
     let mut last_request_tokens = 0u64;
+    let mut told_to_end = false;
     // Whether the last answer was a finish cut at the output limit (BUG-190 b).
     let mut finish_cut = false;
     let mut served_by: Option<String> = None;
@@ -4761,6 +4795,21 @@ pub async fn run_as<M: Model, W: World>(
         for text in world.messages() {
             messages
                 .push(json!({ "role": "user", "content": crate::conversation::for_agent(&text) }));
+        }
+        // Once, while there is still room to look and to say it: runs had their work on disk and ended
+        // `token_limit` without a word of it (BUG-238, the Teams download of 2026-12-18).
+        if !told_to_end
+            && near_the_end(
+                (
+                    used.saturating_add(room),
+                    last_request_tokens,
+                    limits.max_tokens,
+                ),
+                (calls, limits.max_model_calls),
+            )
+        {
+            told_to_end = true;
+            messages.push(json!({ "role": "user", "content": NEAR_THE_END }));
         }
         calls += 1;
         history_sent += messages
@@ -5782,6 +5831,10 @@ pub async fn run_as<M: Model, W: World>(
                 if let Some(text) = report[said].as_str() {
                     step[said] = json!(text);
                 }
+            }
+            // What the person touched before this act (BACKLOG M-92).
+            if report["person_before"].is_object() {
+                step["person_before"] = report["person_before"].clone();
             }
             // How long a wait waited, cut to the time left or by a cancel (BUG-136).
             if !report["waited_ms"].is_null() {
@@ -7023,7 +7076,8 @@ mod tests {
                         _ => {}
                     }
                     json!({ "status": "completed", "code": "ok", "recording": "C:\\M\\recordings\\act.mp4",
-                        "start_gesture": "zigzag", "recording_error": "no recorder" })
+                        "start_gesture": "zigzag", "recording_error": "no recorder",
+                        "person_before": { "began_ms_ago": 60_000, "last_ms_ago": 9_000, "mouse": true, "keyboard": false } })
                 }
                 _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
             }
@@ -7536,6 +7590,10 @@ mod tests {
             "{report}"
         );
         assert!(report["steps"][0]["start_gesture"].is_null(), "{report}");
+        assert_eq!(
+            report["steps"][1]["person_before"]["last_ms_ago"], 9_000,
+            "{report}"
+        );
         assert_eq!(
             report["verification"]["checks_held"]
                 .as_array()
@@ -9941,10 +9999,10 @@ mod tests {
         assert_eq!(codes, ["ok", "ok", "invalid", "answered"]);
     }
 
-    /// BUG-165: only the newest four readings stay whole, whatever their windows; a later list
+    /// BUG-165: only the newest three readings stay whole, whatever their windows; a later list
     /// of windows replaces the earlier one; an act's answer is never dropped.
     #[test]
-    fn the_history_keeps_the_newest_four_readings_whole() {
+    fn the_history_keeps_the_newest_three_readings_whole() {
         let long = |n: usize| format!("{n}{}", "x".repeat(400));
         let mut messages = vec![json!({ "role": "user", "content": "objective" })];
         let mut readings = Vec::new();
@@ -9966,11 +10024,12 @@ mod tests {
         assert_eq!(now[1], super::OUT_OF_SIGHT_READING, "the first list");
         assert_eq!(now[2], super::OUT_OF_SIGHT_READING, "the map of 2");
         assert_eq!(now[3], super::OUT_OF_SIGHT_READING, "the map of 3");
-        assert_eq!(&now[4..=6], [long(4), long(5), long(6)]);
+        assert_eq!(now[4], super::OUT_OF_SIGHT_READING, "the map of 4");
+        assert_eq!(&now[5..=6], [long(5), long(6)]);
         assert_eq!(now[7], long(7), "an act's answer stays");
         assert_eq!(now[8], long(8));
         let whole = now.iter().filter(|c| c.len() > 400).count();
-        assert_eq!(whole, 5, "four readings and the act");
+        assert_eq!(whole, 4, "three readings and the act");
         assert!(gone > 3 * 200, "{gone}");
     }
 
@@ -9990,7 +10049,12 @@ mod tests {
         read(&mut messages, "windows_inspect", json!(7), "map one of 7");
         read(&mut messages, "screen_text", json!(7), "text one of 7");
         read(&mut messages, "windows_inspect", json!(8), "map one of 8");
-        read(&mut messages, "windows_list", Value::Null, "the windows");
+        read(
+            &mut messages,
+            "keyboard_press_keys",
+            Value::Null,
+            "the keys",
+        );
         read(&mut messages, "windows_inspect", json!(7), "map two of 7");
         let now: Vec<&str> = messages
             .iter()
@@ -10004,7 +10068,7 @@ mod tests {
                 super::OLD_READING,
                 "text one of 7",
                 "map one of 8",
-                "the windows",
+                "the keys",
                 "map two of 7"
             ]
         );
@@ -12004,6 +12068,57 @@ a" })]
             visual_label_point(&one, "Manage Plan", None),
             Ok((345, 110))
         );
+    }
+
+    /// BUG-238: told when the request about to be made leaves room for two more, not before.
+    #[test]
+    fn the_end_is_near_when_two_more_requests_fit_after_this_one() {
+        let plenty = (1, 40);
+        assert!(
+            !near_the_end((60_000, 10_000, 100_000), plenty),
+            "three more fit"
+        );
+        assert!(near_the_end((60_001, 10_000, 100_000), plenty));
+        assert!(near_the_end((u64::MAX, 10_000, 100_000), plenty));
+        let cheap = (0, 0, 100_000);
+        assert!(!near_the_end(cheap, (17, 20)));
+        assert!(near_the_end(cheap, (18, 20)));
+        assert!(
+            !near_the_end((99_999, 10_000, 100_000), (0, 1)),
+            "the first request"
+        );
+    }
+
+    /// BUG-242: the reading keeps a sentence's full stop on its last word; a word that is equal wins.
+    #[test]
+    fn a_label_is_found_with_the_punctuation_the_reading_keeps() {
+        let word =
+            |text: &str, left: i64| json!({ "text": text, "place": [left, 20, left + 40, 40] });
+        let capture = |words: Vec<Value>| {
+            json!({
+                "scale": 1, "area": {"x": 0, "y": 0}, "image": {"width": 800, "height": 600},
+                "text": {"truncated": false, "lines": [{ "words": words }]}
+            })
+        };
+        let sentence = capture(vec![
+            word("3.", 0),
+            word("Progreso", 100),
+            word("falso.", 200),
+        ]);
+        assert_eq!(
+            visual_label_point(&sentence, "Progreso falso", None),
+            Ok((170, 30))
+        );
+        let both = capture(vec![word("Save.", 0), word("Save", 100)]);
+        assert_eq!(visual_label_point(&both, "Save", None), Ok((120, 30)));
+        // Punctuation alone is no word, and a part of a word is still not the word.
+        let code = |label: &str| {
+            visual_label_point(&sentence, label, None)
+                .err()
+                .map(|e| e.0)
+        };
+        assert_eq!(code("."), Some("label_not_found"));
+        assert_eq!(code("fals"), Some("label_not_found"));
     }
 
     #[test]

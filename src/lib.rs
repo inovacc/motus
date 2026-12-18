@@ -355,6 +355,24 @@ pub fn status_with(lines: Lines, running_mode: Option<String>) -> Outcome {
     }
 }
 
+/// What the person did since Motus last acted, as a line (BACKLOG M-92); `None` when `touch` says nothing
+/// of it. Times and devices only.
+pub fn person_line(touch: &serde_json::Value) -> Option<String> {
+    let began = touch["began_ms_ago"].as_u64()? / 1000;
+    let last = touch["last_ms_ago"].as_u64()? / 1000;
+    let with = match (touch["mouse"] == true, touch["keyboard"] == true) {
+        (true, true) => "mouse and keyboard",
+        (true, false) => "mouse",
+        (false, true) => "keyboard",
+        (false, false) => "input Motus could not name",
+    };
+    Some(if touch["still_here"] == true {
+        format!("here now, since {began} s ago ({with})")
+    } else {
+        format!("here from {began} s ago to {last} s ago ({with})")
+    })
+}
+
 /// As [`status_with`], also with the version the running Motus answered (BUG-168): the status then
 /// names this program's version and file beside it and says which is older.
 #[cfg(feature = "server")]
@@ -1943,6 +1961,9 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
         if let Some(gesture) = body["start_gesture"].as_str() {
             out.push(format!("      opening gesture: {gesture}"));
         }
+        if let Some(line) = person_line(&body["person_before"]) {
+            out.push(format!("      before it: {line}"));
+        }
         // Where the act's video is (BUG-167).
         if let Some(recording) = body["recording"].as_str() {
             out.push(format!("      recording: {recording}"));
@@ -2607,7 +2628,7 @@ mod operation_tests {
                 { "n": 3, "step": { "tool": "control_click", "code": "ok", "screen_unchanged": true,
                     "evidence": { "before": "a.png" }, "recording": "C:\\M\\recordings\\ab.mp4" } },
                 { "n": 4, "step": { "tool": "control_click", "code": "ok",
-                    "start_gesture": "loops", "recording_error": "start FFmpeg (install it or add it to PATH): program not found" } },
+                    "start_gesture": "loops", "person_before": { "began_ms_ago": 61_000, "last_ms_ago": 12_400, "mouse": true, "keyboard": true }, "recording_error": "start FFmpeg (install it or add it to PATH): program not found" } },
             ],
             "report": { "summary": "Two windows.", "agent": { "name": "reader" }, "elapsed_ms": 900,
                 "usage": { "model_calls": 2, "input_tokens": 10, "output_tokens": 3 },
@@ -2643,6 +2664,10 @@ mod operation_tests {
         assert_eq!(lines[11], "   4  control_click          ok");
         assert_eq!(
             lines[13],
+            "      before it: here from 61 s ago to 12 s ago (mouse and keyboard)"
+        );
+        assert_eq!(
+            lines[14],
             "      not recorded: start FFmpeg (install it or add it to PATH): program not found"
         );
         let unfinished = serde_json::json!({ "operation_id": "op2", "objective": "x", "state": "running", "code": null, "steps": [], "report": null });
@@ -2656,6 +2681,25 @@ mod operation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BACKLOG M-92: the line says when the person came, when they left and with what.
+    #[test]
+    fn the_person_line_says_when_they_came_and_left() {
+        use serde_json::json;
+        let here = json!({ "state": "touched", "still_here": true, "began_ms_ago": 5_100,
+            "last_ms_ago": 20, "mouse": true, "keyboard": false });
+        assert_eq!(
+            person_line(&here).as_deref(),
+            Some("here now, since 5 s ago (mouse)")
+        );
+        let left = json!({ "began_ms_ago": 90_000, "last_ms_ago": 30_999, "mouse": false, "keyboard": true });
+        assert_eq!(
+            person_line(&left).as_deref(),
+            Some("here from 90 s ago to 30 s ago (keyboard)")
+        );
+        assert_eq!(person_line(&json!({ "state": "pristine" })), None);
+        assert_eq!(person_line(&serde_json::Value::Null), None);
+    }
 
     /// BUG-186: `motus do` on a Motus in tools mode says the mode and the setting, not the
     /// JSON-RPC error; another mode, or none said, still names the way to look.

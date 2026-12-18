@@ -407,6 +407,15 @@ fn status(out: motus::Lines) -> motus::Outcome {
     {
         out(&turn);
     }
+    if let Some(line) = report
+        .as_ref()
+        .and_then(|r| match r["person"]["state"].as_str() {
+            Some("pristine") => Some("not here since Motus last acted".to_owned()),
+            _ => motus::person_line(&r["person"]),
+        })
+    {
+        out(&format!("person    {line}"));
+    }
     motus::status_running(out, mode, version)
 }
 

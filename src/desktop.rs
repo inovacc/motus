@@ -468,6 +468,10 @@ pub struct Report {
     /// not kept (BUG-179). It names the cause, never screen content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recording_error: Option<String>,
+    /// What the person touched between Motus's last act and this one (BACKLOG M-92); absent when
+    /// the desktop was pristine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_before: Option<Value>,
     /// The gesture the action opened with, `zigzag` or `loops`, when the desktop was at rest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_gesture: Option<&'static str>,
@@ -751,6 +755,20 @@ impl Desktop {
             .then(|| pause_cause(self.activity.last_physical_ms(), self.started_ms))
     }
 
+    /// Whether the person touched the computer since Motus last acted (BACKLOG M-92): `pristine`, or
+    /// `touched` with when it began, how long ago the last input was, and with what.
+    pub fn person(&self) -> Value {
+        match self.activity.touch() {
+            None => serde_json::json!({ "state": "pristine" }),
+            Some(touch) => {
+                let mut said = touch_json(touch, win32::tick_ms());
+                said["state"] = "touched".into();
+                said["still_here"] = matches!(self.state(), State::PausedByHuman { .. }).into();
+                said
+            }
+        }
+    }
+
     /// The event that last counted as the person's (device, message, pointer delta, how long
     /// ago), so a `paused_by_human` nobody caused can be traced. Never which key.
     pub fn last_physical_event(&self) -> Option<Value> {
@@ -1020,6 +1038,7 @@ impl Desktop {
         let mut clip_path: Option<PathBuf> = None;
         let mut recording_error: Option<String> = None;
         let mut recording_frames = 0u64;
+        let mut person_before: Option<Value> = None;
         let mut pictures: Option<(crate::evidence::Shots, Value, Option<Value>)> = None;
         // Only this task takes numbers, and only while it holds the scheduler turn.
         let next_generation = self.generation.load(Ordering::Acquire) + 1;
@@ -1053,6 +1072,12 @@ impl Desktop {
                 let generation = next_generation;
                 self.generation.store(generation, Ordering::Release);
                 self.executing.store(true, Ordering::Release);
+                // Motus acts again: what the person did meanwhile goes in this act's report, and the
+                // state is pristine from here.
+                person_before = self
+                    .activity
+                    .take_touch()
+                    .map(|touch| touch_json(touch, win32::tick_ms()));
                 // Dropped at the end of this arm, and also if anything in it panics: the
                 // border never stays up and the desktop never stays `executing`.
                 let running = Running { desktop: self };
@@ -1204,6 +1229,7 @@ impl Desktop {
         let clip = clip_path.as_ref().map(|p| p.to_string_lossy().into_owned());
         report.recording.clone_from(&clip);
         report.recording_error.clone_from(&recording_error);
+        report.person_before.clone_from(&person_before);
         self.steps.append(&serde_json::json!({
             "operation_id": report.operation_id,
             "at_unix_ms": requested_at_ms,
@@ -1217,6 +1243,7 @@ impl Desktop {
             "recording_frames": recording_frames,
             "start_gesture": report.start_gesture,
             "recording_error": recording_error,
+            "person_before": person_before,
             "evidence": report.evidence
         }));
         let session = match &caller {
@@ -2526,6 +2553,7 @@ fn blank(
         evidence: None,
         recording: None,
         recording_error: None,
+        person_before: None,
         start_gesture: None,
         elapsed_ms: 0,
     }
@@ -2570,6 +2598,16 @@ pub fn pause_cause(last_event_ms: Option<u64>, started_ms: u64) -> &'static str 
         Some(at) if at >= started_ms => "physical_input",
         _ => "engine_start",
     }
+}
+
+/// A touch of the person, in times before `now_ms`. Never which keys, nor how many.
+fn touch_json(touch: win32::activity::Touch, now_ms: u64) -> Value {
+    serde_json::json!({
+        "began_ms_ago": now_ms.saturating_sub(touch.began_ms),
+        "last_ms_ago": now_ms.saturating_sub(touch.last_ms),
+        "mouse": touch.mouse,
+        "keyboard": touch.keyboard,
+    })
 }
 
 /// The sentence for a state, given why a pause began.

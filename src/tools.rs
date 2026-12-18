@@ -1010,6 +1010,8 @@ pub(crate) async fn status(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
         // `engine_start`: nothing physical was seen since Motus started; `physical_input`: a person.
         "pause_cause": d.pause_cause(),
         "last_physical_event": d.last_physical_event(),
+        // `pristine`, or what the person touched since Motus last acted (BACKLOG M-92).
+        "person": d.person(),
         "virtual_screen": { "x": screen.x, "y": screen.y, "width": screen.width, "height": screen.height },
         "pointer": win32::input::cursor_pos().ok().map(|p| [p.0, p.1]),
         "foreground_elevated": crate::window_act::foreground_elevated_now(),
@@ -6693,11 +6695,11 @@ async fn look(
         ] }),
     ];
     let reservation = mission_budget
-        .map(|budget| budget.begin_request(700, MissionAiModality::Visual))
+        .map(|budget| budget.begin_request(LOOK_TOKENS, MissionAiModality::Visual))
         .transpose()?;
     let max_output_tokens = reservation
         .as_ref()
-        .map_or(700, MissionAiReservation::output_allowance);
+        .map_or(LOOK_TOKENS, MissionAiReservation::output_allowance);
     let operation = if operation_id.is_empty() {
         format!("motus-look-{}", crate::desktop::new_id())
     } else {
@@ -6721,6 +6723,9 @@ async fn look(
     Ok(answer)
 }
 
+/// The most a model answers about a picture, its thinking included: at 700 a question over the grid
+/// was all thinking and no answer (BUG-243).
+const LOOK_TOKENS: u32 = 2_000;
 /// The most changed pixels per thousand a caller may still call unchanged.
 const MOST_UNCHANGED_PER_THOUSAND: u32 = 50;
 /// How many of the last pictures Motus holds to measure a later one against.

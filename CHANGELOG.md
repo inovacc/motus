@@ -18,6 +18,13 @@ uploaded. `motus --version` prints the number.
 ## Unreleased
 
 - `motus status` says who is using the desktop, for how long, and who waits for it, in order.
+- The rectangle turns grey while the person touches the mouse or the keyboard, and takes its colour back when Motus
+  acts again. Motus keeps when the person came and left since its last act, and with which device, never which keys
+  or how many: `motus status` says it, and the next act's report carries it (`person_before`).
+- A label is clicked also when the reading keeps a full stop or a comma on its word, and a question about a picture
+  has room for its answer (2,000 tokens, before 700).
+- The agent is told once when about two requests are left, so that it looks at what it did and says so instead of ending
+  on its token or step limit in silence; and its conversation carries the newest three readings whole, before four.
 - `motus do --urgent` (and `urgent` of `motus_execute`) goes ahead of the objectives waiting for the desktop; the one running is not cut.
 - `motus operations show` names the opening gesture of the pointer on the act it ran before, and says why an act of the agent has no video.
 - The test set for a virtual machine (`motus build vm-suite`) holds only the tests that need a desktop, each with its own data folder (`suite.json` version 2, `env_folders`).

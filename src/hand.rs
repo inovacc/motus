@@ -83,6 +83,7 @@ impl Hand {
             if let Some(cause) = cause {
                 map.insert("pause_cause".into(), Value::String(cause.into()));
             }
+            map.insert("person".into(), self.desktop.person());
             if let Some(event) = self.desktop.last_physical_event() {
                 map.insert("last_physical_event".into(), event);
             }
