@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Every picture question of an operation is sent with its own id. They shared one, so from the second on the platform gave
+  back the answer to the first, whatever was asked and whatever the screen showed.
 - Two pictures with the grid that name the same cell now tell the agent the place is confirmed; it took the second for a
   stored answer and gave up. A scroll says in words which way the wheel went.
 - `motus grid show` draws the grid Motus names places by over the window in front, with the cell it acts in lit, and

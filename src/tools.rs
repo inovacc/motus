@@ -6700,14 +6700,7 @@ async fn look(
     let max_output_tokens = reservation
         .as_ref()
         .map_or(LOOK_TOKENS, MissionAiReservation::output_allowance);
-    let operation = if operation_id.is_empty() {
-        format!("motus-look-{}", crate::desktop::new_id())
-    } else {
-        format!(
-            "{operation_id}-vision-{}",
-            mission_budget.map_or(1, MissionAiBudget::used)
-        )
-    };
+    let operation = look_id(operation_id);
     let answer = tokio::task::spawn_blocking(move || {
         client.chat(&operation, &messages, &[], max_output_tokens)
     })
@@ -6721,6 +6714,18 @@ async fn look(
         reservation.record(&answer);
     }
     Ok(answer)
+}
+
+/// The id one picture question is sent with, new for each: the platform gives the first answer again
+/// to an id it has seen, so a second question of the same operation got the first one's answer
+/// (BUG-246).
+fn look_id(operation_id: &str) -> String {
+    let own = crate::desktop::new_id();
+    if operation_id.is_empty() {
+        format!("motus-look-{own}")
+    } else {
+        format!("{operation_id}-vision-{own}")
+    }
 }
 
 /// The most a model answers about a picture, its thinking included: at 700 a question over the grid
@@ -9194,6 +9199,16 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&parent, &child));
         parent.store(true, std::sync::atomic::Ordering::Release);
         assert!(child.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    /// BUG-246: no two picture questions share an id, inside an operation or outside one.
+    #[test]
+    fn each_picture_question_has_its_own_id() {
+        for operation in ["", "0123456789abcdef0123456789abcdef"] {
+            let (first, second) = (super::look_id(operation), super::look_id(operation));
+            assert_ne!(first, second);
+            assert!(first.starts_with(operation));
+        }
     }
 
     #[tokio::test]

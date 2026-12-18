@@ -515,14 +515,7 @@ pub fn platform_ai_video_plan(document: &str) -> Result<String, String> {
         }),
         serde_json::json!({ "role": "user", "content": document }),
     ];
-    let operation_id = format!(
-        "lumi_plan_{}_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| "system clock is before Unix epoch")?
-            .as_millis(),
-        std::process::id()
-    );
+    let operation_id = format!("lumi_plan_{}", desktop::new_id());
     let answer = client
         .chat(&operation_id, &messages, &[], 3000)
         .map_err(|error| error.to_string())?;
