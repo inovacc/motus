@@ -214,6 +214,22 @@ const ACTING_TOOLS: [&str; 18] = [
     "agent_run",
 ];
 
+/// Those of them that can do the work itself: not a view moved, a pointer moved or a window raised.
+const CHANGING_TOOLS: [&str; 12] = [
+    "windows_control_act",
+    "screen_click_label",
+    "control_click",
+    "control_drag",
+    "keyboard_press_keys",
+    "keyboard_type_text",
+    "windows_close",
+    "browser_go",
+    "files_apply",
+    "command_run",
+    "program_start",
+    "agent_run",
+];
+
 /// The acts that completed, by tool and count; never their arguments (BUG-145).
 fn acts_done(steps: &[Value]) -> BTreeMap<String, u64> {
     let mut done = BTreeMap::new();
@@ -1035,15 +1051,19 @@ fn offered_by_definition() -> Vec<Value> {
         ),
         tool(
             "control_scroll",
-            "Turn the mouse wheel over the middle of one control of the map: dy notches, positive up and \
-             negative down (at most 50); dx to the right. The window must be in front.",
+            "Turn the mouse wheel over the middle of one control of the map (selector), or over a place \
+             of the window given in thousandths from its left and its top (x_per_thousand and \
+             y_per_thousand, 0 to 1000) when a picture shows it and no control does: dy notches, \
+             positive up and negative down (at most 50); dx to the right. The window must be in front.",
             json!({
                 "window_id": { "type": "integer", "description": "A window id." },
                 "selector": { "type": "string" },
                 "dy": { "type": "integer" },
                 "dx": { "type": "integer" },
+                "x_per_thousand": { "type": "integer", "minimum": 0, "maximum": 1000 },
+                "y_per_thousand": { "type": "integer", "minimum": 0, "maximum": 1000 },
             }),
-            &["window_id", "selector", "dy"],
+            &["window_id", "dy"],
         ),
         tool(
             "control_drag",
@@ -1061,9 +1081,9 @@ fn offered_by_definition() -> Vec<Value> {
             "pointer_move",
             "Move the pointer without pressing anything: to the middle of one control of the map \
              (window_id and selector), for a menu or a tooltip that opens when the pointer is over \
-             it, or to a place of the whole desktop given in thousandths from its left and its top \
-             (x_per_thousand and y_per_thousand, 0 to 1000; 500 and 500 is the centre). Give one \
-             form or the other.",
+             it, or to a place given in thousandths from the left and the top (x_per_thousand and \
+             y_per_thousand, 0 to 1000; 500 and 500 is the centre): of that window with \
+             window_id, of the whole desktop without it.",
             json!({
                 "window_id": { "type": "integer", "description": "A window id." },
                 "selector": { "type": "string" },
@@ -1289,6 +1309,8 @@ struct Run<'a, W> {
     changed: Vec<(i64, String)>,
     /// Where each window's client area is on the screen, from its last map.
     origins: BTreeMap<i64, (i64, i64)>,
+    /// Each window's place on the screen (left, top, width, height), from its last map (BUG-233).
+    frames: BTreeMap<i64, [i64; 4]>,
     /// Where each browser window draws its page on the screen, from its last map (BUG-137).
     pages: BTreeMap<i64, (i64, i64, i64, i64)>,
     /// The last click Motus placed on a control or a label: its window and the point (BUG-137).
@@ -1914,6 +1936,10 @@ impl<W: World> Run<'_, W> {
                 (Some(x), Some(y)) => self.origins.insert(window, (x, y)),
                 _ => self.origins.remove(&window),
             };
+            match frame_of(&report) {
+                Some(frame) => self.frames.insert(window, frame),
+                None => self.frames.remove(&window),
+            };
             match page {
                 Some(area) => self.pages.insert(window, area),
                 None => self.pages.remove(&window),
@@ -1921,6 +1947,7 @@ impl<W: World> Run<'_, W> {
         } else {
             self.maps.remove(&window);
             self.origins.remove(&window);
+            self.frames.remove(&window);
             self.pages.remove(&window);
             if report["code"] == "elevated_window" && !self.elevated.contains(&window) {
                 self.elevated.push(window);
@@ -2175,8 +2202,35 @@ impl<W: World> Run<'_, W> {
         }
     }
 
-    /// `pointer_move`: the pointer goes to the middle of a control of the map, or to a place of the
-    /// desktop given in thousandths; nothing is pressed (BUG-073).
+    /// The screen point of a place of `window` given in thousandths from its left and its top, as a
+    /// capture of that window shows it (BUG-233).
+    fn place_in(&self, window: i64, px: i64, py: i64) -> Result<(i64, i64), Value> {
+        if !(0..=1000).contains(&px) || !(0..=1000).contains(&py) {
+            return Err(refused(
+                "invalid",
+                "x_per_thousand and y_per_thousand are 0 to 1000",
+            ));
+        }
+        if !self.maps.contains_key(&window) {
+            return Err(self.no_map(window));
+        }
+        let place = self
+            .frames
+            .get(&window)
+            .and_then(|[left, top, width, height]| {
+                Some((along(*left, *width, px)?, along(*top, *height, py)?))
+            });
+        place.ok_or_else(|| {
+            refused(
+                "position_unknown",
+                "the map does not say where this window is on the screen",
+            )
+        })
+    }
+
+    /// `pointer_move`: the pointer goes to the middle of a control of the map, to a place of a
+    /// window, or to a place of the
+    /// desktop, both given in thousandths; nothing is pressed (BUG-073).
     async fn move_pointer(&mut self, arguments: &Value) -> Value {
         if !self.limits.allow_mutations || self.limits.acquisition || self.limits.browse {
             return refused(
@@ -2232,6 +2286,13 @@ impl<W: World> Run<'_, W> {
                 };
                 (x, y)
             }
+            ((Some(window), None), (Some(px), Some(py))) => {
+                self.ensure_map(window).await;
+                match self.place_in(window, px, py) {
+                    Ok(point) => point,
+                    Err(why) => return why,
+                }
+            }
             ((None, None), (Some(px), Some(py))) => {
                 if !(0..=1000).contains(&px) || !(0..=1000).contains(&py) {
                     return refused("invalid", "x_per_thousand and y_per_thousand are 0 to 1000");
@@ -2247,16 +2308,7 @@ impl<W: World> Run<'_, W> {
                         "Motus could not read the size of the desktop",
                     );
                 };
-                // The last pixel is width - 1: 1000 thousandths is the far edge, still on the desktop.
-                let along = |from: i64, size: i64, thousandths: i64| -> Option<i64> {
-                    let step = size.checked_mul(thousandths)?.checked_div(1000)?;
-                    from.checked_add(step.min(size.checked_sub(1)?))
-                };
-                let (true, Some(x), Some(y)) = (
-                    width > 0 && height > 0,
-                    along(left, width, px),
-                    along(top, height, py),
-                ) else {
+                let (Some(x), Some(y)) = (along(left, width, px), along(top, height, py)) else {
                     return refused("position_unknown", "the desktop has no area");
                 };
                 (x, y)
@@ -2264,7 +2316,7 @@ impl<W: World> Run<'_, W> {
             _ => {
                 return refused(
                     "invalid",
-                    "give window_id and selector, or x_per_thousand and y_per_thousand",
+                    "give window_id and selector, or x_per_thousand and y_per_thousand (with window_id, of that window)",
                 );
             }
         };
@@ -2292,14 +2344,27 @@ impl<W: World> Run<'_, W> {
         if !self.limits.allow_mutations && !self.limits.acquisition && tool != "control_scroll" {
             return refused("mutation_not_allowed", "this objective may only read");
         }
-        let (Some(window), Some(selector)) = (
-            arguments["window_id"].as_i64(),
-            arguments["selector"].as_str(),
-        ) else {
-            return refused("invalid", "window_id and selector are required");
+        let Some(window) = arguments["window_id"].as_i64() else {
+            return refused("invalid", "window_id is required");
         };
+        let place = (
+            arguments["x_per_thousand"].as_i64(),
+            arguments["y_per_thousand"].as_i64(),
+        );
         self.ensure_map(window).await;
-        let (x, y) = match self.middle(window, selector) {
+        let point = match (arguments["selector"].as_str(), place) {
+            (Some(selector), (None, None)) => self.middle(window, selector),
+            // The wheel, at a place of the window a picture shows (BUG-233).
+            (None, (Some(px), Some(py))) if tool == "control_scroll" => {
+                self.place_in(window, px, py)
+            }
+            _ if tool == "control_scroll" => Err(refused(
+                "invalid",
+                "give selector, or x_per_thousand and y_per_thousand of the window",
+            )),
+            _ => Err(refused("invalid", "window_id and selector are required")),
+        };
+        let (x, y) = match point {
             Ok(point) => point,
             Err(why) => return why,
         };
@@ -3004,12 +3069,14 @@ impl<W: World> Run<'_, W> {
         windows.sort_unstable();
         windows.dedup();
         for window in windows {
-            let read = self
-                .world
-                .call("windows_inspect", json!({ "window": window }))
-                .await;
+            let read = self.inspect(window).await;
             if read["code"] == "window_gone" {
                 uncovered.retain(|(w, _)| *w != window);
+            } else if !asked.is_empty() && read_whole(&read) {
+                // A dialog drawn inside its window (a page's) closes and the window stays: its field
+                // is gone from a reading that was not cut, so what it led to is checked instead,
+                // by the checks given (BUG-232).
+                uncovered.retain(|(w, selector)| *w != window || still_there(&read, selector));
             }
         }
         let first_uncovered = uncovered.first().cloned();
@@ -3520,6 +3587,46 @@ fn visual_label_point(
         (Some(px), Some(py)) => Ok((px, py)),
         _ => Err(unknown()),
     }
+}
+
+/// A window's place on the screen (left, top, width, height) in the reading of its controls.
+fn frame_of(report: &Value) -> Option<[i64; 4]> {
+    let side = |name: &str| report["window"]["bounds"][name].as_i64();
+    Some([side("x")?, side("y")?, side("width")?, side("height")?])
+}
+
+/// The pixel at `thousandths` of a length that starts at `from`. The last pixel is size - 1: 1000
+/// is the far edge, still inside. `None` with no length, or past what a number holds.
+fn along(from: i64, size: i64, thousandths: i64) -> Option<i64> {
+    if size <= 0 {
+        return None;
+    }
+    let step = size.checked_mul(thousandths)?.checked_div(1000)?;
+    from.checked_add(step.min(size.checked_sub(1)?))
+}
+
+/// Whether the reading of a window was complete: its controls and its elements read, neither cut.
+fn read_whole(report: &Value) -> bool {
+    report["status"] == "completed"
+        && report["truncated"] == false
+        && report["elements_truncated"] == false
+        && report["elements_code"] == "ok"
+}
+
+/// Whether a reading still shows what `selector` names: the same selector, or an element of that
+/// kind and name that has none now (scrolled out of sight, one of many alike).
+fn still_there(report: &Value, selector: &str) -> bool {
+    let rows = |name: &str| report[name].as_array().into_iter().flatten();
+    rows("controls").any(|row| row["selector"] == selector)
+        || rows("elements").any(|element| {
+            let kind = element["kind"].as_str().unwrap_or("other");
+            let name = element["name"].as_str().unwrap_or_default();
+            let name = name.split('\t').next().unwrap_or(name).trim();
+            let first = format!("[ELEMENT:{kind}; NAME:{name}");
+            selector
+                .strip_prefix(first.as_str())
+                .is_some_and(|rest| rest == "]" || rest.starts_with("; N:"))
+        })
 }
 
 /// The selector an accessibility element is given in the map: its kind and its name. For an
@@ -4063,6 +4170,7 @@ pub async fn run_as<M: Model, W: World>(
         maps: BTreeMap::new(),
         changed: Vec::new(),
         origins: BTreeMap::new(),
+        frames: BTreeMap::new(),
         pages: BTreeMap::new(),
         last_click: None,
         keyed: false,
@@ -5658,6 +5766,16 @@ pub async fn run_as<M: Model, W: World>(
     } else {
         acts_done(&state.steps)
     };
+    // At a limit the last acts may have done the work: two callers read "failed" and did it again
+    // (BUG-232). Looking costs one reading; repeating may do it twice.
+    if matches!(code.as_str(), "token_limit" | "step_limit" | "time_limit")
+        && done
+            .keys()
+            .any(|tool| CHANGING_TOOLS.contains(&tool.as_str()))
+        && !summary.contains("the work may be done")
+    {
+        summary.push_str("; the work may be done: look at it before repeating it");
+    }
     if !done.is_empty() {
         let said: Vec<String> = done.iter().map(|(tool, n)| format!("{tool} {n}")).collect();
         summary.push_str(&format!("; acts completed: {}", said.join(", ")));
@@ -12906,6 +13024,173 @@ a" })]
         assert_eq!(refused["code"], "checks_missing", "{report}");
     }
 
+    /// BUG-232, dyamm's 8a594c1a: the text went into a dialog a page draws inside its window; the
+    /// dialog closed, the window stayed, and every finish was refused for the field that was gone.
+    /// Gone from a whole reading it is not demanded; from a cut one, or scrolled away, it is.
+    #[tokio::test]
+    async fn a_field_of_a_dialog_that_closed_inside_its_window_is_not_demanded_at_finish() {
+        struct Page {
+            acted: Mutex<bool>,
+            after: Value,
+        }
+        impl World for Page {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                let field = json!({ "kind": "edit", "name": "Project name", "value": "",
+                    "enabled": true, "position": { "left": 0, "top": 0, "right": 80, "bottom": 30 } });
+                let mut acted = self.acted.lock().unwrap();
+                match tool {
+                    "windows_inspect" if *acted => self.after.clone(),
+                    "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                        "truncated": false, "elements_truncated": false, "elements_code": "ok",
+                        "controls": [], "elements": [field] }),
+                    // The text goes in by the pointer and the keyboard.
+                    _ if tool.starts_with("mouse_") || tool.starts_with("keyboard_") => {
+                        *acted = true;
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
+                }
+            }
+        }
+        let finish_code = async |after: Value| {
+            let script = Script::of(vec![
+                Ok(vec![inspect()]),
+                Ok(vec![(
+                    "windows_control_act",
+                    json!({ "window_id": 7, "selector": "[ELEMENT:edit; NAME:Project name]",
+                        "action": "set_text", "value": "Notch" }),
+                )]),
+                Ok(vec![finish(json!([{ "window_id": 7, "field": "window" }]))]),
+                Ok(vec![("give_up", json!({ "reason": "stop" }))]),
+            ]);
+            let page = Page {
+                acted: Mutex::new(false),
+                after,
+            };
+            let report = run_as(
+                &Brief::default(),
+                "create the project",
+                limits(),
+                "motus-exec-test",
+                &script,
+                &page,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(report["steps"][1]["code"], "ok", "{report}");
+            let steps = report["steps"].as_array().unwrap();
+            let refused = steps
+                .iter()
+                .any(|s| s["tool"] == "finish" && s["code"] == "checks_missing");
+            (refused, report.to_string())
+        };
+        let whole = json!({ "status": "completed", "code": "ok", "truncated": false,
+            "elements_truncated": false, "elements_code": "ok", "controls": [], "elements": [] });
+        let (refused, report) = finish_code(whole.clone()).await;
+        assert!(!refused, "a field that is gone was demanded: {report}");
+        let mut cut = whole.clone();
+        cut["elements_truncated"] = json!(true);
+        assert!(finish_code(cut).await.0, "a cut reading proves nothing");
+        let mut scrolled = whole.clone();
+        scrolled["elements"] = json!([{ "kind": "edit", "name": "Project name", "offscreen": true,
+            "position": { "left": 0, "top": 0, "right": 80, "bottom": 30 } }]);
+        assert!(finish_code(scrolled).await.0, "it is there, out of sight");
+    }
+
+    /// BUG-233, dyamm's a7b91ec8: an objective worked from pictures could not turn the wheel. The
+    /// wheel and the pointer go to a place of the window given in thousandths.
+    #[tokio::test]
+    async fn the_wheel_and_the_pointer_go_to_a_place_of_the_window() {
+        struct Screen(Mutex<Vec<(&'static str, Value)>>, Value);
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool == "windows_inspect" {
+                    return json!({ "status": "completed", "code": "ok", "controls": [],
+                        "window": { "bounds": self.1 } });
+                }
+                if tool.starts_with("mouse_") {
+                    self.0.lock().unwrap().push((tool, arguments));
+                }
+                json!({ "status": "completed", "code": "ok", "windows": [] })
+            }
+        }
+        let at = |tool: &'static str, more: Value| {
+            let mut a = json!({ "window_id": 7 });
+            a.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            Ok(vec![(tool, a)])
+        };
+        let place = |x: i64, y: i64| json!({ "x_per_thousand": x, "y_per_thousand": y, "dy": -8 });
+        let run = async |bounds: Value| {
+            let script = Script::of(vec![
+                at("control_scroll", place(500, 250)),
+                at("control_scroll", place(1000, 0)),
+                at("control_scroll", place(1001, 0)),
+                // A place and a control, or neither: one form only.
+                at(
+                    "control_scroll",
+                    json!({ "selector": "A", "x_per_thousand": 1, "y_per_thousand": 1, "dy": 1 }),
+                ),
+                at("control_scroll", json!({ "dy": 1 })),
+                at(
+                    "pointer_move",
+                    json!({ "x_per_thousand": 0, "y_per_thousand": 1000 }),
+                ),
+                Ok(vec![("give_up", json!({ "reason": "stop" }))]),
+            ]);
+            let mut more = limits();
+            more.max_model_calls = 10;
+            let screen = Screen(Mutex::new(Vec::new()), bounds);
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["control_scroll".into(), "pointer_move".into()]),
+                    ..Brief::default()
+                },
+                "scroll",
+                more,
+                "motus-exec-test",
+                &script,
+                &screen,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let codes: Vec<String> = report["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .take(6)
+                .map(|s| s["code"].as_str().unwrap_or_default().to_owned())
+                .collect();
+            (codes, screen.0.into_inner().unwrap())
+        };
+        let (codes, sent) = run(json!({ "x": -100, "y": 50, "width": 1000, "height": 400 })).await;
+        assert_eq!(
+            codes,
+            ["ok", "ok", "invalid", "invalid", "invalid", "ok"],
+            "{sent:?}"
+        );
+        let points: Vec<(&str, i64, i64)> = sent
+            .iter()
+            .map(|(tool, a)| (*tool, a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap()))
+            .collect();
+        assert_eq!(
+            points,
+            [
+                ("mouse_scroll", 400, 150),
+                // 1000 thousandths is the last pixel, still inside the window.
+                ("mouse_scroll", 899, 50),
+                ("mouse_move", -100, 449)
+            ]
+        );
+        // A window whose place is not told: nothing is sent.
+        let (codes, sent) = run(Value::Null).await;
+        assert_eq!(codes[0], "position_unknown");
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
     /// BUG-054 and its Codex review: an act on a window with no map reads it first, except in an
     /// acquisition, which reads nothing the model did not ask for and still answers inspect_first.
     #[tokio::test]
@@ -13319,6 +13604,8 @@ a" })]
             summary.ends_with(&format!("; acts completed: keyboard_press_keys {keys}")),
             "{summary}"
         );
+        // At a limit, after an act that can do the work, the caller is told to look (BUG-232).
+        assert!(summary.contains("the work may be done"), "{summary}");
         assert!(!summary.contains("tab"), "{summary}");
         // A run with no act says none.
         let mut few = limits();
