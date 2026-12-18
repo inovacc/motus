@@ -481,6 +481,35 @@ fn all_listed(list: &Value) -> Option<Vec<i64>> {
     )
 }
 
+/// BUG-198 b: whether the objective asks for a window of its own ("open a NEW PowerShell window",
+/// "abre una ventana nueva"), in the words of the languages Motus's objectives come in.
+fn asks_for_a_new_window(objective: &str) -> bool {
+    let said = objective.to_lowercase();
+    [
+        "new window",
+        "new powershell",
+        "new terminal",
+        "new console",
+        "new cmd",
+        "ventana nueva",
+        "nueva ventana",
+        "nueva terminal",
+        "terminal nueva",
+        "nueva consola",
+        "consola nueva",
+        "nuevo powershell",
+        "nueva powershell",
+        "powershell nuevo",
+        "powershell nueva",
+        "nova janela",
+        "janela nova",
+        "novo terminal",
+        "terminal novo",
+    ]
+    .iter()
+    .any(|words| said.contains(words))
+}
+
 /// The windows a list answers that were not among `before`: id, class and program, never a
 /// title (screen content). At most [`LISTED_IDS_MOST`].
 fn opened_windows(before: &[i64], after: &Value) -> Vec<Value> {
@@ -1298,6 +1327,15 @@ struct Run<'a, W> {
     front: Option<i64>,
     /// The window ids of the last list this run read; an act compares against it (BUG-066).
     listed: Option<Vec<i64>>,
+    /// BUG-198: the windows open before this run acted, from its first list read before any act;
+    /// `None` when the run acted before it listed.
+    at_start: Option<Vec<i64>>,
+    /// BUG-198 b: the objective asks for a new window, so typing into a window of `at_start` is refused.
+    wants_new_window: bool,
+    /// BUG-198 c: the characters typed into each window of `at_start`, by id. Counts only.
+    typed_into_open_before: BTreeMap<i64, usize>,
+    /// An act that may open a window ran: a list read after it no longer shows what was open before.
+    opened_any: bool,
     /// The program of each window a list gave, by id (never a title): an act names it (M-36).
     programs: BTreeMap<i64, String>,
     acted: u32,
@@ -2620,6 +2658,13 @@ impl<W: World> Run<'_, W> {
     }
 
     /// A keyboard tool, behind the gate: only where changes are allowed. What it did is read at the end.
+    /// BUG-198: the first list read before any act is what was open before this run.
+    fn note_start(&mut self) {
+        if self.at_start.is_none() && self.acted_in.is_empty() && !self.opened_any {
+            self.at_start = self.listed.clone();
+        }
+    }
+
     async fn keyboard(&mut self, tool: &'static str, field: &str, arguments: &Value) -> Value {
         if !self.limits.allow_mutations && !self.limits.acquisition {
             // Keys stay refused with browse too; without it, the caller can give browse (BUG-122).
@@ -2654,6 +2699,25 @@ impl<W: World> Run<'_, W> {
             };
             if let Some(refusal) = self.off_origin(window, false).await {
                 return refusal;
+            }
+        }
+        // BUG-198 b: the objective asks for a new window; typing into one that was open before this
+        // run is refused. With Windows Terminal as the host, a console started by the run opens as a
+        // tab of the person's window, which is then in front (warden's 6e9b2a96).
+        if tool == "keyboard_type_text"
+            && self.wants_new_window
+            && let Some(open_before) = self.at_start.clone()
+        {
+            let listed = self.world.call("windows_list", json!({})).await;
+            if let Some(front) = listed["foreground_window_id"].as_i64()
+                && open_before.contains(&front)
+            {
+                return refused(
+                    "not_own_window",
+                    format!(
+                        "the objective asks for a new window, and window {front} in front was open before this run began: it is not one this run opened, so nothing was typed. A console started while Windows Terminal is the host opens as a tab of a window that exists. Start the program with program_start, which answers the window it opened, and type there; or finish and say that no new window could be had"
+                    ),
+                );
             }
         }
         let outer = arguments;
@@ -3993,6 +4057,10 @@ pub async fn run_as<M: Model, W: World>(
         acted_in: Vec::new(),
         front: None,
         listed: None,
+        at_start: None,
+        wants_new_window: asks_for_a_new_window(objective),
+        typed_into_open_before: BTreeMap::new(),
+        opened_any: false,
         programs: BTreeMap::new(),
         in_front_at_end: None,
         seen: Seen::default(),
@@ -4246,7 +4314,17 @@ pub async fn run_as<M: Model, W: World>(
             if opens && state.listed.is_none() {
                 let before = world.call("windows_list", json!({})).await;
                 state.listed = all_listed(&before);
+                state.note_start();
                 remember_programs(&mut state.programs, &before);
+            }
+            // BUG-198: after an act that may open a window, a list no longer shows what was open before.
+            if opens
+                || KEY_TOOLS.contains(&call.name.as_str())
+                || call.name.starts_with("mouse_")
+                || ["program_start", "command_run", "windows_activate"]
+                    .contains(&call.name.as_str())
+            {
+                state.opened_any = true;
             }
             if let Some(window) = acted_on.filter(|w| !state.before_acts.contains_key(w)) {
                 let before = world
@@ -5121,6 +5199,19 @@ pub async fn run_as<M: Model, W: World>(
                         step[flag] = report[flag].clone();
                     }
                 }
+                // BUG-198 c: typing into a window that was open before this run is counted, never its text.
+                if let Some(window) = report["window_id"].as_i64().or(state.front)
+                    && state
+                        .at_start
+                        .as_ref()
+                        .is_some_and(|open| open.contains(&window))
+                {
+                    let typed = call.arguments["text"]
+                        .as_str()
+                        .map_or(0, |t| t.chars().count());
+                    let total = state.typed_into_open_before.entry(window).or_default();
+                    *total = total.saturating_add(typed);
+                }
                 state.not_held = report["verification"] == "mismatch";
                 state.not_held_in = report["window_id"].as_i64().or(state.front);
             }
@@ -5167,6 +5258,7 @@ pub async fn run_as<M: Model, W: World>(
                 step["window_ids"] = json!(ids);
                 // Every id, not the first 64 the step keeps: a window past them is not new (Codex).
                 state.listed = all_listed(&report).or(state.listed.take());
+                state.note_start();
                 remember_programs(&mut state.programs, &report);
             }
             // The program of the window an act went to, from the last list (M-36).
@@ -5584,6 +5676,17 @@ pub async fn run_as<M: Model, W: World>(
     }
     if let Some(front) = state.in_front_at_end {
         report["in_front_at_end"] = front;
+    }
+    if !state.typed_into_open_before.is_empty() {
+        report["typed_into_windows_open_before"] = json!(
+            state
+                .typed_into_open_before
+                .iter()
+                .map(
+                    |(window, characters)| json!({ "window_id": window, "characters": characters })
+                )
+                .collect::<Vec<_>>()
+        );
     }
     let withheld = withheld + state.secrets_withheld;
     if withheld > 0 {
@@ -8026,6 +8129,91 @@ mod tests {
         );
         assert_eq!(third[1], OLD_CHANGES);
         assert!(third[2].contains("\"lines_unchanged\":14"), "{third:?}");
+    }
+
+    /// BUG-198 b and c: an objective that asks for a new window does not type into a window that
+    /// was open before the run (warden's 6e9b2a96 typed into the person's Windows Terminal); any
+    /// other objective types there and its report counts the characters, never the text.
+    #[tokio::test]
+    async fn typing_into_a_window_open_before_the_run_is_refused_when_a_new_one_was_asked() {
+        struct Desk(Mutex<Vec<&'static str>>);
+        impl World for Desk {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                self.0.lock().unwrap().push(tool);
+                match tool {
+                    "windows_list" => json!({ "status": "completed", "code": "ok",
+                        "foreground_window_id": 57,
+                        "windows": [{ "id": 57, "class": "CASCADIA_HOSTING_WINDOW_CLASS", "process": "WindowsTerminal.exe" }] }),
+                    "keyboard_type_text" => {
+                        json!({ "status": "completed", "code": "ok", "window_id": 57 })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let run = |objective: &'static str| async move {
+            let script = Script::of(vec![
+                Ok(vec![("windows_list", json!({}))]),
+                Ok(vec![("keyboard_type_text", json!({ "text": "cd C:\\w" }))]),
+                Ok(vec![finish(json!([]))]),
+            ]);
+            let desk = Desk(Mutex::new(Vec::new()));
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["windows_list".into(), "keyboard_type_text".into()]),
+                    ..Brief::default()
+                },
+                objective,
+                limits(),
+                "motus-exec-test",
+                &script,
+                &desk,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let calls = desk.0.lock().unwrap().clone();
+            (report, calls)
+        };
+        let (report, calls) = run("Abre una ventana NUEVA de PowerShell y escribe cd").await;
+        assert_eq!(report["steps"][1]["code"], "not_own_window", "{report}");
+        assert!(!calls.contains(&"keyboard_type_text"), "{calls:?}");
+        assert!(
+            report.get("typed_into_windows_open_before").is_none(),
+            "{report}"
+        );
+        let (report, calls) = run("type cd in my terminal").await;
+        assert_eq!(report["steps"][1]["code"], "ok", "{report}");
+        assert!(calls.contains(&"keyboard_type_text"), "{calls:?}");
+        assert_eq!(
+            report["typed_into_windows_open_before"],
+            json!([{ "window_id": 57, "characters": 7 }]),
+            "{report}"
+        );
+        assert!(
+            !report.to_string().contains("cd C:"),
+            "the text never reaches the report"
+        );
+    }
+
+    #[test]
+    fn an_objective_asks_for_a_new_window_in_its_own_words() {
+        for asked in [
+            "Abre una ventana NUEVA de PowerShell",
+            "open a new PowerShell window",
+            "Open a NEW terminal and run it",
+            "abra uma nova janela do PowerShell",
+        ] {
+            assert!(asks_for_a_new_window(asked), "{asked}");
+        }
+        for not in [
+            "type cd in my terminal",
+            "",
+            "renew the window title",
+            "news window",
+        ] {
+            assert!(!asks_for_a_new_window(not), "{not}");
+        }
     }
 
     /// BUG-184: the agent reads the clipboard; the text goes to the model and never into the step,
