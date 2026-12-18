@@ -26,6 +26,7 @@ pub mod handle;
 pub mod input;
 pub mod keycast;
 pub mod ocr;
+pub mod overlay;
 pub mod person;
 pub mod pipe;
 mod remote;

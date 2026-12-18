@@ -107,6 +107,38 @@ Whether they appear in screen captures and recordings (off by default)
 
 Say whether they are shown and whether captures hold them
 
+## `motus grid`
+
+The grid Motus names places by, shown over the window in front with the cell it acts in lit (off unless shown here). Without an action, the state
+
+## `motus grid show`
+
+Show it on the screen; a running Motus takes it within a second
+
+## `motus grid hide`
+
+Hide it (the default)
+
+## `motus grid status`
+
+Say whether it is shown
+
+## `motus targets`
+
+The component Motus is about to act on, outlined just before each act (off unless shown here). Without an action, the state
+
+## `motus targets show`
+
+Show it on the screen; a running Motus takes it within a second
+
+## `motus targets hide`
+
+Hide it (the default)
+
+## `motus targets status`
+
+Say whether it is shown
+
 ## `motus config`
 
 Show the configuration in effect and where it lives

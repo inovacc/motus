@@ -95,6 +95,31 @@ pub fn password_focused() -> bool {
     }
 }
 
+/// The rectangle of what is at a point of the screen, or of what holds the keyboard focus with `None`.
+/// Reads nothing else of it. `None` when UI Automation does not say.
+pub fn rect_of(at: Option<(i32, i32)>) -> Option<crate::Rect> {
+    let uia = automation().ok()?;
+    // SAFETY: reads the rectangle of a live UIA element through COM.
+    let rect = unsafe {
+        match at {
+            Some((x, y)) => uia.ElementFromPoint(windows::Win32::Foundation::POINT { x, y }),
+            None => uia.GetFocusedElement(),
+        }
+        .and_then(|element| element.CurrentBoundingRectangle())
+    }
+    .ok()?;
+    let (width, height) = (
+        rect.right.checked_sub(rect.left)?,
+        rect.bottom.checked_sub(rect.top)?,
+    );
+    (width > 0 && height > 0).then_some(crate::Rect {
+        x: rect.left,
+        y: rect.top,
+        width,
+        height,
+    })
+}
+
 /// The control with keyboard focus now.
 pub fn focused() -> Result<Focused, Error> {
     let uia = automation()?;

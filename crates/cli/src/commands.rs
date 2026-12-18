@@ -91,6 +91,16 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<KeycastCommand>,
     },
+    /// The grid Motus names places by, shown over the window in front with the cell it acts in lit (off unless shown here). Without an action, the state.
+    Grid {
+        #[command(subcommand)]
+        action: Option<SightCommand>,
+    },
+    /// The component Motus is about to act on, outlined just before each act (off unless shown here). Without an action, the state.
+    Targets {
+        #[command(subcommand)]
+        action: Option<SightCommand>,
+    },
     /// Show the configuration in effect and where it lives.
     Config,
     /// The debugger mode: whether Motus records its model calls (debug.record_prompts), where, and how many records there are.
@@ -366,6 +376,27 @@ pub struct BuildArgs {
     /// The Cargo arguments. A first word that is not a flag is the Cargo command (test, check, clippy); a flag first, or nothing, means the command is build (--release runs cargo build --release). The words target and doctor first are the governor's own commands, so a Cargo command with either name cannot be given here.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub cargo_args: Vec<OsString>,
+}
+
+#[derive(Debug, Clone, Copy, Subcommand)]
+pub enum SightCommand {
+    /// Show it on the screen; a running Motus takes it within a second.
+    Show,
+    /// Hide it (the default).
+    Hide,
+    /// Say whether it is shown.
+    Status,
+}
+
+impl SightCommand {
+    /// What to turn it to; `None` only asks.
+    pub fn on(self) -> Option<bool> {
+        match self {
+            Self::Show => Some(true),
+            Self::Hide => Some(false),
+            Self::Status => None,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]

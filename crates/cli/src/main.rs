@@ -54,6 +54,16 @@ fn main() -> ExitCode {
                 commands::KeycastCommand::Status => motus::KeycastAction::Status,
             },
         ),
+        Command::Grid { action } => motus::sight(
+            out,
+            motus::Sight::Grid,
+            action.and_then(commands::SightCommand::on),
+        ),
+        Command::Targets { action } => motus::sight(
+            out,
+            motus::Sight::Targets,
+            action.and_then(commands::SightCommand::on),
+        ),
         Command::Debug { export, sizes } => motus::debug(out, export, sizes),
         Command::Approvals { action } => match action {
             Some(commands::ApprovalAction::Show { id }) => motus::approval_preview(out, id),

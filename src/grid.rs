@@ -1,6 +1,7 @@
 //! A grid over a picture of a window or a screen, so that anything seen in it has a name and can
 //! be pointed at: `F12` is column F, row 12, and `F12.9` the bottom right ninth of that cell
-//! (M-91; operator, 2026-12-18). Drawn only on the picture a model reads, never on the screen.
+//! (M-91; operator, 2026-12-18). Drawn on the picture a model reads, and on the person's
+//! screen only while they ask for it (`motus grid show`, M-93).
 
 use crate::image::Rgb;
 
@@ -23,6 +24,9 @@ const LINE: [u8; 3] = [0xE6, 0x00, 0x7A];
 /// How much of a line's and of a label's ground covers the picture, of 100.
 const LINE_COVERS: u32 = 45;
 const LABEL_COVERS: u32 = 65;
+/// The cell Motus is acting in, on the person's screen.
+const LIT: [u8; 3] = [0xFF, 0x8C, 0x00];
+const LIT_COVERS: u32 = 40;
 
 /// What a question about a gridded picture is followed by.
 pub const HOW_TO_NAME: &str = "A grid is drawn over this picture; it is not part of the screen. \
@@ -100,6 +104,72 @@ impl Grid {
             at(column, across, self.columns, width)?,
             at(row, down, self.rows, height)?,
         ))
+    }
+
+    /// The one place of this grid an answer names, as it writes it; `None` when it names none, or
+    /// more than one.
+    pub fn named(self, answer: &str, (width, height): (u32, u32)) -> Option<String> {
+        let mut places = answer
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+            .map(|word| word.trim_matches('.'))
+            .filter(|word| self.place(word, width, height).is_some());
+        let first = places.next()?;
+        places
+            .all(|other| other.eq_ignore_ascii_case(first))
+            .then(|| first.to_ascii_uppercase())
+    }
+
+    /// The cell (column, row, from 0) that holds a point of an area of this size.
+    pub fn cell_at(self, (x, y): (u32, u32), (width, height): (u32, u32)) -> Option<(u32, u32)> {
+        let cell = |at: u32, side: u32, cells: u32| {
+            (at < side)
+                .then(|| u64::from(at) * u64::from(cells) / u64::from(side))
+                .and_then(|cell| u32::try_from(cell).ok())
+        };
+        Some((cell(x, width, self.columns)?, cell(y, height, self.rows)?))
+    }
+
+    /// The grid alone, for a window laid over the screen: premultiplied `0xAARRGGBB`, with the
+    /// `lit` cell filled.
+    pub fn overlay(self, (width, height): (u32, u32), lit: Option<(u32, u32)>) -> Vec<u32> {
+        // Drawn over black and over white: what differs is what shows through.
+        let drawn = |ground: u8| {
+            let mut image = Rgb {
+                width,
+                height,
+                pixels: vec![ground; width as usize * height as usize * 3],
+            };
+            if let Some(cell) = lit {
+                self.light(&mut image, cell);
+            }
+            self.draw(&mut image);
+            image.pixels
+        };
+        let (black, white) = (drawn(0), drawn(255));
+        black
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(white.as_chunks::<3>().0)
+            .map(|(over, under)| {
+                let alpha = 255 - under[1].saturating_sub(over[1]);
+                let ink = |c: u8| c.min(alpha);
+                u32::from_be_bytes([alpha, ink(over[0]), ink(over[1]), ink(over[2])])
+            })
+            .collect()
+    }
+
+    /// Fills one cell.
+    fn light(self, image: &mut Rgb, (column, row): (u32, u32)) {
+        let edge = |cell: u32, cells: u32, side: u32| {
+            u32::try_from(u64::from(cell) * u64::from(side) / u64::from(cells)).unwrap_or(side)
+        };
+        let (width, height) = (image.width, image.height);
+        for y in edge(row, self.rows, height)..edge(row + 1, self.rows, height) {
+            for x in edge(column, self.columns, width)..edge(column + 1, self.columns, width) {
+                blend(image, x, y, LIT, LIT_COVERS);
+            }
+        }
     }
 
     /// Draws the grid and the name of every cell over the picture.
@@ -229,6 +299,61 @@ fn glyph(letter: u8) -> [u8; 7] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-244: an answer is read for the one place it names.
+    #[test]
+    fn an_answer_names_one_place_or_none() {
+        let size = (1921, 1080);
+        let grid = Grid::of(size.0, size.1).expect("a grid");
+        let named = |answer| grid.named(answer, size);
+        assert_eq!(named("F10.3").as_deref(), Some("F10.3"));
+        assert_eq!(named("It is in cell f10.3.").as_deref(), Some("F10.3"));
+        assert_eq!(named("F10.3 (that is, F10.3)").as_deref(), Some("F10.3"));
+        assert_eq!(named("F10.3 or F10.2"), None, "two places");
+        assert_eq!(named("ZZ99"), None, "not of this grid");
+        assert_eq!(named("not in view"), None);
+        assert_eq!(named(""), None);
+        assert_eq!(named("."), None);
+    }
+
+    /// M-93: the cell under a point is the one its name leads back to, up to the last pixel.
+    #[test]
+    fn a_point_is_in_the_cell_whose_name_places_it() {
+        let size = (1921, 1080);
+        let grid = Grid::of(size.0, size.1).expect("a grid");
+        for cell in [(0, 0), (5, 11), (25, 14)] {
+            let at = grid
+                .place(&name_of(cell.0, cell.1), size.0, size.1)
+                .expect("a place");
+            assert_eq!(grid.cell_at(at, size), Some(cell));
+        }
+        assert_eq!(grid.cell_at((1920, 1079), size), Some((25, 14)));
+        assert_eq!(grid.cell_at((1921, 0), size), None, "one past the last");
+        assert_eq!(grid.cell_at((0, 1080), size), None);
+    }
+
+    /// M-93: between its lines the grid on the screen is clear, and the lit cell is not.
+    #[test]
+    fn the_grid_on_the_screen_lets_the_window_through() {
+        let size = (640, 480);
+        let grid = Grid::of(size.0, size.1).expect("a grid");
+        let at = |pixels: &[u32], x: usize, y: usize| pixels[y * 640 + x];
+        let plain = grid.overlay(size, None);
+        assert_eq!(plain.len(), 640 * 480);
+        let (x, y) = grid.place("B2", size.0, size.1).expect("a place");
+        let (x, y) = (x as usize, y as usize);
+        assert_eq!(at(&plain, x, y), 0, "the middle of a cell");
+        let line = at(&plain, 80, y);
+        assert!((1..255).contains(&(line >> 24)), "a line: {line:08x}");
+        let lit = grid.overlay(size, Some((1, 1)));
+        assert!(at(&lit, x, y) >> 24 > 90, "{:08x}", at(&lit, x, y));
+        assert_eq!(at(&lit, x + 80, y), 0, "the next cell stays clear");
+        // Premultiplied: no colour is more than its alpha.
+        assert!(lit.iter().all(|p| {
+            let [a, r, g, b] = p.to_be_bytes();
+            r <= a && g <= a && b <= a
+        }));
+    }
 
     #[test]
     fn every_size_has_its_profile_and_cells_near_a_square() {
