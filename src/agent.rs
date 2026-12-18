@@ -5776,6 +5776,13 @@ pub async fn run_as<M: Model, W: World>(
             if let Some(recording) = report["recording"].as_str() {
                 step["recording"] = json!(recording);
             }
+            // Why it left none, and the gesture the pointer made before it: the pointer moved with no
+            // pointer tool in the list (BUG-179, BUG-088).
+            for said in ["recording_error", "start_gesture"] {
+                if let Some(text) = report[said].as_str() {
+                    step[said] = json!(text);
+                }
+            }
             // How long a wait waited, cut to the time left or by a cancel (BUG-136).
             if !report["waited_ms"].is_null() {
                 step["waited_ms"] = report["waited_ms"].clone();
@@ -7015,7 +7022,8 @@ mod tests {
                         Some("check") => *self.check.lock().expect("check") = "checked",
                         _ => {}
                     }
-                    json!({ "status": "completed", "code": "ok", "recording": "C:\\M\\recordings\\act.mp4" })
+                    json!({ "status": "completed", "code": "ok", "recording": "C:\\M\\recordings\\act.mp4",
+                        "start_gesture": "zigzag", "recording_error": "no recorder" })
                 }
                 _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
             }
@@ -7522,6 +7530,12 @@ mod tests {
             "{report}"
         );
         assert!(report["steps"][0]["recording"].is_null(), "{report}");
+        assert_eq!(report["steps"][1]["start_gesture"], "zigzag", "{report}");
+        assert_eq!(
+            report["steps"][1]["recording_error"], "no recorder",
+            "{report}"
+        );
+        assert!(report["steps"][0]["start_gesture"].is_null(), "{report}");
         assert_eq!(
             report["verification"]["checks_held"]
                 .as_array()
