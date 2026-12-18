@@ -1332,25 +1332,32 @@ impl Names {
                             break;
                         }
                     }
+                    // "the password is horse" says which word is the datum.
+                    let mut told_is = false;
                     if sign.is_none() {
+                        let mut datum = None;
                         for word in words.iter().filter(|word| word.start >= start) {
-                            if !LINKS.contains(&said(word).to_lowercase().as_str()) {
-                                start = word.start;
+                            let text = said(word).to_lowercase();
+                            if !LINKS.contains(&text.as_str()) {
+                                datum = Some(word.start);
+                                told_is &= !JOINS.contains(&text.as_str());
                                 break;
                             }
+                            told_is |= matches!(text.as_str(), "is" | "es" | "é");
                         }
-                        if start >= end {
+                        let Some(datum) = datum.filter(|datum| *datum < end) else {
                             continue;
-                        }
-                        // A number or an address by its shape ends where the shape ends.
-                        let shape = numbers(&line[start..end])
-                            .into_iter()
-                            .chain(emails(&line[start..end]))
-                            .next();
-                        if let Some(shape) = shape {
-                            hidden.push((start + shape.start..start + shape.end, field));
-                            continue;
-                        }
+                        };
+                        start = datum;
+                    }
+                    // A number or an address by its shape ends where the shape ends.
+                    let shape = numbers(&line[start..end])
+                        .into_iter()
+                        .chain(emails(&line[start..end]))
+                        .find(|shape| sign.is_none() || shape.start == 0);
+                    if let Some(shape) = shape {
+                        hidden.push((start + shape.start..start + shape.end, field));
+                        continue;
                     }
                     let value = &line[start..end];
                     let digits = value.iter().filter(|c| c.is_ascii_digit()).count();
@@ -1358,7 +1365,7 @@ impl Names {
                         .split(|c| c.is_whitespace())
                         .next()
                         .unwrap_or_default();
-                    if sign.is_some() || digits >= 4 || by_lot(first_word) {
+                    if sign.is_some() || told_is || digits >= 4 || by_lot(first_word) {
                         hidden.push((start..end, field));
                     }
                 }
@@ -1516,6 +1523,22 @@ mod tests {
             ),
             ("the password is Hunter22", "the password is [PASSWORD_1]"),
             ("the card number is", "the card number is"),
+            (
+                "the password is correcthorse, then press Enter",
+                "the password is [PASSWORD_1], then press Enter",
+            ),
+            (
+                "use the password Hunter22 and go on",
+                "use the password [PASSWORD_1] and go on",
+            ),
+            (
+                "the password is in the other window",
+                "the password is in the other window",
+            ),
+            (
+                "card: 4111 1111 1111 1111, send it",
+                "card: [CARD_1], send it",
+            ),
             ("Name: Ana Example de la Cruz", "Name: [NAME_1]"),
             (
                 "write to ana@example.com, then stop",

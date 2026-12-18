@@ -295,8 +295,28 @@ fn reading_unsaid(code: &str, limits: &Limits, steps: &[Value]) -> bool {
         }
 }
 
+/// Whether a key only moves the caret or the selection. Tab moves the focus, which shows.
+fn moves_the_caret(keys: &str) -> bool {
+    let keys = keys.to_ascii_lowercase();
+    let mut parts = keys.split('+').map(str::trim).rev();
+    parts.next().is_some_and(|key| {
+        matches!(
+            key,
+            "up" | "down"
+                | "left"
+                | "right"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pgup"
+                | "pagedown"
+                | "pgdn"
+        )
+    }) && parts.all(|held| matches!(held, "ctrl" | "shift"))
+}
+
 /// The most output tokens one model answer may take (src/tools.rs asks for it).
-pub const ANSWER_TOKENS: u32 = 1024;
+pub const ANSWER_TOKENS: u32 = 2048;
 
 /// What a run ended at a limit adds when its last answer was a finish cut at the output limit: the
 /// work may be done, so the caller checks before taking the ending as a failure (BUG-190 b).
@@ -6427,7 +6447,12 @@ pub async fn run_as<M: Model, W: World>(
             }
             state.note(step);
             // An act that changed nothing is remembered until the window changes (M-50).
-            if report["screen_unchanged"] == true && !unchanged_acts.contains(&unchanged_key) {
+            // A key that moves the caret shows nothing a picture can tell (BUG-260).
+            if report["screen_unchanged"] == true
+                && !(call.name == "keyboard_press_keys"
+                    && call.arguments["keys"].as_str().is_some_and(moves_the_caret))
+                && !unchanged_acts.contains(&unchanged_key)
+            {
                 unchanged_acts.push(unchanged_key.clone());
             }
             // Several different acts in a row changed nothing visible: the screen holds something
@@ -8181,6 +8206,16 @@ mod tests {
 
     /// BUG-185: an answer cut at the output limit runs none of its calls, twice the same included;
     /// each is told it was cut, and the run goes on to the shorter answer.
+    #[test]
+    fn a_key_that_moves_the_caret_is_told_from_one_that_acts() {
+        for keys in ["end", "ctrl+End", "ctrl+shift+Home", "Down", "shift+left"] {
+            assert!(moves_the_caret(keys), "{keys}");
+        }
+        for keys in ["", "enter", "ctrl+s", "alt+tab", "ctrl", "end+", "tab"] {
+            assert!(!moves_the_caret(keys), "{keys}");
+        }
+    }
+
     #[tokio::test]
     async fn an_answer_cut_at_the_output_limit_is_not_run_and_is_said_so() {
         let brief = Brief {
@@ -8220,7 +8255,7 @@ mod tests {
         let seen = script.seen.lock().expect("seen");
         let told = json!(seen[1]).to_string();
         assert!(
-            told.contains("cut at the output limit of 1024 tokens")
+            told.contains("cut at the output limit of 2048 tokens")
                 && told.contains("nothing was run"),
             "{told}"
         );
