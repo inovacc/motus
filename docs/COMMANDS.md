@@ -421,7 +421,7 @@ Check what the governor needs: real Cargo, root, free space, sccache, settings; 
 
 ## `motus build vm-suite`
 
-Build the workspace's test programs and write the set a virtual machine runs into a new folder: the programs and suite.json (one step per program for its ordinary tests, one per ignored test alone; what tests/vm-suite.toml leaves out, with why; each file's SHA-256)
+Build the workspace's test programs and write the set a virtual machine runs into a new folder: the programs and suite.json (one step per test that waits for a desktop, alone, with a data folder of its own; what tests/vm-suite.toml leaves out, with why; each file's SHA-256)
 
 | Option | What it does |
 |---|---|

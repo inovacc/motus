@@ -86,6 +86,8 @@ tasks:
 
   package:tests:
     desc: The test set a virtual machine runs, written into OUT (default dist/tests, missing or empty) by the release program (motus build vm-suite)
+    env:
+      RUSTFLAGS: --cfg motus_ci
     vars:
       OUT: '{{.OUT | default "dist/tests"}}'
     cmds:
