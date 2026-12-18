@@ -244,6 +244,30 @@ impl Action {
         })
     }
 
+    /// Where this action lands inside a window; `None` for one that acts on a window as a whole.
+    #[cfg(feature = "server")]
+    fn place(&self) -> Option<crate::sight::Place> {
+        use crate::sight::Place;
+        match self {
+            Self::Move { x, y } | Self::Click { x, y, .. } | Self::Scroll { x, y, .. } => {
+                Some(Place::Point(*x, *y))
+            }
+            Self::Drag { from, .. } => Some(Place::Point(from.0, from.1)),
+            Self::Type { .. } | Self::Keys { .. } | Self::HoldKeys { .. } | Self::Paste { .. } => {
+                Some(Place::Focus)
+            }
+            Self::ControlAct {
+                window, selector, ..
+            } => Some(Place::Control(*window, selector.clone())),
+            Self::Activate { .. }
+            | Self::Minimize { .. }
+            | Self::SetState { .. }
+            | Self::MoveWindow { .. }
+            | Self::Close { .. }
+            | Self::SetTopmost { .. } => None,
+        }
+    }
+
     /// The monitor this action lands on: where the pointer goes, for keys the monitor of the
     /// foreground window that receives them, and for a window act the monitor of that window.
     fn monitor(&self) -> Option<win32::Rect> {
@@ -541,6 +565,9 @@ pub struct Desktop {
     act_notice: Mutex<Option<ActNotice>>,
     /// Which acts are announced: one per run of acts or change of mode ([`crate::origin::NoticeGate`]).
     notice_gate: Mutex<crate::origin::NoticeGate>,
+    /// Where the act in progress lands, for the person who asked to see it (BACKLOG M-93).
+    #[cfg(feature = "server")]
+    marks: crate::sight::Marks,
     /// The operations running now that keep the border up between their acts ([`Desktop::hold_border`]).
     border_holds: AtomicUsize,
     /// Who holds the turn of the desktop and who waits for it.
@@ -619,6 +646,8 @@ impl Desktop {
             act_notice: Mutex::new(None),
             notice_gate: Mutex::new(crate::origin::NoticeGate::default()),
             border_holds: AtomicUsize::new(0),
+            #[cfg(feature = "server")]
+            marks: crate::sight::Marks::default(),
             // A `motus mcp stdio` process that ended loses its turn and its place at once (BUG-047).
             turns: crate::coordination::Turns::watching(
                 crate::coordination::IDLE_MS,
@@ -653,6 +682,11 @@ impl Desktop {
     /// with even if the tray turns it off meanwhile.
     fn border(&self) -> Option<Arc<win32::border::Border>> {
         self.border.lock().ok().and_then(|border| border.clone())
+    }
+
+    #[cfg(feature = "server")]
+    pub(crate) fn marks(&self) -> &crate::sight::Marks {
+        &self.marks
     }
 
     /// The glow's colours now.
@@ -1094,6 +1128,8 @@ impl Desktop {
                         tokio::time::sleep(border.lead).await;
                     }
                 }
+                #[cfg(feature = "server")]
+                self.marks.before(action.place()).await;
                 let mut recorder = if self.recording_enabled {
                     match monitor {
                         Some(area) => {
@@ -1165,6 +1201,8 @@ impl Desktop {
                     recording_frames = frames;
                 }
                 drop(running);
+                #[cfg(feature = "server")]
+                self.marks.after();
                 match joined {
                     Ok((mut report, shots, window, debug)) => {
                         if report.window.is_none() {

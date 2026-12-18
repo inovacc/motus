@@ -431,6 +431,19 @@ struct Windows {
 }
 
 fn create_windows() -> Result<Windows, Error> {
+    let mut hwnds = [HWND::default(); 4];
+    let mut excluded = true;
+    for slot in &mut hwnds {
+        let (hwnd, kept_out) = create_window()?;
+        excluded &= kept_out;
+        *slot = hwnd;
+    }
+    Ok(Windows { hwnds, excluded })
+}
+
+/// A hidden layered window of this thread that lets clicks through, and whether Windows keeps it out
+/// of screen captures.
+pub(crate) fn create_window() -> Result<(HWND, bool), Error> {
     // SAFETY: this executable's module handle; no pointers kept.
     let module =
         unsafe { GetModuleHandleW(None) }.map_err(|e| Error::os("GetModuleHandleW", &e))?;
@@ -446,40 +459,31 @@ fn create_windows() -> Result<Windows, Error> {
     // SAFETY: `class` is fully initialised; the class name is a static wide string. A second
     // registration in the same process fails harmlessly and the existing class is used.
     unsafe { RegisterClassExW(&class) };
-    let mut hwnds = [HWND::default(); 4];
-    let mut excluded = true;
-    for slot in &mut hwnds {
-        // SAFETY: a top-level popup of the class registered above; no parent, menu or param.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_TOPMOST,
-                w!("MotusActionBorder"),
-                w!(""),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                None,
-                None,
-                Some(instance),
-                None,
-            )
-        }
-        .map_err(|e| Error::os("CreateWindowExW(border)", &e))?;
-        // No SetLayeredWindowAttributes: a window given one cannot be painted with
-        // UpdateLayeredWindow, which `paint` uses for an alpha per pixel.
-        // Kept out of screenshots; on Windows before 10 2004 this fails and the border would
-        // appear in captures, which `Border::excluded_from_capture` reports.
-        // SAFETY: as above.
-        excluded &= unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok();
-        *slot = hwnd;
+    // SAFETY: a top-level popup of the class registered above; no parent, menu or param.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            w!("MotusActionBorder"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
     }
-    Ok(Windows { hwnds, excluded })
+    .map_err(|e| Error::os("CreateWindowExW(border)", &e))?;
+    // No SetLayeredWindowAttributes: a window given one cannot be painted with
+    // UpdateLayeredWindow, which `paint` uses for an alpha per pixel.
+    // Kept out of screenshots; on Windows before 10 2004 this fails and the border would
+    // appear in captures, which `Border::excluded_from_capture` reports.
+    // SAFETY: as above.
+    let kept_out = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok();
+    Ok((hwnd, kept_out))
 }
 
 fn apply(hwnds: &[HWND; 4], area: Option<(Rect, Rgb)>, thickness: i32) {
@@ -489,19 +493,7 @@ fn apply(hwnds: &[HWND; 4], area: Option<(Rect, Rgb)>, thickness: i32) {
                 if paint(*hwnd, area, r, thickness, colour).is_err() {
                     continue;
                 }
-                // SAFETY: a window of this thread; `paint` placed it, this raises it above
-                // everything and shows it without activation.
-                let _ = unsafe {
-                    SetWindowPos(
-                        *hwnd,
-                        Some(HWND_TOPMOST),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-                    )
-                };
+                raise(*hwnd);
             }
         }
         None => {
@@ -513,12 +505,40 @@ fn apply(hwnds: &[HWND; 4], area: Option<(Rect, Rgb)>, thickness: i32) {
     }
 }
 
+/// Shows a window of this thread above everything, without activation.
+pub(crate) fn raise(hwnd: HWND) {
+    // SAFETY: a window of this thread, already placed; only its order and visibility change.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        )
+    };
+}
+
 /// Places `hwnd` over `strip` and gives it the glow's pixels, each with its own alpha.
 fn paint(hwnd: HWND, area: Rect, strip: Rect, width: i32, colour: Rgb) -> Result<(), Error> {
     if strip.width <= 0 || strip.height <= 0 {
         return Err(Error::new("paint(border)", "empty strip"));
     }
-    let pixels = glow_pixels(area, strip, width, colour);
+    lay(hwnd, strip, &glow_pixels(area, strip, width, colour))
+}
+
+/// Places the layered window `hwnd`, of this thread, over `strip` with these pixels: one
+/// `0xAARRGGBB` each, premultiplied, rows top to bottom.
+pub(crate) fn lay(hwnd: HWND, strip: Rect, pixels: &[u32]) -> Result<(), Error> {
+    let side = |length: i32| usize::try_from(length).ok().filter(|l| *l > 0);
+    let count = side(strip.width)
+        .zip(side(strip.height))
+        .and_then(|(w, h)| w.checked_mul(h));
+    if count != Some(pixels.len()) {
+        return Err(Error::new("lay", "the pixels do not fill the rectangle"));
+    }
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).unwrap_or(0),
@@ -561,7 +581,7 @@ fn paint(hwnd: HWND, area: Rect, strip: Rect, width: i32, colour: Rgb) -> Result
             }
         };
     // SAFETY: the bitmap holds exactly width × height 32-bit pixels (its header above), the
-    // same count `glow_pixels` returned; `bits` is aligned for u32 (a DIB section is page
+    // count `pixels` was checked to hold; `bits` is aligned for u32 (a DIB section is page
     // aligned) and nothing else writes to it while this runs.
     unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u32>(), pixels.len()) };
     // SAFETY: selects the bitmap into the DC; the earlier object is put back below.

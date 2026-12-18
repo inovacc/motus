@@ -116,6 +116,8 @@ mod relay;
 #[cfg(all(windows, feature = "server"))]
 mod server;
 #[cfg(all(windows, feature = "server"))]
+mod sight;
+#[cfg(all(windows, feature = "server"))]
 mod skills;
 #[cfg(all(test, windows, feature = "server"))]
 mod testing;
@@ -2303,6 +2305,44 @@ fn size_lines(calls: &[prompts::Sizes]) -> Vec<String> {
         ));
     }
     out
+}
+
+/// What the person may turn on to see how Motus sees (BACKLOG M-93).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sight {
+    /// The grid over the window in front.
+    Grid,
+    /// The outline of the component an act lands on.
+    Targets,
+}
+
+#[cfg(all(windows, feature = "server"))]
+/// Turns one of them on or off, or with `None` says how it is. Written to `config.toml`
+/// (`indicator.grid`, `indicator.targets`); a running Motus takes it within a second.
+pub fn sight(lines: Lines, what: Sight, on: Option<bool>) -> Outcome {
+    let (paths, config) = engine::load()?;
+    let (key, now, shows) = match what {
+        Sight::Grid => (
+            "grid",
+            config.indicator.grid,
+            "the grid over the window in front, the cell Motus acts in lit",
+        ),
+        Sight::Targets => (
+            "targets",
+            config.indicator.targets,
+            "the outline of the component, from just before each act",
+        ),
+    };
+    if let Some(on) = on {
+        config::set_indicator(&paths.config, key, on)?;
+    }
+    lines(&if on.unwrap_or(now) {
+        format!("{key}  shown: {shows}; in no capture (motus {key} hide)")
+    } else {
+        format!("{key}  hidden (motus {key} show)")
+    });
+    lines(&format!("in {}", paths.config.display()));
+    Ok(0)
 }
 
 /// What `motus keycast` does with the keys on screen (BACKLOG M-62).

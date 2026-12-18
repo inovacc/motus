@@ -1072,6 +1072,7 @@ fn offered_by_definition() -> Vec<Value> {
                 "window": { "type": "integer", "description": "A window id." },
                 "screen": { "type": "boolean", "description": "true for the whole screen instead of a window." },
                 "path": { "type": "string", "description": "Absolute file name ending in .png; it must not exist yet." },
+                "grid": { "type": "boolean", "description": "true only when the objective asks for the grid: the saved picture carries it." },
             }),
             &["path"],
         ),
@@ -5106,6 +5107,9 @@ pub async fn run_as<M: Model, W: World>(
                                 let mut look = json!({ "save_to": path });
                                 if let Some(window) = window {
                                     look["window"] = json!(window);
+                                }
+                                if call.arguments["grid"] == true {
+                                    look["grid"] = json!(true);
                                 }
                                 let report = world.call("screen_capture", look).await;
                                 let saved = report["code"] == "ok";

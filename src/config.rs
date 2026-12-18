@@ -331,6 +331,22 @@ pub struct Indicator {
     /// Whether that band appears in screen captures and recordings, for a demonstration video.
     /// Off by default: `motus keycast capture on`.
     pub keycast_in_capture: bool,
+    /// Whether the grid Motus names places by is shown over the window in front, with the cell it acts
+    /// in lit (BACKLOG M-93). Off by default: `motus grid show`.
+    pub grid: bool,
+    /// Whether the component an act lands on is outlined, from just before the act. Off by
+    /// default: `motus targets show`.
+    pub targets: bool,
+}
+
+#[cfg(all(windows, feature = "server"))]
+impl Indicator {
+    pub fn switches(&self) -> crate::sight::Switches {
+        crate::sight::Switches {
+            grid: self.grid,
+            targets: self.targets,
+        }
+    }
 }
 
 impl Default for Indicator {
@@ -347,6 +363,8 @@ impl Default for Indicator {
             announce_notices: false,
             keycast: true,
             keycast_in_capture: false,
+            grid: false,
+            targets: false,
         }
     }
 }

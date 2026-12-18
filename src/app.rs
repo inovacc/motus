@@ -76,6 +76,15 @@ pub(crate) fn run(
                 stop.clone(),
             );
         }
+        if options.tray {
+            crate::sight::follow(
+                paths.config.clone(),
+                config.indicator.switches(),
+                Arc::clone(&desktop),
+                Arc::clone(&lines),
+                stop.clone(),
+            );
+        }
         // One `Tools` for the HTTP server and the handle, so a caller's rate limit is the same
         // whichever way it comes in.
         let tools = Arc::new(
