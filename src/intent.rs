@@ -1,6 +1,6 @@
 //! M-82: before an act, one line on the keys band says what Motus is about to do, for the person
-//! in front of the screen. The band itself writes `Motus · ` before it, so the line is the act
-//! alone, in English (operator, 2026-12-17): `Motus · open PowerShell`, `Motus · scroll`.
+//! in front of the screen. The band shows the act alone, in English, with
+//! no name before it: it is plainly Motus (operator, 2026-12-17): `open PowerShell`, `scroll down`.
 //!
 //! The line follows the band's own rule: no typed text, no window title, no screen content.
 //! It holds a tool's kind, a count, or the name of a program Motus opens, cleaned and short.
@@ -15,6 +15,28 @@ const NAME_MAX: usize = 32;
 
 /// The line for `tool` called with `arguments`, or `None` when the tool only reads, or when
 /// the person already sees what it does (a key press, a click).
+/// The band's line for a scroll: its direction, from `direction` or from the sign of `dy`, then
+/// `dx` (positive up and right, as `mouse_scroll` takes them); plain "scroll" when neither says.
+fn scroll_line(arguments: &Value) -> String {
+    let named = arguments["direction"]
+        .as_str()
+        .filter(|d| ["up", "down", "left", "right"].contains(d));
+    let signed = || {
+        let dy = arguments["dy"].as_i64().unwrap_or(0);
+        let dx = arguments["dx"].as_i64().unwrap_or(0);
+        match (dy.signum(), dx.signum()) {
+            (1, _) => Some("up"),
+            (-1, _) => Some("down"),
+            (_, 1) => Some("right"),
+            (_, -1) => Some("left"),
+            _ => None,
+        }
+    };
+    named
+        .or_else(signed)
+        .map_or_else(|| "scroll".to_owned(), |way| format!("scroll {way}"))
+}
+
 pub(crate) fn line(tool: &str, arguments: &Value) -> Option<String> {
     Some(match tool {
         "program_start" => format!("open {}", program(arguments["name"].as_str())),
@@ -32,7 +54,7 @@ pub(crate) fn line(tool: &str, arguments: &Value) -> Option<String> {
         "keyboard_type_file" => "type the contents of a file".to_owned(),
         "mouse_drag" => "drag".to_owned(),
         "mouse_move" => "move the pointer".to_owned(),
-        "mouse_scroll" => "scroll".to_owned(),
+        "mouse_scroll" => scroll_line(arguments),
         "windows_activate" => "bring a window to the front".to_owned(),
         "windows_close" => "close a window".to_owned(),
         "windows_move" => "move a window".to_owned(),
@@ -195,8 +217,7 @@ mod tests {
         }
     }
 
-    /// Operator, 2026-12-17: the band already says `Motus · `, so no line says Motus again, and
-    /// every line is English.
+    /// Operator, 2026-12-17: no line names Motus (it is plainly Motus), and every line is English.
     #[test]
     fn every_other_act_of_the_policy_has_a_line_in_english_without_motus() {
         // A tool that changes the desktop and is not in `line` would act unannounced.
@@ -225,6 +246,24 @@ mod tests {
             assert!(said.is_ascii(), "{tool}: {said}");
         }
         assert_eq!(line("mouse_scroll", &json!({})).as_deref(), Some("scroll"));
+        for (arguments, said) in [
+            (json!({ "direction": "up", "amount": 3 }), "scroll up"),
+            (json!({ "direction": "down" }), "scroll down"),
+            (json!({ "direction": "left" }), "scroll left"),
+            (json!({ "direction": "right" }), "scroll right"),
+            (json!({ "dy": 2 }), "scroll up"),
+            (json!({ "dy": -1 }), "scroll down"),
+            (json!({ "dy": 0, "dx": 4 }), "scroll right"),
+            (json!({ "dx": -4 }), "scroll left"),
+            (json!({ "dy": 0 }), "scroll"),
+            (json!({ "direction": "sideways" }), "scroll"),
+        ] {
+            assert_eq!(
+                line("mouse_scroll", &arguments).as_deref(),
+                Some(said),
+                "{arguments}"
+            );
+        }
         assert!(opens_a_window("program_start") && opens_a_window("command_run"));
         assert!(!opens_a_window("mouse_click"));
     }

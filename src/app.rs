@@ -1428,10 +1428,10 @@ mod tests {
         assert!(act_notice(None, true).is_none());
         assert!(act_notice(Some(Arc::clone(&notifier)), false).is_none());
         let notice = act_notice(Some(notifier), true).expect("icon and setting on");
-        notice("scroll · tools mode");
+        notice("scroll down · tools mode");
         assert_eq!(
             *seen.lock().unwrap(),
-            [("Motus".to_owned(), "scroll · tools mode".to_owned())]
+            [("Motus".to_owned(), "scroll down · tools mode".to_owned())]
         );
     }
 

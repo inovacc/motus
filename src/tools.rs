@@ -10369,7 +10369,7 @@ mod tests {
             )
             .await;
         assert_eq!(seen.report["lines"], 1, "{}", seen.report);
-        assert_eq!(said.lock().unwrap().as_slice(), ["scroll"]);
+        assert_eq!(said.lock().unwrap().as_slice(), ["scroll down"]);
         // Refused by the policy: nothing is announced.
         let low = Tools::new(testing::desktop())
             .with_guard(guard(0))
