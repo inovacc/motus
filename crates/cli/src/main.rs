@@ -393,23 +393,60 @@ fn mcp_stdio(err: motus::Lines, own_engine: bool, port: Option<&str>) -> motus::
 
 /// `motus status`: the library's lines, with the mode the Motus that is running says it is in.
 fn status(out: motus::Lines) -> motus::Outcome {
-    let (mode, version) = running_status();
+    let report = running_report();
+    let said = |key: &str| {
+        report
+            .as_ref()
+            .and_then(|r| r[key].as_str())
+            .map(str::to_owned)
+    };
+    let (mode, version) = (said("mode"), said("version"));
+    if let Some(turn) = report
+        .as_ref()
+        .and_then(|r| desktop_line(&r["desktop_turn"]))
+    {
+        out(&turn);
+    }
     motus::status_running(out, mode, version)
 }
 
-/// The mode the running Motus answers to its `status` tool (BUG-092). Only a control pipe that
-/// already exists and is this user's is asked, for at most two seconds: `motus status` starts no
-/// Motus and never waits on one. With the mode, its version (BUG-168). `None` when none is up, it
-/// is older, or it did not answer.
-fn running_status() -> (Option<String>, Option<String>) {
-    let Some(report) = running_report() else {
-        return (None, None);
+/// Who is using the desktop and who waits for it, in order (BUG-203); `None` when the running
+/// Motus did not say.
+fn desktop_line(turn: &serde_json::Value) -> Option<String> {
+    let waiting = turn["waiting"].as_u64()?;
+    let mut line = match turn["held_by_label"].as_str() {
+        Some(label) => match turn["held_for_ms"].as_u64() {
+            Some(ms) => format!("desktop   used by {label} for {} s", ms / 1000),
+            None => format!("desktop   used by {label}"),
+        },
+        None => "desktop   free".to_owned(),
     };
-    let said = |key: &str| report[key].as_str().map(str::to_owned);
-    (said("mode"), said("version"))
+    if waiting > 0 {
+        line.push_str(&format!("; {waiting} waiting"));
+        let names: Vec<String> = turn["queue"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| {
+                let label = w["label"].as_str()?;
+                Some(if w["urgent"] == true {
+                    format!("{label} (urgent)")
+                } else {
+                    label.to_owned()
+                })
+            })
+            .collect();
+        if !names.is_empty() {
+            line.push_str(&format!(": {}", names.join(", ")));
+        }
+    }
+    Some(line)
 }
 
-/// The report of the running Motus's `status` tool, as [`running_status`] asks it.
+/// What the running Motus answers to its `status` tool (BUG-092). Only a control pipe that
+/// already exists and is this user's is asked, for at most two seconds: `motus status` starts no
+/// Motus and never waits on one. `None` when none is up or it did not
+/// answer.
 fn running_report() -> Option<serde_json::Value> {
     use motus::Forward as _;
     let name = motus::control_pipe_name().ok()?;
@@ -436,4 +473,33 @@ fn running_report() -> Option<serde_json::Value> {
         .ok()?
         .ok()?;
     Some(answer.report)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    /// BUG-203: the person reads who uses the desktop and who waits, in order.
+    #[test]
+    fn the_desktop_line_names_the_one_using_it_and_the_ones_waiting() {
+        let line = |turn| super::desktop_line(&turn);
+        assert_eq!(
+            line(json!({ "waiting": 0, "queue": [] })).as_deref(),
+            Some("desktop   free")
+        );
+        assert_eq!(
+            line(json!({ "held_by_label": "motus operation ab", "held_for_ms": 12_900, "waiting": 2, "queue": [
+                { "position": 1, "label": "motus operation cd", "urgent": true },
+                { "position": 2, "label": "legein", "urgent": false },
+            ] }))
+            .as_deref(),
+            Some("desktop   used by motus operation ab for 12 s; 2 waiting: motus operation cd (urgent), legein")
+        );
+        // A running Motus of an earlier version gives only the label and the count.
+        assert_eq!(
+            line(json!({ "held_by_label": "a", "waiting": 1 })).as_deref(),
+            Some("desktop   used by a; 1 waiting")
+        );
+        assert_eq!(line(serde_json::Value::Null), None);
+    }
 }
