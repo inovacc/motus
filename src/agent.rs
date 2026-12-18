@@ -491,6 +491,12 @@ fn asks_for_a_new_window(objective: &str) -> bool {
         "new terminal",
         "new console",
         "new cmd",
+        "separate window",
+        "own window",
+        "fresh console",
+        "fresh terminal",
+        "ventana aparte",
+        "ventana propia",
         "ventana nueva",
         "nueva ventana",
         "nueva terminal",
@@ -2704,18 +2710,29 @@ impl<W: World> Run<'_, W> {
         // BUG-198 b: the objective asks for a new window; typing into one that was open before this
         // run is refused. With Windows Terminal as the host, a console started by the run opens as a
         // tab of the person's window, which is then in front (warden's 6e9b2a96).
-        if tool == "keyboard_type_text"
-            && self.wants_new_window
+        // Keys too: an Enter after a refused typing would still run in the person's window (Codex).
+        // Where Motus cannot tell which window is in front, nothing is sent either.
+        if self.wants_new_window
             && let Some(open_before) = self.at_start.clone()
         {
-            let listed = self.world.call("windows_list", json!({})).await;
-            if let Some(front) = listed["foreground_window_id"].as_i64()
-                && open_before.contains(&front)
-            {
+            let target = match (tool, self.front) {
+                ("keyboard_press_keys", Some(front)) => Some(front),
+                _ => {
+                    let listed = self.world.call("windows_list", json!({})).await;
+                    listed["foreground_window_id"].as_i64()
+                }
+            };
+            let Some(front) = target else {
+                return refused(
+                    "not_own_window",
+                    "the objective asks for a new window, and Motus could not tell which window is in front, so nothing was sent. Start the program with program_start, which answers the window it opened, and act there",
+                );
+            };
+            if open_before.contains(&front) {
                 return refused(
                     "not_own_window",
                     format!(
-                        "the objective asks for a new window, and window {front} in front was open before this run began: it is not one this run opened, so nothing was typed. A console started while Windows Terminal is the host opens as a tab of a window that exists. Start the program with program_start, which answers the window it opened, and type there; or finish and say that no new window could be had"
+                        "the objective asks for a new window, and window {front} in front was open before this run began: it is not one this run opened, so nothing was sent. A console started while Windows Terminal is the host opens as a tab of a window that exists. Start the program with program_start, which answers the window it opened, and type there; or finish and say that no new window could be had"
                     ),
                 );
             }
@@ -5200,7 +5217,7 @@ pub async fn run_as<M: Model, W: World>(
                     }
                 }
                 // BUG-198 c: typing into a window that was open before this run is counted, never its text.
-                if let Some(window) = report["window_id"].as_i64().or(state.front)
+                if let Some(window) = report["window_id"].as_i64()
                     && state
                         .at_start
                         .as_ref()
@@ -8155,12 +8172,17 @@ mod tests {
             let script = Script::of(vec![
                 Ok(vec![("windows_list", json!({}))]),
                 Ok(vec![("keyboard_type_text", json!({ "text": "cd C:\\w" }))]),
+                Ok(vec![("keyboard_press_keys", json!({ "keys": "enter" }))]),
                 Ok(vec![finish(json!([]))]),
             ]);
             let desk = Desk(Mutex::new(Vec::new()));
             let report = run_as(
                 &Brief {
-                    tools: Some(vec!["windows_list".into(), "keyboard_type_text".into()]),
+                    tools: Some(vec![
+                        "windows_list".into(),
+                        "keyboard_type_text".into(),
+                        "keyboard_press_keys".into(),
+                    ]),
                     ..Brief::default()
                 },
                 objective,
@@ -8178,6 +8200,9 @@ mod tests {
         let (report, calls) = run("Abre una ventana NUEVA de PowerShell y escribe cd").await;
         assert_eq!(report["steps"][1]["code"], "not_own_window", "{report}");
         assert!(!calls.contains(&"keyboard_type_text"), "{calls:?}");
+        // Nor an Enter after it (Codex).
+        assert_eq!(report["steps"][2]["code"], "not_own_window", "{report}");
+        assert!(!calls.contains(&"keyboard_press_keys"), "{calls:?}");
         assert!(
             report.get("typed_into_windows_open_before").is_none(),
             "{report}"
