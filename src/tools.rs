@@ -1010,6 +1010,8 @@ pub(crate) async fn status(d: &Arc<Desktop>, caller: &Caller) -> ToolOutcome {
         // `engine_start`: nothing physical was seen since Motus started; `physical_input`: a person.
         "pause_cause": d.pause_cause(),
         "last_physical_event": d.last_physical_event(),
+        // `pristine`, or what the person touched since Motus last acted (BACKLOG M-92).
+        "person": d.person(),
         "virtual_screen": { "x": screen.x, "y": screen.y, "width": screen.width, "height": screen.height },
         "pointer": win32::input::cursor_pos().ok().map(|p| [p.0, p.1]),
         "foreground_elevated": crate::window_act::foreground_elevated_now(),

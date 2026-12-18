@@ -5783,6 +5783,10 @@ pub async fn run_as<M: Model, W: World>(
                     step[said] = json!(text);
                 }
             }
+            // What the person touched before this act (BACKLOG M-92).
+            if report["person_before"].is_object() {
+                step["person_before"] = report["person_before"].clone();
+            }
             // How long a wait waited, cut to the time left or by a cancel (BUG-136).
             if !report["waited_ms"].is_null() {
                 step["waited_ms"] = report["waited_ms"].clone();
@@ -7023,7 +7027,8 @@ mod tests {
                         _ => {}
                     }
                     json!({ "status": "completed", "code": "ok", "recording": "C:\\M\\recordings\\act.mp4",
-                        "start_gesture": "zigzag", "recording_error": "no recorder" })
+                        "start_gesture": "zigzag", "recording_error": "no recorder",
+                        "person_before": { "began_ms_ago": 60_000, "last_ms_ago": 9_000, "mouse": true, "keyboard": false } })
                 }
                 _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
             }
@@ -7536,6 +7541,10 @@ mod tests {
             "{report}"
         );
         assert!(report["steps"][0]["start_gesture"].is_null(), "{report}");
+        assert_eq!(
+            report["steps"][1]["person_before"]["last_ms_ago"], 9_000,
+            "{report}"
+        );
         assert_eq!(
             report["verification"]["checks_held"]
                 .as_array()

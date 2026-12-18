@@ -24,11 +24,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    GetMessageW, HWND_TOPMOST, MSG, PostThreadMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_QUIT,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetMessageW, HWND_TOPMOST, KillTimer, MSG, PostThreadMessageW, RegisterClassExW, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetTimer, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow,
+    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_QUIT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
@@ -38,6 +38,24 @@ use crate::{Error, Rect};
 pub type Rgb = [u8; 3];
 /// The colour of an act the caller asked for itself (BACKLOG M-43): blue, `#0072B2`.
 pub const TOOLS_GLOW: Rgb = [0x00, 0x72, 0xB2];
+/// The colour while the person touches the mouse or the keyboard (BACKLOG M-92): grey, `#808080`.
+pub const PERSON_GLOW: Rgb = [0x80, 0x80, 0x80];
+/// How often a border that is up asks whether the person touched something.
+const PERSON_EVERY_MS: u32 = 100;
+
+/// What is drawn: the border as it was shown, in grey when the person used the computer after that.
+fn seen(target: Option<(Rect, Rgb)>, shown_at: u64, epoch: u64) -> Option<(Rect, Rgb)> {
+    target.map(|(area, colour)| {
+        (
+            area,
+            if epoch == shown_at {
+                colour
+            } else {
+                PERSON_GLOW
+            },
+        )
+    })
+}
 /// The glow's opacity at the very edge of the screen, of 255; it falls to 0 at its inner edge.
 const PEAK: u32 = 200;
 
@@ -156,6 +174,8 @@ pub struct Border {
     retired: std::sync::atomic::AtomicBool,
     /// Whether the border is drawn now.
     up: Arc<std::sync::atomic::AtomicBool>,
+    /// The person's input count ([`crate::activity`]) when the border was last shown.
+    shown_at: Arc<std::sync::atomic::AtomicU64>,
     /// Counts the shows and the hides: a hide that waited acts only if nothing came after it.
     turn: Arc<std::sync::atomic::AtomicU64>,
     /// How long the border is up before the act it marks, when it was not up already.
@@ -171,10 +191,12 @@ impl Border {
         let shared = Arc::clone(&target);
         let thickness = Arc::new(std::sync::atomic::AtomicI32::new(thickness));
         let width = Arc::clone(&thickness);
+        let shown_at = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let since = Arc::clone(&shown_at);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(u32, bool), Error>>(1);
         let thread = std::thread::Builder::new()
             .name("motus-border".into())
-            .spawn(move || border_thread(&width, &shared, &ready_tx))
+            .spawn(move || border_thread(&width, &shared, &since, &ready_tx))
             .map_err(|e| Error::new("spawn border thread", e.to_string()))?;
         match ready_rx.recv() {
             Ok(Ok((thread_id, excluded))) => Ok(Self {
@@ -185,6 +207,7 @@ impl Border {
                 thickness,
                 retired: std::sync::atomic::AtomicBool::new(false),
                 up: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                shown_at,
                 turn: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 lead: std::time::Duration::ZERO,
                 linger: std::time::Duration::ZERO,
@@ -218,6 +241,8 @@ impl Border {
         }
         self.turn.fetch_add(1, Ordering::AcqRel);
         let fresh = !self.up.swap(true, Ordering::AcqRel);
+        self.shown_at
+            .store(crate::activity::epoch_now(), Ordering::Release);
         *target = Some((area, colour));
         drop(target);
         wake(self.thread_id);
@@ -337,6 +362,7 @@ unsafe extern "system" fn border_proc(
 fn border_thread(
     thickness: &std::sync::atomic::AtomicI32,
     target: &Mutex<Option<(Rect, Rgb)>>,
+    shown_at: &std::sync::atomic::AtomicU64,
     ready: &mpsc::SyncSender<Result<(u32, bool), Error>>,
 ) {
     let windows = match create_windows() {
@@ -349,21 +375,42 @@ fn border_thread(
     // SAFETY: no preconditions.
     let _ = ready.send(Ok((unsafe { GetCurrentThreadId() }, windows.excluded)));
     let mut msg = MSG::default();
+    let mut drawn: Option<(Rect, Rgb)> = None;
+    // Runs only while the border is up.
+    let mut timer = 0usize;
     // SAFETY: `msg` is a valid MSG; GetMessageW returns 0 on WM_QUIT and -1 on error.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-        if msg.hwnd.is_invalid() && msg.message == WM_BORDER_UPDATE {
+        let asked = msg.message == WM_BORDER_UPDATE;
+        if msg.hwnd.is_invalid() && (asked || msg.message == WM_TIMER) {
             // The target stays locked while it is drawn: `retire` and `show` wait for the draw, so
             // a target cleared by `retire` is never painted after it returns. Drawing touches only
             // this thread's own windows and takes no other lock.
             let held = target
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            apply(
-                &windows.hwnds,
+            let now = seen(
                 *held,
-                thickness.load(std::sync::atomic::Ordering::Acquire),
+                shown_at.load(std::sync::atomic::Ordering::Acquire),
+                crate::activity::epoch_now(),
             );
+            // A look of the timer draws only a change of colour.
+            if asked || now != drawn {
+                apply(
+                    &windows.hwnds,
+                    now,
+                    thickness.load(std::sync::atomic::Ordering::Acquire),
+                );
+                drawn = now;
+            }
             drop(held);
+            if now.is_some() && timer == 0 {
+                // SAFETY: no window and no callback: WM_TIMER comes to this thread's own queue.
+                timer = unsafe { SetTimer(None, 0, PERSON_EVERY_MS, None) };
+            } else if now.is_none() && timer != 0 {
+                // SAFETY: the timer of this thread, made above.
+                let _ = unsafe { KillTimer(None, timer) };
+                timer = 0;
+            }
             continue;
         }
         // SAFETY: `msg` was filled by GetMessageW.
@@ -633,6 +680,22 @@ mod tests {
         };
         let [top, bottom, left, _] = strips(tiny, 50);
         assert_eq!((top.height, bottom.y, left.height), (3, 3, 0));
+    }
+
+    /// BACKLOG M-92: grey from the person's input until the border is shown again.
+    #[test]
+    fn the_border_is_grey_after_the_person_touched_something() {
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+        };
+        let shown = Some((area, TOOLS_GLOW));
+        assert_eq!(seen(shown, 7, 7), shown);
+        assert_eq!(seen(shown, 7, 8), Some((area, PERSON_GLOW)));
+        assert_eq!(seen(shown, 8, 8), shown, "shown again");
+        assert_eq!(seen(None, 7, 8), None, "a border that is down stays down");
     }
 
     #[test]

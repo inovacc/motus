@@ -33,6 +33,12 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static LAST_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_KIND: AtomicU8 = AtomicU8::new(0);
+/// When the person first touched the computer since Motus last acted; 0 is the pristine state.
+static TOUCH_BEGAN_MS: AtomicU64 = AtomicU64::new(0);
+/// The devices of that touch, one bit each ([`TOUCHED_BY_MOUSE`], [`TOUCHED_BY_KEYBOARD`]).
+static TOUCHED_BY: AtomicU8 = AtomicU8::new(0);
+const TOUCHED_BY_MOUSE: u8 = 1;
+const TOUCHED_BY_KEYBOARD: u8 = 2;
 /// When a hook was last called, for any event, injected or not; also when the hooks were put in.
 static LAST_CALLED_MS: AtomicU64 = AtomicU64::new(0);
 /// How many times Windows had seen input the hooks were not called for.
@@ -202,8 +208,44 @@ fn unpack(word: u64) -> Option<(Device, u32, (i32, i32))> {
     ))
 }
 
+/// The person's input since Motus last acted (BACKLOG M-92): when it began, when it was last seen,
+/// and with what. Never how many keys: after a pause for a credential that is its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Touch {
+    /// Ticks ([`crate::tick_ms`]).
+    pub began_ms: u64,
+    pub last_ms: u64,
+    pub mouse: bool,
+    pub keyboard: bool,
+}
+
+/// `None` is the pristine state: nothing was touched.
+fn touch_of(began_ms: u64, last_ms: u64, by: u8) -> Option<Touch> {
+    (began_ms != 0).then(|| Touch {
+        began_ms,
+        last_ms: last_ms.max(began_ms),
+        mouse: by & TOUCHED_BY_MOUSE != 0,
+        keyboard: by & TOUCHED_BY_KEYBOARD != 0,
+    })
+}
+
+/// The count of the person's inputs in this process; it stays still while no monitor runs.
+pub(crate) fn epoch_now() -> u64 {
+    EPOCH.load(Ordering::Acquire)
+}
+
 fn record(device: Device, message: u32, delta: (i32, i32)) {
-    LAST_MS.store(tick_ms(), Ordering::Release);
+    let now = tick_ms();
+    LAST_MS.store(now, Ordering::Release);
+    TOUCHED_BY.fetch_or(
+        match device {
+            Device::Mouse => TOUCHED_BY_MOUSE,
+            Device::Keyboard => TOUCHED_BY_KEYBOARD,
+            Device::Unseen => 0,
+        },
+        Ordering::AcqRel,
+    );
+    let _ = TOUCH_BEGAN_MS.compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Acquire);
     LAST_KIND.store(
         match device {
             Device::Mouse => 1,
@@ -305,6 +347,8 @@ impl ActivityMonitor {
         LAST_KIND.store(0, Ordering::Release);
         LAST_MS.store(0, Ordering::Release);
         MISSED.store(0, Ordering::Release);
+        TOUCHED_BY.store(0, Ordering::Release);
+        TOUCH_BEGAN_MS.store(0, Ordering::Release);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, Error>>(1);
         let thread = std::thread::Builder::new()
             .name("motus-activity".into())
@@ -347,6 +391,23 @@ impl ActivityMonitor {
             0 => None,
             ms => Some(ms),
         }
+    }
+
+    /// What the person touched since the last [`ActivityMonitor::take_touch`]; `None` when nothing.
+    pub fn touch(&self) -> Option<Touch> {
+        touch_of(
+            TOUCH_BEGAN_MS.load(Ordering::Acquire),
+            LAST_MS.load(Ordering::Acquire),
+            TOUCHED_BY.load(Ordering::Acquire),
+        )
+    }
+
+    /// The same, and back to the pristine state: Motus is about to act. Input that lands during
+    /// this call is kept for the next touch or counted in this one, never lost.
+    pub fn take_touch(&self) -> Option<Touch> {
+        let began = TOUCH_BEGAN_MS.swap(0, Ordering::AcqRel);
+        let by = TOUCHED_BY.swap(0, Ordering::AcqRel);
+        touch_of(began, LAST_MS.load(Ordering::Acquire), by)
     }
 
     /// How many times since the start Windows had seen input the hooks were not called for; each
@@ -504,6 +565,31 @@ mod tests {
 
     const LBUTTONDOWN: u32 = 0x0201;
     const WHEEL: u32 = 0x020A;
+
+    #[test]
+    fn a_touch_says_when_it_began_and_with_what_and_nothing_is_pristine() {
+        assert_eq!(touch_of(0, 900, TOUCHED_BY_MOUSE), None, "pristine");
+        let both = touch_of(100, 900, TOUCHED_BY_MOUSE | TOUCHED_BY_KEYBOARD);
+        assert_eq!(
+            both,
+            Some(Touch {
+                began_ms: 100,
+                last_ms: 900,
+                mouse: true,
+                keyboard: true
+            })
+        );
+        // Input no hook was called for: a touch, with a device nobody knows.
+        assert_eq!(
+            touch_of(1, 1, 0),
+            Some(Touch {
+                began_ms: 1,
+                last_ms: 1,
+                mouse: false,
+                keyboard: false
+            })
+        );
+    }
 
     /// BUG-237: the person moves the mouse and no hook is called. The second look says so.
     #[test]
