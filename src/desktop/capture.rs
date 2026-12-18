@@ -32,8 +32,6 @@ pub struct CaptureRequest {
     pub region: Option<(i32, i32, i32, i32)>,
     /// The longest side of the returned image.
     pub max_side: Option<u32>,
-    /// Cover the sensitive data in the picture before anything else is done with it (M-96).
-    pub mask: bool,
 }
 
 /// How a capture ended.
@@ -142,8 +140,10 @@ struct Shot {
     height: u32,
     scale: f64,
     screen: win32::Rect,
-    /// How many sensitive data were covered; `None` when the mask is off.
-    masked: Option<usize>,
+    /// How many places with personal data were covered.
+    masked: usize,
+    /// How long finding and covering them took.
+    mask_ms: u64,
 }
 
 /// What a capture that was taken answers. It says `completed` and `ok` like every other report:
@@ -164,8 +164,12 @@ fn taken_meta(operation_id: &str, at_unix_ms: u128, shot: &Shot) -> Value {
         "virtual_screen": { "x": shot.screen.x, "y": shot.screen.y, "width": shot.screen.width, "height": shot.screen.height },
         "method": if shot.own { "print_window" } else { "gdi_bitblt" },
     });
-    if let Some(masked) = shot.masked {
-        meta["masked"] = json!(masked);
+    meta["masked"] = json!(shot.masked);
+    meta["mask_ms"] = json!(shot.mask_ms);
+    if shot.masked > 0 {
+        meta["masked_note"] = json!(
+            "the blurred patches of soft square tiles are personal data or secrets Motus covered on purpose: they are not unreadable text, and looking again or closer does not show them"
+        );
     }
     if shot.own {
         meta["covered"] = json!(true);
@@ -354,15 +358,14 @@ fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTake
     secret_over(area)?;
     // In the pixels as they were taken: made smaller first, a text too small for Windows to read could
     // still be read by a model.
-    let masked = match request.mask {
-        true => Some(crate::mask::cover(&mut shot).map_err(|why| {
-            NotTaken::Refused(
-                code::MASK_FAILED,
-                format!("{why}: the mask over sensitive data is on, so no picture is returned"),
-            )
-        })?),
-        false => None,
-    };
+    let begun = Instant::now();
+    let masked = crate::mask::cover(&mut shot).map_err(|why| {
+        NotTaken::Refused(
+            code::MASK_FAILED,
+            format!("{why}: personal data could not be covered, so no picture is returned"),
+        )
+    })?;
+    let mask_ms = u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut side = side;
     loop {
         let (img, scale) = image::fit(shot.width, shot.height, &shot.pixels, side);
@@ -378,6 +381,7 @@ fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTake
                 scale,
                 screen,
                 masked,
+                mask_ms,
             });
         }
         side = next_side(side).ok_or_else(|| {
@@ -615,7 +619,8 @@ mod tests {
             height: 30,
         };
         let shot = Shot {
-            masked: None,
+            masked: 0,
+            mask_ms: 0,
             png: Vec::new(),
             own: false,
             area: r,

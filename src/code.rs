@@ -45,8 +45,8 @@ pub const ELEVATED_WINDOW: &str = "elevated_window";
     allow(dead_code, reason = "used by the screen capture")
 )]
 pub const WINDOW_COVERED: &str = "window_covered";
-/// A capture was refused: the mask over sensitive data is on and the picture's text could not be read
-/// (M-96).
+/// A capture was refused: the text of the picture could not be read, so personal data in it could not be
+/// covered (M-96).
 #[cfg_attr(
     not(feature = "capture"),
     allow(dead_code, reason = "used by the screen capture")
