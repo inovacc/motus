@@ -25,6 +25,15 @@ pub(crate) const SECRET_WORDS: [&str; 10] = [
     "api_key",
 ];
 
+/// Whether the person turned the mask on, read for each picture. Settings that cannot be read leave it on.
+#[cfg_attr(
+    not(feature = "capture"),
+    allow(dead_code, reason = "used by the screen capture")
+)]
+pub(crate) fn on() -> bool {
+    crate::engine::load().map_or(true, |(_, config)| config.privacy.mask)
+}
+
 /// Covers the sensitive data in `shot`, and answers how many data were covered. `Err` when the text
 /// could not be read, or not all of it: such a picture is never given.
 #[cfg_attr(
@@ -279,7 +288,8 @@ fn is_number_of_a_person(run: &[Group], between: &[String], before: &str) -> boo
     let area = before.ends_with('(') && between.first().is_some_and(|b| b.starts_with(')'));
     let telephone = (abroad && (8..=15).contains(&digits.len()))
         || (area && sizes[0] <= 3 && (8..=11).contains(&digits.len()))
-        || matches!(sizes.as_slice(), [2, 5, 4] if run[1].digits.starts_with('9') && spaced(&[" ", "-"]));
+        || matches!(sizes.as_slice(), [2, 5, 4] if run[1].digits.starts_with('9') && spaced(&[" ", "-"]))
+        || (sizes == [5, 4] && digits.starts_with('9') && spaced(&["-"]));
     card || cpf || cnpj || telephone
 }
 
@@ -400,6 +410,9 @@ mod tests {
             ("call +55 11 91234-5678", "call #################"),
             ("call (11) 91234-5678", "call ###############"),
             ("call 11 91234-5678", "call #############"),
+            ("call 91234-5678", "call ##########"),
+            // Accents before it do not move its place.
+            ("até amanhã José a@b.com", "até amanhã José #######"),
             ("Password: two words", "Password: #########"),
             ("senha = x1", "senha = ##"),
         ] {

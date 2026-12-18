@@ -6834,8 +6834,7 @@ async fn screen_capture_for_operation(
             (false, true) => Some(1024),
             (false, false) => None,
         }),
-        // Settings that cannot be read leave the mask on.
-        mask: crate::engine::load().map_or(true, |(_, config)| config.privacy.mask),
+        mask: crate::mask::on(),
     };
     let (mut png, mut meta) = match d.capture(request, caller.clone()).await {
         CaptureOutcome::Taken { png, meta } => (png, meta),

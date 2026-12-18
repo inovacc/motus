@@ -353,7 +353,8 @@ impl Hand {
 
     /// Captures the whole desktop, a window (an id from the window list) or a region
     /// `(x, y, width, height)`, as a PNG whose longest side is `max_side` (default 1568,
-    /// clamped to 256..=4096). Refused under the emergency stop; written to the step history
+    /// clamped to 256..=4096). Sensitive data is covered when
+    /// `privacy.mask` is on. Refused under the emergency stop; written to the step history
     /// like every capture (area and size, never pixels or a title).
     #[cfg(feature = "capture")]
     pub async fn capture(
@@ -366,7 +367,7 @@ impl Hand {
             window,
             region,
             max_side,
-            mask: false,
+            mask: crate::mask::on(),
         };
         self.desktop.capture(request, caller()).await
     }
