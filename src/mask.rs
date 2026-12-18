@@ -271,8 +271,10 @@ pub(crate) fn cover(shot: &mut Bgra) -> Result<usize, String> {
     }
     // Every datum is found in the text before the first is covered.
     let found = apart(found);
-    for place in &found {
-        paint(shot, *place);
+    // The colour beside each is taken before any is painted.
+    let papers: Vec<[u8; 3]> = found.iter().map(|p| beside(shot, *p, &found)).collect();
+    for (place, paper) in found.iter().zip(papers) {
+        paint(shot, *place, paper);
     }
     Ok(found.len())
 }
@@ -550,30 +552,13 @@ fn of_shape(words: &[Word]) -> Vec<[i32; 4]> {
 /// what looks like its own pixels scrambled and is not: the real ones in another order could be put
 /// back, or tell how much ink there was. Each small block takes a shade by where it is, between the
 /// colour just outside the place and its opposite, so nothing of what is covered takes part.
-fn paint(shot: &mut Bgra, [left, top, right, bottom]: [i32; 4]) {
+fn paint(shot: &mut Bgra, place: [i32; 4], paper: [u8; 3]) {
     const BLOCK: usize = 3;
-    let margin = (bottom.saturating_sub(top) / 4).max(3);
+    let [left, top, right, bottom] = with_margin(place);
     let within = |at: i32, side: u32| usize::try_from(at.max(0)).unwrap_or(0).min(side as usize);
-    let (x0, x1) = (
-        within(left.saturating_sub(margin), shot.width),
-        within(right.saturating_add(margin), shot.width),
-    );
-    let (y0, y1) = (
-        within(top.saturating_sub(margin), shot.height),
-        within(bottom.saturating_add(margin), shot.height),
-    );
+    let (x0, x1) = (within(left, shot.width), within(right, shot.width));
+    let (y0, y1) = (within(top, shot.height), within(bottom, shot.height));
     let width = shot.width as usize;
-    let outside = match (y0.checked_sub(1), x0.checked_sub(1)) {
-        (Some(y), x) => Some((x.unwrap_or(0), y)),
-        (None, Some(x)) => Some((x, 0)),
-        (None, None) => None,
-    };
-    let paper = outside
-        .and_then(|(x, y)| {
-            shot.pixels
-                .get((y * width + x) * 4..(y * width + x) * 4 + 3)
-        })
-        .map_or([128; 3], |p| [p[0], p[1], p[2]]);
     let light = paper.iter().map(|c| u32::from(*c)).sum::<u32>() > 3 * 127;
     let ink: u32 = if light { 24 } else { 232 };
     for y in y0..y1 {
@@ -592,6 +577,44 @@ fn paint(shot: &mut Bgra, [left, top, right, bottom]: [i32; 4]) {
             *pixel = [shade(paper[0]), shade(paper[1]), shade(paper[2]), 255];
         }
     }
+}
+
+fn with_margin([left, top, right, bottom]: [i32; 4]) -> [i32; 4] {
+    let margin = (bottom.saturating_sub(top) / 4).max(3);
+    [
+        left.saturating_sub(margin),
+        top.saturating_sub(margin),
+        right.saturating_add(margin),
+        bottom.saturating_add(margin),
+    ]
+}
+
+/// The colour just outside a place, at a point that no place covers; grey when there is none.
+fn beside(shot: &Bgra, place: [i32; 4], all: &[[i32; 4]]) -> [u8; 3] {
+    let [left, top, right, bottom] = with_margin(place);
+    let middle = i32::midpoint(top, bottom);
+    [
+        (left.saturating_sub(1), middle),
+        (right, middle),
+        (left, top.saturating_sub(1)),
+        (left, bottom),
+    ]
+    .into_iter()
+    .filter(|(x, y)| {
+        !all.iter().any(|other| {
+            let [l, t, r, b] = with_margin(*other);
+            (l..r).contains(x) && (t..b).contains(y)
+        })
+    })
+    .find_map(|(x, y)| {
+        let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+        if x >= shot.width || y >= shot.height {
+            return None;
+        }
+        let at = (y as usize * shot.width as usize + x as usize) * 4;
+        shot.pixels.get(at..at + 3).map(|p| [p[0], p[1], p[2]])
+    })
+    .unwrap_or([128; 3])
 }
 
 /// A number under 8 that looks drawn by lot and is always the same for a block.
@@ -1092,7 +1115,8 @@ mod tests {
             for y in 10..20 {
                 shot.pixels[(y * 100 + 40) * 4..(y * 100 + 80) * 4].fill(fill);
             }
-            paint(&mut shot, [40, 10, 80, 20]);
+            let paper = beside(&shot, [40, 10, 80, 20], &[[40, 10, 80, 20]]);
+            paint(&mut shot, [40, 10, 80, 20], paper);
             shot
         };
         let (one, other) = (covered(0), covered(255));
@@ -1111,10 +1135,22 @@ mod tests {
                 height: 30,
                 pixels: vec![fill; 100 * 30 * 4],
             };
-            paint(&mut shot, [-50, -50, 5000, 5000]);
+            let everything = [-50, -50, 5000, 5000];
+            let paper = beside(&shot, everything, &[everything]);
+            paint(&mut shot, everything, paper);
             shot.pixels
         };
         assert!(whole(0) == whole(255));
+        // The colour beside one is never taken from under another.
+        let shot = Bgra {
+            width: 100,
+            height: 60,
+            pixels: (0..60 * 100 * 4)
+                .map(|n| if n < 22 * 400 { 10 } else { 90 })
+                .collect(),
+        };
+        let (one, under_it) = ([0, 10, 100, 20], [0, 24, 100, 34]);
+        assert_eq!(beside(&shot, under_it, &[one, under_it]), [90; 3]);
     }
 
     #[test]
