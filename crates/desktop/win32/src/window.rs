@@ -38,7 +38,7 @@ const MINIMIZE_WAIT_MS: u64 = 400;
 pub struct WindowId(pub i64);
 
 impl WindowId {
-    fn hwnd(self) -> HWND {
+    pub(crate) fn hwnd(self) -> HWND {
         HWND(self.0 as isize as *mut core::ffi::c_void)
     }
 }

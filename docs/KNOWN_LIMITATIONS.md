@@ -8,8 +8,9 @@
   then (`session_locked`) and Windows would drop the input anyway.
 - **Elevated windows.** UIPI drops input aimed at a higher-integrity window; the action fails
   with the count of events Windows accepted. Motus never elevates.
-- **Capture.** GDI reads the screen as shown: a covered window shows its cover, minimized windows
-  are refused, protected content is black. A capture taken immediately after typing can lag one
+- **Capture.** GDI reads the screen as shown. A window another one covers gives its own picture
+  (`PrintWindow`), without the menus and dialogs it shows in windows of their own; a window that
+  draws nothing that way is refused. Minimized windows are refused, protected content is black. A capture taken immediately after typing can lag one
   frame (seen 2026-11-05: the image showed 40 of 41 characters while UI Automation already read
   41).
 - **Delivered is not done.** `completed` means Windows accepted the events. Typing is read back
