@@ -27,7 +27,8 @@ uploaded. `motus --version` prints the number.
   Motus acts on the real control. The same for what the person writes in the objective: the model plans with
   `[CARD_1]` and Motus types the number.
 - A key that only moves the caret is not counted as an act that changed nothing (BUG-260), and one answer of the
-  model may be twice as long, so a form with several fields is not cut (BUG-261). What an MCP client reads with the tools themselves is not changed yet (BUG-259).
+  model may be twice as long, so a form with several fields is not cut (BUG-261). A text typed
+  over the whole field is told as `replaced`, not as a mismatch (BUG-263). What an MCP client reads with the tools themselves is not changed yet (BUG-259).
 - A picture question over the grid may answer four times longer: five things asked at once had no room left to answer (BUG-254).
 - A window that closed is counted as done, not as "not ok"; a picture saved with the grid says its columns and rows; and
   `program_start` is told to the agent as for a terminal only (the Calculator had a terminal opened before it).

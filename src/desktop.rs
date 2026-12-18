@@ -2154,7 +2154,7 @@ fn read_back(
             return NOT_AVAILABLE;
         };
         verdict = v;
-        if verdict == verify::Verdict::Verified {
+        if verdict != verify::Verdict::Mismatch {
             break;
         }
     }

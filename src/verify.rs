@@ -9,7 +9,9 @@
 pub enum Verdict {
     /// `after` is `before` with `typed` inserted at one position.
     Verified,
-    /// The field holds something else (a selection was replaced, an autocomplete added text,
+    /// The field holds exactly what was typed, in place of what it held (a selection was typed over).
+    Replaced,
+    /// The field holds something else (an autocomplete added text,
     /// a character was lost or the wrong control had focus).
     Mismatch,
 }
@@ -18,6 +20,7 @@ impl Verdict {
     pub fn label(self) -> &'static str {
         match self {
             Self::Verified => "verified",
+            Self::Replaced => "replaced",
             Self::Mismatch => "mismatch",
         }
     }
@@ -37,6 +40,9 @@ pub fn check(before: &str, after: &str, typed: &str) -> Verdict {
     if b.last() == Some(&'\n') && a.last() == Some(&'\n') {
         b.pop();
         a.pop();
+    }
+    if !b.is_empty() && a != b && a.strip_suffix(&['\n']).unwrap_or(&a) == t {
+        return Verdict::Replaced;
     }
     if a.len() != b.len() + t.len() {
         return Verdict::Mismatch;
@@ -73,6 +79,8 @@ pub fn check_readings(
     let verdicts = [text, value].map(|r| r.map(|(before, after)| check(before, after, typed)));
     if verdicts.contains(&Some(Verdict::Verified)) {
         Some(Verdict::Verified)
+    } else if verdicts.contains(&Some(Verdict::Replaced)) {
+        Some(Verdict::Replaced)
     } else {
         verdicts.into_iter().flatten().next()
     }
@@ -305,11 +313,24 @@ mod tests {
         assert_eq!(check("x\r\n\r\n", "x\r\nyz\r\n", "yz"), Verdict::Verified);
     }
 
+    /// BUG-263: ctrl+a and a text typed over what the field held.
+    #[test]
+    fn a_text_typed_over_the_whole_field_is_told_as_replaced() {
+        assert_eq!(check("selected", "hello", "hello"), Verdict::Replaced);
+        assert_eq!(check("a\rb\r", "one\rtwo\r", "one\ntwo"), Verdict::Replaced);
+        assert_eq!(check("a\rb", "one\rtwo\r", "one\ntwo"), Verdict::Replaced);
+        assert_eq!(
+            check_readings(Some(("a", "b!")), Some(("a", "b")), "b"),
+            Some(Verdict::Replaced)
+        );
+    }
+
     #[test]
     fn anything_else_is_a_mismatch() {
         assert_eq!(check("", "helo", "hello"), Verdict::Mismatch);
         assert_eq!(check("", "hello!", "hello"), Verdict::Mismatch);
-        assert_eq!(check("selected", "hello", "hello"), Verdict::Mismatch);
+        assert_eq!(check("selected", "hello!", "hello"), Verdict::Mismatch);
+        assert_eq!(check("hello", "hello", "hello"), Verdict::Mismatch);
         assert_eq!(check("ab", "aXbY", "XY"), Verdict::Mismatch);
         assert_eq!(check("ab", "abXZ", "XY"), Verdict::Mismatch);
     }

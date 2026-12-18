@@ -770,6 +770,9 @@ fn went_to(report: &Value) -> &'static str {
     }
     match report["verification"].as_str() {
         Some("verified") => "the focused text field now holds what was sent",
+        Some("replaced") => {
+            "the focused text field now holds exactly what was sent, in place of what it held before"
+        }
         Some("mismatch") => {
             "the focused text field does not hold what was sent: read it before sending again"
         }
@@ -8470,6 +8473,7 @@ mod tests {
         };
         assert!(edit("verified").contains("now holds"));
         assert!(edit("mismatch").contains("does not hold"));
+        assert!(edit("replaced").contains("in place of what it held"));
         assert!(edit("focus_moved").contains("focus moved"));
         // A focus that moved is said first, whatever the field was before.
         assert!(
