@@ -86,7 +86,7 @@ pub struct Schedule {
     pub concurrent_programs: u8,
 }
 
-/// The provider tried first for each capability that Rust and AutoItX both provide.
+/// A setting kept so that a file that has it still loads (M-79).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Providers {
@@ -94,8 +94,8 @@ pub struct Providers {
     pub control_text: Order,
 }
 
-/// `legacy_first`: AutoItX, and Rust only when the DLL is not usable. `rust_first`: Rust when
-/// it knows the selector's form, AutoItX otherwise.
+/// Either value is accepted and both do the same since Motus reads every control itself (M-79):
+/// the setting chose between its reader and the AutoItX library, which is gone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Order {
@@ -203,7 +203,7 @@ impl Default for Ai {
 
 /// The picture before and after every action. It has no off switch: the pictures are always
 /// taken. `debug` adds to each action's record the intention, the window in control and the
-/// window's controls as AutoItX lists them (control texts included).
+/// window's controls as `windows_inspect` gives them (control texts included).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Evidence {

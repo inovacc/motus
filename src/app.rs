@@ -32,6 +32,17 @@ pub(crate) fn run(
                 config.server.port
             )
         })?;
+        // The library earlier versions left here (M-79); goes with `old_library` from 2027-01-18.
+        for (file, ended) in crate::old_library::folder()
+            .map(|folder| crate::old_library::remove(&folder))
+            .unwrap_or_default()
+        {
+            let file = file.display();
+            lines(&match ended {
+                Ok(()) => format!("deleted {file}: Motus no longer uses AutoItX"),
+                Err(why) => format!("could not delete {file}, which Motus no longer uses: {why}"),
+            });
+        }
         for line in banner(
             &paths,
             &config,

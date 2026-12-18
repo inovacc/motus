@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Motus no longer carries, loads or needs the AutoItX library: it finds, reads and acts on native controls itself. A selector by NAME or REGEXPCLASS is answered `unsupported`; `MOTUS_AUTOITX_DLL` is not read. When it starts, it deletes the copies earlier versions left in `%LOCALAPPDATA%\motus\autoitx` (M-79).
 - A screen_text of an objective that read no line says so and names screen_ask, instead of an empty list the model took for an answer (BUG-111).
 - `motus debug --export` and `--sizes` say why records were left out, by cause; a record opens only under the Windows account that ran Motus when it was written (BUG-112).
 - The person's key or move while the border shows before an act now stops that act, and a capture no longer flashes the border while the person is using the computer (BUG-109).

@@ -54,14 +54,10 @@ jobs:
       - name: task package
         run: task package JOBS=4
 
-      # The test set a virtual machine runs (Planchet, base-win10-build): the test programs, the
-      # AutoItX library and suite.json, zipped beside motus.exe with its SHA-256.
+      # The test set a virtual machine runs (Planchet, base-win10-build): the test programs
+      # and suite.json, zipped beside motus.exe with its SHA-256.
       - name: task package:tests
         run: task package:tests JOBS=4 OUT=target/vm-tests
-
-      # Beside the test programs, where the AutoItX observation harness looks for it.
-      - name: task fixture:winforms
-        run: task fixture:winforms FIXTURES=target/vm-tests
 
       - name: The program says the tag's version
         if: github.ref_type == 'tag'
@@ -83,7 +79,7 @@ jobs:
           Set-Content -Path dist/motus.pdb.sha256 -Value "$phash  motus.pdb" -NoNewline
           $hash = (Get-FileHash dist/motus.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -Path dist/motus.exe.sha256 -Value "$hash  motus.exe" -NoNewline
-          Copy-Item vendor/autoitx/LICENSE-AutoIt.txt, THIRD-PARTY-NOTICES.md dist/
+          Copy-Item THIRD-PARTY-NOTICES.md dist/
           Write-Host "motus.exe SHA-256 $hash"
           # A rehearsal from a branch has a slash in its name (fix/x): not a file name.
           $tests = "motus-tests-$($env:GITHUB_REF_NAME -replace '/', '-').zip"
@@ -103,5 +99,5 @@ jobs:
           --notes-from-tag
           --verify-tag
           $( [[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease )
-          dist/motus.exe dist/motus.exe.sha256 dist/motus.pdb dist/motus.pdb.sha256 dist/LICENSE-AutoIt.txt dist/THIRD-PARTY-NOTICES.md
+          dist/motus.exe dist/motus.exe.sha256 dist/motus.pdb dist/motus.pdb.sha256 dist/THIRD-PARTY-NOTICES.md
           "dist/motus-tests-$GITHUB_REF_NAME.zip" "dist/motus-tests-$GITHUB_REF_NAME.zip.sha256"

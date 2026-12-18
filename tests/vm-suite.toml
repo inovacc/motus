@@ -29,6 +29,3 @@ why = "changes the machine's root store: needs an elevated step"
 name = "hand::tests::the_executable_opened_with_a_double_click_leaves_only_its_icon_and_takes_the_credential"
 why = "needs motus.exe beside the test program, which the set does not carry yet"
 
-[timeouts]
-# About sixty cases, twelve of them a Save As dialog opened and closed.
-"autoitx::observe::v4::observe_autoitx_plan_v4" = 600

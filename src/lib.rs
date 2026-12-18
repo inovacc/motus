@@ -96,6 +96,8 @@ mod mcp;
 #[cfg(all(windows, feature = "server"))]
 mod notices;
 #[cfg(all(windows, feature = "server"))]
+mod old_library;
+#[cfg(all(windows, feature = "server"))]
 mod operations;
 #[cfg(all(windows, feature = "server"))]
 mod panel;

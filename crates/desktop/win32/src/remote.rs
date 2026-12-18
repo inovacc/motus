@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
 };
 
-use crate::autoitx::ControlTextError;
+use crate::grip::ControlTextError;
 
 /// How long one message may wait for the window's answer (R2.5).
 const ANSWER_MS: u32 = 2_000;
@@ -236,7 +236,7 @@ mod tests {
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
     fn a_block_reads_back_what_was_written() {
-        let fixture = crate::autoitx::test_support::Window::framed().expect("a window");
+        let fixture = crate::grip::test_support::Window::framed().expect("a window");
         let hwnd = HWND(fixture.window_id() as isize as *mut core::ffi::c_void);
         let block = Block::open(hwnd, 8).expect("a block");
         block.write(&[1, 2, 3, 4]).expect("written");

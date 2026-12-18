@@ -13,7 +13,6 @@
 
 pub mod activity;
 pub mod application;
-pub mod autoitx;
 pub mod autostart;
 pub mod border;
 pub mod capture;
@@ -22,6 +21,7 @@ pub mod console;
 pub mod control;
 pub mod dpapi;
 mod error;
+pub mod grip;
 pub mod handle;
 pub mod input;
 pub mod keycast;

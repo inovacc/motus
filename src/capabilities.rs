@@ -1,13 +1,7 @@
-//! What Motus can do, capability by capability, and who does it: Rust, or the AutoItX DLL.
-//!
-//! AutoItX is a bridge with an end (BACKLOG M-25). This table is the one place that says which
-//! capabilities still cross it, in which state of the way out each one is, and what is known to
-//! differ. It is written by hand and a test keeps it whole: every tool of the table of tools
-//! belongs to exactly one capability.
-//!
-//! The states are the specification's: `legacy_only`, `rust_experimental`, `parity_testing`,
-//! `rust_preferred`, `rust_only`, `legacy_removed`. Nothing routes on this table yet: a
-//! capability in `legacy_only` has one provider, so there is nothing to choose.
+//! What Motus can do, capability by capability, and who does it. A test keeps the table whole:
+//! every tool belongs to exactly one capability. The states are the specification's (BACKLOG
+//! M-25). The controls of native windows crossed the AutoItX library until 0.3.6-rc.41; nothing
+//! does since (M-79).
 
 use serde_json::{Value, json};
 
@@ -34,23 +28,23 @@ pub(crate) const TABLE: [Capability; 14] = [
     Capability {
         name: "control.text",
         tools: &["windows_control_text"],
-        providers: &["autoitx", "rust"],
-        state: "rust_experimental",
-        notes: "AutoItX reads the text of one control by its selector. A Rust reader (WM_GETTEXT) exists for the selectors `Class1` and `[CLASS:x; INSTANCE:n]` and is used only when the AutoItX DLL is not usable; its answer says `reader: rust`. Other selector forms have no Rust reader. A test compares the two on a fixture.",
+        providers: &["rust"],
+        state: "legacy_removed",
+        notes: "Reads the text of one control by the selector windows_inspect gives, or by CLASS and INSTANCE, CLASSNN, ID, TEXT, or X, Y, W and H. NAME and REGEXPCLASS are answered `unsupported`.",
     },
     Capability {
         name: "control.map",
         tools: &["windows_inspect"],
-        providers: &["autoitx", "rust"],
-        state: "legacy_only",
-        notes: "AutoItX lists the controls, their selectors and text; Rust (Win32) reads class, style, state and list items, and UI Automation reads the elements that are not windows. A window whose controls AutoItX cannot list has no map of controls.",
+        providers: &["rust"],
+        state: "legacy_removed",
+        notes: "Win32 lists the controls, their selectors, texts, states and list items; UI Automation reads the elements that are not windows.",
     },
     Capability {
         name: "control.act",
         tools: &["windows_control_act"],
-        providers: &["autoitx"],
-        state: "legacy_only",
-        notes: "AutoItX sends the act to the control; Rust reads the control back to say what changed. No Rust sender exists.",
+        providers: &["rust"],
+        state: "legacy_removed",
+        notes: "The act is sent to the control and the control is read back to say what changed.",
     },
     Capability {
         name: "pointer",
@@ -63,7 +57,7 @@ pub(crate) const TABLE: [Capability; 14] = [
         ],
         providers: &["rust"],
         state: "rust_only",
-        notes: "Never crossed AutoItX.",
+        notes: "Always Motus's own.",
     },
     Capability {
         name: "keyboard",
@@ -75,7 +69,7 @@ pub(crate) const TABLE: [Capability; 14] = [
         ],
         providers: &["rust"],
         state: "rust_only",
-        notes: "Never crossed AutoItX.",
+        notes: "Always Motus's own.",
     },
     Capability {
         name: "window.frame",
@@ -90,14 +84,14 @@ pub(crate) const TABLE: [Capability; 14] = [
         ],
         providers: &["rust"],
         state: "rust_only",
-        notes: "Never crossed AutoItX.",
+        notes: "Always Motus's own.",
     },
     Capability {
         name: "screen",
         tools: &["screen_capture", "screen_compare", "wait", "wait_change"],
         providers: &["rust"],
         state: "rust_only",
-        notes: "Never crossed AutoItX.",
+        notes: "Always Motus's own.",
     },
     Capability {
         name: "clipboard",
@@ -109,14 +103,14 @@ pub(crate) const TABLE: [Capability; 14] = [
         ],
         providers: &["rust"],
         state: "rust_only",
-        notes: "Never crossed AutoItX.",
+        notes: "Always Motus's own.",
     },
     Capability {
         name: "command",
         tools: &["command_run"],
         providers: &["rust"],
         state: "rust_only",
-        notes: "Never crossed AutoItX.",
+        notes: "Always Motus's own.",
     },
     Capability {
         name: "objective",
@@ -134,14 +128,14 @@ pub(crate) const TABLE: [Capability; 14] = [
         ],
         providers: &["rust"],
         state: "rust_only",
-        notes: "An objective that acts on a control uses control.map and control.act, and so AutoItX.",
+        notes: "An objective that acts on a control uses control.map and control.act.",
     },
     Capability {
         name: "applications",
         tools: &["app_identify", "app_remember", "app_knowledge"],
         providers: &["rust"],
         state: "rust_only",
-        notes: "Never crossed AutoItX.",
+        notes: "Always Motus's own.",
     },
     Capability {
         name: "files",
@@ -153,14 +147,14 @@ pub(crate) const TABLE: [Capability; 14] = [
         ],
         providers: &["rust"],
         state: "rust_only",
-        notes: "Never crossed AutoItX.",
+        notes: "Always Motus's own.",
     },
     Capability {
         name: "memory",
         tools: &["motus_remember", "motus_memory", "motus_learning"],
         providers: &["rust"],
         state: "rust_only",
-        notes: "Never crossed AutoItX.",
+        notes: "Always Motus's own.",
     },
     Capability {
         name: "coordination",
@@ -178,7 +172,7 @@ pub(crate) const TABLE: [Capability; 14] = [
         ],
         providers: &["rust"],
         state: "rust_only",
-        notes: "Never crossed AutoItX.",
+        notes: "Always Motus's own.",
     },
 ];
 
@@ -207,17 +201,11 @@ mod tests {
         for c in &TABLE {
             assert!(STATES.contains(&c.state), "{}: {}", c.name, c.state);
             assert!(!c.providers.is_empty() && !c.notes.is_empty(), "{}", c.name);
-            let legacy = c.providers.contains(&"autoitx");
-            assert_eq!(
-                legacy,
-                !["rust_only", "legacy_removed"].contains(&c.state),
-                "{}: its state and its providers disagree",
-                c.name
-            );
+            assert_eq!(c.providers, ["rust"], "{}", c.name);
         }
         let report = report();
-        assert_eq!(report["states"]["legacy_only"], 2);
-        assert_eq!(report["states"]["rust_experimental"], 1);
+        assert_eq!(report["states"]["legacy_only"], 0);
+        assert_eq!(report["states"]["legacy_removed"], 3);
         assert_eq!(report["states"]["rust_only"], 11);
     }
 }

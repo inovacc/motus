@@ -1,6 +1,6 @@
 [package]
 name = "win32"
-version = "0.3.6-rc.41"
+version = "0.3.6-rc.42"
 edition = "2024"
 publish = false
 license = "BSD-3-Clause"
@@ -10,7 +10,6 @@ description = "Motus's Windows boundary: input injection, physical-input hooks, 
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
-libloading = "0.8"
 sha2 = "0.10"
 windows = { version = "0.61", features = [
     "Foundation",
@@ -50,11 +49,4 @@ windows = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
-] }
-
-# The Save As dialog the AutoItX observation harness opens (M-79); the program itself does not.
-[target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.61", features = [
-    "Win32_UI_Controls",
-    "Win32_UI_Controls_Dialogs",
 ] }

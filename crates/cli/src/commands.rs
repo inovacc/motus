@@ -555,7 +555,7 @@ pub enum BuildAction {
     Target(TargetAction),
     /// Check what the governor needs: real Cargo, root, free space, sccache, settings; exit code 0 when no check failed, 1 otherwise.
     Doctor,
-    /// Build the workspace's test programs and write the set a virtual machine runs into a new folder: the programs, the AutoItX library and suite.json (one step per program for its ordinary tests, one per ignored test alone; what tests/vm-suite.toml leaves out, with why; each file's SHA-256).
+    /// Build the workspace's test programs and write the set a virtual machine runs into a new folder: the programs and suite.json (one step per program for its ordinary tests, one per ignored test alone; what tests/vm-suite.toml leaves out, with why; each file's SHA-256).
     VmSuite(VmSuiteArgs),
 }
 

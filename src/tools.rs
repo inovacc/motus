@@ -1062,39 +1062,13 @@ pub(crate) async fn windows_list(args: WindowsListArgs) -> ToolOutcome {
 
 pub(crate) async fn windows_control_text(args: ControlTextArgs) -> ToolOutcome {
     let (window, selector) = (args.window, args.selector.clone());
-    // A configuration that cannot be read routes as before there was a choice.
-    let order = crate::engine::load()
-        .map(|(_, config)| config.providers.control_text)
-        .unwrap_or_default();
     let result = tokio::task::spawn_blocking(move || {
         let id = win32::window::WindowId(args.window);
-        routed(
-            order,
-            || win32::autoitx::control_text(id, &args.selector),
-            || win32::control::control_text(id, &args.selector),
-            // The AutoItX DLL is not usable on this machine (BACKLOG M-25, capability control.text).
-            |legacy| {
-                legacy
-                    .as_ref()
-                    .err()
-                    .is_some_and(|error| error.code().starts_with("autoitx_"))
-            },
-        )
+        win32::grip::control_text(id, &args.selector)
     })
     .await;
     match result {
-        Ok((read, reader)) => {
-            let mut outcome = control_text_outcome(window, &selector, read);
-            if reader == "rust" {
-                outcome.report["reader"] = json!("rust");
-                if let Some(text) = outcome.response_text.take() {
-                    let mut answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                    answer["reader"] = json!("rust");
-                    outcome.response_text = serde_json::to_string_pretty(&answer).ok();
-                }
-            }
-            outcome
-        }
+        Ok(read) => control_text_outcome(window, &selector, read),
         // The read panicked: the one ending that has no cause of its own.
         Err(error) => ToolOutcome::of(control_text_report(
             window,
@@ -1131,7 +1105,7 @@ pub(crate) async fn windows_inspect(args: crate::mcp::InspectArgs) -> ToolOutcom
     }
     let result = tokio::task::spawn_blocking(move || {
         let id = win32::window::WindowId(window);
-        let mut read = win32::autoitx::window_controls(id);
+        let mut read = win32::grip::window_controls(id);
         // What AutoItX cannot address is read through UI Automation, once the window is known
         // to exist, answer and not be elevated.
         let elements = read.is_ok().then(|| match find.as_deref() {
@@ -1181,7 +1155,7 @@ pub(crate) async fn windows_inspect(args: crate::mcp::InspectArgs) -> ToolOutcom
 pub(crate) fn inspect_outcome(
     window: i64,
     info: Option<win32::window::WindowInfo>,
-    read: Result<win32::autoitx::Controls, win32::autoitx::ControlTextError>,
+    read: Result<win32::grip::Controls, win32::grip::ControlTextError>,
     elements: Option<Result<win32::uia::Elements, win32::Error>>,
     work_area: Option<win32::Rect>,
 ) -> ToolOutcome {
@@ -1298,7 +1272,7 @@ fn control_text_report(
 pub(crate) fn control_text_outcome(
     window: i64,
     selector: &str,
-    read: Result<win32::autoitx::ControlText, win32::autoitx::ControlTextError>,
+    read: Result<win32::grip::ControlText, win32::grip::ControlTextError>,
 ) -> ToolOutcome {
     match read {
         Ok(read) => {
@@ -3174,29 +3148,6 @@ fn picture_stays(ai: Option<&crate::config::Ai>) -> Option<Value> {
             "picture_may_not_leave",
             "the configuration could not be read, so no picture is given to the model".into(),
         )),
-    }
-}
-
-/// One read by the provider the configuration puts first, and who read. `native` answers none
-/// for a selector whose form Rust does not know; `no_dll` says the legacy answer is the DLL missing.
-fn routed<T>(
-    order: crate::config::Order,
-    legacy: impl FnOnce() -> T,
-    native: impl FnOnce() -> Option<T>,
-    no_dll: impl FnOnce(&T) -> bool,
-) -> (T, &'static str) {
-    match order {
-        crate::config::Order::RustFirst => match native() {
-            Some(read) => (read, "rust"),
-            None => (legacy(), "autoitx"),
-        },
-        crate::config::Order::LegacyFirst => {
-            let read = legacy();
-            match no_dll(&read).then(native).flatten() {
-                Some(native) => (native, "rust"),
-                None => (read, "autoitx"),
-            }
-        }
     }
 }
 
@@ -5925,20 +5876,9 @@ fn model_routes(ai: &crate::config::Ai) -> Value {
     })
 }
 
-/// The register of capabilities (BACKLOG M-25), and whether the legacy provider is set up here.
+/// The register of capabilities (BACKLOG M-25).
 pub(crate) async fn motus_capabilities(_a: crate::mcp::CapabilitiesArgs) -> ToolOutcome {
     let mut report = crate::capabilities::report();
-    // Where the library is: beside the program, or the copy the setting names. Loading and
-    // checking it is the first control call's work.
-    let named = std::env::var_os("MOTUS_AUTOITX_DLL").is_some_and(|value| !value.is_empty());
-    let library = win32::autoitx::library_file();
-    report["autoitx"] = json!({
-        "configured": library.is_ok(),
-        "file_found": library.is_ok(),
-        "from": if named { "MOTUS_AUTOITX_DLL" } else { "motus" },
-        "file": library.as_ref().ok().map(|file| file.display().to_string()),
-        "code": library.as_ref().err().map(win32::autoitx::ControlTextError::code),
-    });
     // The routes an objective goes to, from the configuration, so a record can say which model
     // ran without starting one (BUG-188). An agent with its own route uses that one instead.
     report["model"] = match crate::engine::load() {
@@ -7877,56 +7817,6 @@ mod episode_tests {
     }
 
     #[test]
-    fn the_configuration_says_which_provider_reads_first() {
-        use crate::config::Order::{LegacyFirst, RustFirst};
-        let called = std::cell::Cell::new(0);
-        let legacy = |answer: &'static str| {
-            let called = &called;
-            move || {
-                called.set(called.get() + 1);
-                answer
-            }
-        };
-        // Legacy first: Rust only when the DLL is missing, and only for a selector it knows.
-        assert_eq!(
-            super::routed(LegacyFirst, legacy("a"), || Some("r"), |_| false),
-            ("a", "autoitx")
-        );
-        assert_eq!(
-            super::routed(
-                LegacyFirst,
-                legacy("dll"),
-                || Some("r"),
-                |read| *read == "dll"
-            ),
-            ("r", "rust")
-        );
-        assert_eq!(
-            super::routed(LegacyFirst, legacy("dll"), || None, |read| *read == "dll"),
-            ("dll", "autoitx")
-        );
-        assert_eq!(called.get(), 3);
-        // Rust first: AutoItX is not called when Rust read.
-        assert_eq!(
-            super::routed(RustFirst, legacy("a"), || Some("r"), |_| false),
-            ("r", "rust")
-        );
-        assert_eq!(called.get(), 3);
-        assert_eq!(
-            super::routed(RustFirst, legacy("a"), || None, |_| false),
-            ("a", "autoitx")
-        );
-        let parsed: crate::config::Providers =
-            toml::from_str("control_text = \"rust_first\"").unwrap();
-        assert_eq!(parsed.control_text, RustFirst);
-        assert!(toml::from_str::<crate::config::Providers>("control_text = \"fastest\"").is_err());
-        assert_eq!(
-            crate::config::Providers::default().control_text,
-            LegacyFirst
-        );
-    }
-
-    #[test]
     fn a_picture_is_given_to_the_model_only_where_the_setting_allows_it() {
         let mut ai = crate::config::Ai::default();
         assert_eq!(super::picture_stays(Some(&ai)), None);
@@ -9638,16 +9528,15 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     async fn a_control_text_tool_call_reads_a_real_classic_control() {
-        let fixture =
-            win32::autoitx::test_support::EditControl::new("Motus dispatch reaches AutoItX")
-                .expect("create hidden Edit fixture");
+        let fixture = win32::grip::test_support::EditControl::new("Motus dispatch reads a control")
+            .expect("create hidden Edit fixture");
         let out = testing::tools()
             .dispatch(
                 "windows_control_text",
                 json!({ "window": fixture.window_id(), "selector": "Edit1" }),
-                local("autoitx-tool-test"),
+                local("grip-tool-test"),
             )
             .await;
 
@@ -9656,14 +9545,14 @@ mod tests {
         assert_eq!(out.report["code"], "ok");
         assert_eq!(
             out.report["characters"],
-            "Motus dispatch reaches AutoItX".encode_utf16().count()
+            "Motus dispatch reads a control".encode_utf16().count()
         );
         assert!(
             out.report.get("text").is_none(),
             "the text stays out of the report"
         );
         let answer: Value = serde_json::from_str(&out.text()).expect("the answer is JSON");
-        assert_eq!(answer["text"], "Motus dispatch reaches AutoItX");
+        assert_eq!(answer["text"], "Motus dispatch reads a control");
         assert_eq!(answer["code"], "ok");
 
         // The same dispatch, asked for a control the window does not have.
@@ -9671,7 +9560,7 @@ mod tests {
             .dispatch(
                 "windows_control_text",
                 json!({ "window": fixture.window_id(), "selector": "Button1" }),
-                local("autoitx-tool-test"),
+                local("grip-tool-test"),
             )
             .await;
         assert!(absent.is_error);
@@ -9680,9 +9569,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     async fn an_inspect_tool_call_returns_the_map_of_a_real_window() {
-        let fixture = win32::autoitx::test_support::EditControl::new("in the map")
+        let fixture = win32::grip::test_support::EditControl::new("in the map")
             .expect("create hidden Edit fixture");
         fixture.show().expect("the fixture is shown");
         let ask = || async {
@@ -9717,9 +9606,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     async fn an_inspect_tells_the_state_and_kind_of_each_control_of_a_dialog() {
-        let fixture = win32::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        let fixture = win32::grip::test_support::Window::dialog().expect("the dialog fixture");
         fixture.show().expect("the fixture is shown");
         let out = testing::tools()
             .dispatch(
@@ -9769,9 +9658,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     async fn an_inspect_tells_what_the_frame_of_the_window_allows() {
-        let fixture = win32::autoitx::test_support::Window::framed().expect("the framed fixture");
+        let fixture = win32::grip::test_support::Window::framed().expect("the framed fixture");
         fixture.show().expect("the fixture is shown");
         let out = testing::tools()
             .dispatch(
@@ -9800,9 +9689,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     async fn an_inspect_tells_the_actions_and_roles_of_a_dialog_and_tells_them_the_same_twice() {
-        let fixture = win32::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        let fixture = win32::grip::test_support::Window::dialog().expect("the dialog fixture");
         fixture.show().expect("the fixture is shown");
         let ask = || async {
             testing::tools()
@@ -9890,9 +9779,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     async fn an_inspect_gives_the_rows_of_a_list_and_the_nodes_of_a_tree() {
-        let fixture = win32::autoitx::test_support::Window::lists().expect("the lists fixture");
+        let fixture = win32::grip::test_support::Window::lists().expect("the lists fixture");
         fixture.show().expect("the fixture is shown");
         let out = testing::tools()
             .dispatch(
@@ -9937,9 +9826,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the pinned AutoItX DLL and a live UI Automation tree; run in the Windows test VM"]
+    #[ignore = "desktop: a live UI Automation tree; run in the Windows test VM"]
     async fn an_inspect_names_the_reader_of_each_row_and_adds_what_only_uia_sees() {
-        let fixture = win32::autoitx::test_support::Window::lists().expect("the lists fixture");
+        let fixture = win32::grip::test_support::Window::lists().expect("the lists fixture");
         // UI Automation lists nothing under a hidden window.
         fixture.show().expect("the fixture is shown");
         let out = testing::tools()
@@ -9953,7 +9842,7 @@ mod tests {
         let answer: Value = serde_json::from_str(&out.text()).expect("the answer is JSON");
         assert_eq!(answer["elements_code"], "ok", "{answer}");
         let controls = answer["controls"].as_array().expect("the controls");
-        assert!(!controls.is_empty() && controls.iter().all(|c| c["reader"] == "autoitx"));
+        assert!(!controls.is_empty() && controls.iter().all(|c| c["reader"] == "win32"));
         let elements = answer["elements"].as_array().expect("the elements");
         assert_eq!(answer["element_count"], elements.len());
         assert!(elements.iter().all(|e| e["reader"] == "uia"
@@ -9967,9 +9856,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     async fn an_inspect_of_a_hidden_window_is_refused() {
-        let fixture = win32::autoitx::test_support::Window::lists().expect("the lists fixture");
+        let fixture = win32::grip::test_support::Window::lists().expect("the lists fixture");
         let out = testing::tools()
             .dispatch(
                 "windows_inspect",
@@ -10001,13 +9890,8 @@ mod tests {
 
     #[test]
     fn every_ending_of_an_inspect_is_a_report_with_a_known_code() {
-        use win32::autoitx::ControlTextError as E;
-        for error in [
-            E::WindowGone,
-            E::WindowNotResponding,
-            E::ElevatedWindow,
-            E::NotConfigured,
-        ] {
+        use win32::grip::ControlTextError as E;
+        for error in [E::WindowGone, E::WindowNotResponding, E::ElevatedWindow] {
             let code = error.code();
             let out = inspect_outcome(7, None, Err(error), None, None);
             assert!(out.is_error);
@@ -10018,8 +9902,8 @@ mod tests {
         let none = inspect_outcome(
             7,
             None,
-            Ok(win32::autoitx::Controls {
-                window: win32::autoitx::WindowFacts::default(),
+            Ok(win32::grip::Controls {
+                window: win32::grip::WindowFacts::default(),
                 controls: Vec::new(),
                 truncated: false,
             }),
@@ -10040,7 +9924,7 @@ mod tests {
             .dispatch(
                 "windows_control_text",
                 json!({ "window": 0, "selector": "Edit1" }),
-                local("autoitx-tool-test"),
+                local("grip-tool-test"),
             )
             .await;
         assert!(out.is_error);
@@ -10056,7 +9940,7 @@ mod tests {
 
     #[test]
     fn every_ending_of_a_control_read_is_a_report_with_a_known_code() {
-        use win32::autoitx::{ControlText, ControlTextError as E};
+        use win32::grip::{ControlText, ControlTextError as E};
         let read = control_text_outcome(
             7,
             "Edit1",
@@ -10078,21 +9962,9 @@ mod tests {
             (E::WindowGone, "refused"),
             (E::WindowNotResponding, "refused"),
             (E::ElevatedWindow, "refused"),
-            (E::NotConfigured, "refused"),
-            (E::Misconfigured("x".into()), "refused"),
-            (E::DllMissing("x".into()), "refused"),
-            (
-                E::DllUntrusted {
-                    expected: "a",
-                    actual: "b".into(),
-                },
-                "refused",
-            ),
-            (E::LoadFailed("x".into()), "refused"),
-            (E::Incompatible("AU3_Init"), "refused"),
+            (E::Unsupported("x".into()), "refused"),
             (E::ControlNotFound, "failed"),
             (E::ControlUnreadable(1), "failed"),
-            (E::Unsupported("x".into()), "refused"),
             (E::Bitness, "refused"),
         ];
         assert_eq!(errors.len(), E::CODES.len());
