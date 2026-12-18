@@ -55,7 +55,7 @@ tasks:
     requires:
       vars: [FIXTURES]
     cmds:
-      - dotnet build crates/desktop/win32/fixtures/winforms/winforms-fixture.csproj -c Release --artifacts-path "{{.FIXTURES}}/obj" -o "{{.FIXTURES}}"
+      - dotnet build crates/desktop/win32/fixtures/winforms/winforms-fixture.csproj -c Release --artifacts-path "{{.FIXTURES}}-obj" -o "{{.FIXTURES}}"
 
   lint:
     desc: Clippy on every target, warnings are errors

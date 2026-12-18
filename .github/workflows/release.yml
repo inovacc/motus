@@ -59,6 +59,10 @@ jobs:
       - name: task package:tests
         run: task package:tests JOBS=4 OUT=target/vm-tests
 
+      # Beside the test programs, where the AutoItX observation harness looks for it.
+      - name: task fixture:winforms
+        run: task fixture:winforms FIXTURES=target/vm-tests
+
       - name: The program says the tag's version
         if: github.ref_type == 'tag'
         shell: bash
