@@ -9,8 +9,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationValuePattern, UIA_ComboBoxControlTypeId, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
+    IUIAutomationValuePattern, TreeScope_Descendants, UIA_ComboBoxControlTypeId,
+    UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 
 use crate::Error;
@@ -236,6 +237,8 @@ pub struct Elements {
 pub const MAX_ELEMENTS: usize = 200;
 pub const MAX_DEPTH: u32 = 12;
 pub const WALK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+/// The most elements a search by name answers.
+pub const MAX_FOUND: usize = 50;
 /// The most characters of a value kept.
 pub const MAX_VALUE_CHARS: usize = 2000;
 
@@ -400,13 +403,7 @@ pub fn mark(control: isize, on: bool) -> bool {
 pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, Error> {
     let uia = automation()?;
     let hwnd = windows::Win32::Foundation::HWND(window.0 as isize as *mut core::ffi::c_void);
-    // SAFETY: two reads of a window's state by its handle.
-    let exists_and_not_shown = unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, IsWindowVisible};
-        IsWindow(Some(hwnd)).as_bool()
-            && !(IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool())
-    };
-    if exists_and_not_shown {
+    if exists_and_not_shown(hwnd) {
         return Ok(Elements::default());
     }
     // SAFETY: the calls read a live UIA tree through COM; failures are returned as errors.
@@ -463,9 +460,157 @@ pub fn windowless_elements(window: crate::window::WindowId) -> Result<Elements, 
     }
 }
 
+/// The elements of a window whose name holds every word of `words`, whatever their case and
+/// accents, from its whole tree and not only from its first [`MAX_ELEMENTS`] (BUG-235). The
+/// names are asked for in one call: asked one by one, a page of ChatGPT took 4 to 5 seconds.
+/// Their depth is not known and is told as 0. Read-only; the caller has checked the window, as
+/// for [`windowless_elements`]. With no word, nothing is found.
+pub fn elements_named(window: crate::window::WindowId, words: &str) -> Result<Elements, Error> {
+    let hwnd = windows::Win32::Foundation::HWND(window.0 as isize as *mut core::ffi::c_void);
+    if exists_and_not_shown(hwnd) {
+        return Ok(Elements::default());
+    }
+    let mut out = Elements {
+        window_visible: true,
+        ..Elements::default()
+    };
+    if words.trim().is_empty() {
+        return Ok(out);
+    }
+    let uia = automation()?;
+    // SAFETY: the calls read a live UIA tree through COM; failures are returned as errors, and
+    // an element that went away meanwhile is left out.
+    unsafe {
+        let root = uia
+            .ElementFromHandle(hwnd)
+            .map_err(|e| Error::os("ElementFromHandle", &e))?;
+        let asked = uia
+            .CreateCacheRequest()
+            .map_err(|e| Error::os("CreateCacheRequest", &e))?;
+        for property in [
+            UIA_NamePropertyId,
+            UIA_ControlTypePropertyId,
+            UIA_NativeWindowHandlePropertyId,
+        ] {
+            asked
+                .AddProperty(property)
+                .map_err(|e| Error::os("AddProperty", &e))?;
+        }
+        let shown = uia
+            .ControlViewCondition()
+            .map_err(|e| Error::os("ControlViewCondition", &e))?;
+        let all = root
+            .FindAllBuildCache(TreeScope_Descendants, &shown, &asked)
+            .map_err(|e| Error::os("FindAllBuildCache", &e))?;
+        for at in 0..all.Length().map_err(|e| Error::os("Length", &e))? {
+            let Ok(element) = all.GetElement(at) else {
+                continue;
+            };
+            let name = element
+                .CachedName()
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            let own_window = element
+                .CachedNativeWindowHandle()
+                .is_ok_and(|h| !h.0.is_null());
+            if own_window || !holds_words(&name, words) {
+                continue;
+            }
+            if out.elements.len() >= MAX_FOUND {
+                out.truncated = true;
+                break;
+            }
+            let kind = kind_name(element.CachedControlType().map(|t| t.0).unwrap_or(0));
+            out.elements.push(described(&element, 0, kind, name));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the window exists and nothing of it is drawn: hidden or minimized.
+fn exists_and_not_shown(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, IsWindowVisible};
+    // SAFETY: reads of a window's state by its handle.
+    unsafe {
+        IsWindow(Some(hwnd)).as_bool()
+            && !(IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool())
+    }
+}
+
+/// Whether `text` holds every word of `words`, whatever the case and the accents; no word holds
+/// in nothing.
+#[must_use]
+pub fn holds_words(text: &str, words: &str) -> bool {
+    let (text, words) = (plain(text), plain(words));
+    let mut words = words.split_whitespace().peekable();
+    words.peek().is_some() && words.all(|word| text.contains(word))
+}
+
+/// A text in small letters and without the accents of the Latin letters, to compare names.
+fn plain(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect()
+}
+
 /// Whether the reading has used up its elements or its time: then it ends, everywhere.
 fn spent(count: usize, now: std::time::Instant, until: std::time::Instant) -> bool {
     count >= MAX_ELEMENTS || now >= until
+}
+
+/// What is told of one element, with the kind and the name already read.
+fn described(
+    element: &IUIAutomationElement,
+    depth: u32,
+    kind: &'static str,
+    name: String,
+) -> Element {
+    // SAFETY: property reads on a live element; a failed one is told as missing.
+    unsafe {
+        let password = element.CurrentIsPassword().is_ok_and(|b| b.as_bool());
+        Element {
+            depth,
+            kind,
+            name,
+            automation_id: element
+                .CurrentAutomationId()
+                .map(|b| b.to_string())
+                .unwrap_or_default(),
+            class: element
+                .CurrentClassName()
+                .map(|b| b.to_string())
+                .unwrap_or_default(),
+            position: element
+                .CurrentBoundingRectangle()
+                .ok()
+                .filter(|r| r.right > r.left && r.bottom > r.top)
+                .map(|r| [r.left, r.top, r.right, r.bottom]),
+            enabled: element.CurrentIsEnabled().is_ok_and(|b| b.as_bool()),
+            offscreen: element.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()),
+            password,
+            value: if password { None } else { read_value(element) },
+            state: if pressable(kind) {
+                turn_state(element)
+            } else {
+                None
+            },
+            selected: if selectable(kind) {
+                is_selected(element)
+            } else {
+                None
+            },
+        }
+    }
 }
 
 /// Lists the children of `parent`, each before its own children, down to depth `limit`. With
@@ -499,41 +644,7 @@ unsafe fn walk(
                     .CurrentNativeWindowHandle()
                     .is_ok_and(|h| !h.0.is_null());
                 if !own_window && !says_nothing(kind, &name) {
-                    let password = element.CurrentIsPassword().is_ok_and(|b| b.as_bool());
-                    let value = if password { None } else { read_value(&element) };
-                    let position = element
-                        .CurrentBoundingRectangle()
-                        .ok()
-                        .filter(|r| r.right > r.left && r.bottom > r.top)
-                        .map(|r| [r.left, r.top, r.right, r.bottom]);
-                    out.elements.push(Element {
-                        depth,
-                        kind,
-                        name,
-                        automation_id: element
-                            .CurrentAutomationId()
-                            .map(|b| b.to_string())
-                            .unwrap_or_default(),
-                        class: element
-                            .CurrentClassName()
-                            .map(|b| b.to_string())
-                            .unwrap_or_default(),
-                        position,
-                        enabled: element.CurrentIsEnabled().is_ok_and(|b| b.as_bool()),
-                        offscreen: element.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()),
-                        password,
-                        value,
-                        state: if pressable(kind) {
-                            turn_state(&element)
-                        } else {
-                            None
-                        },
-                        selected: if selectable(kind) {
-                            is_selected(&element)
-                        } else {
-                            None
-                        },
-                    });
+                    out.elements.push(described(&element, depth, kind, name));
                 }
                 // A document is deferred, and its content later gets a depth of its own.
                 if let (true, Some(later)) = (deferred(kind), documents.as_deref_mut()) {
@@ -669,6 +780,51 @@ mod tests {
         assert!(spent(MAX_ELEMENTS, now, later));
         assert!(spent(0, later, later));
         assert!(spent(0, later, now));
+    }
+
+    #[test]
+    fn a_name_holds_the_words_whatever_their_case_order_and_accents() {
+        let name = "Diseño del motor de EFICIENCIA, chat in project Motus";
+        assert!(holds_words(name, "diseno motor eficiencia"));
+        assert!(holds_words(name, "  Motus   chat "));
+        assert!(!holds_words(name, "motor reusabilidad"));
+        assert!(!holds_words(name, ""));
+        assert!(!holds_words(name, "   "));
+        assert!(!holds_words("", "motor"));
+    }
+
+    /// Reads a window that is open now, changing nothing: `MOTUS_FIND_WINDOW` its id and
+    /// `MOTUS_FIND_WORDS` words of a name. Prints counts and times, never a name.
+    #[test]
+    #[ignore = "reads a real window named by MOTUS_FIND_WINDOW; changes nothing"]
+    fn a_name_is_found_in_an_open_window() {
+        let window = std::env::var("MOTUS_FIND_WINDOW").expect("a window id");
+        let words = std::env::var("MOTUS_FIND_WORDS").expect("words of a name");
+        let window = crate::window::WindowId(window.parse().expect("a number"));
+        for _ in 0..2 {
+            let start = std::time::Instant::now();
+            let map = windowless_elements(window).expect("the map");
+            let in_map = map
+                .elements
+                .iter()
+                .filter(|e| holds_words(&e.name, &words))
+                .count();
+            println!(
+                "map: {} elements, cut {}, {in_map} with the words, {} ms",
+                map.elements.len(),
+                map.truncated,
+                start.elapsed().as_millis()
+            );
+            let start = std::time::Instant::now();
+            let found = elements_named(window, &words).expect("the search");
+            println!(
+                "find: {} elements, cut {}, {} on the screen, {} ms",
+                found.elements.len(),
+                found.truncated,
+                found.elements.iter().filter(|e| !e.offscreen).count(),
+                start.elapsed().as_millis()
+            );
+        }
     }
 
     #[test]

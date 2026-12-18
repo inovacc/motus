@@ -1109,6 +1109,9 @@ pub(crate) async fn windows_control_text(args: ControlTextArgs) -> ToolOutcome {
 /// The map of one window: the window and every control it has, in one answer.
 pub(crate) async fn windows_inspect(args: crate::mcp::InspectArgs) -> ToolOutcome {
     let window = args.window;
+    // Words of a name: only what holds them is answered, from the whole window (BUG-235).
+    let find = args.find.filter(|words| !words.trim().is_empty());
+    let searched = find.is_some();
     // BUG-154: a hidden window in front (the console that started Motus) was read ok, and the
     // agent spent its steps on it. A window that exists and is not drawn is refused.
     let hidden = tokio::task::spawn_blocking(move || {
@@ -1128,10 +1131,21 @@ pub(crate) async fn windows_inspect(args: crate::mcp::InspectArgs) -> ToolOutcom
     }
     let result = tokio::task::spawn_blocking(move || {
         let id = win32::window::WindowId(window);
-        let read = win32::autoitx::window_controls(id);
+        let mut read = win32::autoitx::window_controls(id);
         // What AutoItX cannot address is read through UI Automation, once the window is known
         // to exist, answer and not be elevated.
-        let elements = read.is_ok().then(|| win32::uia::windowless_elements(id));
+        let elements = read.is_ok().then(|| match find.as_deref() {
+            Some(words) => win32::uia::elements_named(id, words),
+            None => win32::uia::windowless_elements(id),
+        });
+        if let (Some(words), Ok(listed)) = (find.as_deref(), &mut read) {
+            listed.controls.retain(|control| {
+                control
+                    .text
+                    .as_ref()
+                    .is_ok_and(|text| win32::uia::holds_words(&text.text, words))
+            });
+        }
         let info = win32::window::window_info(id);
         // The work area is given only for a window with a corner outside every screen's work
         // area: one spread over two screens is left as it is (M-52).
@@ -1143,7 +1157,13 @@ pub(crate) async fn windows_inspect(args: crate::mcp::InspectArgs) -> ToolOutcom
     })
     .await;
     match result {
-        Ok((info, read, elements, area)) => inspect_outcome(window, info, read, elements, area),
+        Ok((info, read, elements, area)) => {
+            let mut outcome = inspect_outcome(window, info, read, elements, area);
+            if searched {
+                outcome.report["searched"] = json!(true);
+            }
+            outcome
+        }
         Err(error) => ToolOutcome::of(json!({
             "action": "windows_inspect",
             "status": "failed",
