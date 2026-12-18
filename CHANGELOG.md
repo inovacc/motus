@@ -21,6 +21,8 @@ uploaded. `motus --version` prints the number.
 - The rectangle turns grey while the person touches the mouse or the keyboard, and takes its colour back when Motus
   acts again. Motus keeps when the person came and left since its last act, and with which device, never which keys
   or how many: `motus status` says it, and the next act's report carries it (`person_before`).
+- A label is clicked also when the reading keeps a full stop or a comma on its word, and a question about a picture
+  has room for its answer (2,000 tokens, before 700).
 - `motus do --urgent` (and `urgent` of `motus_execute`) goes ahead of the objectives waiting for the desktop; the one running is not cut.
 - `motus operations show` names the opening gesture of the pointer on the act it ran before, and says why an act of the agent has no video.
 - The test set for a virtual machine (`motus build vm-suite`) holds only the tests that need a desktop, each with its own data folder (`suite.json` version 2, `env_folders`).

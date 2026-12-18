@@ -3732,6 +3732,11 @@ impl Seen {
     }
 }
 
+/// A word read from a picture without the punctuation around it.
+fn bare_word(word: &str) -> &str {
+    word.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '(' | ')'))
+}
+
 /// Resolve a whole OCR word sequence, never a model-provided point. `Err` is the refusal's code
 /// and reason, one per cause, with counts only (BUG-118): the reading was cut, the label empty,
 /// found nowhere, found more than once, or placed outside the picture. A scaled picture maps to
@@ -3768,17 +3773,29 @@ fn visual_label_point(
         return Err(("invalid", "label is empty".to_owned()));
     }
     let lines = capture["text"]["lines"].as_array().ok_or_else(unknown)?;
-    let mut matches: Vec<&[Value]> = lines
-        .iter()
-        .filter_map(|line| line["words"].as_array())
-        .flat_map(|words| words.windows(label.len()))
-        .filter(|words| {
-            words
-                .iter()
-                .zip(&label)
-                .all(|(word, expected)| word["text"].as_str() == Some(*expected))
-        })
-        .collect();
+    let runs = |same: fn(&str, &str) -> bool| -> Vec<&[Value]> {
+        lines
+            .iter()
+            .filter_map(|line| line["words"].as_array())
+            .flat_map(|words| words.windows(label.len()))
+            .filter(|words| {
+                words.iter().zip(&label).all(|(word, expected)| {
+                    word["text"]
+                        .as_str()
+                        .is_some_and(|read| same(read, expected))
+                })
+            })
+            .collect()
+    };
+    let mut matches = runs(|read, expected| read == expected);
+    // The reading keeps a sentence's full stop or comma on its word, and the label is asked without
+    // it: only when nothing is equal (BUG-242).
+    if matches.is_empty() {
+        matches = runs(|read, expected| {
+            let read = bare_word(read);
+            !read.is_empty() && read == bare_word(expected)
+        });
+    }
     // Reading order on the screen: by the top of the first word, then its left. A place that
     // cannot be read sorts last; the click itself refuses it below.
     let corner = |words: &&[Value]| {
@@ -12013,6 +12030,38 @@ a" })]
             visual_label_point(&one, "Manage Plan", None),
             Ok((345, 110))
         );
+    }
+
+    /// BUG-242: the reading keeps a sentence's full stop on its last word; a word that is equal wins.
+    #[test]
+    fn a_label_is_found_with_the_punctuation_the_reading_keeps() {
+        let word =
+            |text: &str, left: i64| json!({ "text": text, "place": [left, 20, left + 40, 40] });
+        let capture = |words: Vec<Value>| {
+            json!({
+                "scale": 1, "area": {"x": 0, "y": 0}, "image": {"width": 800, "height": 600},
+                "text": {"truncated": false, "lines": [{ "words": words }]}
+            })
+        };
+        let sentence = capture(vec![
+            word("3.", 0),
+            word("Progreso", 100),
+            word("falso.", 200),
+        ]);
+        assert_eq!(
+            visual_label_point(&sentence, "Progreso falso", None),
+            Ok((170, 30))
+        );
+        let both = capture(vec![word("Save.", 0), word("Save", 100)]);
+        assert_eq!(visual_label_point(&both, "Save", None), Ok((120, 30)));
+        // Punctuation alone is no word, and a part of a word is still not the word.
+        let code = |label: &str| {
+            visual_label_point(&sentence, label, None)
+                .err()
+                .map(|e| e.0)
+        };
+        assert_eq!(code("."), Some("label_not_found"));
+        assert_eq!(code("fals"), Some("label_not_found"));
     }
 
     #[test]
