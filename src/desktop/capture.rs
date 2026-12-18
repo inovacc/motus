@@ -615,6 +615,7 @@ mod tests {
             height: 30,
         };
         let shot = Shot {
+            masked: None,
             png: Vec::new(),
             own: false,
             area: r,
