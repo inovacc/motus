@@ -332,12 +332,22 @@ mod tests {
     #[ignore = "prints how Windows reads small text, as it is and enlarged; a measurement"]
     fn how_small_text_is_read() {
         let form = "Name:        Ana Example\nE-mail:      ana.example@example.com\nCPF:         529.982.247-25\nCard:        4111 1111 1111 1111\nCard:        5500 0000 0000 0004\nPhone:       (11) 91234-5678\nPassword:    open-sesame\nPassport:    AB123456\nCity:        Sample Town\nOrder:       2026-12-18, 3 items";
+        // Another text to measure, such as one with keys, which have no place in the source.
+        let other = std::env::var("MOTUS_OCR_FORM")
+            .ok()
+            .map(|path| std::fs::read_to_string(path).expect("the text to draw"));
+        let form = other.as_deref().unwrap_or(form);
+        let (width, height) = if other.is_some() {
+            (1200, 600)
+        } else {
+            (500, 280)
+        };
         for (face, name) in [
             (windows::core::w!("Consolas"), "Consolas"),
             (windows::core::w!("Segoe UI"), "Segoe UI"),
         ] {
             for (size, dark) in [(-13, true), (-13, false), (-16, true)] {
-                let shot = drawn_as(form, 500, 280, size, face, dark);
+                let shot = drawn_as(form, width, height, size, face, dark);
                 for times in [1, 2, 3] {
                     let start = std::time::Instant::now();
                     let (lines, _) = read(&enlarged(&shot, times)).expect("a reading");

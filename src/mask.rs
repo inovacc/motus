@@ -245,6 +245,7 @@ const REPEATED: u32 = 600;
 )]
 pub(crate) fn cover(shot: &mut Bgra) -> Result<usize, String> {
     let mut found: Vec<[i32; 4]> = Vec::new();
+    let mut read: Vec<[i32; 4]> = Vec::new();
     let mut left = 0;
     loop {
         let piece = cut(shot, left, PIECE);
@@ -254,21 +255,33 @@ pub(crate) fn cover(shot: &mut Bgra) -> Result<usize, String> {
             if more {
                 return Err("the picture has more lines of text than are read at once".to_owned());
             }
-            for [l, t, r, b] in places(&lines, piece.width.saturating_mul(times)) {
+            let in_shot = |[l, t, r, b]: [i32; 4]| {
                 let (times, left) = (times.cast_signed(), left.cast_signed());
-                found.push([
+                [
                     l / times + left,
                     t / times,
                     r / times + 1 + left,
                     b / times + 1,
-                ]);
-            }
+                ]
+            };
+            read.extend(
+                lines
+                    .iter()
+                    .flat_map(|line| &line.words)
+                    .map(|w| in_shot(w.place)),
+            );
+            found.extend(
+                places(&lines, piece.width.saturating_mul(times))
+                    .into_iter()
+                    .map(in_shot),
+            );
         }
         if left + piece.width >= shot.width {
             break;
         }
         left += PIECE - REPEATED;
     }
+    found.extend(unread(shot, &read));
     // Every datum is found in the text before the first is covered.
     let found = apart(found);
     // The colour beside each is taken before any is painted.
@@ -277,6 +290,97 @@ pub(crate) fn cover(shot: &mut Bgra) -> Result<usize, String> {
         paint(shot, *place, paper);
     }
     Ok(found.len())
+}
+
+/// The places that look like a long line of text and where Windows read no word. It skips whole lines,
+/// a key more than others (measured 2026-12-18, `how_small_text_is_read`), and a model would read them.
+///
+/// Text is found by its edges: rows of pixels with many changes of light close together, a few of
+/// them one under another. A photograph is taller than a line and a border thinner.
+fn unread(shot: &Bgra, words: &[[i32; 4]]) -> Vec<[i32; 4]> {
+    /// The most pixels between two edges of one line.
+    const GAP: usize = 16;
+    const SHORTEST: usize = 100;
+    const HEIGHTS: std::ops::RangeInclusive<usize> = 5..=48;
+    /// A long line in as many of its own heights: about fifteen characters.
+    const LONG: usize = 12;
+    /// Rows of one line: its left, right, first row and the row after its last.
+    type Block = (usize, usize, usize, usize);
+
+    let width = shot.width as usize;
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut open: Vec<Block> = Vec::new();
+    let mut blocks: Vec<Block> = Vec::new();
+    for (y, row) in shot.pixels.chunks_exact(width * 4).enumerate() {
+        let light: Vec<i32> = row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| (i32::from(p[0]) + 2 * i32::from(p[1]) + i32::from(p[2])) / 4)
+            .collect();
+        let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+        for x in 1..width {
+            if (light[x] - light[x - 1]).abs() < 24 {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((_, right, edges)) if x - *right <= GAP => {
+                    *right = x;
+                    *edges += 1;
+                }
+                _ => runs.push((x, x, 1)),
+            }
+        }
+        for (left, right, edges) in runs {
+            if right - left < SHORTEST || edges * 12 < right - left {
+                continue;
+            }
+            match open
+                .iter_mut()
+                .find(|b| b.3 >= y && b.0 < right && left < b.1)
+            {
+                Some(block) => {
+                    *block = (block.0.min(left), block.1.max(right), block.2, y + 1);
+                }
+                None => open.push((left, right, y, y + 1)),
+            }
+        }
+        // A line goes on over one row with no edges.
+        let (ended, going): (Vec<Block>, Vec<Block>) =
+            open.into_iter().partition(|block| block.3 < y);
+        blocks.extend(ended);
+        open = going;
+    }
+    blocks.extend(open);
+
+    let mut found = Vec::new();
+    for (left, right, top, bottom) in blocks {
+        let height = bottom - top;
+        if !HEIGHTS.contains(&height) {
+            continue;
+        }
+        let side = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+        let middle = side(top + height / 2);
+        let mut read: Vec<(i32, i32)> = words
+            .iter()
+            .filter(|word| (word[1]..word[3]).contains(&middle))
+            .map(|word| (word[0], word[2]))
+            .collect();
+        read.sort_unstable();
+        read.push((side(right), side(right)));
+        let mut from = side(left);
+        for (start, end) in read {
+            let start = start.min(side(right));
+            if start - from >= side(height * LONG) {
+                let margin = side(height / 4);
+                found.push([from, side(top) - margin, start, side(bottom) + margin]);
+            }
+            from = from.max(end);
+        }
+    }
+    found
 }
 
 /// The columns of `shot` from `left`, at most `width` of them.
@@ -703,14 +807,27 @@ fn credentials(text: &[char]) -> Vec<Range<usize>> {
         }
     }
     let mut start = 0;
+    // Windows breaks a long key in pieces: what follows one and looks drawn by lot is the same key.
+    let mut in_key = false;
     for word in text.split(|c| *c == ' ') {
         let end = start + word.len();
-        if holds_a_secret(&word.iter().collect::<String>()) {
+        in_key = holds_a_secret(&word.iter().collect::<String>()) || (in_key && by_lot(word));
+        if in_key {
             found.push(start..end);
         }
         start = end + 1;
     }
     found
+}
+
+/// Whether a word is a piece of a key and not one of a sentence: five characters or more that mix digits
+/// and letters, or have a capital after a small letter.
+fn by_lot(word: &[char]) -> bool {
+    word.len() >= 5
+        && (word.iter().any(char::is_ascii_digit) && word.iter().any(char::is_ascii_alphabetic)
+            || word
+                .windows(2)
+                .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase()))
 }
 
 /// A run of digits in the text, and the characters between it and the next one.
@@ -879,6 +996,16 @@ pub(crate) fn holds_a_secret(text: &str) -> bool {
     // Built from pieces so that no credential-shaped literal stands in the source.
     let prefixes = [
         ["sk", "-"].concat(),
+        ["sk", "_test_"].concat(),
+        ["sk", "_live_"].concat(),
+        ["rk", "_live_"].concat(),
+        ["glp", "at-"].concat(),
+        ["github", "_pat_"].concat(),
+        ["np", "m_"].concat(),
+        ["AI", "za"].concat(),
+        ["AS", "IA"].concat(),
+        ["AB", "SK"].concat(),
+        ["SG", "."].concat(),
         ["ghp", "_"].concat(),
         ["gho", "_"].concat(),
         ["xox", "b-"].concat(),
@@ -1102,6 +1229,51 @@ mod tests {
             "{found:?}"
         );
         assert!(!under(&found, &words[2]), "{found:?}");
+    }
+
+    #[test]
+    fn a_long_line_windows_did_not_read_is_covered_and_one_it_read_is_not() {
+        // Strokes two pixels wide every four, as text is; ten rows high.
+        let mut shot = Bgra {
+            width: 400,
+            height: 120,
+            pixels: vec![40; 400 * 120 * 4],
+        };
+        let mut strokes = |xs: Range<usize>, ys: Range<usize>| {
+            for y in ys {
+                for x in xs.clone().filter(|x| x % 4 < 2) {
+                    shot.pixels[(y * 400 + x) * 4..(y * 400 + x) * 4 + 3].fill(220);
+                }
+            }
+        };
+        strokes(20..300, 10..20); // read
+        strokes(20..300, 30..40); // not read
+        strokes(20..90, 50..60); // not read, and short
+        strokes(20..300, 65..67); // a border
+        strokes(20..300, 70..80); // only its beginning was read
+        let words = [[18, 9, 302, 21], [18, 69, 100, 81]];
+        let found = unread(&shot, &words);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0][0] <= 21 && found[0][2] >= 297, "{found:?}");
+        assert!(found[0][1] <= 30 && found[0][3] >= 40, "{found:?}");
+        assert!(found[1][0] <= 100 && found[1][2] >= 297, "{found:?}");
+        // A photograph is no line of text.
+        for (n, byte) in shot.pixels.iter_mut().enumerate() {
+            *byte = if n / 4 % 4 < 2 { 220 } else { 40 };
+        }
+        assert_eq!(unread(&shot, &[]), Vec::<[i32; 4]>::new());
+    }
+
+    #[test]
+    fn a_key_read_in_pieces_is_covered_whole() {
+        let key = ["sk", "-ant-api03-"].concat();
+        let read = format!("{key} kKoAnZQbNN IVQPaSF and more text");
+        let hidden = masked(&read);
+        assert!(
+            !hidden.contains("kKoAn") && !hidden.contains("VQPaSF"),
+            "{hidden}"
+        );
+        assert!(hidden.ends_with("and more text"), "{hidden}");
     }
 
     #[test]
