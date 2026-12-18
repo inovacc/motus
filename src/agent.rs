@@ -1271,6 +1271,8 @@ const EMPTY_ASKS_MOST: usize = 2;
 
 /// The longest one `wait` of the agent (BUG-136).
 const MAX_WAIT_SECONDS: u64 = 30;
+/// The time a wait leaves the objective to say what it did (BUG-195).
+const TIME_TO_FINISH: Duration = Duration::from_secs(10);
 
 pub fn offered() -> Vec<Value> {
     let window = json!({ "type": "integer", "description": "A window id." });
@@ -1287,7 +1289,7 @@ pub fn offered() -> Vec<Value> {
             "wait",
             "Wait a number of seconds before the next step: a pause the objective asks for, a \
              pointer held over something, or a page that needs time to change. It changes nothing \
-             and counts in the objective's time; it is cut to the time left.",
+             and counts in the objective's time: the answer says the seconds left, and a wait that does not fit is refused.",
             json!({ "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS } }),
             &["seconds"],
         ),
@@ -5176,8 +5178,22 @@ pub async fn run_as<M: Model, W: World>(
                             let mut ms =
                                 u64::try_from(Duration::from_secs(seconds).min(left).as_millis())
                                     .unwrap_or(u64::MAX);
+                            // A wait that leaves no time to answer ends the run with nothing
+                            // said: refused while there is still time to finish (BUG-195).
+                            let fits = Duration::from_secs(seconds)
+                                .checked_add(TIME_TO_FINISH)
+                                .is_some_and(|needed| needed <= left);
                             if ms == 0 {
                                 refused("time_limit", "the objective's time is used up")
+                            } else if !fits {
+                                let mut answer = refused(
+                                    "wait_too_long",
+                                    "that wait does not fit in the time this objective has left. Finish now with \
+                                     what was done, and say in not_done what still had to be waited for: the \
+                                     caller can give more time (timeout_ms)",
+                                );
+                                answer["seconds_left"] = json!(left.as_secs());
+                                answer
                             } else {
                                 let mut waited = 0;
                                 let mut last = json!({ "status": "completed", "code": "ok" });
@@ -5192,7 +5208,8 @@ pub async fn run_as<M: Model, W: World>(
                                 }
                                 if answered_ok(&last) {
                                     json!({ "action": "wait", "status": "completed",
-                                        "code": "ok", "waited_ms": waited })
+                                        "code": "ok", "waited_ms": waited,
+                                        "seconds_left": limits.max_time.saturating_sub(started.elapsed()).as_secs() })
                                 } else {
                                     last
                                 }
@@ -8839,6 +8856,42 @@ mod tests {
         assert_eq!(report["steps"][0]["code"], "ok", "{report}");
         assert_eq!(report["steps"][1]["code"], "invalid", "{report}");
         assert_eq!(report["steps"][2]["code"], "invalid", "{report}");
+        let late = |seconds: u64, max: u64| {
+            let script = Script::of(vec![
+                Ok(vec![("wait", json!({ "seconds": seconds }))]),
+                Ok(vec![finish(json!([]))]),
+            ]);
+            async move {
+                let clock = Clock(Mutex::new(Vec::new()));
+                let limits = Limits {
+                    max_time: Duration::from_secs(max),
+                    ..limits()
+                };
+                let brief = Brief {
+                    tools: Some(vec!["wait".into()]),
+                    ..Brief::default()
+                };
+                let off = AtomicBool::new(false);
+                let report = run_as(
+                    &brief,
+                    "wait",
+                    limits,
+                    "motus-exec-test",
+                    &script,
+                    &clock,
+                    &|_, _| {},
+                    &off,
+                )
+                .await;
+                (
+                    report["steps"][0]["code"].clone(),
+                    clock.0.lock().unwrap().len(),
+                )
+            }
+        };
+        // 20 seconds and the 10 left to finish do not fit in 29, and fit in 35 (BUG-195).
+        assert_eq!(late(20, 29).await, (json!("wait_too_long"), 0));
+        assert_eq!(late(20, 35).await, (json!("ok"), 20));
         // A second at a time, so a cancel is seen within a second (Codex).
         assert_eq!(
             *clock.0.lock().unwrap(),
