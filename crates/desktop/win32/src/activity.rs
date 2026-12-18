@@ -555,6 +555,15 @@ mod tests {
         assert!(!watch.missed(10_000, 10_001));
     }
 
+    /// The call for the first input arrives late, and a newer input gets none: the newer is missed.
+    #[test]
+    fn a_late_call_does_not_hide_a_newer_input_no_hook_was_called_for() {
+        let mut watch = Watch::default();
+        assert!(!watch.missed(10_000, 1_000));
+        assert!(!watch.missed(10_200, 10_010), "the newer one is noted");
+        assert!(watch.missed(10_200, 10_010));
+    }
+
     #[test]
     fn the_steps_of_the_system_tick_are_not_missed_input() {
         let at = 1_000 + SAME_INPUT_MS;
