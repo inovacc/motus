@@ -754,7 +754,7 @@ mod tests {
         ));
         assert_eq!(holder_of(&turns, 5).as_deref(), Some("a"));
         assert!(turns.release("a", &a.lease_id, at(6)));
-        let mut lease = None;
+        let mut lease: Option<(&str, String)> = None;
         for id in ["u1", "u2", "b", "c"] {
             if let Some((holder, held)) = lease.take() {
                 assert!(turns.release(holder, &held, at(7)));

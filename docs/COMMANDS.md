@@ -25,6 +25,7 @@ Give Motus an objective, here, without any other program. It answers when the ob
 | `--max-tokens` | The most tokens the objective may spend on the model, 1000 to 2000000. Not given: 200000 |
 | `--timeout-ms` | The most time the objective may take, in milliseconds, 1000 to 600000. Not given: 180000 |
 | `--max-steps` | The most requests to the model, 1 to 40. Not given: 24, or the chosen agent's own cap |
+| `--urgent` | Ahead of the objectives waiting for the desktop, behind an urgent one that came first; the one running is not cut. For when the person is waiting for the answer |
 
 ## `motus quiz`
 
