@@ -1795,13 +1795,15 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
                 .expect("MOTUS_HOME names a scratch folder for this test"),
         );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
-        // The border as a person has it: its thickness, its lead and its linger are the defaults.
+        // The border as a person has it: its thickness, its lead are the defaults; the linger is short.
         std::fs::write(
             home.join("config.toml"),
             "[activity]
 resume_after_seconds = 5
 [recording]
 enabled = false
+[indicator]
+border_linger_ms = 1500
 ",
         )
         .expect("write the test configuration");
@@ -1846,6 +1848,9 @@ enabled = false
         std::thread::sleep(std::time::Duration::from_millis(2000));
         let held = hand.desktop.hold_border();
         let fourth = timed(200, 260);
+        // A capture in the middle of the operation does not put the border out (2026-12-18).
+        let taken = runtime.block_on(hand.capture(None, None, Some(200)));
+        assert!(matches!(taken, crate::CaptureOutcome::Taken { .. }));
         std::thread::sleep(std::time::Duration::from_millis(2500));
         let thinking = shown();
         let fifth = timed(260, 200);

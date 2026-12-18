@@ -9962,9 +9962,9 @@ mod tests {
             (E::WindowGone, "refused"),
             (E::WindowNotResponding, "refused"),
             (E::ElevatedWindow, "refused"),
-            (E::Unsupported("x".into()), "refused"),
             (E::ControlNotFound, "failed"),
             (E::ControlUnreadable(1), "failed"),
+            (E::Unsupported("x".into()), "refused"),
             (E::Bitness, "refused"),
         ];
         assert_eq!(errors.len(), E::CODES.len());

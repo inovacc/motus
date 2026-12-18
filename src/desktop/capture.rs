@@ -539,7 +539,7 @@ impl Desktop {
         }
     }
 
-    /// Shows the border on the monitor of the captured area's centre for 100 ms, after the
+    /// Shows the border on the monitor of the captured area's centre, after the
     /// capture was taken, never during it. Only when nothing holds the scheduler: an action in
     /// progress has its own border up. Never while the person is using the computer. The capture's answer does not wait for
     /// it.
@@ -568,8 +568,15 @@ impl Desktop {
                 me.activity.epoch() == epoch && matches!(me.state(), super::State::Available);
             if let (true, Some(border), Some(monitor)) = (free, me.border(), monitor) {
                 border.show(monitor, colour);
-                std::thread::sleep(FLASH);
-                border.hide();
+                // Never put out here at once: the glow of an operation stays up until its end, and
+                // another one stays its linger, so a run of captures and acts is one steady glow
+                // and not a loose contact (operator, 2026-12-18).
+                if border.linger.is_zero() {
+                    std::thread::sleep(FLASH);
+                }
+                if !me.border_held() {
+                    border.hide_later();
+                }
             }
         });
     }
