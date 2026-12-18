@@ -1,5 +1,5 @@
-//! The turn of the desktop: one caller at a time holds it, the others wait in a FIFO queue, and
-//! while someone holds it every other caller's desktop tools are refused `desktop_busy`.
+//! The turn of the desktop: one caller at a time holds it, the others wait in line in the order
+//! they came (an urgent objective ahead of the rest, BUG-203), and while someone holds it every other caller's desktop tools are refused `desktop_busy`.
 //!
 //! The holder is a caller's identity ([`crate::Caller::rate_key`]): `local:stdio:<pid>` for a
 //! `motus mcp stdio` process on the control pipe, `peer:<name>` for a peer. An HTTP request is
@@ -189,6 +189,7 @@ struct Waiter {
     id: String,
     label: String,
     ticket: u64,
+    urgent: bool,
 }
 
 #[derive(Default)]
@@ -255,7 +256,14 @@ impl Turns {
 
     /// Joins the queue (or renews the turn when `id` holds it) and takes the turn when nobody
     /// holds it and `id` is first. Repeated calls keep one place.
+    #[cfg(test)]
     pub fn try_take(&self, id: &str, label: &str, now: Now) -> Take {
+        self.try_take_as(id, label, false, now)
+    }
+
+    /// `try_take`, said urgent or not. An urgent caller joins behind the urgent ones already in
+    /// line and ahead of every other; it never ends the turn in progress (BUG-203).
+    pub fn try_take_as(&self, id: &str, label: &str, urgent: bool, now: Now) -> Take {
         let label = clean_label(label);
         let mut state = self.lock();
         let expired = state.expire(now, self.idle_ms, &*self.gone);
@@ -273,11 +281,20 @@ impl Turns {
             } else {
                 state.next_ticket = state.next_ticket.wrapping_add(1).max(1);
                 let ticket = state.next_ticket;
-                state.waiting.push_back(Waiter {
-                    id: id.to_owned(),
-                    label: label.clone(),
-                    ticket,
-                });
+                let at = if urgent {
+                    state.waiting.iter().take_while(|w| w.urgent).count()
+                } else {
+                    state.waiting.len()
+                };
+                state.waiting.insert(
+                    at,
+                    Waiter {
+                        id: id.to_owned(),
+                        label: label.clone(),
+                        ticket,
+                        urgent,
+                    },
+                );
             }
             let at_front = state.waiting.front().is_some_and(|w| w.id == id);
             if state.owner.is_none() && at_front {
@@ -419,6 +436,7 @@ impl Turns {
             "queue": state.waiting.iter().enumerate().map(|(i, w)| json!({
                 "position": i + 1,
                 "label": w.label,
+                "urgent": w.urgent,
             })).collect::<Vec<_>>(),
             "operator_comments": [],
         });
@@ -474,6 +492,7 @@ pub async fn acquire(
     turns: &Turns,
     id: &str,
     label: &str,
+    urgent: bool,
     limit_ms: u64,
     clock: impl Fn() -> Now,
 ) -> Acquired {
@@ -488,7 +507,7 @@ pub async fn acquire(
         tokio::pin!(notified);
         notified.as_mut().enable();
         let now = clock();
-        if let Take::Granted(grant) = turns.try_take(id, label, now) {
+        if let Take::Granted(grant) = turns.try_take_as(id, label, urgent, now) {
             leave.armed = false;
             return Acquired::Granted(grant);
         }
@@ -714,6 +733,39 @@ mod tests {
         assert_eq!(clean_label(&"x".repeat(100)).chars().count(), LABEL_MAX);
     }
 
+    /// BUG-203: an urgent caller goes ahead of the ones waiting, behind an urgent one that came
+    /// first, and the holder keeps its turn.
+    #[test]
+    fn an_urgent_caller_goes_ahead_of_the_others_and_never_ends_the_turn() {
+        let turns = Turns::new();
+        let a = granted(turns.try_take("a", "a", at(0)));
+        turns.try_take("b", "b", at(1));
+        turns.try_take("c", "c", at(2));
+        for (id, position) in [("u1", 1), ("u2", 2)] {
+            assert!(matches!(
+                turns.try_take_as(id, id, true, at(3)),
+                Take::Waiting { position: p, .. } if p == position
+            ));
+        }
+        // Asking again keeps the place.
+        assert!(matches!(
+            turns.try_take_as("u2", "u2", true, at(4)),
+            Take::Waiting { position: 2, .. }
+        ));
+        assert_eq!(holder_of(&turns, 5).as_deref(), Some("a"));
+        assert!(turns.release("a", &a.lease_id, at(6)));
+        let mut lease: Option<(&str, String)> = None;
+        for id in ["u1", "u2", "b", "c"] {
+            if let Some((holder, held)) = lease.take() {
+                assert!(turns.release(holder, &held, at(7)));
+            }
+            lease = Some((id, granted(turns.try_take(id, id, at(8))).lease_id));
+        }
+        // With nobody waiting, an urgent caller is simply next.
+        let free = Turns::new();
+        granted(free.try_take_as("u", "u", true, at(0)));
+    }
+
     #[test]
     fn the_queue_names_who_holds_and_who_waits_in_order() {
         let turns = Turns::new();
@@ -729,8 +781,8 @@ mod tests {
         assert_eq!(
             view["queue"],
             json!([
-                { "position": 1, "label": "first" },
-                { "position": 2, "label": "second" },
+                { "position": 1, "label": "first", "urgent": false },
+                { "position": 2, "label": "second", "urgent": false },
             ])
         );
         assert_eq!(view["operator_comments"], json!([]));
@@ -851,7 +903,7 @@ mod tests {
             let t = ticks.fetch_add(60_000, std::sync::atomic::Ordering::SeqCst);
             at(t)
         };
-        let ended = acquire(&turns, "b", "b", 30_000, clock).await;
+        let ended = acquire(&turns, "b", "b", false, 30_000, clock).await;
         assert_eq!(ended, Acquired::TimedOut);
         assert_eq!(turns.view("b", at(60_001))["waiting"], 0);
     }
@@ -859,7 +911,7 @@ mod tests {
     #[tokio::test]
     async fn a_wait_that_finds_the_turn_free_takes_it() {
         let turns = Turns::new();
-        let ended = acquire(&turns, "b", "b", 1_000, || at(0)).await;
+        let ended = acquire(&turns, "b", "b", false, 1_000, || at(0)).await;
         assert!(matches!(ended, Acquired::Granted(_)));
         assert_eq!(holder_of(&turns, 1).as_deref(), Some("b"));
     }

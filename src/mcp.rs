@@ -501,6 +501,11 @@ pub struct ExecuteArgs {
     /// naming the holder; nothing was run (BACKLOG M-63).
     #[serde(default)]
     pub queue_ms: Option<u64>,
+    /// true: this objective goes ahead of the ones waiting for the desktop (behind an urgent one
+    /// that came first). The one running is not cut. Only for a program on this machine, and only
+    /// when the person is waiting for the answer. Default false (BUG-203).
+    #[serde(default)]
+    pub urgent: Option<bool>,
 }
 
 /// Versioned high-level mission contract. This adapts to the existing bounded objective runner;

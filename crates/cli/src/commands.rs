@@ -51,6 +51,9 @@ pub enum Command {
         /// The most requests to the model, 1 to 40. Not given: 24, or the chosen agent's own cap.
         #[arg(long, value_name = "STEPS", value_parser = clap::value_parser!(u32).range(1..=40))]
         max_steps: Option<u32>,
+        /// Ahead of the objectives waiting for the desktop, behind an urgent one that came first; the one running is not cut. For when the person is waiting for the answer.
+        #[arg(long)]
+        urgent: bool,
     },
     /// Read the question in front, read-only, into today's quiz folder (quiz\<date>\<NNN>.md in the data folder). Motus never chooses or suggests an answer; `motus quiz answer` selects the option you name. Exit code 0 read, or no question on the page; 1 nothing written.
     Quiz {

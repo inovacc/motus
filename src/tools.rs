@@ -1724,6 +1724,8 @@ struct OpTurn {
     wait_ms: u64,
     /// How long the operation waits in line before its agent starts (M-63).
     queue_ms: u64,
+    /// Ahead of the ones waiting (BUG-203).
+    urgent: bool,
 }
 
 impl OpTurn {
@@ -1742,6 +1744,7 @@ impl OpTurn {
             releases: true,
             wait_ms: coordination::WAIT_LIMIT_MS,
             queue_ms: QUEUE_MS,
+            urgent: false,
         }
     }
 
@@ -1750,6 +1753,12 @@ impl OpTurn {
         if let Some(ms) = ms {
             self.queue_ms = ms.min(QUEUE_MS);
         }
+        self
+    }
+
+    /// Whether the operation goes ahead of the ones waiting (BUG-203).
+    fn urgent(mut self, urgent: bool) -> Self {
+        self.urgent = urgent;
         self
     }
 
@@ -1763,6 +1772,7 @@ impl OpTurn {
             releases: false,
             wait_ms: self.wait_ms,
             queue_ms: self.queue_ms,
+            urgent: self.urgent,
         }
     }
 
@@ -1809,6 +1819,7 @@ impl OpTurn {
             &self.turns,
             &self.id,
             &self.label,
+            self.urgent,
             wait_ms,
             coordination::Now::real,
         );
@@ -1947,6 +1958,7 @@ impl LiveTools {
             };
             let asked = crate::mcp::ExecuteArgs {
                 queue_ms: None,
+                urgent: None,
                 clipboard_secret: Some(self.clipboard_secret),
                 acquisition: None,
                 objective: objective.to_owned(),
@@ -2443,6 +2455,13 @@ fn prepare_with_budget(
         |code: &'static str, detail: String| ToolOutcome::of(code::refusal(action, code, detail));
     let mut objective = a.objective.trim().to_owned();
     let queue_ms = a.queue_ms;
+    let urgent = a.urgent == Some(true);
+    if urgent && !matches!(caller, Caller::Local { .. }) {
+        return Err(refuse(
+            code::INVALID,
+            "urgent is only for a program on this machine".into(),
+        ));
+    }
     if (objective.is_empty() && a.resume_of.is_none()) || objective.chars().count() > 4000 {
         return Err(refuse(
             code::INVALID,
@@ -2662,7 +2681,9 @@ fn prepare_with_budget(
         objective,
         model,
         world: LiveTools {
-            turn: OpTurn::of(d.turns(), &id).with_queue(queue_ms),
+            turn: OpTurn::of(d.turns(), &id)
+                .with_queue(queue_ms)
+                .urgent(urgent),
             clipboard_secret: limits.clipboard_secret,
             desktop: Arc::clone(d),
             caller: caller.clone(),
@@ -3651,6 +3672,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
     Some(crate::mcp::ExecuteArgs {
         // Each hop waits in line no longer than the caller asked (Codex on #297).
         queue_ms: a.queue_ms,
+        urgent: a.urgent,
         clipboard_secret: a.clipboard_secret,
         acquisition: None,
         objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
@@ -4060,6 +4082,7 @@ pub(crate) async fn motus_mission_submit(
         caller,
         crate::mcp::ExecuteArgs {
             queue_ms: None,
+            urgent: None,
             clipboard_secret: None,
             objective: a.objective,
             allow_mutations: Some(a.allow_mutations),
@@ -4229,6 +4252,7 @@ fn acquisition_submit(
         ("then_objectives", a.then_objectives.is_some()),
         ("then_inputs", a.then_inputs.is_some()),
         ("queue_ms", a.queue_ms.is_some()),
+        ("urgent", a.urgent.is_some()),
     ];
     if let Some((name, _)) = others.iter().find(|(_, given)| *given) {
         return reject(
@@ -6471,6 +6495,7 @@ pub(crate) async fn desktop_acquire(
         d.turns(),
         &me,
         &label,
+        false,
         coordination::WAIT_LIMIT_MS,
         coordination::Now::real,
     )
@@ -7493,6 +7518,7 @@ mod episode_tests {
             .expect("a runtime");
         let follow = || crate::mcp::ExecuteArgs {
             queue_ms: None,
+            urgent: None,
             clipboard_secret: None,
             acquisition: None,
             objective: "fill the form".into(),
