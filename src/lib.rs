@@ -1152,6 +1152,8 @@ pub struct Budget {
     pub timeout_ms: Option<u64>,
     /// Requests to the model, 1 to 40 (BUG-231); not given, the agent's own cap.
     pub max_steps: Option<u32>,
+    /// Ahead of the objectives waiting for the desktop; the one running is not cut (BUG-203).
+    pub urgent: bool,
 }
 
 #[cfg(feature = "server")]
@@ -1244,6 +1246,9 @@ fn with_budget(mut arguments: serde_json::Value, budget: Budget) -> serde_json::
     }
     if let Some(steps) = budget.max_steps {
         arguments["max_steps"] = serde_json::json!(steps);
+    }
+    if budget.urgent {
+        arguments["urgent"] = serde_json::json!(true);
     }
     arguments
 }
@@ -2716,6 +2721,7 @@ mod tests {
                 max_tokens: Some(400_000),
                 timeout_ms: Some(600_000),
                 max_steps: Some(40),
+                urgent: true,
             },
         );
         let args: crate::mcp::ExecuteArgs = serde_json::from_value(given).unwrap();
@@ -2723,6 +2729,7 @@ mod tests {
             (args.max_tokens, args.timeout_ms, args.max_steps),
             (Some(400_000), Some(600_000), Some(40))
         );
+        assert_eq!(args.urgent, Some(true));
     }
 
     /// BUG-071: the file is taken as UTF-8 text up to what the clipboard holds, the edge and one
