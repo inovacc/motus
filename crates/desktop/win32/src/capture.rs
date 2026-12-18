@@ -1,4 +1,4 @@
-//! Screen cashot.pixels.as_chunks::<4>().0.iter().map(|p| &p[..3])ixels.as_chunks::<4>().0.iter().map(|p| &p[..3])ture through GDI. [`capture`] copies the screen (`BitBlt` from the screen DC): it
+//! Screen capture through GDI. [`capture`] copies the screen (`BitBlt` from the screen DC): it
 //! reads what is on screen, so a window covered by another shows the cover.
 //! [`capture_window`] asks one window for its own picture (`PrintWindow`), covered or not.
 //! Minimized windows and DRM-protected content come out black or absent. Windows Graphics
@@ -187,7 +187,7 @@ fn crop(image: &Bgra, whole: Rect, area: Rect) -> Option<Bgra> {
 
 /// Whether every pixel has the same blue, green and red; the fourth byte says nothing.
 fn of_one_colour(pixels: &[u8]) -> bool {
-    let mut all = pixels.chunks_exact(4).map(|p| &p[..3]);
+    let mut all = pixels.as_chunks::<4>().0.iter().map(|p| &p[..3]);
     all.next().is_none_or(|first| all.all(|p| p == first))
 }
 
@@ -258,8 +258,13 @@ mod tests {
             let shot = capture_window(window.id, window.bounds);
             let told = match &shot {
                 Ok(shot) => {
-                    let mut seen: Vec<&[u8]> =
-                        shot.pixels.chunks_exact(4).map(|p| &p[..3]).collect();
+                    let mut seen: Vec<&[u8]> = shot
+                        .pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| &p[..3])
+                        .collect();
                     seen.sort_unstable();
                     seen.dedup();
                     format!("{} colours", seen.len())
