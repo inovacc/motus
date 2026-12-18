@@ -131,6 +131,8 @@ pub(super) fn step_record(facts: &StepFacts<'_>) -> Value {
 /// A capture's pixels, encoded, with what is needed to describe them.
 struct Shot {
     png: Vec<u8>,
+    /// The window's own picture, taken while another window was over it.
+    own: bool,
     area: win32::Rect,
     /// `"desktop"`, `"region"` or `{ window, title }`: goes to the caller, never to a log.
     target: Value,
@@ -144,7 +146,7 @@ struct Shot {
 /// the agent's tools read a capture by its status, and one without it was taken for a failure
 /// (BUG-078: `screen_click_label` answered ok and clicked nothing).
 fn taken_meta(operation_id: &str, at_unix_ms: u128, shot: &Shot) -> Value {
-    json!({
+    let mut meta = json!({
         "status": "completed",
         "code": code::OK,
         "snapshot_id": operation_id,
@@ -156,8 +158,13 @@ fn taken_meta(operation_id: &str, at_unix_ms: u128, shot: &Shot) -> Value {
         "scale": shot.scale,
         "to_screen": "x = area.x + image_x * scale; y = area.y + image_y * scale",
         "virtual_screen": { "x": shot.screen.x, "y": shot.screen.y, "width": shot.screen.width, "height": shot.screen.height },
-        "method": "gdi_bitblt",
-    })
+        "method": if shot.own { "print_window" } else { "gdi_bitblt" },
+    });
+    if shot.own {
+        meta["covered"] = json!(true);
+        meta["note"] = json!(OWN_PICTURE);
+    }
+    meta
 }
 
 fn intersect(a: win32::Rect, b: win32::Rect) -> Option<win32::Rect> {
@@ -176,6 +183,8 @@ fn intersect(a: win32::Rect, b: win32::Rect) -> Option<win32::Rect> {
 /// Why a capture was not taken: refused before any pixel was read, or failed.
 enum NotTaken {
     Refused(&'static str, String),
+    /// This many windows are over the one asked for.
+    Covered(usize),
     Failed(String),
 }
 
@@ -238,11 +247,12 @@ pub(super) fn covering_with(
     )
 }
 
-/// What a covered window's refusal says: the two ways to read it, one of which moves nothing,
+/// What the refusal says of a covered window that gave no picture of its own: the two ways to read it, one of which moves nothing,
 /// so an objective that may only read is not left without one (BUG-170).
 fn covered_detail(id: i64, over: usize) -> String {
     format!(
-        "window {id} is covered in part by {over} other window(s); no picture is returned. \
+        "window {id} is covered in part by {over} other window(s) and gave no picture of its own; no \
+         picture is returned. \
          Bring it in front with windows_activate, then capture it; or, moving nothing, capture \
          the whole screen (no window; screen_ask with screen true) and read what shows of it"
     )
@@ -255,10 +265,7 @@ fn covered(id: i64, area: win32::Rect) -> Result<(), NotTaken> {
     let in_front = win32::window::foreground().is_some_and(|front| front.id.0 == id);
     match covering_with(&stack, id, area, in_front) {
         Some(0) => Ok(()),
-        Some(over) => Err(NotTaken::Refused(
-            code::WINDOW_COVERED,
-            covered_detail(id, over),
-        )),
+        Some(over) => Err(NotTaken::Covered(over)),
         None => Err(NotTaken::Refused(
             code::WINDOW_COVERED,
             format!("window {id} is not shown on this desktop; no picture is returned"),
@@ -280,22 +287,63 @@ fn secret_over(area: win32::Rect) -> Result<(), NotTaken> {
     Ok(())
 }
 
+/// What the answer says of a picture the window gave of itself.
+const OWN_PICTURE: &str = "another window is over this one: the picture is the window's own, taken \
+     without moving anything, and leaves out menus and dialogs it shows in windows of their own. \
+     Nothing in it can be clicked where it is until the window is brought in front \
+     (windows_activate)";
+
+/// The pixels of `area`, and whether they are window `id`'s own picture: the screen's when nothing
+/// is over the window, before and after they are read, else what the window itself draws, whatever
+/// is over it (BUG-216). The screen is never answered for a window something covered meanwhile
+/// (BUG-055: a covered window gave the person's browser).
+fn pixels_of(
+    id: i64,
+    over: impl Fn() -> Result<(), NotTaken>,
+    screen: impl FnOnce() -> Result<win32::capture::Bgra, String>,
+    own: impl FnOnce() -> Result<win32::capture::Bgra, String>,
+) -> Result<(win32::capture::Bgra, bool), NotTaken> {
+    let refusal = match over() {
+        Err(refusal) => refusal,
+        Ok(()) => {
+            let shot = screen()?;
+            match over() {
+                Ok(()) => return Ok((shot, false)),
+                Err(refusal) => refusal,
+            }
+        }
+    };
+    match refusal {
+        NotTaken::Covered(over) => match own() {
+            Ok(shot) => Ok((shot, true)),
+            Err(why) => Err(NotTaken::Refused(
+                code::WINDOW_COVERED,
+                format!("{}; its own picture: {why}", covered_detail(id, over)),
+            )),
+        },
+        other => Err(other),
+    }
+}
+
 /// Reads the pixels and encodes them. A peer's image is held to the budget: when the PNG is
 /// larger than the limit it is encoded again at three quarters of the side, down to 256.
 fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTaken> {
     let screen = win32::virtual_screen();
     let (area, target) = locate(request, screen)?;
-    // A window's capture is its rectangle on screen: a window over it would be read instead
-    // (BUG-055: a covered window gave the person's browser). Checked just before the pixels.
-    if let Some(id) = request.window {
-        covered(id, area)?;
-    }
     secret_over(area)?;
-    let shot = win32::capture::capture(area).map_err(|e| e.to_string())?;
-    // Again after the pixels: a window that came over it meanwhile would be in them.
-    if let Some(id) = request.window {
-        covered(id, area)?;
-    }
+    let screen_pixels = || win32::capture::capture(area).map_err(|e| e.to_string());
+    let (shot, own) = match request.window {
+        Some(id) => pixels_of(
+            id,
+            || covered(id, area),
+            screen_pixels,
+            || {
+                win32::capture::capture_window(win32::window::WindowId(id), area)
+                    .map_err(|e| e.to_string())
+            },
+        )?,
+        None => (screen_pixels()?, false),
+    };
     secret_over(area)?;
     let mut side = side;
     loop {
@@ -304,6 +352,7 @@ fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTake
         if local || png.len() <= PEER_MAX_BYTES {
             return Ok(Shot {
                 png,
+                own,
                 area,
                 target,
                 width: img.width,
@@ -451,8 +500,20 @@ impl Desktop {
             CaptureOutcome::Failed(value)
         };
         let shot = match done {
+            // A window draws itself behind the lock screen or a prompt too, where the screen gives
+            // nothing: it is not read there either.
+            Ok(Ok(shot)) if shot.own => match super::read_held_by(&self.state()) {
+                Some((code, detail)) => return refuse(code, &detail),
+                None => shot,
+            },
             Ok(Ok(shot)) => shot,
             Ok(Err(NotTaken::Refused(code, why))) => return refuse(code, &why),
+            Ok(Err(NotTaken::Covered(over))) => {
+                return refuse(
+                    code::WINDOW_COVERED,
+                    &covered_detail(request.window.unwrap_or_default(), over),
+                );
+            }
             Ok(Err(NotTaken::Failed(why))) => {
                 // BUG-150: the read is refused by Windows while a prompt or a lock holds the input.
                 if let Some((code, detail)) = super::read_held_by(&self.state()) {
@@ -529,6 +590,7 @@ mod tests {
         };
         let shot = Shot {
             png: Vec::new(),
+            own: false,
             area: r,
             target: json!("desktop"),
             width: 40,
@@ -775,6 +837,88 @@ mod tests {
     }
 
     /// BUG-170: a read-only run, refused windows_activate, is still told a read that moves nothing.
+    /// BUG-216: the picture of a covered window is its own, never what is over it; and one that
+    /// something covered while the screen was read is not answered from the screen (BUG-055).
+    #[test]
+    fn a_covered_window_gives_its_own_picture_and_never_the_screens() {
+        let shot = |n: u8| {
+            Ok(win32::capture::Bgra {
+                width: 1,
+                height: 1,
+                pixels: vec![n; 4],
+            })
+        };
+        // What is over the window before the screen is read, and after.
+        let taken = |before: usize, after: usize, own: Result<win32::capture::Bgra, String>| {
+            let asked = std::cell::Cell::new(0);
+            pixels_of(
+                5,
+                || {
+                    let over = if asked.replace(1) == 0 { before } else { after };
+                    if over == 0 {
+                        Ok(())
+                    } else {
+                        Err(NotTaken::Covered(over))
+                    }
+                },
+                || shot(1),
+                || own,
+            )
+        };
+        let told = |taken: Result<(win32::capture::Bgra, bool), NotTaken>| {
+            taken.ok().map(|(shot, own)| (shot.pixels[0], own))
+        };
+        assert_eq!(told(taken(0, 0, shot(2))), Some((1, false)));
+        assert_eq!(told(taken(2, 2, shot(2))), Some((2, true)));
+        assert_eq!(told(taken(0, 1, shot(2))), Some((2, true)));
+        match taken(2, 2, Err("no".into())) {
+            Err(NotTaken::Refused(code, why)) => {
+                assert_eq!(code, "window_covered");
+                assert!(
+                    why.contains("covered in part by 2") && why.ends_with("no"),
+                    "{why}"
+                );
+            }
+            _ => panic!("a covered window with no picture is refused"),
+        }
+    }
+
+    /// The covered windows open now, read where they are: prints ids, how many windows are over
+    /// each and how many lines were read, never a title or a text.
+    #[test]
+    #[ignore = "reads the covered windows of this desktop; changes nothing"]
+    fn the_covered_windows_open_now_are_read_where_they_are() {
+        let screen = win32::virtual_screen();
+        for window in win32::window::list_windows().expect("the windows") {
+            let request = CaptureRequest {
+                window: Some(window.id.0),
+                ..CaptureRequest::default()
+            };
+            let Ok((area, _)) = locate(request, screen) else {
+                continue;
+            };
+            let Err(NotTaken::Covered(over)) = covered(window.id.0, area) else {
+                continue;
+            };
+            let start = Instant::now();
+            let told = match take(request, DEFAULT_SIDE, true) {
+                Ok(shot) => {
+                    let text = crate::tools::text_of_picture(&shot.png);
+                    let lines = text["lines"].as_array().map_or(0, Vec::len);
+                    format!("own picture {}, {lines} lines of text", shot.own)
+                }
+                Err(NotTaken::Refused(code, _)) => format!("refused {code}"),
+                Err(NotTaken::Failed(why)) => format!("failed: {why}"),
+                Err(NotTaken::Covered(_)) => "covered".to_owned(),
+            };
+            println!(
+                "window {} under {over}: {told}, {} ms",
+                window.id.0,
+                start.elapsed().as_millis()
+            );
+        }
+    }
+
     #[test]
     fn a_covered_refusal_names_a_read_that_moves_nothing() {
         let detail = covered_detail(5, 2);
