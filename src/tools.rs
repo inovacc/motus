@@ -19,6 +19,7 @@ use crate::coordination;
 use crate::desktop::{Action, CaptureOutcome, CaptureRequest, Desktop};
 use crate::extension::BoxFuture;
 use crate::limit::{self, PerCaller};
+pub(crate) use crate::mask::{SECRET_WORDS, holds_a_secret};
 use crate::mcp::{
     AcquireArgs, ActivateArgs, CaptureArgs, ClickArgs, ClipboardCopyArgs, ClipboardHistoryArgs,
     ClipboardPasteArgs, CloseWindowArgs, ControlTextArgs, DragArgs, HoldKeysArgs, KeysArgs,
@@ -5335,61 +5336,6 @@ fn application_row(app: &win32::application::Application) -> Value {
     })
 }
 
-/// The words that name a credential, in the languages Motus's people write.
-const SECRET_WORDS: [&str; 10] = [
-    "password",
-    "passwd",
-    "pwd",
-    "contraseña",
-    "senha",
-    "token",
-    "secret",
-    "api key",
-    "apikey",
-    "api_key",
-];
-
-/// Whether a text carries the shape of a credential's VALUE: a credential's name followed by
-/// `:` or `=` and something, a prefix that keys of well-known services begin with, or a run of
-/// 24 or more letters, digits, `-`, `_`, `+`, `/` that mixes letters and digits. A sentence that
-/// only speaks of tokens or passwords is not one, and neither is a run of hexadecimal digits
-/// alone (the ids and hashes Motus itself gives). Shapes, not proof.
-pub(crate) fn holds_a_secret(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    let named = SECRET_WORDS.iter().any(|word| {
-        lower.match_indices(word).any(|(at, _)| {
-            let rest = lower[at + word.len()..].trim_start();
-            rest.strip_prefix([':', '='])
-                .is_some_and(|value| !value.trim().is_empty())
-        })
-    });
-    // Built from pieces so that no credential-shaped literal stands in the source.
-    let prefixes = [
-        ["sk", "-"].concat(),
-        ["ghp", "_"].concat(),
-        ["gho", "_"].concat(),
-        ["xox", "b-"].concat(),
-        ["AK", "IA"].concat(),
-        ["ey", "J"].concat(),
-        ["-----", "BEGIN"].concat(),
-    ];
-    let prefixed = text.split_whitespace().any(|word| {
-        prefixes
-            .iter()
-            .any(|prefix| word.starts_with(prefix.as_str()) && word.len() >= prefix.len() + 8)
-    });
-    let long_run = text
-        .split(|c: char| !(c.is_ascii_alphanumeric() || "-_+/".contains(c)))
-        .any(|run| {
-            run.len() >= 24
-                && run.chars().any(|c| c.is_ascii_digit())
-                && run.chars().any(|c| c.is_ascii_alphabetic())
-                && !run.contains('/')
-                && !run.chars().all(|c| c.is_ascii_hexdigit())
-        });
-    named || prefixed || long_run
-}
-
 /// The text with each credential-shaped value replaced by `[withheld]`, and how many were: the
 /// same shapes [`holds_a_secret`] knows (a value after a credential's name and `:` or `=`, a
 /// well-known key prefix, a long run that mixes letters and digits), cut at the value only, so
@@ -6888,6 +6834,8 @@ async fn screen_capture_for_operation(
             (false, true) => Some(1024),
             (false, false) => None,
         }),
+        // Settings that cannot be read leave the mask on.
+        mask: crate::engine::load().map_or(true, |(_, config)| config.privacy.mask),
     };
     let (mut png, mut meta) = match d.capture(request, caller.clone()).await {
         CaptureOutcome::Taken { png, meta } => (png, meta),
@@ -7291,6 +7239,7 @@ pub(crate) async fn wait_change(
         window: w.window,
         region: w.region.map(|r| (r.x, r.y, r.width, r.height)),
         max_side: None,
+        mask: false,
     };
     ToolOutcome::of(d.wait_change(request, w.timeout_ms, caller.clone()).await)
 }

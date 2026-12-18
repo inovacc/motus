@@ -31,6 +31,8 @@ pub struct Config {
     pub acquisition: Acquisition,
     /// The debugger mode: what Motus keeps of its own model calls.
     pub debug: Debugger,
+    /// What Motus keeps out of the pictures it gives.
+    pub privacy: Privacy,
     /// What was set aside while reading the file: a cosmetic setting out of range is replaced by
     /// its default and named here, so it never stops Motus (BUG-046); a key or section this Motus
     /// does not know is left out and named here too (BUG-083). Never written.
@@ -367,6 +369,15 @@ impl Default for Indicator {
             targets: false,
         }
     }
+}
+
+/// What Motus keeps out of the pictures it gives (M-96). Off unless the person turns it on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Privacy {
+    /// Paint over the sensitive data of every picture before it is answered, saved or sent to the
+    /// model: `motus mask on`.
+    pub mask: bool,
 }
 
 /// The debugger mode (operator, 2026-12-10). Off unless the person turns it on.
@@ -1538,6 +1549,17 @@ pub fn set_indicator(
     key: &str,
     value: impl Into<toml_edit::Value>,
 ) -> Result<(), String> {
+    set_in(path, "indicator", key, value)
+}
+
+/// [`set_indicator`], of another table.
+#[cfg(feature = "server")]
+pub fn set_in(
+    path: &Path,
+    table: &str,
+    key: &str,
+    value: impl Into<toml_edit::Value>,
+) -> Result<(), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1546,16 +1568,16 @@ pub fn set_indicator(
     let mut document: toml_edit::DocumentMut = text
         .parse()
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let Some(indicator) = document
-        .entry("indicator")
+    let Some(settings) = document
+        .entry(table)
         .or_insert(toml_edit::table())
         .as_table_like_mut()
     else {
-        return Err(format!("{}: indicator is not a table", path.display()));
+        return Err(format!("{}: {table} is not a table", path.display()));
     };
     // A key already there keeps its place and the comment above it: only its value changes.
     let mut value: toml_edit::Value = value.into();
-    match indicator
+    match settings
         .get_mut(key)
         .and_then(toml_edit::Item::as_value_mut)
     {
@@ -1564,7 +1586,7 @@ pub fn set_indicator(
             *old = value;
         }
         None => {
-            indicator.insert(key, toml_edit::value(value));
+            settings.insert(key, toml_edit::value(value));
         }
     }
     let beside = path.with_extension("toml.new");

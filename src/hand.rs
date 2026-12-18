@@ -366,6 +366,7 @@ impl Hand {
             window,
             region,
             max_side,
+            mask: false,
         };
         self.desktop.capture(request, caller()).await
     }

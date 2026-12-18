@@ -42,6 +42,12 @@ mod keys;
 mod limit;
 #[cfg(feature = "server")]
 mod machine;
+#[cfg(windows)]
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "the engine alone uses part of it")
+)]
+mod mask;
 mod motion;
 #[cfg(windows)]
 mod origin;
@@ -2334,6 +2340,28 @@ pub fn sight(lines: Lines, what: Sight, on: Option<bool>) -> Outcome {
     } else {
         format!("{key}  hidden (motus {key} show)")
     });
+    lines(&format!("in {}", paths.config.display()));
+    Ok(0)
+}
+
+#[cfg(all(windows, feature = "server"))]
+/// Turns the mask over sensitive data on or off, or with `None` says how it is. Written to
+/// `config.toml` (`privacy.mask`); it is read again for each picture.
+pub fn mask(lines: Lines, on: Option<bool>) -> Outcome {
+    let (paths, config) = engine::load()?;
+    if let Some(on) = on {
+        config::set_in(&paths.config, "privacy", "mask", on)?;
+    }
+    if on.unwrap_or(config.privacy.mask) {
+        lines(
+            "mask  on: e-mail addresses, cards, CPF, CNPJ, telephones, keys and what follows the name of a password are painted over in every picture Motus takes to read or to send, by fixed rules on this computer, without AI (motus mask off)",
+        );
+        lines(
+            "it may miss some data, such as a name or an address inside a text; recordings and the pictures kept as evidence on this computer are not masked",
+        );
+    } else {
+        lines("mask  off (motus mask on)");
+    }
     lines(&format!("in {}", paths.config.display()));
     Ok(0)
 }
