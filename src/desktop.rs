@@ -759,11 +759,13 @@ impl Desktop {
             "device": match event.device {
                 win32::activity::Device::Mouse => "mouse",
                 win32::activity::Device::Keyboard => "keyboard",
+                win32::activity::Device::Unseen => "unseen",
             },
             "message": win32::activity::message_name(event.message),
             "dx": event.dx,
             "dy": event.dy,
             "ms_ago": win32::tick_ms().saturating_sub(event.at_ms),
+            "missed_by_hooks": self.activity.missed(),
         }))
     }
 
