@@ -26,6 +26,8 @@ mod coordination;
 mod evidence;
 #[cfg(windows)]
 mod gesture;
+#[cfg(all(windows, feature = "server"))]
+mod grid;
 #[cfg_attr(
     not(feature = "server"),
     allow(dead_code, reason = "used by the MCP server only")

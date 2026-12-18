@@ -6825,12 +6825,18 @@ async fn screen_capture_for_operation(
     let return_image = args
         .return_image
         .unwrap_or(save_to.is_none() && ask.is_none() && !read_text);
+    let gridded = args.grid == Some(true);
     let request = CaptureRequest {
         window: args.window,
         region: args.region.map(|r| (r.x, r.y, r.width, r.height)),
-        max_side: args.max_side.or(ask.as_ref().map(|_| 1024)),
+        // The names of the cells have to be readable: a gridded picture is given larger.
+        max_side: args.max_side.or(match (gridded, ask.is_some()) {
+            (true, _) => Some(GRID_SIDE),
+            (false, true) => Some(1024),
+            (false, false) => None,
+        }),
     };
-    let (png, mut meta) = match d.capture(request, caller.clone()).await {
+    let (mut png, mut meta) = match d.capture(request, caller.clone()).await {
         CaptureOutcome::Taken { png, meta } => (png, meta),
         CaptureOutcome::Refused(report) | CaptureOutcome::Failed(report) => {
             return ToolOutcome {
@@ -6876,6 +6882,33 @@ async fn screen_capture_for_operation(
         };
     }
     remember_picture(&subject, &hash, &png);
+    // Read before the grid covers any of it: no model, nothing leaves this machine.
+    if read_text {
+        let bytes = png.clone();
+        meta["text"] = tokio::task::spawn_blocking(move || text_of_picture(&bytes))
+            .await
+            .unwrap_or_else(|e| json!({ "code": "ocr_failed", "detail": e.to_string() }));
+    }
+    if gridded {
+        let side = |name: &str| {
+            meta["area"][name]
+                .as_u64()
+                .and_then(|side| u32::try_from(side).ok())
+                .unwrap_or(0)
+        };
+        let area = (side("width"), side("height"));
+        let plain = png;
+        let drawn = tokio::task::spawn_blocking(move || with_grid(&plain, area))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        match drawn {
+            Ok((picture, grid)) => {
+                png = picture;
+                meta["grid"] = json!({ "columns": grid.columns, "rows": grid.rows });
+            }
+            Err(why) => return ToolOutcome::of(code::failure("screen_capture", why)),
+        }
+    }
     if let Some(path) = save_to {
         let written = tokio::task::spawn_blocking({
             let (path, bytes) = (path.clone(), png.clone());
@@ -6894,14 +6927,12 @@ async fn screen_capture_for_operation(
         meta["saved_to"] = json!(path.display().to_string());
         meta["bytes"] = json!(png.len());
     }
-    // The picture's text, read on this machine: no model, nothing leaves.
-    if read_text {
-        let bytes = png.clone();
-        meta["text"] = tokio::task::spawn_blocking(move || text_of_picture(&bytes))
-            .await
-            .unwrap_or_else(|e| json!({ "code": "ocr_failed", "detail": e.to_string() }));
-    }
     if let Some(question) = ask {
+        let question = if gridded {
+            format!("{question}\n\n{}", crate::grid::HOW_TO_NAME)
+        } else {
+            question
+        };
         match look(
             &png,
             &question,
@@ -6926,6 +6957,21 @@ async fn screen_capture_for_operation(
         response_text: None,
         is_error,
     }
+}
+
+/// The longest side of a picture with a grid over it, when the caller gives none.
+const GRID_SIDE: u32 = 2048;
+
+/// The picture with the grid of an area of this many screen pixels over it.
+fn with_grid(
+    png: &[u8],
+    (width, height): (u32, u32),
+) -> Result<(Vec<u8>, crate::grid::Grid), String> {
+    let grid = crate::grid::Grid::of(width, height).ok_or("the picture has no area")?;
+    let mut image = crate::image::decode(png)?;
+    grid.draw(&mut image);
+    let png = crate::image::png(&image).map_err(|e| e.to_string())?;
+    Ok((png, grid))
 }
 
 /// The model's answer about a picture, put into the capture's report. An answer with no text is
@@ -9936,6 +9982,23 @@ mod tests {
             out.text(),
             serde_json::to_string_pretty(&out.report).unwrap()
         );
+    }
+
+    #[test]
+    fn a_gridded_picture_keeps_its_size_and_says_its_cells() {
+        let plain = crate::image::Rgb {
+            width: 960,
+            height: 540,
+            pixels: vec![120; 960 * 540 * 3],
+        };
+        let png = crate::image::png(&plain).unwrap();
+        let (drawn, grid) = with_grid(&png, (1920, 1080)).expect("a picture");
+        assert_eq!((grid.columns, grid.rows), (20, 11));
+        let drawn = crate::image::decode(&drawn).unwrap();
+        assert_eq!((drawn.width, drawn.height), (960, 540));
+        assert_ne!(drawn.pixels, plain.pixels);
+        assert!(with_grid(&png, (0, 1080)).is_err());
+        assert!(with_grid(b"no png", (1920, 1080)).is_err());
     }
 
     #[test]

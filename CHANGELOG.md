@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- What a picture shows and no map of the window holds (a file card in a chat, an icon) can be clicked: `screen_capture` and the agent's `screen_ask` take `grid`, which draws a grid of named cells over the picture, never on the screen, and the agent clicks the cell (`F12.5`) with either button. How many cells there are depends on the size of the window or screen. The label click also takes a right button.
 - The glow that says Motus is at work stays lit from an operation's first act or picture to its end and goes 5 seconds later; a picture taken in between no longer puts it out. `[indicator] border_linger_ms` takes 0 to 15000.
 - Motus no longer carries, loads or needs the AutoItX library: it finds, reads and acts on native controls itself. A selector by NAME or REGEXPCLASS is answered `unsupported`; `MOTUS_AUTOITX_DLL` is not read. When it starts, it deletes the copies earlier versions left in `%LOCALAPPDATA%\motus\autoitx` (M-79).
 - A screen_text of an objective that read no line says so and names screen_ask, instead of an empty list the model took for an answer (BUG-111).
