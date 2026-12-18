@@ -168,7 +168,7 @@ fn taken_meta(operation_id: &str, at_unix_ms: u128, shot: &Shot) -> Value {
     meta["mask_ms"] = json!(shot.mask_ms);
     if shot.masked > 0 {
         meta["masked_note"] = json!(
-            "the patches that look like scrambled pixels are personal data or secrets Motus covered on purpose: they are not unreadable text, and looking again or closer does not show them"
+            "the blurred patches of soft square tiles are personal data or secrets Motus covered on purpose: they are not unreadable text, and looking again or closer does not show them"
         );
     }
     if shot.own {

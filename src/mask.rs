@@ -1,7 +1,7 @@
 //! The mask over personal data and secrets in a picture (BACKLOG M-96; operator, 2026-12-18): the text
 //! Windows reads in it is compared with a fixed list, on this machine and with no model, and what it
 //! finds is replaced by a pattern before the picture is made smaller, answered, saved or sent. It
-//! looks like the same pixels scrambled and is made from the place and the colour beside it: nothing of
+//! looks blurred and is made from the place and the colour beside it: nothing of
 //! what was there stays in it. There is no setting that turns it off.
 //!
 //! Two ways to find a datum: the name of its field ([`ANYWHERE`], [`WHOLE`]), which covers what follows it
@@ -653,16 +653,17 @@ fn of_shape(words: &[Word]) -> Vec<[i32; 4]> {
 }
 
 /// Replaces a place, with a margin (what Windows says of a word's box cuts a letter's edge at times), by
-/// what looks like its own pixels scrambled and is not: the real ones in another order could be put
-/// back, or tell how much ink there was. Each small block takes a shade by where it is, between the
-/// colour just outside the place and its opposite, so nothing of what is covered takes part.
+/// what looks blurred and is not a blur of it: large soft tiles in the colour just outside the place, each
+/// a little lighter or darker by where it is. A blur or a scramble of the real pixels can be undone or
+/// measured; nothing of what is covered takes part in this.
 fn paint(shot: &mut Bgra, place: [i32; 4], paper: [u8; 3]) {
-    const BLOCK: usize = 3;
     let [left, top, right, bottom] = with_margin(place);
     let within = |at: i32, side: u32| usize::try_from(at.max(0)).unwrap_or(0).min(side as usize);
     let (x0, x1) = (within(left, shot.width), within(right, shot.width));
     let (y0, y1) = (within(top, shot.height), within(bottom, shot.height));
     let width = shot.width as usize;
+    // Three tiles in the height of a line: large and soft, so that the place reads as blurred.
+    let tile = ((y1.saturating_sub(y0)).div_ceil(3)).max(4);
     let light = paper.iter().map(|c| u32::from(*c)).sum::<u32>() > 3 * 127;
     let ink: u32 = if light { 24 } else { 232 };
     for y in y0..y1 {
@@ -673,10 +674,11 @@ fn paint(shot: &mut Bgra, place: [i32; 4], paper: [u8; 3]) {
             continue;
         };
         for (x, pixel) in (x0..).zip(pixels.as_chunks_mut::<4>().0) {
-            // Eighths of ink, as uneven as text: most blocks are near the paper.
-            let part = [0, 5, 1, 7, 0, 3, 2, 6][scattered(x / BLOCK, y / BLOCK)];
+            // Sixteenths of ink: all of them near the paper, a few lighter or darker than the rest.
+            let part =
+                [0, 1, 1, 2, 2, 3, 4, 6][scattered(x0 + (x - x0) / tile, y0 + (y - y0) / tile)];
             let shade = |c: u8| {
-                u8::try_from((u32::from(c) * (8 - part) + ink * part) / 8).unwrap_or(u8::MAX)
+                u8::try_from((u32::from(c) * (16 - part) + ink * part) / 16).unwrap_or(u8::MAX)
             };
             *pixel = [shade(paper[0]), shade(paper[1]), shade(paper[2]), 255];
         }
@@ -693,32 +695,39 @@ fn with_margin([left, top, right, bottom]: [i32; 4]) -> [i32; 4] {
     ]
 }
 
-/// The colour just outside a place, at a point that no place covers; grey when there is none.
+/// The colour most seen just outside a place, where no place covers; grey when there is none. Not one
+/// point: it can fall on the edge of a letter.
 fn beside(shot: &Bgra, place: [i32; 4], all: &[[i32; 4]]) -> [u8; 3] {
     let [left, top, right, bottom] = with_margin(place);
-    let middle = i32::midpoint(top, bottom);
-    [
-        (left.saturating_sub(1), middle),
-        (right, middle),
-        (left.max(0), top.saturating_sub(1)),
-        (left.max(0), bottom),
-    ]
-    .into_iter()
-    .filter(|(x, y)| {
-        !all.iter().any(|other| {
-            let [l, t, r, b] = with_margin(*other);
-            (l..r).contains(x) && (t..b).contains(y)
-        })
-    })
-    .find_map(|(x, y)| {
-        let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+    let side = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+    let (left, right) = (left.max(0), right.min(side(shot.width)));
+    let (top, bottom) = (top.max(0), bottom.min(side(shot.height)));
+    let near: Vec<[i32; 4]> = all.iter().map(|other| with_margin(*other)).collect();
+    let around = (left..right)
+        .flat_map(|x| [(x, top - 1), (x, bottom)])
+        .chain((top..bottom).flat_map(|y| [(left - 1, y), (right, y)]));
+    let mut seen: std::collections::BTreeMap<[u8; 3], usize> = std::collections::BTreeMap::new();
+    for (x, y) in around {
+        if near
+            .iter()
+            .any(|[l, t, r, b]| (*l..*r).contains(&x) && (*t..*b).contains(&y))
+        {
+            continue;
+        }
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            continue;
+        };
         if x >= shot.width || y >= shot.height {
-            return None;
+            continue;
         }
         let at = (y as usize * shot.width as usize + x as usize) * 4;
-        shot.pixels.get(at..at + 3).map(|p| [p[0], p[1], p[2]])
-    })
-    .unwrap_or([128; 3])
+        if let Some(p) = shot.pixels.get(at..at + 3) {
+            *seen.entry([p[0], p[1], p[2]]).or_default() += 1;
+        }
+    }
+    seen.into_iter()
+        .max_by_key(|(_, times)| *times)
+        .map_or([128; 3], |(colour, _)| colour)
 }
 
 /// A number under 8 that looks drawn by lot and is always the same for a block.
