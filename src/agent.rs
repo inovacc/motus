@@ -248,11 +248,16 @@ const CHANGING_TOOLS: [&str; 12] = [
     "agent_run",
 ];
 
+/// Whether a step's code says that it did what was asked: a window that closed did (BUG-248).
+pub(crate) fn worked(code: &str) -> bool {
+    matches!(code, crate::code::OK | crate::code::CLOSED)
+}
+
 /// The acts that completed, by tool and count; never their arguments (BUG-145).
 fn acts_done(steps: &[Value]) -> BTreeMap<String, u64> {
     let mut done = BTreeMap::new();
     for step in steps {
-        if step["code"] != "ok" {
+        if !step["code"].as_str().is_some_and(worked) {
             continue;
         }
         if let Some(tool) = step["tool"].as_str().filter(|t| ACTING_TOOLS.contains(t)) {
@@ -474,7 +479,7 @@ fn gave_up_unsaid(steps: &[Value]) -> String {
             continue;
         };
         // The give_up asked for its reason (BUG-127) is the ending itself, not what the run met.
-        if code == "ok" || (tool == "give_up" && code == "reason_missing") {
+        if worked(code) || (tool == "give_up" && code == "reason_missing") {
             continue;
         }
         match met.iter_mut().find(|(t, c, _)| t == tool && c == code) {
@@ -1195,11 +1200,12 @@ fn offered_by_definition() -> Vec<Value> {
         ),
         tool(
             "program_start",
-            "Open a terminal in a window of its own, without Start and without waiting for it to \
+            "Open a TERMINAL, and nothing but a terminal, in a window of its own, without Start and without waiting for it to \
              end: powershell (Windows PowerShell), pwsh (PowerShell 7), cmd (Command Prompt) or \
              terminal (Windows Terminal). The answer has the new window's id (window); with none, \
-             list the windows. Then read that window and type into it. Nothing else is opened \
-             this way and no command line is passed.",
+             list the windows. Then read that window and type into it. No command line is passed. Any other \
+             program (the calculator, a browser) is opened from Start: press win, type its name, \
+             press enter; never open a terminal on the way to it.",
             json!({
                 "name": { "type": "string", "enum": crate::program::KNOWN.iter().map(|(name, _)| *name).collect::<Vec<_>>() },
             }),
@@ -5475,6 +5481,7 @@ pub async fn run_as<M: Model, W: World>(
                                     "status": if saved { "completed" } else { "failed" },
                                     "code": report["code"].as_str().unwrap_or("failed"),
                                     "path": if saved { json!(path) } else { Value::Null },
+                                    "grid": report["grid"],
                                     "detail": if saved {
                                         "saved; the picture went to no model".to_owned()
                                     } else {
@@ -6850,7 +6857,7 @@ fn numbers(steps: &[Value], model_ms: u64, elapsed_ms: u64) -> Value {
         .iter()
         .filter(|step| !["finish", "give_up", "message_caller"].contains(&tool(step).as_str()))
         .collect();
-    let not_ok = |step: &Value| step["code"].as_str().is_some_and(|code| code != "ok");
+    let not_ok = |step: &Value| step["code"].as_str().is_some_and(|code| !worked(code));
     let recovered = calls
         .iter()
         .enumerate()
@@ -7316,6 +7323,10 @@ mod tests {
             json!({ "tool": "finish", "status": "completed" }),
         ];
         let n = numbers(&steps, 3_000, 4_000);
+        // A window that closed did what was asked (BUG-248).
+        let closed = [json!({ "tool": "windows_close", "code": "closed" })];
+        assert_eq!(numbers(&closed, 0, 1)["tool_calls_not_ok"], 0);
+        assert_eq!(acts_done(&closed)["windows_close"], 1);
         assert_eq!(
             (&n["tool_calls"], &n["tool_calls_not_ok"], &n["recovered"]),
             (&json!(5), &json!(2), &json!(1))
@@ -11326,7 +11337,7 @@ mod tests {
                 "ok",
                 "item_missing",
                 "place_changed",
-                "item_missing"
+                "repeats_unchanged" // the same click again, refused before the place is looked for
             ],
             "{report}"
         );

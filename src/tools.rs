@@ -3551,7 +3551,7 @@ fn compact_execute_report(report: &Value) -> Value {
     for step in &steps {
         if let Some(code) = step["code"]
             .as_str()
-            .filter(|code| !["ok", "done", "answered"].contains(code))
+            .filter(|code| !crate::agent::worked(code) && !["done", "answered"].contains(code))
         {
             let tool = step["tool"].as_str().unwrap_or("-").to_owned();
             *failed.entry((tool, code.to_owned())).or_default() += 1;
@@ -10043,7 +10043,7 @@ mod tests {
         };
         let png = crate::image::png(&plain).unwrap();
         let (drawn, grid) = with_grid(&png, (1920, 1080)).expect("a picture");
-        assert_eq!((grid.columns, grid.rows), (20, 11));
+        assert_eq!((grid.columns, grid.rows), (40, 23));
         let drawn = crate::image::decode(&drawn).unwrap();
         assert_eq!((drawn.width, drawn.height), (960, 540));
         assert_ne!(drawn.pixels, plain.pixels);

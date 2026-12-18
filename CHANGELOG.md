@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A window that closed is counted as done, not as "not ok"; a picture saved with the grid says its columns and rows; and
+  `program_start` is told to the agent as for a terminal only (the Calculator had a terminal opened before it).
 - The grid has twice the columns and twice the rows, so four cells where there was one, and the names of its cells are
   half as large.
 - `screen_find`: an objective finds up to eight things of one window in one picture and clicks them one after another
