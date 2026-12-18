@@ -1759,8 +1759,24 @@ fn drop_changes(
     gone
 }
 
+/// What the model is told once, when about two requests are left (BUG-238).
+const NEAR_THE_END: &str =
+    "From Motus: this objective has room for about two more requests. If its 
+    acts are done, look once at what proves it, or call finish now with what you saw. If they are 
+    not, do not start anything new: call finish or give_up and say what was done and what is left.";
+
+/// Whether the request about to be made leaves room for at most two after it. `tokens`: used so far
+/// with the room kept for the request after a cut, the last request's, the budget. `requests`: made
+/// so far, the cap. Never before the first request, which has no size to go by.
+fn near_the_end(tokens: (u64, u64, u64), requests: (u32, u32)) -> bool {
+    let (used, last, budget) = tokens;
+    let (made, cap) = requests;
+    made > 0
+        && (used.saturating_add(last.saturating_mul(4)) > budget || made.saturating_add(3) > cap)
+}
+
 /// How many readings (`windows_inspect`, `screen_text`, `windows_list`) the history carries whole.
-const READINGS_KEPT: usize = 4;
+const READINGS_KEPT: usize = 3;
 /// What stands for a reading older than the newest [`READINGS_KEPT`].
 const OUT_OF_SIGHT_READING: &str = r#"{"status":"completed","code":"ok","note":"an older reading, dropped to keep the conversation short; read the window again if it is needed"}"#;
 
@@ -4671,6 +4687,7 @@ pub async fn run_as<M: Model, W: World>(
     let (mut calls, mut input_tokens, mut output_tokens) = (0u32, 0u64, 0u64);
     // The tokens of the last request to the model: the next one is judged by it (BUG-125).
     let mut last_request_tokens = 0u64;
+    let mut told_to_end = false;
     // Whether the last answer was a finish cut at the output limit (BUG-190 b).
     let mut finish_cut = false;
     let mut served_by: Option<String> = None;
@@ -4778,6 +4795,21 @@ pub async fn run_as<M: Model, W: World>(
         for text in world.messages() {
             messages
                 .push(json!({ "role": "user", "content": crate::conversation::for_agent(&text) }));
+        }
+        // Once, while there is still room to look and to say it: runs had their work on disk and ended
+        // `token_limit` without a word of it (BUG-238, the Teams download of 2026-12-18).
+        if !told_to_end
+            && near_the_end(
+                (
+                    used.saturating_add(room),
+                    last_request_tokens,
+                    limits.max_tokens,
+                ),
+                (calls, limits.max_model_calls),
+            )
+        {
+            told_to_end = true;
+            messages.push(json!({ "role": "user", "content": NEAR_THE_END }));
         }
         calls += 1;
         history_sent += messages
@@ -9967,10 +9999,10 @@ mod tests {
         assert_eq!(codes, ["ok", "ok", "invalid", "answered"]);
     }
 
-    /// BUG-165: only the newest four readings stay whole, whatever their windows; a later list
+    /// BUG-165: only the newest three readings stay whole, whatever their windows; a later list
     /// of windows replaces the earlier one; an act's answer is never dropped.
     #[test]
-    fn the_history_keeps_the_newest_four_readings_whole() {
+    fn the_history_keeps_the_newest_three_readings_whole() {
         let long = |n: usize| format!("{n}{}", "x".repeat(400));
         let mut messages = vec![json!({ "role": "user", "content": "objective" })];
         let mut readings = Vec::new();
@@ -9992,11 +10024,12 @@ mod tests {
         assert_eq!(now[1], super::OUT_OF_SIGHT_READING, "the first list");
         assert_eq!(now[2], super::OUT_OF_SIGHT_READING, "the map of 2");
         assert_eq!(now[3], super::OUT_OF_SIGHT_READING, "the map of 3");
-        assert_eq!(&now[4..=6], [long(4), long(5), long(6)]);
+        assert_eq!(now[4], super::OUT_OF_SIGHT_READING, "the map of 4");
+        assert_eq!(&now[5..=6], [long(5), long(6)]);
         assert_eq!(now[7], long(7), "an act's answer stays");
         assert_eq!(now[8], long(8));
         let whole = now.iter().filter(|c| c.len() > 400).count();
-        assert_eq!(whole, 5, "four readings and the act");
+        assert_eq!(whole, 4, "three readings and the act");
         assert!(gone > 3 * 200, "{gone}");
     }
 
@@ -12029,6 +12062,25 @@ a" })]
         assert_eq!(
             visual_label_point(&one, "Manage Plan", None),
             Ok((345, 110))
+        );
+    }
+
+    /// BUG-238: told when the request about to be made leaves room for two more, not before.
+    #[test]
+    fn the_end_is_near_when_two_more_requests_fit_after_this_one() {
+        let plenty = (1, 40);
+        assert!(
+            !near_the_end((60_000, 10_000, 100_000), plenty),
+            "three more fit"
+        );
+        assert!(near_the_end((60_001, 10_000, 100_000), plenty));
+        assert!(near_the_end((u64::MAX, 10_000, 100_000), plenty));
+        let cheap = (0, 0, 100_000);
+        assert!(!near_the_end(cheap, (17, 20)));
+        assert!(near_the_end(cheap, (18, 20)));
+        assert!(
+            !near_the_end((99_999, 10_000, 100_000), (0, 1)),
+            "the first request"
         );
     }
 
