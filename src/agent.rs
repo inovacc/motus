@@ -1797,6 +1797,68 @@ fn row_told(row: &Value) -> Option<Value> {
     says.then_some(Value::Object(told))
 }
 
+/// Says once what the elements of a map repeat in every row (BUG-238: a page's map was sent again
+/// with every request): the kind and the name an element's selector already holds, the actions of
+/// its kind, and whether it is in the page. Nothing is lost: `elements_note` says how to read it.
+fn say_once(told: &mut Value) {
+    let Some(rows) = told.get_mut("elements").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut actions: BTreeMap<String, Value> = BTreeMap::new();
+    let paged = rows.iter().any(|row| row["in_page"] == true);
+    let mut named = false;
+    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+        row.retain(|key, value| key != "in_page" || (paged && *value == false));
+        let kind = row.get("kind").and_then(Value::as_str).unwrap_or_default();
+        let of_kind = json!(element_actions(kind));
+        let Some(rest) = row
+            .get("selector")
+            .and_then(Value::as_str)
+            .and_then(|s| s.strip_prefix(&format!("[ELEMENT:{kind}; NAME:")))
+        else {
+            continue;
+        };
+        named = true;
+        let same_name = row
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| rest.strip_prefix(name).is_some_and(ends_a_selector));
+        if row.get("actions") == Some(&of_kind) {
+            actions.insert(kind.to_owned(), of_kind);
+            row.remove("actions");
+        }
+        if same_name {
+            row.remove("name");
+        }
+        row.remove("kind");
+    }
+    if !named && !paged {
+        return;
+    }
+    if !actions.is_empty() {
+        told["actions_by_kind"] = json!(actions);
+    }
+    told["elements_note"] = json!(format!(
+        "an element's selector holds its kind and its name; it takes the actions actions_by_kind gives \
+         its kind{}",
+        if paged {
+            ", and is in the page unless it says in_page false"
+        } else {
+            ""
+        }
+    ));
+}
+
+/// Whether what follows a name in a selector is only its end, `]` or `; N:2]`.
+fn ends_a_selector(rest: &str) -> bool {
+    rest.strip_suffix(']').is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix("; N:")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
 /// The map of a window as the model is told it: every row through [`row_told`]. Any other report
 /// is told whole.
 fn told(report: &Value) -> Value {
@@ -1810,6 +1872,7 @@ fn told(report: &Value) -> Value {
             *rows = rows.iter().filter_map(row_told).collect();
         }
     }
+    say_once(&mut told);
     told
 }
 
@@ -6275,7 +6338,7 @@ mod tests {
             told["elements"],
             json!([
                 { "kind": "edit", "name": "User", "actions": ["click", "type"],
-                  "selector": "edit \"User\"", "in_page": true, "value_withheld": true },
+                  "selector": "edit \"User\"", "value_withheld": true },
                 { "kind": "text", "name": "Welcome", "offscreen": true },
             ])
         );
@@ -6283,6 +6346,57 @@ mod tests {
         let other = json!({ "status": "completed", "code": "ok", "text": "x", "position": 3 });
         assert_eq!(super::told(&other), other);
         assert!(super::for_model(&report).len() < report.to_string().len() / 2);
+    }
+
+    /// BUG-238: what every element of a page repeats is said once, and nothing it is acted by or
+    /// read by is lost.
+    #[test]
+    fn a_page_map_says_once_what_its_rows_repeat() {
+        use serde_json::json;
+        let row = |kind: &str, name: &str, selector: &str, in_page: bool| {
+            json!({ "reader": "uia", "depth": 9, "kind": kind, "name": name, "class": "c",
+                "enabled": true, "offscreen": false, "in_page": in_page, "selector": selector,
+                "actions": super::element_actions(kind),
+                "position": { "left": 1, "top": 2, "right": 3, "bottom": 4 } })
+        };
+        let told = super::told(&json!({ "status": "completed", "code": "ok", "elements": [
+            row("button", "Save", "[ELEMENT:button; NAME:Save]", true),
+            row("button", "Save", "[ELEMENT:button; NAME:Save; N:2]", true),
+            row("button", "Back", "[ELEMENT:button; NAME:Back]", false),
+            row("menu_item", "New\tCtrl+N", "[ELEMENT:menu_item; NAME:New]", true),
+            { "kind": "text", "name": "Below", "offscreen": true, "in_page": false,
+              "actions": [], "no_action_reason": "pointer_only" },
+        ] }));
+        assert_eq!(
+            told["elements"],
+            json!([
+                { "selector": "[ELEMENT:button; NAME:Save]" },
+                { "selector": "[ELEMENT:button; NAME:Save; N:2]" },
+                { "selector": "[ELEMENT:button; NAME:Back]", "in_page": false },
+                { "selector": "[ELEMENT:menu_item; NAME:New]", "name": "New\tCtrl+N" },
+                { "kind": "text", "name": "Below", "offscreen": true, "in_page": false },
+            ])
+        );
+        assert_eq!(
+            told["actions_by_kind"]["button"],
+            json!(super::element_actions("button"))
+        );
+        assert!(
+            told["elements_note"]
+                .as_str()
+                .unwrap()
+                .contains("in_page false")
+        );
+        // No page: nothing is said of one, and an action of its own stays with its row.
+        let mut odd = row("button", "Go", "[ELEMENT:button; NAME:Go]", false);
+        odd["actions"] = json!(["press"]);
+        odd["value"] = json!("on");
+        let own = odd["actions"] != json!(super::element_actions("button"));
+        let told = super::told(&json!({ "elements": [odd] }));
+        assert!(told["elements"][0].get("in_page").is_none(), "{told}");
+        assert_eq!(told["elements"][0]["value"], "on");
+        assert_eq!(told["elements"][0].get("actions").is_some(), own, "{told}");
+        assert!(!told["elements_note"].as_str().unwrap().contains("in_page"));
     }
 
     /// BUG-128: an element left out of the map says why, and the map's counts name no element.
