@@ -1262,6 +1262,11 @@ impl Names {
             "and", "then", "in", "into", "on", "to", "with", "for", "y", "e", "o", "or", "luego",
             "en", "a", "con", "para", "em", "no", "na", "com", "depois",
         ];
+        // Between the name of a field and its datum in a sentence: "the card number is 5500".
+        const LINKS: &[&str] = &[
+            "is", "number", "no", "of", "es", "número", "numero", "de", "é", "será", "my", "mi",
+            "meu",
+        ];
         let told: Vec<String> = text
             .split('\n')
             .map(|line| {
@@ -1294,7 +1299,7 @@ impl Names {
                         continue;
                     };
                     let after = sign.map_or(name_end, |sign| sign + 1);
-                    let Some(start) = (after..line.len()).find(|n| !line[*n].is_whitespace())
+                    let Some(mut start) = (after..line.len()).find(|n| !line[*n].is_whitespace())
                     else {
                         continue;
                     };
@@ -1325,6 +1330,26 @@ impl Names {
                         if !whole_line && text.ends_with([',', ';', '.']) {
                             end -= 1;
                             break;
+                        }
+                    }
+                    if sign.is_none() {
+                        for word in words.iter().filter(|word| word.start >= start) {
+                            if !LINKS.contains(&said(word).to_lowercase().as_str()) {
+                                start = word.start;
+                                break;
+                            }
+                        }
+                        if start >= end {
+                            continue;
+                        }
+                        // A number or an address by its shape ends where the shape ends.
+                        let shape = numbers(&line[start..end])
+                            .into_iter()
+                            .chain(emails(&line[start..end]))
+                            .next();
+                        if let Some(shape) = shape {
+                            hidden.push((start + shape.start..start + shape.end, field));
+                            continue;
                         }
                     }
                     let value = &line[start..end];
@@ -1485,6 +1510,12 @@ mod tests {
                 "use the senha Hunter22 and go on",
                 "use the senha [SENHA_1] and go on",
             ),
+            (
+                "the card number is 5500 0000 0000 0004, the city is Curitiba",
+                "the card number is [CARD_1], the city is Curitiba",
+            ),
+            ("the password is Hunter22", "the password is [PASSWORD_1]"),
+            ("the card number is", "the card number is"),
             ("Name: Ana Example de la Cruz", "Name: [NAME_1]"),
             (
                 "write to ana@example.com, then stop",
