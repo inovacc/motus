@@ -1,0 +1,11 @@
+<!-- Fixture F6 of the AutoItX observation plan v4 (M-79): a real WinForms window in its own
+     process. .NET Framework 4.8 ships with Windows, so the program runs in a fresh test VM. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>winforms-fixture</AssemblyName>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+</Project>

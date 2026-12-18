@@ -700,9 +700,10 @@ pub(crate) fn click_point(client: (i32, i32), x: i32, y: i32) -> Option<isize> {
 }
 
 /// Clicks a control with posted messages, as the `ControlClick` of AutoItX does (B6, M-79 O9):
-/// for each click the pointer move, the button down, 120 ms, the button up, at the point given
-/// in the control's client coordinates. The pointer does not move and no window is activated; a
-/// posted button-down gives Button and Edit controls the focus inside their own thread (R2.4).
+/// for each click the pointer move, the button down, 120 ms, the move again, the button up, at
+/// the point given in the control's client coordinates. The pointer does not move and no window is
+/// activated; a posted button-down gives Button and Edit controls the focus inside their own
+/// thread (R2.4).
 /// Success means every message was queued; whether the control acted is the caller's read-back.
 pub fn click(control: HWND, button: &str, clicks: i32, x: i32, y: i32) -> Result<(), ClickError> {
     use windows::Win32::Foundation::RECT;
@@ -744,6 +745,11 @@ pub fn click(control: HWND, button: &str, clicks: i32, x: i32, y: i32) -> Result
         post(WM_MOUSEMOVE, 0)?;
         post(down, flag)?;
         std::thread::sleep(std::time::Duration::from_millis(120));
+        // The control has the capture while held: a move of the real pointer in those 120 ms
+        // reaches it as a move outside, and a button let go there clicks nothing (BUG-225). Back
+        // on the point, with the release queued right behind it. The same point as the press, so
+        // it starts no drag. AutoItX sends no such move.
+        post(WM_MOUSEMOVE, flag)?;
         post(up, 0)?;
     }
     Ok(())
@@ -1350,8 +1356,8 @@ mod tests {
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
     fn a_click_reaches_the_parent_as_the_vectors_say() {
-        use windows::Win32::Foundation::POINT;
-        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        use windows::Win32::Foundation::{POINT, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
         let pointer = || {
             let mut at = POINT::default();
             // SAFETY: an out-pointer to a local.
@@ -1360,7 +1366,6 @@ mod tests {
         let fixture = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
         fixture.show().expect("shown");
         let ok = child(&fixture, 1);
-        let before = pointer();
         assert!(matches!(
             click(ok, "bogus", 1, CLICK_CENTRE, CLICK_CENTRE),
             Err(ClickError::Unsupported(_))
@@ -1370,7 +1375,52 @@ mod tests {
         assert_eq!(presses_after(&fixture, 0), Vec::<i32>::new());
         assert_eq!(click(ok, "left", 1, CLICK_CENTRE, CLICK_CENTRE), Ok(()));
         assert_eq!(presses_after(&fixture, 1), [1]);
-        assert_eq!(pointer(), before, "the pointer did not move");
+        // The person may move the pointer meanwhile, so it is not compared with where it was:
+        // what a click must not do is put it on the button (BUG-225).
+        let mut button = RECT::default();
+        // SAFETY: an out-pointer to a local; the button is alive.
+        unsafe { GetWindowRect(ok, &mut button) }.expect("the button's place");
+        let centre = (
+            i32::midpoint(button.left, button.right),
+            i32::midpoint(button.top, button.bottom),
+        );
+        assert_ne!(pointer(), Some(centre), "the pointer was put on the button");
+    }
+
+    /// BUG-225: the person's pointer moves while a click is held down. The button has the capture
+    /// then, so it gets that move, outside itself, and lets go; the click must reach the parent
+    /// all the same.
+    #[test]
+    #[cfg_attr(
+        motus_ci,
+        ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
+    )]
+    fn a_pointer_move_during_a_click_does_not_lose_it() {
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        const WM_MOUSEMOVE: u32 = 0x0200;
+        const MK_LBUTTON: usize = 0x0001;
+        let fixture = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        fixture.show().expect("shown");
+        let ok = child(&fixture, 1);
+        let target = ok.0 as isize;
+        let mover = std::thread::spawn(move || {
+            // Inside the 120 ms between the press and the release.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            // (-50, -50) in the button's client coordinates: outside it.
+            let outside = LPARAM(0xFFCE_FFCE);
+            // SAFETY: posts to a window of this process, alive until the test ends.
+            unsafe {
+                PostMessageW(
+                    Some(HWND(target as *mut core::ffi::c_void)),
+                    WM_MOUSEMOVE,
+                    WPARAM(MK_LBUTTON),
+                    outside,
+                )
+            }
+        });
+        assert_eq!(click(ok, "left", 1, CLICK_CENTRE, CLICK_CENTRE), Ok(()));
+        mover.join().expect("the mover").expect("posted");
+        assert_eq!(presses_after(&fixture, 1), [1]);
     }
 
     /// Vector click-4: two clicks on an auto check box are two BN_CLICKED, and the box is back
