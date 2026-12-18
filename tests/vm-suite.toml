@@ -1,13 +1,11 @@
 # The test set a virtual machine runs (`motus build vm-suite --out <dir>`, `task package:tests`).
-# Every test of every program runs there: the ordinary ones in one step per program, each
-# `#[ignore]` test alone in its own step. Only what is listed here is left out, each with why;
+# Each `#[ignore]` test runs there alone, in its own step, with a data folder of its own. The ordinary
+# tests do not: the release gate ran them on the same commit (BUG-227). Only what is listed here is left out, each with why;
 # a name no program lists as ignored stops the build, so a renamed test is not lost silently.
 # The guest has no network (its network card is disconnected) and runs no step elevated.
 
-# Seconds one ignored test may take, and the ordinary tests of one program together: upper bounds
-# chosen before any run in the guest; the first run measures the real times.
+# Seconds one test may take: an upper bound chosen before any run in the guest.
 alone_timeout_s = 120
-program_timeout_s = 300
 
 [[exclude]]
 name = "hand::tests::a_real_objective_writes_a_line_in_motus_own_window"

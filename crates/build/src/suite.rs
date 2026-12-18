@@ -60,9 +60,6 @@ pub struct SuiteConfig {
     /// Seconds one ignored test may take, unless `timeouts` names it.
     #[serde(default = "default_alone_s")]
     pub alone_timeout_s: u32,
-    /// Seconds the ordinary tests of one program may take together.
-    #[serde(default = "default_program_s")]
-    pub program_timeout_s: u32,
     #[serde(default)]
     pub exclude: Vec<Excluded>,
     /// Test name to seconds.
@@ -72,10 +69,6 @@ pub struct SuiteConfig {
 
 fn default_alone_s() -> u32 {
     300
-}
-
-fn default_program_s() -> u32 {
-    600
 }
 
 /// A test the guest does not run, and why (it needs a network, a key or elevation).
@@ -94,6 +87,9 @@ pub struct Entry {
     /// The executable's file name in the bundle.
     pub exe: String,
     pub args: Vec<String>,
+    /// The variables the step is started with. A value is a folder relative to the bundle, which the
+    /// runner creates and gives as a full path.
+    pub env_folders: BTreeMap<String, String>,
     /// In the signed-in person's desktop session, not as a service.
     pub interactive: bool,
     pub timeout_s: u32,
@@ -143,10 +139,11 @@ fn step_id(text: &str) -> String {
         .collect()
 }
 
-/// The entries: for each program, its ordinary tests in one step, then each of its ignored tests
-/// alone, in its own step, one thread, matched exactly. An excluded name is left out wherever it
+/// The entries: each ignored test of each program alone, in its own step, one thread, matched exactly. An excluded name is left out wherever it
 /// is listed; a name `exclude` gives that no program lists is an error, so a renamed test is not
 /// silently run.
+/// The ordinary tests are not in the set: the release gate ran them on the same commit, and they
+/// need what a guest lacks (the repository, Rust, git) and not a desktop (BUG-227).
 pub fn compose(
     programs: &[(TestProgram, String, Vec<String>)],
     config: &SuiteConfig,
@@ -156,14 +153,6 @@ pub fn compose(
     let mut seen = std::collections::BTreeSet::new();
     for (program, exe, ignored) in programs {
         let base = step_id(exe.trim_end_matches(".exe"));
-        entries.push(Entry {
-            id: base.clone(),
-            exe: exe.clone(),
-            args: vec!["--test-threads=1".to_owned()],
-            interactive: true,
-            timeout_s: config.program_timeout_s,
-            output: format!("out/{base}.log"),
-        });
         for name in ignored {
             if let Some(ex) = config.exclude.iter().find(|e| &e.name == name) {
                 seen.insert(ex.name.clone());
@@ -183,6 +172,7 @@ pub fn compose(
                     name.clone(),
                     "--test-threads=1".to_owned(),
                 ],
+                env_folders: BTreeMap::from([("MOTUS_HOME".to_owned(), format!("home/{id}"))]),
                 interactive: true,
                 timeout_s: config
                     .timeouts
@@ -288,11 +278,16 @@ pub fn bundle(cargo: &Path, workspace: &Path, out: &Path, jobs: u32, motus: &str
         listed.push((program, name, ignored));
     }
     let (entries, excluded) = compose(&listed, &config)?;
+    if entries.is_empty() {
+        bail!("no program has a test that waits for a desktop");
+    }
     std::fs::create_dir_all(out.join("out"))
         .with_context(|| format!("creating {}", out.display()))?;
     let mut files = BTreeMap::new();
+    // A program no step runs is not carried.
     let copies: Vec<(PathBuf, String)> = listed
         .iter()
+        .filter(|(_, name, _)| entries.iter().any(|e| &e.exe == name))
         .map(|(p, name, _)| (p.executable.clone(), name.clone()))
         .collect();
     for (from, name) in copies {
@@ -302,7 +297,7 @@ pub fn bundle(cargo: &Path, workspace: &Path, out: &Path, jobs: u32, motus: &str
         files.insert(name, sha256_of(&to)?);
     }
     let suite = Suite {
-        version: 1,
+        version: 2,
         motus: motus.to_owned(),
         total_timeout_s: total_timeout_s(&entries),
         entries,
@@ -379,14 +374,12 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "motus-1a2b",
                 "motus-1a2b.hand__tests__slow",
                 "motus-1a2b.hand__tests__quick"
             ]
         );
-        assert_eq!(entries[0].args, vec!["--test-threads=1"]);
         assert_eq!(
-            entries[1].args,
+            entries[0].args,
             vec![
                 "--ignored",
                 "--exact",
@@ -394,10 +387,15 @@ mod tests {
                 "--test-threads=1"
             ]
         );
-        assert_eq!(entries[1].timeout_s, 900);
-        assert_eq!(entries[2].timeout_s, 120);
-        assert_eq!(entries[0].timeout_s, 600);
-        assert_eq!(entries[2].output, "out/motus-1a2b.hand__tests__quick.log");
+        assert_eq!(entries[0].timeout_s, 900);
+        assert_eq!(entries[1].timeout_s, 120);
+        // Each step has a data folder of its own, so none reads what another left.
+        assert_eq!(
+            entries[1].env_folders["MOTUS_HOME"],
+            "home/motus-1a2b.hand__tests__quick"
+        );
+        assert_ne!(entries[0].env_folders, entries[1].env_folders);
+        assert_eq!(entries[1].output, "out/motus-1a2b.hand__tests__quick.log");
         assert_eq!(
             excluded,
             vec![ExcludedOut {
@@ -405,7 +403,7 @@ mod tests {
                 why: "needs a network".to_owned()
             }]
         );
-        assert_eq!(total_timeout_s(&entries), 600 + 900 + 120);
+        assert_eq!(total_timeout_s(&entries), 900 + 120);
     }
 
     #[test]
