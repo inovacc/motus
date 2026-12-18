@@ -139,6 +139,22 @@ Hide it (the default)
 
 Say whether it is shown
 
+## `motus mask`
+
+The mask over sensitive data in the pictures Motus takes (off unless turned on here). Without an action, the state
+
+## `motus mask on`
+
+Cover e-mail addresses, cards, CPF, CNPJ, telephones and keys; the next picture is taken with it
+
+## `motus mask off`
+
+Stop covering them (the default)
+
+## `motus mask status`
+
+Say whether it is on
+
 ## `motus config`
 
 Show the configuration in effect and where it lives

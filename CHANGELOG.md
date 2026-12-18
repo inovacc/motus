@@ -17,6 +17,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus mask on`: e-mail addresses, cards, CPF, CNPJ, telephones, keys and what follows the name of a password are
+  painted over in every picture Motus takes to read or to send, by fixed rules on this computer, with no model; the
+  answer says how many (`masked`), and a picture whose text cannot be read is refused (`mask_failed`). Off by default.
+  Recordings and the pictures kept as evidence are not masked yet (M-96).
 - A picture question over the grid may answer four times longer: five things asked at once had no room left to answer (BUG-254).
 - A window that closed is counted as done, not as "not ok"; a picture saved with the grid says its columns and rows; and
   `program_start` is told to the agent as for a terminal only (the Calculator had a terminal opened before it).
