@@ -86,7 +86,7 @@ pub struct Schedule {
     pub concurrent_programs: u8,
 }
 
-/// The provider tried first for each capability that Rust and AutoItX both provide.
+/// A setting kept so that a file that has it still loads (M-79).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Providers {
@@ -94,8 +94,8 @@ pub struct Providers {
     pub control_text: Order,
 }
 
-/// `legacy_first`: AutoItX, and Rust only when the DLL is not usable. `rust_first`: Rust when
-/// it knows the selector's form, AutoItX otherwise.
+/// Either value is accepted and both do the same since Motus reads every control itself (M-79):
+/// the setting chose between its reader and the AutoItX library, which is gone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Order {
@@ -203,7 +203,7 @@ impl Default for Ai {
 
 /// The picture before and after every action. It has no off switch: the pictures are always
 /// taken. `debug` adds to each action's record the intention, the window in control and the
-/// window's controls as AutoItX lists them (control texts included).
+/// window's controls as `windows_inspect` gives them (control texts included).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Evidence {
@@ -299,7 +299,7 @@ pub struct Indicator {
     /// already; 0 to 2000.
     pub border_lead_ms: u64,
     /// How long the border stays after an act, in milliseconds; an act that starts within that
-    /// time finds it up, so a run of acts shows one border and not one flash for each. 0 to 2000.
+    /// time finds it up, so a run of acts shows one border and not one flash for each. 0 to 15000.
     pub border_linger_ms: u64,
     /// The glow's colour, `#RRGGBB`, for an act the caller asked for itself through a tool
     /// (BACKLOG M-43).
@@ -338,7 +338,7 @@ impl Default for Indicator {
         Self {
             border_pixels: 40,
             border_lead_ms: 500,
-            border_linger_ms: 1500,
+            border_linger_ms: 5000,
             colour_tools: "#0072B2".into(),
             colour_hybrid: "#E69F00".into(),
             colour_agent: "#CC79A7".into(),
@@ -385,8 +385,10 @@ pub const RECORDING_FPS: std::ops::RangeInclusive<u8> = 1..=15;
 /// The narrowest and widest glow accepted (besides 0, off).
 pub const BORDER_PIXELS: std::ops::RangeInclusive<i32> = 2..=120;
 
-/// The longest lead and linger of the glow, in milliseconds.
+/// The longest lead of the glow, in milliseconds.
 pub const BORDER_MS_MAX: u64 = 2000;
+/// The longest the glow stays after an act or a capture, in milliseconds.
+pub const BORDER_LINGER_MAX: u64 = 15_000;
 
 impl Default for Server {
     fn default() -> Self {
@@ -846,12 +848,12 @@ impl Config {
             self.indicator.border_lead_ms = default;
         }
         let linger = self.indicator.border_linger_ms;
-        if linger > BORDER_MS_MAX {
+        if linger > BORDER_LINGER_MAX {
             let default = defaults.indicator.border_linger_ms;
             set_aside(
                 "indicator.border_linger_ms",
                 linger.to_string(),
-                format!("0 to {BORDER_MS_MAX}"),
+                format!("0 to {BORDER_LINGER_MAX}"),
                 default.to_string(),
             );
             self.indicator.border_linger_ms = default;
@@ -1242,13 +1244,13 @@ mod tests {
     #[test]
     fn the_action_glow_defaults_to_forty_pixels_and_has_bounds() {
         assert_eq!(Config::default().indicator.border_pixels, 40);
-        // The border is seen half a second before an act and stays half a second after it.
+        // The border is seen half a second before an act and stays five seconds after it.
         assert_eq!(
             (
                 Config::default().indicator.border_lead_ms,
                 Config::default().indicator.border_linger_ms
             ),
-            (500, 1500)
+            (500, 5000)
         );
         let still = Config::parse("[indicator]\nborder_lead_ms = 0\nborder_linger_ms = 0\n")
             .expect("0 is the old behaviour");
@@ -1269,7 +1271,10 @@ mod tests {
             assert!(c.warnings.is_empty(), "{ok}: {:?}", c.warnings);
         }
         for ms in [0, 2000] {
-            let text = format!("[indicator]\nborder_lead_ms = {ms}\nborder_linger_ms = {ms}\n");
+            let text = format!(
+                "[indicator]\nborder_lead_ms = {ms}\nborder_linger_ms = {linger}\n",
+                linger = ms * 15 / 2
+            );
             assert!(Config::parse(&text).expect("in range").warnings.is_empty());
         }
     }
@@ -1295,8 +1300,8 @@ mod tests {
                 "indicator.border_lead_ms = 2001",
             ),
             (
-                "[indicator]\nborder_linger_ms = 2001\n",
-                "indicator.border_linger_ms = 2001",
+                "[indicator]\nborder_linger_ms = 15001\n",
+                "indicator.border_linger_ms = 15001",
             ),
             (
                 "[recording]\nframes_per_second = 0\n",

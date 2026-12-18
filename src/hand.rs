@@ -206,16 +206,16 @@ impl Hand {
         }
     }
 
-    /// Reads a native control's text through AutoItX without activating its window.
-    /// `window` is an id returned by `windows_list`; `selector` uses AutoItX control syntax.
+    /// Reads a native control's text without activating its window.
+    /// `window` is an id returned by `windows_list`; `selector` is a control selector, as `windows_inspect` gives it.
     /// Every ending is a value: the text (with whether it was cut short) or the one cause that
     /// kept it from being read.
     pub fn control_text(
         &self,
         window: i64,
         selector: &str,
-    ) -> Result<win32::autoitx::ControlText, win32::autoitx::ControlTextError> {
-        win32::autoitx::control_text(win32::window::WindowId(window), selector)
+    ) -> Result<win32::grip::ControlText, win32::grip::ControlTextError> {
+        win32::grip::control_text(win32::window::WindowId(window), selector)
     }
 
     /// Restores the window (an id from `windows_list`) if minimized and puts it in front, then
@@ -383,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone on an interactive desktop"]
+    #[ignore = "starts a real engine and needs MOTUS_HOME; run alone on an interactive desktop"]
     fn hand_checks_writes_and_selects_without_the_pointer_and_reads_each_back() {
         let home = std::path::PathBuf::from(
             std::env::var_os("MOTUS_HOME")
@@ -405,7 +405,7 @@ mod tests {
                         .collect()
                 })
                 .unwrap_or_default();
-        let form = win32::autoitx::test_support::Window::form().expect("the form fixture");
+        let form = win32::grip::test_support::Window::form().expect("the form fixture");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
         for _ in 0..40 {
@@ -504,7 +504,7 @@ mod tests {
             "no sealed key in {}: pipe it to `motus ai key set` first",
             home.display()
         );
-        let form = win32::autoitx::test_support::Window::form().expect("the form fixture");
+        let form = win32::grip::test_support::Window::form().expect("the form fixture");
         let hand = Hand::start().expect("start the in-process Motus engine");
         let mut state = hand.state();
         for _ in 0..40 {
@@ -1795,13 +1795,15 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
                 .expect("MOTUS_HOME names a scratch folder for this test"),
         );
         std::fs::create_dir_all(&home).expect("create the scratch folder");
-        // The border as a person has it: its thickness, its lead and its linger are the defaults.
+        // The border as a person has it: its thickness, its lead are the defaults; the linger is short.
         std::fs::write(
             home.join("config.toml"),
             "[activity]
 resume_after_seconds = 5
 [recording]
 enabled = false
+[indicator]
+border_linger_ms = 1500
 ",
         )
         .expect("write the test configuration");
@@ -1846,6 +1848,9 @@ enabled = false
         std::thread::sleep(std::time::Duration::from_millis(2000));
         let held = hand.desktop.hold_border();
         let fourth = timed(200, 260);
+        // A capture in the middle of the operation does not put the border out (2026-12-18).
+        let taken = runtime.block_on(hand.capture(None, None, Some(200)));
+        assert!(matches!(taken, crate::CaptureOutcome::Taken { .. }));
         std::thread::sleep(std::time::Duration::from_millis(2500));
         let thinking = shown();
         let fifth = timed(260, 200);
@@ -2285,7 +2290,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
                 let taskbar = win32::window::find_by_class("Shell_TrayWnd");
                 let origin = taskbar.and_then(win32::window::frame);
                 let buttons: Vec<(String, [i32; 4])> = taskbar
-                    .and_then(|window| win32::autoitx::window_controls(window).ok())
+                    .and_then(|window| win32::grip::window_controls(window).ok())
                     .map_or_else(Vec::new, |all| {
                         all.controls
                             .into_iter()
@@ -2696,7 +2701,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
     }
 
     #[test]
-    #[ignore = "starts a real engine and needs MOTUS_HOME and the AutoItX DLL; run alone in the test VM"]
+    #[ignore = "starts a real engine and needs MOTUS_HOME; run alone in the test VM"]
     fn hand_presses_a_button_without_the_pointer_and_leaves_its_evidence() {
         let home = std::path::PathBuf::from(
             std::env::var_os("MOTUS_HOME")
@@ -2708,7 +2713,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             "[activity]\nresume_after_seconds = 5\n[indicator]\nborder_pixels = 0\n[recording]\nenabled = false\n",
         )
         .expect("write the test configuration");
-        let fixture = win32::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        let fixture = win32::grip::test_support::Window::dialog().expect("the dialog fixture");
         let hand = Hand::start().expect("start the in-process Motus engine");
         // Input seen shortly before the start pauses the engine: wait for it to be available.
         let mut state = hand.state();
@@ -2777,9 +2782,9 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
-    fn hand_reads_a_real_classic_control_with_autoitx() {
-        let fixture = win32::autoitx::test_support::EditControl::new("Motus Hand reaches AutoItX")
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
+    fn hand_reads_a_real_classic_control() {
+        let fixture = win32::grip::test_support::EditControl::new("Motus Hand reads a control")
             .expect("create hidden Edit fixture");
         let hand = Hand::start().expect("start the in-process Motus engine");
 
@@ -2787,15 +2792,15 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             hand.control_text(fixture.window_id(), "Edit1")
                 .expect("read Edit control")
                 .text,
-            "Motus Hand reaches AutoItX"
+            "Motus Hand reads a control"
         );
         assert_eq!(
             hand.control_text(fixture.window_id(), "Button1"),
-            Err(win32::autoitx::ControlTextError::ControlNotFound)
+            Err(win32::grip::ControlTextError::ControlNotFound)
         );
         assert_eq!(
             hand.control_text(0, "Edit1"),
-            Err(win32::autoitx::ControlTextError::WindowGone)
+            Err(win32::grip::ControlTextError::WindowGone)
         );
     }
 }

@@ -107,7 +107,6 @@ Optional: `ffmpeg` on `PATH` lets Motus keep an MP4 of each action.
 | What | Where |
 |---|---|
 | Configuration, the sealed credential, the local database | `%LOCALAPPDATA%\Motus` |
-| The AutoItX library a lone `motus.exe` unpacks | `%LOCALAPPDATA%\Motus\autoitx` |
 | The program, when installed by the script | `%LOCALAPPDATA%\Programs\Motus` |
 
 `motus config` prints the exact paths on your machine.

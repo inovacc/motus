@@ -275,7 +275,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
 name = "build"
-version = "0.3.6-rc.41"
+version = "0.3.6-rc.42"
 dependencies = [
  "anyhow",
  "serde",
@@ -386,7 +386,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli"
-version = "0.3.6-rc.41"
+version = "0.3.6-rc.42"
 dependencies = [
  "base64 0.22.1",
  "build",
@@ -1367,16 +1367,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "libloading"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
-dependencies = [
- "cfg-if",
- "windows-link 0.2.1",
-]
-
-[[package]]
 name = "libsqlite3-sys"
 version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1389,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "link"
-version = "0.3.6-rc.41"
+version = "0.3.6-rc.42"
 dependencies = [
  "anyhow",
  "hyper-util",
@@ -1559,7 +1549,7 @@ dependencies = [
 
 [[package]]
 name = "motus"
-version = "0.3.6-rc.41"
+version = "0.3.6-rc.42"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3247,9 +3237,8 @@ dependencies = [
 
 [[package]]
 name = "win32"
-version = "0.3.6-rc.41"
+version = "0.3.6-rc.42"
 dependencies = [
- "libloading",
  "sha2 0.10.9",
  "windows",
 ]

@@ -1,6 +1,6 @@
-//! A control's text read by Rust alone: the first capability on its way out of AutoItX.
+//! A control's text read by Rust alone: the reader, the finder and the acts behind `grip`.
 //!
-//! It answers the same question as [`crate::autoitx::control_text`] with the same types, for the
+//! It answers the same question as [`crate::grip::control_text`] with the same types, for the
 //! two selector forms that name a control by its class and its place among the controls of that
 //! class (`Edit1` and `[CLASS:Edit; INSTANCE:1]`) and for the ones that name it by its control id
 //! (`[ID:100]`, and an id with a class or an instance: `[CLASS:Edit; ID:100]`). Any other form (a
@@ -19,11 +19,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-use crate::autoitx::{ControlText, ControlTextError};
+use crate::grip::{ControlText, ControlTextError};
 use crate::window::WindowId;
 
 /// As AutoItX's read: one read carries at most 32 767 UTF-16 units.
-const TEXT_BUFFER_UNITS: usize = 32_768;
+pub(crate) const TEXT_BUFFER_UNITS: usize = 32_768;
 
 /// The class and the 1-based instance a selector may name, when it is one of the two forms read
 /// here. `SysListView322` reads two ways (`SysListView32` 2, `SysListView3` 22): every way is
@@ -31,6 +31,13 @@ const TEXT_BUFFER_UNITS: usize = 32_768;
 pub fn class_instance(selector: &str) -> Option<Vec<(String, usize)>> {
     let selector = selector.trim();
     if let Some(inner) = selector.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        // AutoIt writes the bare form in brackets too: `[CLASSNN:Edit1]`.
+        if let Some((key, value)) = inner.split_once(':')
+            && key.trim().eq_ignore_ascii_case("CLASSNN")
+            && !value.contains(['[', ';'])
+        {
+            return class_instance(value);
+        }
         let (mut class, mut instance) = (None, 1usize);
         for part in inner.split(';') {
             let (key, value) = part.split_once(':')?;
@@ -218,7 +225,7 @@ pub(crate) fn children(window: HWND) -> Vec<(HWND, String)> {
 /// is not a descendant of `window`. Read with `GetGUIThreadInfo`: nothing is activated and no
 /// input queue is attached (behaviour B5 of the specification).
 pub fn focused_classnn(window: WindowId) -> String {
-    crate::autoitx::readable_window(window)
+    crate::grip::readable_window(window)
         .map(focused_classnn_of)
         .unwrap_or_default()
 }
@@ -267,17 +274,17 @@ pub(crate) fn focused_child(window: HWND) -> Option<HWND> {
 pub type Mapped = (String, u32, Option<[i32; 4]>);
 
 /// The controls of `window` in the order Windows lists them, at most
-/// [`crate::autoitx::MAX_CONTROLS`], and whether there were more. Read-only, without AutoItX;
+/// [`crate::grip::MAX_CONTROLS`], and whether there were more. Read-only, without AutoItX;
 /// the checks of the AutoItX map come first and end the same way. Texts, states and items are
 /// not read here.
 pub fn window_map(window: WindowId) -> Result<(Vec<Mapped>, bool), ControlTextError> {
-    let hwnd = crate::autoitx::readable_window(window)?;
+    let hwnd = crate::grip::readable_window(window)?;
     let all = children(hwnd);
-    let more = all.len() > crate::autoitx::MAX_CONTROLS;
+    let more = all.len() > crate::grip::MAX_CONTROLS;
     let mut seen: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
     let mapped = all
         .into_iter()
-        .take(crate::autoitx::MAX_CONTROLS)
+        .take(crate::grip::MAX_CONTROLS)
         .map(|(control, class)| {
             let instance = seen.entry(class.to_ascii_lowercase()).or_insert(0);
             *instance += 1;
@@ -297,19 +304,19 @@ pub fn window_map(window: WindowId) -> Result<(Vec<Mapped>, bool), ControlTextEr
 /// window's own facts are not part of this map.
 pub fn window_controls(
     window: WindowId,
-) -> Result<(Vec<crate::autoitx::Control>, bool), ControlTextError> {
-    use crate::autoitx::{Control, Kind};
-    let hwnd = crate::autoitx::readable_window(window)?;
+) -> Result<(Vec<crate::grip::Control>, bool), ControlTextError> {
+    use crate::grip::{Control, Kind};
+    let hwnd = crate::grip::readable_window(window)?;
     let all = children(hwnd);
-    let more = all.len() > crate::autoitx::MAX_CONTROLS;
+    let more = all.len() > crate::grip::MAX_CONTROLS;
     let mut seen: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
     let controls = all
         .into_iter()
-        .take(crate::autoitx::MAX_CONTROLS)
+        .take(crate::grip::MAX_CONTROLS)
         .map(|(control, class)| {
             let instance = seen.entry(class.to_ascii_lowercase()).or_insert(0);
             *instance += 1;
-            let state = crate::autoitx::control_state(control, &class);
+            let state = crate::grip::control_state(control, &class);
             let text = if state.kind == Kind::Password {
                 Ok(ControlText {
                     text: String::new(),
@@ -340,7 +347,7 @@ pub fn control_text(
 ) -> Option<Result<ControlText, ControlTextError>> {
     Some(found(window, selector)?.and_then(|(_, control, class)| {
         // What a password field holds is never read (Codex on #348).
-        if crate::autoitx::control_state(control, &class).kind == crate::autoitx::Kind::Password {
+        if crate::grip::control_state(control, &class).kind == crate::grip::Kind::Password {
             return Ok(ControlText {
                 text: String::new(),
                 truncated: false,
@@ -374,16 +381,20 @@ fn found(
     window: WindowId,
     selector: &str,
 ) -> Option<Result<(HWND, HWND, String), ControlTextError>> {
-    let (ways, id, text, place) = (
+    let (ways, id, mut text, place) = (
         class_instance(selector).unwrap_or_default(),
         by_id(selector),
         by_text(selector),
         by_place(selector),
     );
+    // Bare words name a control by its text, as `OK` does in AutoIt.
+    if ways.is_empty() && !selector.trim_start().starts_with('[') && !selector.trim().is_empty() {
+        text = Some((None, selector.to_owned(), 1));
+    }
     if ways.is_empty() && id.is_none() && text.is_none() && place.is_none() {
         return None;
     }
-    Some(crate::autoitx::readable_window(window).and_then(|hwnd| {
+    Some(crate::grip::readable_window(window).and_then(|hwnd| {
         let controls = children(hwnd);
         // By position: of the controls of the class, when one is given, whose place in the
         // window's client area and whose size are the numbers asked, the one the instance names.
@@ -455,16 +466,16 @@ fn found(
 pub fn control_act(
     window: WindowId,
     selector: &str,
-    act: crate::autoitx::Act,
+    act: crate::grip::Act,
     value: Option<&str>,
-) -> Option<Result<crate::autoitx::Acted, crate::autoitx::ActError>> {
-    use crate::autoitx::{Act, ActError, Acted, Check, Kind, actions_of, control_state};
+) -> Option<Result<crate::grip::Acted, crate::grip::ActError>> {
+    use crate::grip::{Act, ActError, Acted, Check, Kind, actions_of, control_state};
     use windows::Win32::UI::WindowsAndMessaging::IsWindow;
     const BM_CLICK: u32 = 0x00F5;
     const WM_SETTEXT: u32 = 0x000C;
     if selector.is_empty()
         || selector.contains('\0')
-        || selector.encode_utf16().count() > crate::autoitx::MAX_SELECTOR_UNITS
+        || selector.encode_utf16().count() > crate::grip::MAX_SELECTOR_UNITS
     {
         return Some(Err(ActError::Window(ControlTextError::SelectorInvalid)));
     }
@@ -486,7 +497,7 @@ pub fn control_act(
     }
     // A press is Motus's own from the click to the look after it (M-79, B6).
     if act == Act::Press {
-        return Some(crate::autoitx::press_and_see(hwnd, control));
+        return Some(crate::grip::press_and_see(hwnd, control));
     }
     let wanted = value.unwrap_or("");
     let wide: Vec<u16> = wanted.encode_utf16().chain(Some(0)).collect();
@@ -536,7 +547,7 @@ pub fn control_act(
         }
         // An owner-drawn mark goes through UI Automation, as in the AutoItX act (BUG-031);
         // another takes a click, which tells its window as a person's click does.
-        if crate::autoitx::owner_drawn_control(control) {
+        if crate::grip::owner_drawn_control(control) {
             crate::uia::mark(control.0 as isize, on)
         } else {
             send(BM_CLICK, 0)
@@ -766,7 +777,7 @@ pub fn statusbar_text(window: WindowId, part: i32) -> Result<ControlText, Contro
             "status bar part {part}"
         )));
     }
-    let hwnd = crate::autoitx::readable_window(window)?;
+    let hwnd = crate::grip::readable_window(window)?;
     statusbar_text_of(hwnd, part)
 }
 
@@ -1104,7 +1115,7 @@ mod tests {
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
     fn a_tree_view_answers_as_the_vectors_say() {
-        let fixture = crate::autoitx::test_support::Window::lists().expect("the list fixture");
+        let fixture = crate::grip::test_support::Window::lists().expect("the list fixture");
         let tree = child(&fixture, 101);
         let ask = |command, path| tree_view(tree, command, path);
         assert_eq!(
@@ -1166,7 +1177,7 @@ mod tests {
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
         const LVM_SETITEMSTATE: u32 = 0x102B;
         const LVIS_SELECTED: u32 = 0x0002;
-        let fixture = crate::autoitx::test_support::Window::lists().expect("the list fixture");
+        let fixture = crate::grip::test_support::Window::lists().expect("the list fixture");
         let list = child(&fixture, 100);
         let ask = |command, one, two| list_view(list, command, one, two);
         assert_eq!(ask("GetItemCount", "", ""), Ok("2".to_owned()));
@@ -1291,7 +1302,7 @@ mod tests {
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
     fn a_status_bar_part_is_read_as_the_vectors_say() {
-        let fixture = crate::autoitx::test_support::Window::status_bar(&["one", "two", "three"])
+        let fixture = crate::grip::test_support::Window::status_bar(&["one", "two", "three"])
             .expect("the status bar fixture");
         let window = WindowId(fixture.window_id());
         let text = |part| statusbar_text(window, part).map(|read| read.text);
@@ -1320,7 +1331,7 @@ mod tests {
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
     fn a_window_without_a_status_bar_has_no_part() {
-        let fixture = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        let fixture = crate::grip::test_support::Window::dialog().expect("the dialog fixture");
         assert_eq!(
             statusbar_text(WindowId(fixture.window_id()), 1),
             Err(ControlTextError::ControlNotFound)
@@ -1328,7 +1339,7 @@ mod tests {
     }
 
     /// The handle of the fixture's child with `id`.
-    fn child(fixture: &crate::autoitx::test_support::Window, id: i32) -> HWND {
+    fn child(fixture: &crate::grip::test_support::Window, id: i32) -> HWND {
         use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
         let parent = HWND(fixture.window_id() as isize as *mut core::ffi::c_void);
         // SAFETY: a window of this process; a missing id gives an error.
@@ -1336,7 +1347,7 @@ mod tests {
     }
 
     /// The presses the fixture saw, once its thread has handled what was posted.
-    fn presses_after(fixture: &crate::autoitx::test_support::Window, at_least: usize) -> Vec<i32> {
+    fn presses_after(fixture: &crate::grip::test_support::Window, at_least: usize) -> Vec<i32> {
         for _ in 0..40 {
             if fixture.presses().len() >= at_least {
                 break;
@@ -1363,7 +1374,7 @@ mod tests {
             // SAFETY: an out-pointer to a local.
             unsafe { GetCursorPos(&mut at) }.ok().map(|()| (at.x, at.y))
         };
-        let fixture = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        let fixture = crate::grip::test_support::Window::dialog().expect("the dialog fixture");
         fixture.show().expect("shown");
         let ok = child(&fixture, 1);
         assert!(matches!(
@@ -1399,7 +1410,7 @@ mod tests {
         use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
         const WM_MOUSEMOVE: u32 = 0x0200;
         const MK_LBUTTON: usize = 0x0001;
-        let fixture = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        let fixture = crate::grip::test_support::Window::dialog().expect("the dialog fixture");
         fixture.show().expect("shown");
         let ok = child(&fixture, 1);
         let target = ok.0 as isize;
@@ -1433,7 +1444,7 @@ mod tests {
     fn two_clicks_on_a_check_box_toggle_it_twice() {
         use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
         const BM_GETCHECK: u32 = 0x00F0;
-        let fixture = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let fixture = crate::grip::test_support::Window::form().expect("the form fixture");
         fixture.show().expect("shown");
         let agree = child(&fixture, 101);
         assert!(matches!(
@@ -1450,7 +1461,7 @@ mod tests {
         let state = unsafe { SendMessageW(agree, BM_GETCHECK, None, None) };
         assert_eq!(state.0, 0, "unchecked, as before");
     }
-    use crate::autoitx::test_support::EditControl;
+    use crate::grip::test_support::EditControl;
 
     #[test]
     fn a_selector_by_class_and_instance_is_read_and_any_other_form_is_not() {
@@ -1498,7 +1509,7 @@ mod tests {
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
     fn the_focused_control_is_named_by_class_and_instance() {
-        use crate::autoitx::test_support::Window;
+        use crate::grip::test_support::Window;
         let fixture = Window::edits().expect("the two-edit fixture");
         let window = WindowId(fixture.window_id());
         fixture.focus(105);
@@ -1523,7 +1534,7 @@ mod tests {
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
     fn a_window_never_focused_has_no_focused_control() {
-        use crate::autoitx::test_support::Window;
+        use crate::grip::test_support::Window;
         let fixture = Window::edits().expect("the two-edit fixture");
         assert_eq!(focused_classnn(WindowId(fixture.window_id())), "");
         assert_eq!(focused_classnn(WindowId(1)), "");
@@ -1559,7 +1570,7 @@ mod tests {
             control_text(window, "[TEXT:ok]"),
             Some(Err(ControlTextError::ControlNotFound))
         );
-        // A form this reader does not know goes to AutoItX.
+        // A form this reader does not know.
         assert_eq!(control_text(window, "[REGEXPCLASS:Ed.*]"), None);
         assert_eq!(
             control_text(WindowId(1), "Edit1"),
@@ -1599,7 +1610,7 @@ mod tests {
         ] {
             assert_eq!(by_id(other), None, "{other}");
         }
-        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let form = crate::grip::test_support::Window::form().expect("the form fixture");
         let window = WindowId(form.window_id());
         // The form's edit is id 100 and its check box is id 101.
         assert_eq!(
@@ -1618,8 +1629,11 @@ mod tests {
             control_text(window, "[ID:100]"),
             control_text(window, "Edit1")
         );
-        // With a class and with an instance; a number alone is left to AutoItX.
-        assert_eq!(control_text(window, "100"), None);
+        // With a class and with an instance; a number alone is not read.
+        assert_eq!(
+            control_text(window, "100"),
+            Some(Err(ControlTextError::ControlNotFound))
+        );
         assert_eq!(
             control_text(window, "[CLASS:Edit; ID:100]")
                 .unwrap()
@@ -1751,7 +1765,7 @@ mod tests {
         if std::env::var_os(HOST).is_none() {
             return;
         }
-        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let form = crate::grip::test_support::Window::form().expect("the form fixture");
         println!("FORM {}", form.window_id());
         let _ = std::io::stdout().flush();
         // Until the input closes, and never more than a minute: a reader that went away without
@@ -1847,65 +1861,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
-    fn the_rust_reader_and_autoitx_answer_the_same_on_a_form_of_another_process() {
-        let hosted = Hosted::form();
-        let mut differ: Vec<String> = Vec::new();
-        // The password edit (Edit2, id 103) is not read.
-        for selector in [
-            "Edit1",
-            "Button1",
-            "Button2",
-            "[CLASS:Edit; INSTANCE:1]",
-            "[CLASS:Button; INSTANCE:1]",
-            "[ID:100]",
-            "[ID:101]",
-            "[ID:102]",
-            "[ID:999]",
-            "[CLASS:Button; ID:100]",
-            "[ID:100; INSTANCE:2]",
-            "[TEXT:Agree]",
-            "[CLASS:Button; TEXT:Agree]",
-            "[CLASS:Edit; TEXT:Agree]",
-            "[TEXT:old]",
-            "[TEXT:agree]",
-            "[TEXT:Agr]",
-            "[TEXT:nothing here]",
-            "[TEXT:Agree; INSTANCE:2]",
-            // By position. The place of the password edit (Y:100) is not asked.
-            "[X:10; Y:10]",
-            "[X:10; Y:40]",
-            "[CLASS:Button; X:10; Y:40]",
-            "[X:10; Y:10; W:200; H:24]",
-            "[X:11; Y:10]",
-            "[CLASS:Edit; X:10; Y:40]",
-            "[X:10; Y:10; W:201]",
-            "[Y:40]",
-            "[W:200; H:24]",
-            "[W:200; H:24; INSTANCE:2]",
-        ] {
-            let (rust, autoitx) = (
-                control_text(hosted.window, selector).expect("a form the Rust reader knows"),
-                crate::autoitx::control_text(hosted.window, selector),
-            );
-            if rust != autoitx {
-                differ.push(format!("{selector}: rust {rust:?}, autoitx {autoitx:?}"));
-            }
-        }
-        assert!(
-            differ.is_empty(),
-            "across processes the readers differ on: {}",
-            differ.join(" | ")
-        );
-    }
-
-    #[test]
     #[cfg_attr(
         motus_ci,
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
     fn the_rust_map_lists_the_controls_of_the_form_with_their_places() {
-        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let form = crate::grip::test_support::Window::form().expect("the form fixture");
         let (map, more) = window_map(WindowId(form.window_id())).expect("the map");
         assert!(!more);
         assert_eq!(map[0], ("Edit".to_owned(), 1, Some([10, 10, 210, 34])));
@@ -1922,30 +1883,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
-    fn the_rust_map_and_the_autoitx_map_list_the_same_controls_at_the_same_places() {
-        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
-        let hosted = Hosted::form();
-        for window in [WindowId(form.window_id()), hosted.window] {
-            let (rust, more) = window_map(window).expect("the Rust map");
-            let autoitx = crate::autoitx::window_controls(window).expect("the AutoItX map");
-            let theirs: Vec<Mapped> = autoitx
-                .controls
-                .iter()
-                .map(|c| (c.class.clone(), c.instance, c.position))
-                .collect();
-            assert_eq!(rust, theirs);
-            assert_eq!(more, autoitx.truncated);
-        }
-    }
-
-    #[test]
     #[cfg_attr(
         motus_ci,
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
     fn the_rust_map_gives_each_control_its_state_and_text_and_no_password() {
-        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        let form = crate::grip::test_support::Window::form().expect("the form fixture");
         let (controls, more) = window_controls(WindowId(form.window_id())).expect("the map");
         assert!(!more);
         let edit = &controls[0];
@@ -1966,69 +1909,11 @@ mod tests {
             .iter()
             .find(|c| {
                 c.state
-                    .is_some_and(|s| s.kind == crate::autoitx::Kind::Password)
+                    .is_some_and(|s| s.kind == crate::grip::Kind::Password)
             })
             .expect("the password edit");
         assert_eq!(password.text.as_ref().map(|t| t.text.as_str()), Ok(""));
         assert!(controls.iter().all(|c| c.items.is_none()));
-    }
-
-    #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
-    fn the_rust_map_and_the_autoitx_map_give_the_same_rows() {
-        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
-        let hosted = Hosted::form();
-        for window in [WindowId(form.window_id()), hosted.window] {
-            let (rust, more) = window_controls(window).expect("the Rust map");
-            let autoitx = crate::autoitx::window_controls(window).expect("the AutoItX map");
-            // What a list or a tree holds is not read by the Rust map.
-            let theirs: Vec<crate::autoitx::Control> = autoitx
-                .controls
-                .into_iter()
-                .map(|mut c| {
-                    c.items = None;
-                    c
-                })
-                .collect();
-            let differ: Vec<String> = rust
-                .iter()
-                .zip(&theirs)
-                .filter(|(ours, theirs)| ours != theirs)
-                .map(|(ours, theirs)| format!("rust {ours:?} autoitx {theirs:?}"))
-                .collect();
-            assert!(
-                differ.is_empty() && rust.len() == theirs.len(),
-                "the maps differ ({} and {} rows): {}",
-                rust.len(),
-                theirs.len(),
-                differ.join(" | ")
-            );
-            assert_eq!(more, autoitx.truncated);
-        }
-    }
-
-    /// The acts both sides make in the tests: a selector, the act and its value.
-    fn acts() -> Vec<(&'static str, crate::autoitx::Act, Option<&'static str>)> {
-        use crate::autoitx::Act;
-        vec![
-            ("[ID:101]", Act::Uncheck, None),
-            ("[ID:101]", Act::Check, None),
-            ("[ID:101]", Act::Check, None),
-            ("[ID:101]", Act::Uncheck, None),
-            ("[ID:100]", Act::SetText, Some("written by an act")),
-            ("[ID:100]", Act::SetText, Some("")),
-            ("[CLASS:Edit; INSTANCE:1]", Act::SetText, Some("á 你 ✓")),
-            // What a control does not take, and what is not there.
-            ("[ID:100]", Act::Check, None),
-            ("[ID:101]", Act::SetText, Some("no")),
-            ("[ID:999]", Act::Check, None),
-            // The combo: an option, the beginning of one in another case, one it does not have, a control that is no list.
-            ("[ID:102]", Act::Select, Some("Green")),
-            ("[ID:102]", Act::Select, Some("bl")),
-            ("[ID:102]", Act::Select, Some("Yellow")),
-            ("[CLASS:ComboBox; INSTANCE:1]", Act::Select, Some("Red")),
-            ("[ID:100]", Act::Select, Some("Red")),
-        ]
     }
 
     #[test]
@@ -2037,8 +1922,8 @@ mod tests {
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
     fn the_rust_acts_check_uncheck_and_write_and_read_the_control_back() {
-        use crate::autoitx::{Act, ActError, Acted, Check};
-        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
+        use crate::grip::{Act, ActError, Acted, Check};
+        let form = crate::grip::test_support::Window::form().expect("the form fixture");
         let window = WindowId(form.window_id());
         let done = Ok(Acted {
             window_open: true,
@@ -2100,7 +1985,7 @@ mod tests {
             "Green"
         );
         // A press is Motus's own now (M-79): a check box does not take one. An unknown selector
-        // form is still AutoItX's.
+        // form is not read.
         assert!(matches!(
             control_act(window, "[ID:101]", Act::Press, None),
             Some(Err(ActError::NotAvailable { .. }))
@@ -2108,115 +1993,6 @@ mod tests {
         assert_eq!(
             control_act(window, "[REGEXPCLASS:Ed.*]", Act::Check, None),
             None
-        );
-    }
-
-    #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
-    fn the_rust_acts_and_the_autoitx_acts_answer_the_same_and_leave_the_same_form() {
-        let ours = crate::autoitx::test_support::Window::form().expect("a form for the Rust acts");
-        let theirs =
-            crate::autoitx::test_support::Window::form().expect("a form for the AutoItX acts");
-        let (ours, theirs) = (WindowId(ours.window_id()), WindowId(theirs.window_id()));
-        let mut differ: Vec<String> = Vec::new();
-        for (selector, act, value) in acts() {
-            let rust = control_act(ours, selector, act, value).expect("an act the Rust side makes");
-            let autoitx = crate::autoitx::control_act_with(theirs, selector, act, value);
-            if rust != autoitx {
-                differ.push(format!(
-                    "{selector} {}: rust {rust:?}, autoitx {autoitx:?}",
-                    act.name()
-                ));
-            }
-            let (left, right) = (
-                window_controls(ours).unwrap().0,
-                window_controls(theirs).unwrap().0,
-            );
-            if left != right {
-                differ.push(format!("after {selector} {}: the forms differ", act.name()));
-            }
-        }
-        assert!(
-            differ.is_empty(),
-            "the acts differ on: {}",
-            differ.join(" | ")
-        );
-    }
-
-    #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
-    fn the_rust_reader_and_autoitx_answer_the_same_on_the_fixtures() {
-        for text in [
-            "",
-            "plain",
-            "two\r\nlines",
-            "á 你 ✓ unicode",
-            &"x".repeat(5000),
-        ] {
-            let fixture = EditControl::new(text).expect("the Edit fixture");
-            let window = WindowId(fixture.window_id());
-            for selector in ["Edit1", "[CLASS:Edit; INSTANCE:1]", "Edit2", "Button1"] {
-                assert_eq!(
-                    control_text(window, selector).expect("a form the Rust reader knows"),
-                    crate::autoitx::control_text(window, selector),
-                    "{selector} on {:?}",
-                    text.chars().take(20).collect::<String>()
-                );
-            }
-        }
-        assert_eq!(
-            control_text(WindowId(1), "Edit1").unwrap(),
-            crate::autoitx::control_text(WindowId(1), "Edit1")
-        );
-        // By id, on the form: the edit, the check box, the list, and an id no control has.
-        let form = crate::autoitx::test_support::Window::form().expect("the form fixture");
-        let window = WindowId(form.window_id());
-        let mut differ: Vec<String> = Vec::new();
-        for selector in [
-            "[ID:100]",
-            "[ID:101]",
-            "[ID:102]",
-            "[ID:999]",
-            "[CLASS:Edit; ID:100]",
-            "[CLASS:Button; ID:101]",
-            "[CLASS:Button; ID:100]",
-            "[ID:100; INSTANCE:1]",
-            "[ID:100; INSTANCE:2]",
-            "[ID:101; INSTANCE:1]",
-            "[CLASS:Edit; ID:100; INSTANCE:2]",
-            // By text. The password edit's text is not asked.
-            "[TEXT:Agree]",
-            "[CLASS:Button; TEXT:Agree]",
-            "[CLASS:Edit; TEXT:Agree]",
-            "[TEXT:old]",
-            "[TEXT:agree]",
-            "[TEXT:Agr]",
-            "[TEXT:nothing here]",
-            "[TEXT:Agree; INSTANCE:2]",
-            // By position. The place of the password edit (Y:100) is not asked.
-            "[X:10; Y:10]",
-            "[X:10; Y:40]",
-            "[CLASS:Button; X:10; Y:40]",
-            "[X:10; Y:10; W:200; H:24]",
-            "[X:11; Y:10]",
-            "[CLASS:Edit; X:10; Y:40]",
-            "[X:10; Y:10; W:201]",
-            "[Y:40]",
-            "[W:200; H:24]",
-            "[W:200; H:24; INSTANCE:2]",
-        ] {
-            let (rust, autoitx) = (
-                control_text(window, selector).expect("a form the Rust reader knows"),
-                crate::autoitx::control_text(window, selector),
-            );
-            if rust != autoitx {
-                differ.push(format!("{selector}: rust {rust:?}, autoitx {autoitx:?}"));
-            }
-        }
-        assert!(
-            differ.is_empty(),
-            "the readers differ on: {}",
-            differ.join(" | ")
         );
     }
 }

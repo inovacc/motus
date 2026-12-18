@@ -216,9 +216,9 @@ pub fn window_brief(window: Option<WindowId>) -> Value {
 /// debug part of the evidence record: class, instance, selector, position, and when the control
 /// has a handle its id, kind and flags. A password field carries `text_withheld` and no text.
 ///
-/// It names its reader (`autoitx`). With a state it also carries what can be done with it (`actions`, or `no_action_reason`)
+/// It names its reader (`win32`). With a state it also carries what can be done with it (`actions`, or `no_action_reason`)
 /// and, in a dialog, the `role` of a standard button.
-pub fn control_row(c: &win32::autoitx::Control, dialog: bool) -> Value {
+pub fn control_row(c: &win32::grip::Control, dialog: bool) -> Value {
     control_row_of(c, dialog)
 }
 
@@ -261,10 +261,10 @@ pub fn element_row(e: &win32::uia::Element) -> Value {
     row
 }
 
-fn control_row_of(c: &win32::autoitx::Control, dialog: bool) -> Value {
+fn control_row_of(c: &win32::grip::Control, dialog: bool) -> Value {
     let mut row = json!({
         // Who read this row; an `elements` row of the window map says `uia`.
-        "reader": "autoitx",
+        "reader": "win32",
         "class": c.class,
         "instance": c.instance,
         "selector": c.selector,
@@ -274,7 +274,7 @@ fn control_row_of(c: &win32::autoitx::Control, dialog: bool) -> Value {
     });
     let mut password = false;
     if let Some(s) = c.state {
-        password = s.kind == win32::autoitx::Kind::Password;
+        password = s.kind == win32::grip::Kind::Password;
         row["id"] = json!(s.id);
         row["kind"] = json!(s.kind.name());
         row["visible"] = json!(s.visible);
@@ -288,10 +288,10 @@ fn control_row_of(c: &win32::autoitx::Control, dialog: bool) -> Value {
         if let Some(check) = s.check {
             row["check"] = json!(check.name());
         }
-        if let Some(role) = win32::autoitx::role_of(dialog, &s) {
+        if let Some(role) = win32::grip::role_of(dialog, &s) {
             row["role"] = json!(role);
         }
-        match win32::autoitx::actions_of(&s) {
+        match win32::grip::actions_of(&s) {
             Ok(actions) => row["actions"] = json!(actions),
             Err(why) => {
                 row["actions"] = json!([]);
@@ -299,7 +299,7 @@ fn control_row_of(c: &win32::autoitx::Control, dialog: bool) -> Value {
             }
         }
     }
-    use win32::autoitx::{Items, Kind};
+    use win32::grip::{Items, Kind};
     match &c.items {
         Some(Items::List {
             row_count,
@@ -350,7 +350,7 @@ pub fn window_debug(window: Option<WindowId>) -> Value {
         return json!({ "code": "no_window", "detail": "no window was in front" });
     };
     let info = win32::window::window_info(id);
-    let controls = match win32::autoitx::window_controls(id) {
+    let controls = match win32::grip::window_controls(id) {
         Ok(listed) => json!({
             "code": crate::code::OK,
             "truncated": listed.truncated,
@@ -657,9 +657,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     fn debug_lists_the_controls_of_the_window_in_control() {
-        let fixture = win32::autoitx::test_support::EditControl::new("seen in debug")
+        let fixture = win32::grip::test_support::EditControl::new("seen in debug")
             .expect("create hidden Edit fixture");
         let told = window_debug(Some(WindowId(fixture.window_id())));
         assert_eq!(told["listed"], false, "the fixture is hidden");

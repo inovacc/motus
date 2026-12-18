@@ -1,31 +1,18 @@
-//! Small safe boundary around AutoItX's HWND-based control text API.
-//!
-//! Set `MOTUS_AUTOITX_DLL` to the absolute path of `AutoItX3_x64.dll` or
-//! `AutoItX3.dll`. Motus loads the DLL on the first call and keeps it loaded.
+//! The controls of native windows, read and acted on by Motus itself: what a control is, what can
+//! be done with it, and how a read or an act ends. The selectors are those AutoIt made known
+//! (`Edit1`, `[CLASS:Edit; INSTANCE:1]`); no AutoIt library is loaded or carried (M-79).
 //!
 //! Every way a read can end is a value of this module: [`ControlText`] when a text came back
 //! (empty and cut-short included) and one [`ControlTextError`] variant per cause when none did.
 //! Nothing is reported as free text alone; [`ControlTextError::code`] is the fixed word a caller
 //! branches on.
 
-use std::ffi::{OsStr, OsString};
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
-
-use libloading::Library;
-use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{IsHungAppWindow, IsWindow};
-use windows::core::{PCWSTR, PWSTR};
 
 use crate::window::WindowId;
 
-static LIBRARY: OnceLock<Mutex<Option<Library>>> = OnceLock::new();
 pub(crate) const MAX_SELECTOR_UNITS: usize = 1024;
-const TEXT_BUFFER_UNITS: usize = 32_768;
-const X86_DLL_SHA256: &str = "f6eaf5f179759a42b330af96b822de259437a8dfe7a241576d8f70b558ed8627";
-const X64_DLL_SHA256: &str = "5330debd46771f496f32d951dc933edda75498d7a929d3ca57494d8646e8db8e";
 
 /// The text of a control that was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +26,7 @@ pub struct ControlText {
 
 /// Why a control's text was not read. One variant per cause; none of them sent anything to the
 /// window except [`ControlTextError::ControlNotFound`] and [`ControlTextError::ControlUnreadable`],
-/// which are what AutoItX answered.
+/// which are what the window answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlTextError {
     /// The selector is empty, holds a NUL, or is longer than 1024 UTF-16 units.
@@ -51,21 +38,6 @@ pub enum ControlTextError {
     /// The window belongs to a process at a higher integrity level, or one that cannot be
     /// inspected: Windows does not let this process read its controls.
     ElevatedWindow,
-    /// The library is not beside the Motus program and `MOTUS_AUTOITX_DLL` names no other copy.
-    NotConfigured,
-    /// `MOTUS_AUTOITX_DLL` is not an absolute path to `AutoItX3.dll` or `AutoItX3_x64.dll`.
-    Misconfigured(String),
-    /// The configured DLL does not exist or cannot be read.
-    DllMissing(String),
-    /// The DLL is not the pinned AutoItX 3.3.18.0 build (SHA-256 differs).
-    DllUntrusted {
-        expected: &'static str,
-        actual: String,
-    },
-    /// Windows would not load the DLL (wrong architecture, blocked, damaged).
-    LoadFailed(String),
-    /// The DLL loaded but lacks a function this module calls.
-    Incompatible(&'static str),
     /// The window has no control the selector names.
     ControlNotFound,
     /// The control exists and its text could not be read (the error code, or 0).
@@ -84,12 +56,6 @@ impl ControlTextError {
             Self::WindowGone => "window_gone",
             Self::WindowNotResponding => "window_not_responding",
             Self::ElevatedWindow => "elevated_window",
-            Self::NotConfigured => "autoitx_not_configured",
-            Self::Misconfigured(_) => "autoitx_misconfigured",
-            Self::DllMissing(_) => "autoitx_dll_missing",
-            Self::DllUntrusted { .. } => "autoitx_dll_untrusted",
-            Self::LoadFailed(_) => "autoitx_load_failed",
-            Self::Incompatible(_) => "autoitx_incompatible",
             Self::ControlNotFound => "control_not_found",
             Self::ControlUnreadable(_) => "control_unreadable",
             Self::Unsupported(_) => "unsupported",
@@ -98,17 +64,11 @@ impl ControlTextError {
     }
 
     /// Every code [`ControlTextError::code`] can return, for the callers that publish the list.
-    pub const CODES: [&'static str; 14] = [
+    pub const CODES: [&'static str; 8] = [
         "invalid",
         "window_gone",
         "window_not_responding",
         "elevated_window",
-        "autoitx_not_configured",
-        "autoitx_misconfigured",
-        "autoitx_dll_missing",
-        "autoitx_dll_untrusted",
-        "autoitx_load_failed",
-        "autoitx_incompatible",
         "control_not_found",
         "control_unreadable",
         "unsupported",
@@ -139,20 +99,6 @@ impl std::fmt::Display for ControlTextError {
                 f,
                 "the window belongs to an elevated process; Windows does not let Motus read its controls"
             ),
-            Self::NotConfigured => {
-                write!(
-                    f,
-                    "this Motus carries no AutoItX library and none is beside it; name a copy with MOTUS_AUTOITX_DLL"
-                )
-            }
-            Self::Misconfigured(why) => write!(f, "MOTUS_AUTOITX_DLL {why}"),
-            Self::DllMissing(why) => write!(f, "the AutoItX DLL cannot be read: {why}"),
-            Self::DllUntrusted { expected, actual } => write!(
-                f,
-                "AutoItX DLL hash mismatch for version 3.3.18.0 (expected {expected}, got {actual})"
-            ),
-            Self::LoadFailed(why) => write!(f, "could not load AutoItX: {why}"),
-            Self::Incompatible(symbol) => write!(f, "AutoItX is missing {symbol}"),
             Self::ControlNotFound => write!(f, "the window has no control that the selector names"),
             Self::ControlUnreadable(error) => {
                 write!(f, "the control text could not be read (error {error})")
@@ -170,11 +116,11 @@ impl std::error::Error for ControlTextError {}
 
 /// Reads a control's text from the window identified by a `windows_list` id.
 ///
-/// The selector uses AutoItX's control identifier syntax, such as `Edit1` or
+/// The selector is a control identifier, such as `Edit1` or
 /// `[CLASS:Edit; INSTANCE:1]`. This is a read-only call and does not activate the window.
 ///
 /// The checks run in a fixed order, cheapest and most specific to the request first: the
-/// selector, then the window (exists, answers, is not elevated), then the DLL, then the control.
+/// selector, then the window (exists, answers, is not elevated), then the control.
 pub fn control_text(window: WindowId, selector: &str) -> Result<ControlText, ControlTextError> {
     if selector.is_empty()
         || selector.contains('\0')
@@ -182,12 +128,8 @@ pub fn control_text(window: WindowId, selector: &str) -> Result<ControlText, Con
     {
         return Err(ControlTextError::SelectorInvalid);
     }
-    let hwnd = readable_window(window)?;
-    // Motus's own reader first (M-79); AutoItX only for a selector form it does not know.
-    if let Some(read) = crate::control::control_text(window, selector) {
-        return read;
-    }
-    with_library(|dll| read_control(dll, hwnd, selector))
+    readable_window(window)?;
+    crate::control::control_text(window, selector).unwrap_or_else(|| Err(selector_form(selector)))
 }
 
 /// One control of a window, as AutoItX names and places it.
@@ -487,7 +429,7 @@ pub enum ActError {
     /// The combo or list box has no option that begins with the value; its selection is as it
     /// was.
     OptionNotFound,
-    /// AutoItX reported that it did not send the act.
+    /// The act could not be sent.
     NotDone,
     /// The act was sent and the control, read back, does not hold what was asked for.
     NotReached,
@@ -538,7 +480,7 @@ impl std::fmt::Display for ActError {
             Self::OptionNotFound => f.write_str(
                 "no option of the control begins with the value; its selection is as it was",
             ),
-            Self::NotDone => f.write_str("AutoItX did not send the act to the control"),
+            Self::NotDone => f.write_str("Motus could not send the act to the control"),
             Self::NotReached => f.write_str(
                 "the act was sent and the control, read back, does not hold what was asked for",
             ),
@@ -659,13 +601,9 @@ pub fn control_act_with(
     {
         return Err(ActError::Window(ControlTextError::SelectorInvalid));
     }
-    let hwnd = readable_window(window).map_err(ActError::Window)?;
-    // Motus's own act first (M-79, behaviours B3 and B7); AutoItX only for a press and for a
-    // selector form Motus does not know.
-    if let Some(acted) = crate::control::control_act(window, selector, act, value) {
-        return acted;
-    }
-    with_library(|dll| Ok(act_on(dll, hwnd, selector, act, value))).map_err(ActError::Window)?
+    readable_window(window).map_err(ActError::Window)?;
+    crate::control::control_act(window, selector, act, value)
+        .unwrap_or_else(|| Err(ActError::Window(selector_form(selector))))
 }
 
 /// Presses the push button `control` of the window `hwnd` with Motus's own click (B6) and says
@@ -720,146 +658,6 @@ pub(crate) fn press_and_see(hwnd: HWND, control: HWND) -> Result<Acted, ActError
         second_way: true,
         password: false,
     })
-}
-
-fn act_on(
-    dll: &Library,
-    hwnd: HWND,
-    selector: &str,
-    act: Act,
-    value: Option<&str>,
-) -> Result<Acted, ActError> {
-    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
-    use windows::core::w;
-    let incompatible = |name| ActError::Window(ControlTextError::Incompatible(name));
-    let wide: Vec<u16> = OsStr::new(selector).encode_wide().chain(Some(0)).collect();
-    // SAFETY: the signatures match AutoItX3_DLL.h; the strings are NUL-terminated and outlive the
-    // calls; the handles are the live ones just looked up.
-    unsafe {
-        let get_control = dll
-            .get::<unsafe extern "system" fn(HWND, PCWSTR) -> HWND>(b"AU3_ControlGetHandle\0")
-            .map_err(|_| incompatible("AU3_ControlGetHandle"))?;
-        let control = get_control(hwnd, PCWSTR(wide.as_ptr()));
-        if control.0.is_null() {
-            return Err(ActError::Window(if IsWindow(Some(hwnd)).as_bool() {
-                ControlTextError::ControlNotFound
-            } else {
-                ControlTextError::WindowGone
-            }));
-        }
-        let mut name = [0u16; 256];
-        let length = usize::try_from(GetClassNameW(control, &mut name)).unwrap_or(0);
-        let class = String::from_utf16_lossy(&name[..length.min(name.len())]);
-        let state = control_state(control, &class);
-        match actions_of(&state) {
-            Err("hidden") => return Err(ActError::Hidden),
-            Err("disabled") => return Err(ActError::Disabled),
-            Ok(actions) if actions.contains(&act.name()) => {}
-            Ok(_) | Err(_) => {
-                return Err(ActError::NotAvailable {
-                    kind: state.kind.name(),
-                    act: act.name(),
-                });
-            }
-        }
-        let get_text = dll
-            .get::<unsafe extern "system" fn(HWND, HWND, PWSTR, i32)>(
-                b"AU3_ControlGetTextByHandle\0",
-            )
-            .map_err(|_| incompatible("AU3_ControlGetTextByHandle"))?;
-        let set_text = dll
-            .get::<unsafe extern "system" fn(HWND, HWND, PCWSTR) -> i32>(
-                b"AU3_ControlSetTextByHandle\0",
-            )
-            .map_err(|_| incompatible("AU3_ControlSetTextByHandle"))?;
-        let control_command = dll
-            .get::<unsafe extern "system" fn(HWND, HWND, PCWSTR, PCWSTR, PWSTR, i32)>(
-                b"AU3_ControlCommandByHandle\0",
-            )
-            .map_err(|_| incompatible("AU3_ControlCommandByHandle"))?;
-        let get_error = dll
-            .get::<unsafe extern "C" fn() -> i32>(b"AU3_error\0")
-            .map_err(|_| incompatible("AU3_error"))?;
-        let wanted = value.unwrap_or("");
-        let wanted_wide: Vec<u16> = wanted.encode_utf16().chain(Some(0)).collect();
-        let mut answer = vec![0u16; 1024];
-        let size = i32::try_from(answer.len()).unwrap_or(i32::MAX);
-        // One AutoItX control command; gives AutoItX's error flag (0 is done).
-        let command = |name: PCWSTR, extra: PCWSTR, answer: &mut Vec<u16>| {
-            answer.fill(0);
-            control_command(hwnd, control, name, extra, PWSTR(answer.as_mut_ptr()), size);
-            get_error()
-        };
-        let sent = match act {
-            // A press is Motus's own from the click to the look after it (M-79 O9, B6).
-            Act::Press => return press_and_see(hwnd, control),
-            // An owner-drawn check box or radio button takes its mark through UI Automation:
-            // it does not answer the button messages AutoItX's command uses (BUG-031).
-            Act::Check | Act::Uncheck if owner_drawn_control(control) => {
-                crate::uia::mark(control.0 as isize, act == Act::Check)
-            }
-            Act::Check => command(w!("Check"), w!(""), &mut answer) == 0,
-            Act::Uncheck => command(w!("UnCheck"), w!(""), &mut answer) == 0,
-            Act::SetText => set_text(hwnd, control, PCWSTR(wanted_wide.as_ptr())) == 1,
-            Act::Select => {
-                if command(
-                    w!("SelectString"),
-                    PCWSTR(wanted_wide.as_ptr()),
-                    &mut answer,
-                ) != 0
-                {
-                    return Err(ActError::OptionNotFound);
-                }
-                true
-            }
-        };
-        if !sent {
-            return Err(ActError::NotDone);
-        }
-        // The act is delivered through the window's message queue: give it a moment.
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        if !IsWindow(Some(hwnd)).as_bool() {
-            return Ok(Acted {
-                window_open: false,
-                change_seen: true,
-                second_way: false,
-                password: false,
-            });
-        }
-        // Read the control back: what was asked for is what it now holds.
-        let reached = match act {
-            // Answered above, by `press_and_see`.
-            Act::Press => true,
-            Act::Check => control_state(control, &class).check == Some(Check::Checked),
-            Act::Uncheck => control_state(control, &class).check == Some(Check::Unchecked),
-            // A password field's text is never read, also not to check it.
-            Act::SetText if state.kind == Kind::Password => true,
-            Act::SetText => {
-                let mut buffer = vec![0u16; TEXT_BUFFER_UNITS];
-                let units = i32::try_from(buffer.len()).unwrap_or(i32::MAX);
-                get_text(hwnd, control, PWSTR(buffer.as_mut_ptr()), units);
-                let read = text_of(&buffer);
-                read.text == wanted || (read.truncated && wanted.starts_with(&read.text))
-            }
-            // AutoItX selects the first option that begins with the text, whatever its case.
-            Act::Select => {
-                command(w!("GetCurrentSelection"), w!(""), &mut answer) == 0
-                    && text_of(&answer)
-                        .text
-                        .to_lowercase()
-                        .starts_with(&wanted.to_lowercase())
-            }
-        };
-        if !reached {
-            return Err(ActError::NotReached);
-        }
-        Ok(Acted {
-            window_open: true,
-            change_seen: true,
-            second_way: false,
-            password: state.kind == Kind::Password,
-        })
-    }
 }
 
 /// The role of a dialog's standard button, from the control id Windows fixes for it (`IDOK` is
@@ -1251,103 +1049,14 @@ pub(crate) fn readable_window(window: WindowId) -> Result<HWND, ControlTextError
     Ok(hwnd)
 }
 
-/// Runs `work` with the AutoItX library, loading and checking it on the first call.
-fn with_library<T>(
-    work: impl FnOnce(&Library) -> Result<T, ControlTextError>,
-) -> Result<T, ControlTextError> {
-    let mutex = LIBRARY.get_or_init(|| Mutex::new(None));
-    // A panic while the lock was held leaves either no library or a fully initialized one, so
-    // the value is usable either way.
-    let mut library = mutex.lock().unwrap_or_else(PoisonError::into_inner);
-    if library.is_none() {
-        let path = library_file()?;
-        verify_dll(&path)?;
-        // SAFETY: the path is canonicalized and absolute. The library remains held in the
-        // process-wide mutex for every call, so resolved function pointers cannot outlive it.
-        let loaded = unsafe { Library::new(path) }
-            .map_err(|error| ControlTextError::LoadFailed(error.to_string()))?;
-        // SAFETY: the symbol name and signature match the AutoItX3 DLL header.
-        let init = unsafe {
-            loaded
-                .get::<unsafe extern "system" fn()>(b"AU3_Init\0")
-                .map_err(|_| ControlTextError::Incompatible("AU3_Init"))?
-        };
-        // SAFETY: AU3_Init takes no arguments and initializes AutoItX's process state.
-        unsafe { init() };
-        *library = Some(loaded);
-    }
-    match library.as_ref() {
-        Some(dll) => work(dll),
-        // Unreachable: the branch above either returned or stored the library.
-        None => Err(ControlTextError::LoadFailed(
-            "the library was not kept".into(),
-        )),
-    }
-}
-
-/// Reads one control's text. `selector` is already checked.
-fn read_control(
-    dll: &Library,
-    hwnd: HWND,
-    selector: &str,
-) -> Result<ControlText, ControlTextError> {
-    let selector: Vec<u16> = OsStr::new(selector).encode_wide().chain(Some(0)).collect();
-    // SAFETY: both function signatures match AutoItX3_DLL.h. HWND is the live opaque id supplied
-    // by windows_list, the selector is NUL-terminated, and the output buffer stays writable and
-    // valid for the duration of the call.
-    unsafe {
-        let get_control = dll
-            .get::<unsafe extern "system" fn(HWND, PCWSTR) -> HWND>(b"AU3_ControlGetHandle\0")
-            .map_err(|_| ControlTextError::Incompatible("AU3_ControlGetHandle"))?;
-        let get_text = dll
-            .get::<unsafe extern "system" fn(HWND, HWND, PWSTR, i32)>(
-                b"AU3_ControlGetTextByHandle\0",
-            )
-            .map_err(|_| ControlTextError::Incompatible("AU3_ControlGetTextByHandle"))?;
-        let get_error = dll
-            .get::<unsafe extern "C" fn() -> i32>(b"AU3_error\0")
-            .map_err(|_| ControlTextError::Incompatible("AU3_error"))?;
-
-        let control = get_control(hwnd, PCWSTR(selector.as_ptr()));
-        if control.0.is_null() {
-            // The window may have closed between the check and the call.
-            return Err(if IsWindow(Some(hwnd)).as_bool() {
-                ControlTextError::ControlNotFound
-            } else {
-                ControlTextError::WindowGone
-            });
-        }
-
-        let mut buffer = vec![0u16; TEXT_BUFFER_UNITS];
-        get_text(
-            hwnd,
-            control,
-            PWSTR(buffer.as_mut_ptr()),
-            i32::try_from(buffer.len()).unwrap_or(i32::MAX),
-        );
-        let error = get_error();
-        if error != 0 {
-            return Err(if IsWindow(Some(hwnd)).as_bool() {
-                ControlTextError::ControlUnreadable(error)
-            } else {
-                ControlTextError::WindowGone
-            });
-        }
-        Ok(text_of(&buffer))
-    }
-}
-
-/// The text AutoItX left in `buffer`. A buffer with no room left after the text (or with no NUL
-/// at all) means the control held more than one read carries.
-fn text_of(buffer: &[u16]) -> ControlText {
-    let length = buffer
-        .iter()
-        .position(|unit| *unit == 0)
-        .unwrap_or(buffer.len());
-    ControlText {
-        text: String::from_utf16_lossy(&buffer[..length]),
-        truncated: length + 1 >= buffer.len(),
-    }
+/// The answer to a selector written in a form Motus does not read. The selector is not repeated:
+/// it may hold a text of the window.
+fn selector_form(_selector: &str) -> ControlTextError {
+    ControlTextError::Unsupported(
+        "this selector form; use the selector windows_inspect gives, or one by CLASS and INSTANCE, \
+         CLASSNN, ID, TEXT, or X, Y, W and H"
+            .into(),
+    )
 }
 
 /// Whether the window's process runs above this one (or cannot be inspected): fail closed, as
@@ -1363,112 +1072,6 @@ fn window_is_elevated(window: WindowId) -> bool {
         (Ok(theirs), Ok(mine)) => theirs > mine,
         _ => true,
     }
-}
-
-/// The name of the library for this build of Motus.
-const SHIPPED_NAME: &str = if cfg!(target_pointer_width = "64") {
-    "AutoItX3_x64.dll"
-} else {
-    "AutoItX3.dll"
-};
-
-/// The AutoItX library Motus would load here: the copy `MOTUS_AUTOITX_DLL` names, otherwise the
-/// one beside the running program, where it ships. Not loaded and not checked yet.
-///
-/// # Errors
-/// Each way of not finding it has its own error.
-pub fn library_file() -> Result<PathBuf, ControlTextError> {
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|program| program.parent().map(Path::to_path_buf));
-    match dll_path(std::env::var_os("MOTUS_AUTOITX_DLL"), beside.as_deref()) {
-        // Nothing named and nothing beside the program: the copy this program carries.
-        Err(ControlTextError::NotConfigured) => match std::env::var_os("LOCALAPPDATA") {
-            Some(local) => carried(&PathBuf::from(local).join("motus").join("autoitx")),
-            None => Err(ControlTextError::NotConfigured),
-        },
-        other => other,
-    }
-}
-
-/// The library as this program carries it (vendor/autoitx): the pinned 64-bit build.
-#[cfg(target_pointer_width = "64")]
-const CARRIED: Option<&[u8]> = Some(include_bytes!(
-    "../../../../vendor/autoitx/AutoItX3_x64.dll"
-));
-/// A 32-bit Motus carries none.
-#[cfg(not(target_pointer_width = "64"))]
-const CARRIED: Option<&[u8]> = None;
-
-/// Writes the carried library under `folder`, in a folder named after its hash, unless the same
-/// bytes are already there, and says where it is.
-fn carried(folder: &Path) -> Result<PathBuf, ControlTextError> {
-    let bytes = CARRIED.ok_or(ControlTextError::NotConfigured)?;
-    let folder = folder.join(&X64_DLL_SHA256[..16]);
-    let file = folder.join(SHIPPED_NAME);
-    let missing = |error: std::io::Error| {
-        ControlTextError::DllMissing(format!("{}: {error}", file.display()))
-    };
-    if std::fs::read(&file).map_or(true, |there| there != bytes) {
-        std::fs::create_dir_all(&folder).map_err(missing)?;
-        std::fs::write(&file, bytes).map_err(missing)?;
-    }
-    file.canonicalize().map_err(missing)
-}
-
-/// The DLL to load. `configured` is the value of `MOTUS_AUTOITX_DLL`; `beside` is the folder of
-/// the running program, where the library ships.
-fn dll_path(
-    configured: Option<OsString>,
-    beside: Option<&Path>,
-) -> Result<PathBuf, ControlTextError> {
-    let Some(configured) = configured.filter(|value| !value.is_empty()) else {
-        // Nothing was named: the copy that travels with Motus.
-        let shipped = beside
-            .map(|folder| folder.join(SHIPPED_NAME))
-            .filter(|file| file.is_file());
-        return shipped
-            .ok_or(ControlTextError::NotConfigured)?
-            .canonicalize()
-            .map_err(|error| ControlTextError::DllMissing(error.to_string()));
-    };
-    let path = PathBuf::from(configured);
-    if !path.is_absolute() {
-        return Err(ControlTextError::Misconfigured(
-            "must be an absolute path".into(),
-        ));
-    }
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    if !name.eq_ignore_ascii_case("AutoItX3.dll") && !name.eq_ignore_ascii_case("AutoItX3_x64.dll")
-    {
-        return Err(ControlTextError::Misconfigured(
-            "must name AutoItX3.dll or AutoItX3_x64.dll".into(),
-        ));
-    }
-    path.canonicalize()
-        .map_err(|error| ControlTextError::DllMissing(error.to_string()))
-}
-
-fn verify_dll(path: &Path) -> Result<(), ControlTextError> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    let expected = if name.eq_ignore_ascii_case("AutoItX3_x64.dll") {
-        X64_DLL_SHA256
-    } else {
-        X86_DLL_SHA256
-    };
-    let bytes =
-        std::fs::read(path).map_err(|error| ControlTextError::DllMissing(error.to_string()))?;
-    let actual = format!("{:x}", Sha256::digest(bytes));
-    if actual != expected {
-        return Err(ControlTextError::DllUntrusted { expected, actual });
-    }
-    Ok(())
 }
 
 /// Real Win32 controls for the live tests of this crate and of the crates above it. Hidden:
@@ -1738,7 +1341,7 @@ pub mod test_support {
         fn styled(style: WINDOW_STYLE, dialog: bool, children: Vec<Child>) -> Result<Self, String> {
             let (ready, made) = mpsc::channel::<Result<(i64, u32), String>>();
             let thread = std::thread::Builder::new()
-                .name("motus-autoitx-fixture".into())
+                .name("motus-grip-fixture".into())
                 .spawn(move || own_window(style, dialog, &children, &ready))
                 .map_err(|error| format!("start the fixture thread: {error}"))?;
             match made.recv() {
@@ -2102,9 +1705,6 @@ pub mod test_support {
 }
 
 #[cfg(test)]
-mod observe;
-
-#[cfg(test)]
 mod tests {
     use super::test_support::EditControl;
     use super::*;
@@ -2116,7 +1716,7 @@ mod tests {
         motus_ci,
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
-    fn a_window_is_listed_and_read_without_the_dll() {
+    fn a_window_is_listed_and_read() {
         let fixture = test_support::Window::lists().expect("the lists fixture");
         let read = window_controls(WindowId(fixture.window_id())).expect("listed without the DLL");
         let list = read
@@ -2160,7 +1760,7 @@ mod tests {
         motus_ci,
         ignore = "desktop: opens windows and acts on them; the GitHub gate builds with --cfg motus_ci and leaves it to the Windows test VM"
     )]
-    fn a_text_is_read_and_a_box_checked_without_the_dll() {
+    fn a_text_is_read_and_a_box_checked() {
         let form = test_support::Window::form().expect("the form fixture");
         let read = |selector| control_text(WindowId(form.window_id()), selector).map(|t| t.text);
         assert_eq!(read("[CLASS:Edit; INSTANCE:1]"), Ok("old".to_owned()));
@@ -2192,7 +1792,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_id_that_names_no_window_is_window_gone_without_the_dll() {
+    fn a_window_id_that_names_no_window_is_window_gone() {
         assert_eq!(
             control_text(WindowId(0), "Edit1"),
             Err(ControlTextError::WindowGone)
@@ -2208,133 +1808,12 @@ mod tests {
     }
 
     #[test]
-    fn each_way_the_dll_setting_is_wrong_has_its_own_error() {
-        assert_eq!(dll_path(None, None), Err(ControlTextError::NotConfigured));
-        assert_eq!(
-            dll_path(Some(OsString::new()), None),
-            Err(ControlTextError::NotConfigured)
-        );
-        assert!(matches!(
-            dll_path(Some("AutoItX3_x64.dll".into()), None),
-            Err(ControlTextError::Misconfigured(_))
-        ));
-        assert!(matches!(
-            dll_path(Some(r"C:\Windows\System32\user32.dll".into()), None),
-            Err(ControlTextError::Misconfigured(_))
-        ));
-        let dir = std::env::temp_dir().join(format!("motus-autoitx-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create the scratch folder");
-        let dll = dir.join("AutoItX3_x64.dll");
-        assert!(matches!(
-            dll_path(Some(dll.clone().into_os_string()), None),
-            Err(ControlTextError::DllMissing(_))
-        ));
-        // BUG-028: nothing named and nothing beside the program is one error; the copy beside
-        // the program is the one loaded, and a named copy still comes first.
-        assert_eq!(
-            dll_path(None, Some(&dir)),
-            Err(ControlTextError::NotConfigured)
-        );
-        std::fs::write(&dll, b"not the pinned build").expect("write the stand-in file");
-        let found =
-            dll_path(Some(dll.clone().into_os_string()), None).expect("the file exists now");
-        if cfg!(target_pointer_width = "64") {
-            assert_eq!(
-                dll_path(None, Some(&dir)),
-                Ok(found.clone()),
-                "the copy beside the program"
-            );
-            assert_eq!(
-                dll_path(Some(OsString::new()), Some(&dir)),
-                Ok(found.clone())
-            );
-        }
-        assert!(matches!(
-            dll_path(
-                Some(
-                    dir.join("elsewhere")
-                        .join("AutoItX3_x64.dll")
-                        .into_os_string()
-                ),
-                Some(&dir)
-            ),
-            Err(ControlTextError::DllMissing(_))
-        ));
-        // The copy the program carries is the pinned build, is written once, and is put back
-        // when something else took its place.
-        if cfg!(target_pointer_width = "64") {
-            let written = carried(&dir.join("carried")).expect("the carried copy is written");
-            assert_eq!(verify_dll(&written), Ok(()));
-            std::fs::write(&written, b"something else").expect("spoil the copy");
-            assert_eq!(carried(&dir.join("carried")), Ok(written.clone()));
-            assert_eq!(verify_dll(&written), Ok(()));
-        }
-        assert!(matches!(
-            verify_dll(&found),
-            Err(ControlTextError::DllUntrusted {
-                expected: X64_DLL_SHA256,
-                ..
-            })
-        ));
-        assert!(matches!(
-            verify_dll(&dir.join("AutoItX3.dll")),
-            Err(ControlTextError::DllMissing(_))
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_full_buffer_is_reported_as_cut_short_and_a_short_text_is_not() {
-        let mut buffer = vec![0u16; 8];
-        assert_eq!(
-            text_of(&buffer),
-            ControlText {
-                text: String::new(),
-                truncated: false
-            }
-        );
-        buffer[..3].copy_from_slice(&[b'a' as u16, b'b' as u16, b'c' as u16]);
-        assert_eq!(
-            text_of(&buffer),
-            ControlText {
-                text: "abc".into(),
-                truncated: false
-            }
-        );
-        let full: Vec<u16> = std::iter::repeat_n(b'x' as u16, 7).chain(Some(0)).collect();
-        assert_eq!(
-            text_of(&full),
-            ControlText {
-                text: "x".repeat(7),
-                truncated: true
-            }
-        );
-        let no_nul = vec![b'y' as u16; 8];
-        assert_eq!(
-            text_of(&no_nul),
-            ControlText {
-                text: "y".repeat(8),
-                truncated: true
-            }
-        );
-    }
-
-    #[test]
     fn every_error_has_one_code_of_the_published_list_and_a_detail() {
         let all = [
             ControlTextError::SelectorInvalid,
             ControlTextError::WindowGone,
             ControlTextError::WindowNotResponding,
             ControlTextError::ElevatedWindow,
-            ControlTextError::NotConfigured,
-            ControlTextError::Misconfigured("x".into()),
-            ControlTextError::DllMissing("x".into()),
-            ControlTextError::DllUntrusted {
-                expected: "a",
-                actual: "b".into(),
-            },
-            ControlTextError::LoadFailed("x".into()),
-            ControlTextError::Incompatible("AU3_Init"),
             ControlTextError::ControlNotFound,
             ControlTextError::ControlUnreadable(1),
             ControlTextError::Unsupported("x".into()),
@@ -2349,21 +1828,36 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
-    fn reads_text_from_a_classic_edit_control_with_autoitx() {
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
+    fn reads_text_from_a_classic_edit_control() {
         let fixture =
-            EditControl::new("fixture text from AutoItX").expect("create hidden Edit fixture");
+            EditControl::new("a text of the fixture").expect("create hidden Edit fixture");
         assert_eq!(
             control_text(WindowId(fixture.window_id()), "Edit1"),
             Ok(ControlText {
-                text: "fixture text from AutoItX".into(),
+                text: "a text of the fixture".into(),
                 truncated: false
             })
         );
         assert_eq!(
+            control_text(WindowId(fixture.window_id()), "[CLASSNN:Edit1]")
+                .map(|read| read.truncated),
+            Ok(false)
+        );
+        assert!(control_text(WindowId(fixture.window_id()), "a text of the fixture").is_ok());
+        for form in ["[REGEXPCLASS:Ed.*]", "[NAME:field]"] {
+            let window = WindowId(fixture.window_id());
+            let read = control_text(window, form).map_err(|why| why.code());
+            assert_eq!(read, Err("unsupported"), "{form}");
+            assert!(matches!(
+                control_act(window, form, Act::Press),
+                Err(ActError::Window(ControlTextError::Unsupported(_)))
+            ));
+        }
+        assert_eq!(
             control_text(WindowId(fixture.window_id()), "[CLASS:Edit; INSTANCE:1]")
                 .map(|read| read.text),
-            Ok("fixture text from AutoItX".into())
+            Ok("a text of the fixture".into())
         );
     }
 
@@ -2470,7 +1964,7 @@ mod tests {
 
     /// BUG-211: the focused control is named by the listed control whose handle it is.
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     fn the_listing_names_the_focused_control_by_its_handle() {
         let fixture = test_support::Window::edits().expect("the two-edit fixture");
         fixture.focus(105);
@@ -2482,7 +1976,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     fn a_dialog_names_its_class_its_default_button_and_the_roles_of_its_buttons() {
         let fixture = test_support::Window::dialog().expect("create the dialog fixture");
         let listed = window_controls(WindowId(fixture.window_id())).expect("list the controls");
@@ -2689,7 +2183,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     fn a_list_view_and_a_tree_view_are_read_as_text() {
         let fixture = test_support::Window::lists().expect("create the lists fixture");
         let listed = window_controls(WindowId(fixture.window_id())).expect("list the controls");
@@ -2765,7 +2259,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     fn a_window_s_facts_say_what_its_frame_allows_and_how_large_its_client_area_is() {
         let framed = test_support::Window::framed().expect("create the framed fixture");
         let listed = window_controls(WindowId(framed.window_id())).expect("list the controls");
@@ -2862,7 +2356,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     fn a_dialog_s_controls_come_back_with_id_flags_kind_and_check_state() {
         let fixture = test_support::Window::dialog().expect("create the dialog fixture");
         let listed = window_controls(WindowId(fixture.window_id())).expect("list the controls");
@@ -2948,7 +2442,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     fn the_controls_of_a_window_come_back_with_class_selector_place_and_text() {
         let fixture = EditControl::new("listed by AutoItX").expect("create hidden Edit fixture");
         let listed = window_controls(WindowId(fixture.window_id())).expect("list the controls");
@@ -2966,7 +2460,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     fn an_empty_control_is_an_empty_text_and_not_an_error() {
         let fixture = EditControl::new("").expect("create hidden Edit fixture");
         assert_eq!(
@@ -2979,7 +2473,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     fn a_selector_that_names_no_control_is_control_not_found() {
         let fixture = EditControl::new("present").expect("create hidden Edit fixture");
         for absent in [
@@ -2997,9 +2491,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned AutoItX DLL; run explicitly in the Windows test VM"]
+    #[ignore = "desktop: opens windows; run in the Windows test VM"]
     fn a_text_longer_than_one_read_comes_back_cut_short_and_says_so() {
-        let long = "m".repeat(TEXT_BUFFER_UNITS + 500);
+        let long = "m".repeat(crate::control::TEXT_BUFFER_UNITS + 500);
         let fixture = EditControl::new(&long).expect("create hidden Edit fixture");
         let read =
             control_text(WindowId(fixture.window_id()), "Edit1").expect("the read itself works");

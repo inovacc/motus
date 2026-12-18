@@ -147,12 +147,6 @@ cargo clippy --all-targets -- -D warnings
 
 The tests run with Cargo's usual test command.
 
-## Third-party software
-
-Motus reads and acts on native controls through AutoItX 3.3.18.0, the work of the AutoIt Team
-(<https://www.autoitscript.com>), carried unchanged in `vendor/autoitx` and inside `motus.exe`, under its own licence, which is not the BSD licence
-of Motus: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-
 ## Licence
 
 BSD 3-Clause ([LICENSE](LICENSE)) for Motus's own code. Third-party software keeps its own terms

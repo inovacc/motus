@@ -865,7 +865,7 @@ mod tests {
     #[test]
     #[ignore = "reads a live UI Automation tree; run explicitly in the Windows test VM"]
     fn the_items_of_a_list_view_are_elements_without_a_window_of_their_own() {
-        let fixture = crate::autoitx::test_support::Window::lists().expect("the lists fixture");
+        let fixture = crate::grip::test_support::Window::lists().expect("the lists fixture");
         // Hidden, the window has no elements at all for UI Automation.
         let hidden = windowless_elements(crate::window::WindowId(fixture.window_id()))
             .expect("walk the hidden fixture");
@@ -895,7 +895,7 @@ mod tests {
                 .all(|e| e.kind != "list" && e.kind != "tree")
         );
         // A window whose controls all have windows of their own adds nothing.
-        let dialog = crate::autoitx::test_support::Window::dialog().expect("the dialog fixture");
+        let dialog = crate::grip::test_support::Window::dialog().expect("the dialog fixture");
         dialog.show().expect("the fixture is shown");
         let listed = windowless_elements(crate::window::WindowId(dialog.window_id()))
             .expect("walk the dialog");

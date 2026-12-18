@@ -219,9 +219,6 @@ pub fn total_timeout_s(entries: &[Entry]) -> u64 {
     entries.iter().map(|e| u64::from(e.timeout_s)).sum()
 }
 
-/// The library the Windows tests load, pinned in the repository, copied beside the programs.
-pub const AUTOITX: &str = "vendor/autoitx/AutoItX3_x64.dll";
-
 /// The suite's settings, in the workspace.
 pub const CONFIG: &str = "tests/vm-suite.toml";
 
@@ -236,7 +233,7 @@ fn sha256_of(path: &Path) -> Result<String> {
 
 /// Build the test programs of the workspace with `cargo` (the caller's environment, so its
 /// `CARGO_TARGET_DIR`), list each program's ignored tests, and write the bundle into `out`: the
-/// programs, the AutoItX library, `suite.json`. `out` must be missing or empty: nothing in it is
+/// programs and `suite.json`. `out` must be missing or empty: nothing in it is
 /// replaced.
 pub fn bundle(cargo: &Path, workspace: &Path, out: &Path, jobs: u32, motus: &str) -> Result<Suite> {
     if out.exists()
@@ -294,12 +291,10 @@ pub fn bundle(cargo: &Path, workspace: &Path, out: &Path, jobs: u32, motus: &str
     std::fs::create_dir_all(out.join("out"))
         .with_context(|| format!("creating {}", out.display()))?;
     let mut files = BTreeMap::new();
-    let library = workspace.join(AUTOITX);
-    let mut copies: Vec<(PathBuf, String)> = listed
+    let copies: Vec<(PathBuf, String)> = listed
         .iter()
         .map(|(p, name, _)| (p.executable.clone(), name.clone()))
         .collect();
-    copies.push((library, "AutoItX3_x64.dll".to_owned()));
     for (from, name) in copies {
         let to = out.join(&name);
         std::fs::copy(&from, &to)

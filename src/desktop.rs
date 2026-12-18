@@ -177,7 +177,7 @@ pub enum Action {
     ControlAct {
         window: i64,
         selector: String,
-        act: win32::autoitx::Act,
+        act: win32::grip::Act,
         /// The text for `set_text`, the beginning of the option for `select`.
         value: Option<String>,
     },
@@ -191,8 +191,8 @@ pub enum Action {
 /// What the keys band shows for an act Motus did on a control: how many characters it set (never
 /// the text: a field not known as a password can still take a secret, Codex on #288), that it chose
 /// an option (never which), or the act by name. `None` for a text set in a password field.
-fn band_line(act: win32::autoitx::Act, value: Option<&str>, password: bool) -> Option<String> {
-    use win32::autoitx::Act;
+fn band_line(act: win32::grip::Act, value: Option<&str>, password: bool) -> Option<String> {
+    use win32::grip::Act;
     let value = value.unwrap_or_default();
     match act {
         Act::SetText if password => None,
@@ -218,7 +218,7 @@ impl Action {
         act: &str,
         value: Option<String>,
     ) -> Result<Self, String> {
-        use win32::autoitx::Act;
+        use win32::grip::Act;
         let Some(act) = Act::parse(act) else {
             return Err(format!(
                 "action must be one of press, check, uncheck, set_text, select; got {act:?}"
@@ -1748,7 +1748,7 @@ impl Desktop {
         operation_id: &str,
         kind: &'static str,
         target: (i64, &str),
-        act: (win32::autoitx::Act, Option<&str>),
+        act: (win32::grip::Act, Option<&str>),
     ) -> Report {
         if guard.check(None, false).is_err() {
             return Report {
@@ -1765,7 +1765,7 @@ impl Desktop {
         let (window, selector) = target;
         let (act, value) = act;
         let window = win32::window::WindowId(window);
-        let acted = win32::autoitx::control_act_with(window, selector, act, value);
+        let acted = win32::grip::control_act_with(window, selector, act, value);
         // The keys band shows what Motus did on the control, as it shows Motus's keys.
         if let Ok(done) = &acted
             && let Some(line) = band_line(act, value, done.password)
@@ -2392,16 +2392,16 @@ impl Desktop {
     /// Whether an act that just ended leaves the border up: an operation still holds it and the
     /// emergency stop is off.
     fn border_held(&self) -> bool {
-        self.border_holds.load(Ordering::Acquire) > 0 && !self.emergency.load(Ordering::Acquire)
+        self.border_holds.load(Ordering::SeqCst) > 0 && !self.emergency.load(Ordering::Acquire)
     }
 }
 
 impl Drop for BorderHold {
     fn drop(&mut self) {
         let desktop = &self.desktop;
-        let last = desktop.border_holds.fetch_sub(1, Ordering::AcqRel) == 1;
+        let last = desktop.border_holds.fetch_sub(1, Ordering::SeqCst) == 1;
         if last
-            && !desktop.executing.load(Ordering::Acquire)
+            && !desktop.executing.load(Ordering::SeqCst)
             && let Some(border) = desktop.border()
         {
             border.hide_later();
@@ -2410,17 +2410,21 @@ impl Drop for BorderHold {
 }
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        // It stays a moment: an act that follows at once finds it up. An operation that holds it
-        // keeps it up until its end.
-        if let Some(border) = self.desktop.border()
-            && !self.desktop.border_held()
-        {
-            border.hide_later();
-        }
         if let Ok(mut callers) = self.desktop.callers.lock() {
             callers.clear();
         }
-        self.desktop.executing.store(false, Ordering::Release);
+        // Marked ended before the hold is asked for, and a hold is given up before it asks whether
+        // an act runs: whichever ends last sees the other ended and puts the border out.
+        self.desktop.executing.store(false, Ordering::SeqCst);
+        // It stays a moment: an act that follows at once finds it up. An operation that holds it
+        // keeps it up until its end. The emergency stop puts it out at once.
+        if let Some(border) = self.desktop.border() {
+            if self.desktop.emergency.load(Ordering::Acquire) {
+                border.hide();
+            } else if !self.desktop.border_held() {
+                border.hide_later();
+            }
+        }
     }
 }
 
@@ -2605,7 +2609,7 @@ mod tests {
     /// password field took.
     #[test]
     fn the_band_shows_a_control_act_but_not_a_password() {
-        use win32::autoitx::Act;
+        use win32::grip::Act;
         assert_eq!(
             band_line(Act::SetText, Some("Ana"), false).as_deref(),
             Some("type 3 characters")
