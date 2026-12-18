@@ -1,5 +1,5 @@
 # Installing Motus
-<!-- rev:019 (RFC 3339) 2026-12-12T02:03:45Z -->
+<!-- rev:020 (RFC 3339) 2026-12-18T00:39:37Z -->
 
 Motus is one program, `motus.exe`, for 64-bit Windows 10 and 11. It needs no administrator rights and no
 installer. Pick one of the three ways below.
@@ -18,7 +18,7 @@ The script:
 4. puts `motus.exe` in `%LOCALAPPDATA%\Programs\Motus` and that folder first on your user `PATH`, and warns when
    `motus` in a terminal still answers from another copy;
 5. when a Motus is running from that folder, moves the running file aside (`motus.exe.<date>.bak`), puts the new one
-   in its place and runs `motus restart`: the running Motus quits as *Salir de Motus* does and the new one starts.
+   in its place and runs `motus restart`: the running Motus quits as *Quit Motus* does and the new one starts.
    A Motus running from another folder is named; with `-UpdateRunning` it is replaced and restarted the same way.
    With `-Autostart`, Motus starts when you sign in.
 
@@ -67,10 +67,9 @@ motus mcp setup   # registers the server with Claude Code
 motus config      # the configuration in effect and where its file lives
 ```
 
-Double-clicking `motus.exe` is `motus run` without a console window: only the tray icon appears. Its menu, in
-Spanish for now, opens the panel (*Abrir el panel de Motus*), takes the platform credential (*Credencial de la
-plataforma…*), updates Motus (*Buscar actualizaciones*), pauses the agents (*Pausar agentes*) and quits (*Salir de
-Motus*).
+Double-clicking `motus.exe` is `motus run` without a console window: only the tray icon appears. Its menu
+opens the panel (*Open the Motus panel*), takes the platform credential (*Platform credential…*), updates Motus
+(*Check for updates*), pauses the agents (*Pause agents*) and quits (*Quit Motus*).
 
 There is one Motus per Windows user. Started again while one runs, it starts nothing more. `motus mcp stdio`,
 which an MCP client launches, sends every call to that Motus and starts it in the notification area when none
@@ -91,13 +90,13 @@ It is one value, `Motus`, under `HKCU\Software\Microsoft\Windows\CurrentVersion\
 
 ## Updating a running Motus
 
-*Buscar actualizaciones* in the tray menu, or `motus update`, asks the releases of `inovacc/motus` for a newer
+*Check for updates* in the tray menu, or `motus update`, asks the releases of `inovacc/motus` for a newer
 Motus. When there is one it downloads `motus.exe`, checks it against the published SHA-256, renames the running
 program to `motus.exe.<version>.bak`, puts the new one at its name and runs `motus restart` from it. `motus update
 --check` only says whether one exists.
 
 `motus restart`, run from the new program, asks the Motus that is running to quit (over its control pipe, as
-*Salir de Motus* does) and starts the new one in its place. A Motus older than 0.2.1 does not quit on request:
+*Quit Motus* does) and starts the new one in its place. A Motus older than 0.2.1 does not quit on request:
 quit it from its tray icon once. `motus serve`, the command's name before 0.1.0, still starts the server with a
 notice until 2027-01-31.
 
@@ -121,9 +120,9 @@ exists. Delete it once you no longer need it.
 ## Updating
 
 Run the install script again, or `cargo install --git https://github.com/inovacc/motus --locked --force cli`.
-Stop Motus first (tray menu, *Salir de Motus*): Windows does not replace a running program.
+Stop Motus first (tray menu, *Quit Motus*): Windows does not replace a running program.
 
 ## Removing
 
-Quit Motus (*Salir de Motus*), delete `motus.exe` (or `cargo uninstall cli`), remove its folder from your user `PATH`, and delete
+Quit Motus (*Quit Motus*), delete `motus.exe` (or `cargo uninstall cli`), remove its folder from your user `PATH`, and delete
 `%LOCALAPPDATA%\Motus` (and `%APPDATA%\motus`, left by Motus 0.2 and earlier) if you also want its data and the stored credential gone.

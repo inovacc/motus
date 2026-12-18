@@ -136,13 +136,13 @@ impl Caller {
         match self {
             Self::Local { session, client } => {
                 if client.as_deref().and_then(clean_client_name).is_some() {
-                    format!("{label} (en este equipo) está usando Motus")
+                    format!("{label} (on this computer) is using Motus")
                 } else {
                     let kind = connection_kind(session);
-                    format!("Una aplicación de este equipo ({kind}) está usando Motus")
+                    format!("An application on this computer ({kind}) is using Motus")
                 }
             }
-            Self::Peer { .. } | Self::Task { .. } => format!("El equipo {label} está usando Motus"),
+            Self::Peer { .. } | Self::Task { .. } => format!("The computer {label} is using Motus"),
         }
     }
 }
@@ -428,10 +428,10 @@ mod tests {
         let local = Caller::local("stdio:1", Some("lab"));
         assert_ne!(peer.presence_key(), local.presence_key());
         assert_ne!(peer.announcement(), local.announcement());
-        assert_eq!(peer.announcement(), "El equipo lab está usando Motus");
+        assert_eq!(peer.announcement(), "The computer lab is using Motus");
         assert_eq!(
             local.announcement(),
-            "lab (en este equipo) está usando Motus"
+            "lab (on this computer) is using Motus"
         );
     }
 
@@ -440,7 +440,7 @@ mod tests {
         let http = Caller::local("http:ab12cd34", None);
         assert_eq!(
             http.announcement(),
-            "Una aplicación de este equipo (HTTP) está usando Motus"
+            "An application on this computer (HTTP) is using Motus"
         );
         assert_ne!(
             http.presence_key(),
@@ -458,6 +458,6 @@ mod tests {
             task.presence_key(),
             Caller::Peer { name: "lab".into() }.presence_key()
         );
-        assert_eq!(task.announcement(), "El equipo lab está usando Motus");
+        assert_eq!(task.announcement(), "The computer lab is using Motus");
     }
 }

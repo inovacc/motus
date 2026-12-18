@@ -50,7 +50,7 @@ One term per thing; the document uses no synonyms for these.
 | task | A piece of work one machine hands to another, carried out there by a process Motus starts. |
 | capture | One still image of a screen, window or region. |
 | the person | The human at the keyboard of a machine. |
-| emergency stop | The tray's "Pausar agentes" ("pause agents"): every caller is refused until "Reanudar agentes" ("resume agents"). |
+| emergency stop | The tray's "Pause agents": every caller is refused until "Resume agents". |
 | mTLS | Mutual TLS: both ends present a certificate. |
 | DPAPI | Windows Data Protection API; seals bytes for the current Windows user. |
 

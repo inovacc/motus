@@ -114,17 +114,17 @@ pub const GLOW_WIDTHS: [i32; 5] = [0, 20, 40, 60, 80];
 /// The colours the menu offers (Okabe-Ito, told apart with colour blindness). No red, which
 /// marks the emergency stop, and no green.
 pub const GLOW_COLOURS: [(&str, Rgb); 5] = [
-    ("Azul", [0x00, 0x72, 0xB2]),
-    ("Naranja", [0xE6, 0x9F, 0x00]),
-    ("Púrpura", [0xCC, 0x79, 0xA7]),
-    ("Celeste", [0x56, 0xB4, 0xE9]),
-    ("Amarillo", [0xF0, 0xE4, 0x42]),
+    ("Blue", [0x00, 0x72, 0xB2]),
+    ("Orange", [0xE6, 0x9F, 0x00]),
+    ("Purple", [0xCC, 0x79, 0xA7]),
+    ("Sky blue", [0x56, 0xB4, 0xE9]),
+    ("Yellow", [0xF0, 0xE4, 0x42]),
 ];
 /// The three modes whose colour the menu sets, in the order of [`TrayEvent::GlowColour`].
 const GLOW_MODES: [&str; 3] = [
-    "Color: el harness actúa (MCP)",
-    "Color: agente de Motus con el harness",
-    "Color: agente de Motus solo",
+    "Colour: the harness acts (MCP)",
+    "Colour: Motus agent with the harness",
+    "Colour: Motus agent alone",
 ];
 
 /// What the glow is now, as the menu marks it: its width and the colour of each mode.
@@ -170,12 +170,8 @@ pub fn waiting_line(approvals: usize, notices: usize) -> Option<String> {
         (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }))
     };
     let parts: Vec<String> = [
-        said(
-            approvals,
-            "solicitud de aprobación",
-            "solicitudes de aprobación",
-        ),
-        said(notices, "aviso", "avisos"),
+        said(approvals, "approval request", "approval requests"),
+        said(notices, "notice", "notices"),
     ]
     .into_iter()
     .flatten()
@@ -344,13 +340,13 @@ thread_local! {
 
 fn tooltip(state: TrayState, paused: bool) -> &'static str {
     match (state, paused) {
-        (_, true) => "Motus: en pausa (agentes detenidos desde el menú)",
-        (TrayState::Acting, false) => "Motus: actuando",
-        (TrayState::Recording, false) => "Motus: actuando y grabando pantalla",
+        (_, true) => "Motus: paused (agents stopped from the menu)",
+        (TrayState::Acting, false) => "Motus: acting",
+        (TrayState::Recording, false) => "Motus: acting and recording the screen",
         (TrayState::Held, false) => {
-            "Motus: en espera (estás usando el equipo o la sesión está bloqueada)"
+            "Motus: waiting (you are using the computer or the session is locked)"
         }
-        (TrayState::Available, false) => "Motus: disponible para agentes",
+        (TrayState::Available, false) => "Motus: available to agents",
     }
 }
 
@@ -411,15 +407,15 @@ fn menu(hwnd: HWND) {
         if let Some(waits) = &waits {
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(waits.as_ptr()));
         }
-        let _ = AppendMenuW(menu, MF_STRING, CMD_PANEL, w!("Abrir el panel de Motus"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_CALLS, w!("Ver llamadas"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_PANEL, w!("Open the Motus panel"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_CALLS, w!("Show calls"));
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             CMD_CREDENTIAL,
             w!("Credencial de la plataforma…"),
         );
-        let _ = AppendMenuW(menu, MF_STRING, CMD_UPDATE, w!("Buscar actualizaciones"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_UPDATE, w!("Check for updates"));
         // The glow's submenu: its width (or off) and the colour of each mode, the current ones
         // checked. Each label is its own heap buffer, kept until the menu is destroyed below.
         let glow = GLOW.lock().ok().and_then(|g| *g);
@@ -436,7 +432,7 @@ fn menu(hwnd: HWND) {
             if let Ok(widths) = CreatePopupMenu() {
                 for (at, width) in GLOW_WIDTHS.iter().enumerate() {
                     let text = if *width == 0 {
-                        "Apagado".to_owned()
+                        "Off".to_owned()
                     } else {
                         format!("{width} px")
                     };
@@ -447,7 +443,7 @@ fn menu(hwnd: HWND) {
                     };
                     let _ = AppendMenuW(widths, MF_STRING | checked, CMD_WIDTH + at, label(&text));
                 }
-                let _ = AppendMenuW(section, MF_POPUP, widths.0 as usize, label("Ancho"));
+                let _ = AppendMenuW(section, MF_POPUP, widths.0 as usize, label("Width"));
             }
             for (mode, title) in GLOW_MODES.iter().enumerate() {
                 let Ok(colours) = CreatePopupMenu() else {
@@ -468,15 +464,15 @@ fn menu(hwnd: HWND) {
                 }
                 let _ = AppendMenuW(section, MF_POPUP, colours.0 as usize, label(title));
             }
-            let _ = AppendMenuW(menu, MF_POPUP, section.0 as usize, label("Borde de Motus"));
+            let _ = AppendMenuW(menu, MF_POPUP, section.0 as usize, label("Motus border"));
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         if paused {
-            let _ = AppendMenuW(menu, MF_STRING, CMD_RESUME, w!("Reanudar agentes"));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_RESUME, w!("Resume agents"));
         } else {
-            let _ = AppendMenuW(menu, MF_STRING, CMD_PAUSE, w!("Pausar agentes"));
+            let _ = AppendMenuW(menu, MF_STRING, CMD_PAUSE, w!("Pause agents"));
         }
-        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Salir de Motus"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit Motus"));
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         // The documented dance for tray menus: foreground first, so the menu closes when the
@@ -802,14 +798,11 @@ mod tests {
     #[test]
     fn the_menu_says_what_waits_and_nothing_when_nothing_does() {
         assert_eq!(waiting_line(0, 0), None);
-        assert_eq!(
-            waiting_line(1, 0).as_deref(),
-            Some("1 solicitud de aprobación")
-        );
-        assert_eq!(waiting_line(0, 1).as_deref(), Some("1 aviso"));
+        assert_eq!(waiting_line(1, 0).as_deref(), Some("1 approval request"));
+        assert_eq!(waiting_line(0, 1).as_deref(), Some("1 notice"));
         assert_eq!(
             waiting_line(2, 3).as_deref(),
-            Some("2 solicitudes de aprobación · 3 avisos")
+            Some("2 approval requests · 3 notices")
         );
     }
 

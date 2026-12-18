@@ -2660,7 +2660,7 @@ mod tests {
     async fn a_stdio_session_is_announced_once_by_the_name_its_client_declared_cleaned() {
         assert_eq!(
             labels_told_for("  Spy\u{7} Client\n", 3).await,
-            ["Spy Client (en este equipo) está usando Motus"]
+            ["Spy Client (on this computer) is using Motus"]
         );
     }
 
@@ -2668,7 +2668,7 @@ mod tests {
     async fn a_stdio_client_that_declares_nothing_is_announced_by_its_kind_of_connection() {
         assert_eq!(
             labels_told_for("\u{7}\u{202E}", 2).await,
-            ["Una aplicación de este equipo (stdio) está usando Motus"]
+            ["An application on this computer (stdio) is using Motus"]
         );
     }
 

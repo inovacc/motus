@@ -151,8 +151,8 @@ pub(crate) fn run(
 fn ask_ai_key() {
     const TITLE: &str = "Motus";
     let typed = win32::person::ask_secret(
-        "Motus: credencial de la plataforma",
-        "Pega la clave de Motus en la plataforma (aik_ y 64 caracteres). Se guarda sellada para este usuario de Windows.",
+        "Motus: platform credential",
+        "Paste the Motus platform key (aik_ and 64 characters). It is stored sealed for this Windows user.",
         "Motus",
     );
     let mut typed = match typed {
@@ -161,7 +161,7 @@ fn ask_ai_key() {
         Err(error) => {
             return win32::person::tell(
                 TITLE,
-                &format!("No se pudo abrir el diálogo de la credencial: {error}"),
+                &format!("The credential dialog could not be opened: {error}"),
                 true,
             );
         }
@@ -176,9 +176,9 @@ fn ask_ai_key() {
 /// What the person is told after giving the credential, and whether it is a warning.
 fn ai_key_told(stored: &Outcome) -> (String, bool) {
     match stored {
-        Ok(0) => ("La credencial quedó guardada, sellada para este usuario de Windows. Vale desde el próximo objetivo.".to_owned(), false),
-        Ok(_) => ("Eso no tiene la forma de la clave (aik_ y 64 caracteres hexadecimales). No se guardó nada.".to_owned(), true),
-        Err(error) => (format!("La credencial no se pudo guardar: {error}"), true),
+        Ok(0) => ("The credential is stored, sealed for this Windows user. It applies from the next objective.".to_owned(), false),
+        Ok(_) => ("That is not the shape of the key (aik_ and 64 hexadecimal characters). Nothing was stored.".to_owned(), true),
+        Err(error) => (format!("The credential could not be stored: {error}"), true),
     }
 }
 
@@ -293,7 +293,7 @@ fn start_tray(
                 std::thread::spawn(move || {
                     win32::person::tell(
                         "Motus",
-                        &format!("No se pudo abrir la ventana de llamadas: {error}"),
+                        &format!("The calls window could not be opened: {error}"),
                         true,
                     );
                 });
@@ -323,7 +323,7 @@ fn glow_told(desktop: &Desktop, done: Result<(), String>) {
         std::thread::spawn(move || {
             win32::person::tell(
                 "Motus",
-                &format!("El borde no se pudo cambiar o guardar: {error}"),
+                &format!("The border could not be changed or saved: {error}"),
                 true,
             );
         });
@@ -1409,7 +1409,7 @@ mod tests {
             announcement(&sentence),
             (
                 "Motus",
-                "El equipo Claude Code está usando Motus".to_owned()
+                "The computer Claude Code is using Motus".to_owned()
             )
         );
     }
@@ -1428,10 +1428,10 @@ mod tests {
         assert!(act_notice(None, true).is_none());
         assert!(act_notice(Some(Arc::clone(&notifier)), false).is_none());
         let notice = act_notice(Some(notifier), true).expect("icon and setting on");
-        notice("Clic · modo herramientas");
+        notice("scroll · tools mode");
         assert_eq!(
             *seen.lock().unwrap(),
-            [("Motus".to_owned(), "Clic · modo herramientas".to_owned())]
+            [("Motus".to_owned(), "scroll · tools mode".to_owned())]
         );
     }
 
@@ -1467,11 +1467,11 @@ mod tests {
             [
                 (
                     "Motus".to_owned(),
-                    "agent-one (en este equipo) está usando Motus".to_owned()
+                    "agent-one (on this computer) is using Motus".to_owned()
                 ),
                 (
                     "Motus".to_owned(),
-                    "agent-two (en este equipo) está usando Motus".to_owned()
+                    "agent-two (on this computer) is using Motus".to_owned()
                 ),
             ]
         );

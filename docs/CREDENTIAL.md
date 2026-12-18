@@ -1,5 +1,5 @@
 # The platform credential
-<!-- rev:005 (RFC 3339) 2026-12-11T11:33:45Z -->
+<!-- rev:006 (RFC 3339) 2026-12-18T00:39:37Z -->
 
 **The credential is optional.** Without it Motus is a complete MCP server: every desktop tool works, and the agent
 you already use decides each step. The credential turns on one more thing, Motus's **own agent**: `motus do`, and the tools `motus_execute` and
@@ -20,7 +20,7 @@ Treat it like a password. Do not put it in a file, a script, a command line, a c
 Either way stores it once per Windows user, per machine.
 
 **From the tray.** Start Motus (double-click `motus.exe`, or `motus run`). Right-click its icon in the
-notification area and choose **Credencial de la plataforma…**. Windows shows its own credential dialog; paste
+notification area and choose **Platform credential…**. Windows shows its own credential dialog; paste
 the key in the password field and accept. Motus answers that the credential was stored.
 
 **From a terminal.** Copy the key, then:
