@@ -433,11 +433,7 @@ impl Turns {
                 "label": o.label,
                 "since_unix_ms": o.since_unix_ms,
             })),
-            "queue": state.waiting.iter().enumerate().map(|(i, w)| json!({
-                "position": i + 1,
-                "label": w.label,
-                "urgent": w.urgent,
-            })).collect::<Vec<_>>(),
+            "queue": line(&state),
             "operator_comments": [],
         });
         drop(state);
@@ -447,13 +443,19 @@ impl Turns {
         view
     }
 
-    /// `desktop_turn` of `status`: the holder's label when there is one, and how many wait.
+    /// `desktop_turn` of `status`: the holder's label and since how long, when there is one, and
+    /// who waits, in order.
     pub fn summary(&self, now: Now) -> Value {
         let mut state = self.lock();
         let expired = state.expire(now, self.idle_ms, &*self.gone);
         let summary = match &state.owner {
-            Some(o) => json!({ "held_by_label": o.label, "waiting": state.waiting.len() }),
-            None => json!({ "waiting": state.waiting.len() }),
+            Some(o) => json!({
+                "held_by_label": o.label,
+                "held_for_ms": now.unix_ms.saturating_sub(o.since_unix_ms),
+                "waiting": state.waiting.len(),
+                "queue": line(&state),
+            }),
+            None => json!({ "waiting": state.waiting.len(), "queue": line(&state) }),
         };
         drop(state);
         if expired {
@@ -461,6 +463,16 @@ impl Turns {
         }
         summary
     }
+}
+
+/// Who waits, in order: the place, the label and whether it is urgent.
+fn line(state: &State) -> Vec<Value> {
+    state
+        .waiting
+        .iter()
+        .enumerate()
+        .map(|(i, w)| json!({ "position": i + 1, "label": w.label, "urgent": w.urgent }))
+        .collect()
 }
 
 /// How `acquire` ended.
@@ -789,9 +801,17 @@ mod tests {
         assert_eq!(turns.view("a", at(14))["position"], 0);
         assert_eq!(
             turns.summary(at(15)),
-            json!({ "held_by_label": "holder", "waiting": 2 })
+            json!({
+                "held_by_label": "holder",
+                "held_for_ms": 5,
+                "waiting": 2,
+                "queue": view["queue"],
+            })
         );
-        assert_eq!(Turns::new().summary(at(0)), json!({ "waiting": 0 }));
+        assert_eq!(
+            Turns::new().summary(at(0)),
+            json!({ "waiting": 0, "queue": [] })
+        );
     }
 
     // --- the gate as a pure decision ---

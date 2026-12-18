@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus status` says who is using the desktop, for how long, and who waits for it, in order.
 - `motus do --urgent` (and `urgent` of `motus_execute`) goes ahead of the objectives waiting for the desktop; the one running is not cut.
 - `motus operations show` names the opening gesture of the pointer on the act it ran before, and says why an act of the agent has no video.
 - The test set for a virtual machine (`motus build vm-suite`) holds only the tests that need a desktop, each with its own data folder (`suite.json` version 2, `env_folders`).
