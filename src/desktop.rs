@@ -2392,16 +2392,16 @@ impl Desktop {
     /// Whether an act that just ended leaves the border up: an operation still holds it and the
     /// emergency stop is off.
     fn border_held(&self) -> bool {
-        self.border_holds.load(Ordering::Acquire) > 0 && !self.emergency.load(Ordering::Acquire)
+        self.border_holds.load(Ordering::SeqCst) > 0 && !self.emergency.load(Ordering::Acquire)
     }
 }
 
 impl Drop for BorderHold {
     fn drop(&mut self) {
         let desktop = &self.desktop;
-        let last = desktop.border_holds.fetch_sub(1, Ordering::AcqRel) == 1;
+        let last = desktop.border_holds.fetch_sub(1, Ordering::SeqCst) == 1;
         if last
-            && !desktop.executing.load(Ordering::Acquire)
+            && !desktop.executing.load(Ordering::SeqCst)
             && let Some(border) = desktop.border()
         {
             border.hide_later();
@@ -2410,17 +2410,21 @@ impl Drop for BorderHold {
 }
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        // It stays a moment: an act that follows at once finds it up. An operation that holds it
-        // keeps it up until its end.
-        if let Some(border) = self.desktop.border()
-            && !self.desktop.border_held()
-        {
-            border.hide_later();
-        }
         if let Ok(mut callers) = self.desktop.callers.lock() {
             callers.clear();
         }
-        self.desktop.executing.store(false, Ordering::Release);
+        // Marked ended before the hold is asked for, and a hold is given up before it asks whether
+        // an act runs: whichever ends last sees the other ended and puts the border out.
+        self.desktop.executing.store(false, Ordering::SeqCst);
+        // It stays a moment: an act that follows at once finds it up. An operation that holds it
+        // keeps it up until its end. The emergency stop puts it out at once.
+        if let Some(border) = self.desktop.border() {
+            if self.desktop.emergency.load(Ordering::Acquire) {
+                border.hide();
+            } else if !self.desktop.border_held() {
+                border.hide_later();
+            }
+        }
     }
 }
 
