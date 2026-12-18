@@ -435,6 +435,9 @@ pub struct Report {
     /// exactly (`typing::plan` with `Rng::seeded(seed)`, the same text, layout and profile).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub typing_seed: Option<u64>,
+    /// For a line typed into a console that did not read back: counts that say why, never text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub console: Option<verify::ConsoleCounts>,
     /// For a held key sequence: taps completed and taps asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub taps_sent: Option<usize>,
@@ -1918,10 +1921,10 @@ impl Desktop {
         } else {
             detail
         };
-        let verification = if status == Status::Completed {
+        let (verification, console) = if status == Status::Completed {
             read_back(field.as_ref(), text)
         } else {
-            "required"
+            ("required", None)
         };
         Report {
             chars_typed: Some(typed),
@@ -1932,6 +1935,7 @@ impl Desktop {
             layout: Some(layout.id),
             typos_corrected: Some(plan.typos),
             typing_seed: typos_allowed.then_some(seed),
+            console,
             code: if stopped_by_guard {
                 guard.code()
             } else if moved_to.is_some() {
@@ -2025,27 +2029,36 @@ fn focus_moved_detail(
 
 /// Reads the focused field back and compares it with what it held plus what was typed. A
 /// control may update its text model a moment after the last key, so a mismatch is re-read a
-/// few times before it is reported.
-fn read_back(before: Option<&uia::Focused>, typed: &str) -> &'static str {
+/// few times before it is reported; a console, whose shell draws the line itself, is given longer
+/// and a mismatch there comes with its counts (BUG-229).
+fn read_back(
+    before: Option<&uia::Focused>,
+    typed: &str,
+) -> (&'static str, Option<verify::ConsoleCounts>) {
+    const NOT_AVAILABLE: (&str, Option<verify::ConsoleCounts>) = ("not_available", None);
     let Some(before) = before else {
-        return "not_available";
+        return NOT_AVAILABLE;
     };
     if before.text.is_none() && before.value.is_none() {
-        return "not_available";
+        return NOT_AVAILABLE;
     }
+    let console = verify::CONSOLE_CLASSES.contains(&before.class.as_str());
+    let (attempts, pause) = if console { (12, 100) } else { (5, 60) };
+    let started = Instant::now();
     let mut verdict = verify::Verdict::Mismatch;
-    for attempt in 0..5 {
+    let mut counts = None;
+    for attempt in 0..attempts {
         if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(pause));
         }
         let Ok(now) = uia::focused() else {
-            return "not_available";
+            return NOT_AVAILABLE;
         };
         if now.pid != before.pid || now.class != before.class {
-            return "focus_moved";
+            return ("focus_moved", None);
         }
         // A console's reading is its whole buffer (BUG-229).
-        if verify::CONSOLE_CLASSES.contains(&before.class.as_str()) {
+        if console {
             // The text range, or the value where the console gives only that (Codex).
             let reading = before
                 .text
@@ -2053,11 +2066,15 @@ fn read_back(before: Option<&uia::Focused>, typed: &str) -> &'static str {
                 .zip(now.text.as_deref())
                 .or_else(|| before.value.as_deref().zip(now.value.as_deref()));
             let Some((was, is)) = reading else {
-                return "not_available";
+                return NOT_AVAILABLE;
             };
             verdict = verify::check_console(was, is, typed);
             if verdict == verify::Verdict::Verified {
                 break;
+            }
+            if attempt + 1 == attempts {
+                let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                counts = Some(verify::console_counts(was, is, typed, waited));
             }
             continue;
         }
@@ -2067,14 +2084,14 @@ fn read_back(before: Option<&uia::Focused>, typed: &str) -> &'static str {
             before.value.as_deref().zip(now.value.as_deref()),
             typed,
         ) else {
-            return "not_available";
+            return NOT_AVAILABLE;
         };
         verdict = v;
         if verdict == verify::Verdict::Verified {
             break;
         }
     }
-    verdict.label()
+    (verdict.label(), counts)
 }
 
 /// What Motus knows about the field text went to; never its content.
@@ -2493,6 +2510,7 @@ fn blank(
         layout: None,
         typos_corrected: None,
         typing_seed: None,
+        console: None,
         taps_sent: None,
         taps_total: None,
         window: None,

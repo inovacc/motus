@@ -4178,7 +4178,7 @@ pub async fn run_as<M: Model, W: World>(
                 "failed",
                 "step_limit".into(),
                 format!(
-                    "not finished after {calls} requests to the model, the cap of this objective (acts and readings are not counted){}{}",
+                    "not finished after {calls} requests to the model, the cap of this objective (acts and readings are not counted; max_steps, --max-steps in motus do, raises it to at most 40){}{}",
                     not_checked(&offered),
                     finish_was_cut(finish_cut)
                 ),
@@ -5629,6 +5629,12 @@ pub async fn run_as<M: Model, W: World>(
                 && !cancel.load(Ordering::Relaxed)
             {
                 calls += 1;
+                // Listed like every other call, so the list and the count agree (BUG-228, warden).
+                call_list.push(json!({
+                    "ms": u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "input_tokens": answer.input_tokens,
+                    "output_tokens": answer.output_tokens,
+                }));
                 input_tokens += answer.input_tokens;
                 output_tokens += answer.output_tokens;
                 partial = answer
@@ -8538,6 +8544,11 @@ mod tests {
             json!({ "found": "two windows are open; the field is not found yet", "complete": false })
         );
         assert_eq!(report["usage"]["model_calls"], 2, "{report}");
+        assert_eq!(
+            report["usage"]["calls"].as_array().map(Vec::len),
+            Some(2),
+            "the closing request is listed (BUG-228)"
+        );
         let asked = script.seen.lock().unwrap().last().unwrap().clone();
         let given = asked[1]["content"].as_str().unwrap();
         assert!(given.contains("What the run read last"), "{given}");

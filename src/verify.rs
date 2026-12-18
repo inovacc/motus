@@ -113,6 +113,63 @@ pub fn check_console(before: &str, after: &str, typed: &str) -> Verdict {
     }
 }
 
+/// What a console's two readings had in common with the line typed, as counts only (BUG-229):
+/// enough to tell a line that never arrived from one Motus failed to find. Whitespace is left
+/// out of every number, as [`check_console`] leaves it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct ConsoleCounts {
+    /// Times the whole line was in the buffer before, and after.
+    pub copies_before: usize,
+    pub copies_after: usize,
+    /// Characters after its last copy; none when there is no copy.
+    pub chars_after_last: Option<usize>,
+    /// Characters the buffer held before, and after.
+    pub chars_before: usize,
+    pub chars_after: usize,
+    /// Characters of the line, and how many from its start are in the buffer once more than
+    /// before: all of them, part of them (cut or still arriving) or 0 (nothing arrived).
+    pub chars_typed: usize,
+    pub chars_arrived: usize,
+    /// How long Motus waited for the line, in milliseconds.
+    pub waited_ms: u64,
+}
+
+/// The counts of [`ConsoleCounts`] for two readings of a console.
+pub fn console_counts(before: &str, after: &str, typed: &str, waited_ms: u64) -> ConsoleCounts {
+    let bare = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+    let (before, after, typed) = (bare(before), bare(after), bare(typed));
+    let copies = |text: &str, line: &str| {
+        if line.is_empty() {
+            0
+        } else {
+            text.matches(line).count()
+        }
+    };
+    // The ends of the line's prefixes, shortest first: a longer prefix is never there more often
+    // than a shorter one is, so the longest that arrived is found by halving.
+    let ends: Vec<usize> = typed
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .collect();
+    let chars_arrived = ends.partition_point(|end| {
+        let start = &typed[..*end];
+        copies(&after, start) > copies(&before, start)
+    });
+    ConsoleCounts {
+        copies_before: copies(&before, &typed),
+        copies_after: copies(&after, &typed),
+        chars_after_last: (!typed.is_empty())
+            .then(|| after.rfind(typed.as_str()))
+            .flatten()
+            .map(|at| after[at + typed.len()..].chars().count()),
+        chars_before: before.chars().count(),
+        chars_after: after.chars().count(),
+        chars_typed: ends.len(),
+        chars_arrived,
+        waited_ms,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +203,28 @@ mod tests {
             Verdict::Mismatch
         );
         assert_eq!(check_console("", "", ""), Verdict::Mismatch);
+    }
+
+    /// BUG-229: the counts tell a line that never arrived, one cut short and one Motus refused
+    /// because of what follows it; none of them carries the text.
+    #[test]
+    fn a_console_reading_is_told_apart_by_its_counts() {
+        let typed = "ls -la";
+        let before = "PS C:\\> ";
+        let nothing = console_counts(before, before, typed, 900);
+        assert_eq!((nothing.copies_after, nothing.chars_arrived), (0, 0));
+        assert_eq!((nothing.chars_typed, nothing.waited_ms), (5, 900));
+        let cut = console_counts(before, "PS C:\\> ls -", typed, 0);
+        assert_eq!((cut.copies_after, cut.chars_arrived), (0, 3));
+        let followed = format!("PS C:\\> ls -la\r\n{}", "x".repeat(400));
+        let followed = console_counts(before, &followed, typed, 0);
+        assert_eq!((followed.copies_before, followed.copies_after), (0, 1));
+        assert_eq!(followed.chars_after_last, Some(400));
+        assert_eq!(followed.chars_arrived, 5);
+        // Nothing to look for, and a character wider than a byte.
+        let empty = console_counts(before, before, " ", 0);
+        assert_eq!((empty.chars_typed, empty.chars_after_last), (0, None));
+        assert_eq!(console_counts("", "año", "año", 0).chars_arrived, 3);
     }
 
     #[test]
