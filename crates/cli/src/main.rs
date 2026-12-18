@@ -443,19 +443,10 @@ fn desktop_line(turn: &serde_json::Value) -> Option<String> {
     Some(line)
 }
 
-/// The mode the running Motus answers to its `status` tool (BUG-092). Only a control pipe that
+/// What the running Motus answers to its `status` tool (BUG-092). Only a control pipe that
 /// already exists and is this user's is asked, for at most two seconds: `motus status` starts no
-/// Motus and never waits on one. With the mode, its version (BUG-168). `None` when none is up, it
-/// is older, or it did not answer.
-fn running_status() -> (Option<String>, Option<String>) {
-    let Some(report) = running_report() else {
-        return (None, None);
-    };
-    let said = |key: &str| report[key].as_str().map(str::to_owned);
-    (said("mode"), said("version"))
-}
-
-/// The report of the running Motus's `status` tool, as [`running_status`] asks it.
+/// Motus and never waits on one. `None` when none is up or it did not
+/// answer.
 fn running_report() -> Option<serde_json::Value> {
     use motus::Forward as _;
     let name = motus::control_pipe_name().ok()?;
