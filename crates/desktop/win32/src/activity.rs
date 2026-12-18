@@ -248,9 +248,15 @@ fn record(device: Device, message: u32, delta: (i32, i32)) {
         Device::Keyboard => TOUCHED_BY_KEYBOARD,
         Device::Unseen => 0,
     };
-    let _ = TOUCH.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-        Some(touched(word, now, by))
-    });
+    let mut word = TOUCH.load(Ordering::Acquire);
+    while let Err(newer) = TOUCH.compare_exchange_weak(
+        word,
+        touched(word, now, by),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        word = newer;
+    }
     LAST_KIND.store(
         match device {
             Device::Mouse => 1,
