@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `screen_find`: an objective finds up to eight things of one window in one picture and clicks them one after another
+  without another picture question. Before each click that place is compared on this machine with what was seen; one that
+  changed is not clicked. With `motus targets show`, everything found is outlined on the screen with its name.
 - Every picture question of an operation is sent with its own id. They shared one, so from the second on the platform gave
   back the answer to the first, whatever was asked and whatever the screen showed.
 - Two pictures with the grid that name the same cell now tell the agent the place is confirmed; it took the second for a

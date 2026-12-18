@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The tools an agent may be offered; `finish` and `give_up` are always there.
-pub(crate) const TOOLS: [&str; 28] = [
+pub(crate) const TOOLS: [&str; 29] = [
     // Saves a picture to a new .png file the objective names; the picture goes to no model (BUG-202).
     "screen_save",
     // Reads only; a run whose clipboard holds the caller's secret is refused (BUG-184).
@@ -37,6 +37,7 @@ pub(crate) const TOOLS: [&str; 28] = [
     "control_scroll",
     "control_drag",
     "control_click",
+    "screen_find",
     "screen_ask",
     "windows_list",
     "windows_activate",
@@ -78,7 +79,7 @@ pub(crate) const DEFAULT_TOOLS: [&str; 3] =
 /// model (`screen_ask`, only while `[ai] pictures_to_model` allows it; BUG-101). Nothing that runs
 /// a program and waits for it, or moves files; a terminal of a fixed table it opens with
 /// `program_start`, without Start (M-70).
-pub(crate) const DESKTOP_TOOLS: [&str; 22] = [
+pub(crate) const DESKTOP_TOOLS: [&str; 23] = [
     // A capture kept in a new .png file the objective names, for the person (BUG-202).
     "screen_save",
     // The text a copy put on the clipboard, read for the objective (BUG-184).
@@ -103,6 +104,8 @@ pub(crate) const DESKTOP_TOOLS: [&str; 22] = [
     "keyboard_type_text",
     "screen_text",
     "screen_read_back",
+    // Several things found in one picture, each compared before its click (M-95).
+    "screen_find",
     // The picture, when the text read on this machine is doubtful (BUG-101).
     "screen_ask",
     "screen_click_label",

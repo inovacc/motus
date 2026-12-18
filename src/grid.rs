@@ -205,6 +205,57 @@ impl Grid {
     }
 }
 
+/// The letters of a name beside an outline: their size, and the area this many of them take.
+const NAME_SIZE: u32 = 2;
+
+pub(crate) fn name_size(letters: usize) -> (i32, i32) {
+    let wide = i32::try_from(letters).unwrap_or(0).saturating_mul(6) + 1;
+    (wide.saturating_mul(2), 18)
+}
+
+/// Writes a name on a picture laid over the screen (premultiplied `0xAARRGGBB`), solid so that it is
+/// read over anything. A letter with an accent is shown without it.
+pub(crate) fn write_name(
+    pixels: &mut [u32],
+    (width, height): (u32, u32),
+    (left, top): (u32, u32),
+    name: &str,
+) {
+    let plain: String = name
+        .chars()
+        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'A',
+            'é' | 'è' | 'ê' | 'ë' => 'E',
+            'í' | 'ì' | 'î' | 'ï' => 'I',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'O',
+            'ú' | 'ù' | 'û' | 'ü' => 'U',
+            'ç' => 'C',
+            'ñ' => 'N',
+            c if c.is_ascii() => c.to_ascii_uppercase(),
+            _ => ' ',
+        })
+        .collect();
+    let (wide, high) = name_size(plain.len());
+    let (Ok(wide), Ok(high)) = (u32::try_from(wide), u32::try_from(high)) else {
+        return;
+    };
+    let mut image = Rgb {
+        width: wide,
+        height: high,
+        pixels: vec![0; wide as usize * high as usize * 3],
+    };
+    label(&mut image, (0, 0), &plain, NAME_SIZE);
+    for (n, rgb) in (0u32..).zip(image.pixels.as_chunks::<3>().0) {
+        let (x, y) = (left + n % wide, top + n / wide);
+        if x < width
+            && y < height
+            && let Some(pixel) = pixels.get_mut(y as usize * width as usize + x as usize)
+        {
+            *pixel = u32::from_be_bytes([0xFF, rgb[0], rgb[1], rgb[2]]);
+        }
+    }
+}
+
 /// The name of a cell, both counted from 0: A1, Z1, AA1.
 fn name_of(column: u32, row: u32) -> String {
     let mut letters = Vec::new();
