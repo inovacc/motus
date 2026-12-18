@@ -702,7 +702,8 @@ pub(crate) fn click_point(client: (i32, i32), x: i32, y: i32) -> Option<isize> {
 /// Clicks a control with posted messages, as the `ControlClick` of AutoItX does (B6, M-79 O9):
 /// for each click the pointer move, the button down, 120 ms, the move again, the button up, at
 /// the point given in the control's client coordinates. The pointer does not move and no window is
-/// activated; a posted button-down gives Button and Edit controls the focus inside their own thread (R2.4).
+/// activated; a posted button-down gives Button and Edit controls the focus inside their own
+/// thread (R2.4).
 /// Success means every message was queued; whether the control acted is the caller's read-back.
 pub fn click(control: HWND, button: &str, clicks: i32, x: i32, y: i32) -> Result<(), ClickError> {
     use windows::Win32::Foundation::RECT;
