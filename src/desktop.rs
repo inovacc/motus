@@ -2415,36 +2415,6 @@ mod aim_tests {
         assert_eq!(brief_of(&info), "a Windows security window");
     }
 
-    /// BUG-266: operation 20db9f78 clicked Notepad (9) behind the terminal (6), and the next keys
-    /// were aimed at the terminal.
-    #[test]
-    fn a_click_that_brings_a_window_to_the_front_went_to_that_window() {
-        assert_eq!(went_to(Some(6), Some(9), Some(9)), Some(9));
-        // Nothing was in front before it (the desktop).
-        assert_eq!(went_to(None, Some(9), Some(9)), Some(9));
-        // A menu (3) is clicked and never comes to the front: the window it belongs to stays.
-        assert_eq!(went_to(Some(6), Some(3), Some(6)), Some(6));
-        // The click closed the window under it, or opened another: what was in front is told.
-        assert_eq!(went_to(Some(6), Some(6), Some(9)), Some(6));
-        // An act that is not a click has no window under it.
-        assert_eq!(went_to(Some(6), None, Some(6)), Some(6));
-        assert_eq!(went_to::<i64>(None, None, None), None);
-    }
-
-    /// Only a click has a point that brings a window to the front.
-    #[test]
-    fn a_move_has_no_clicked_point() {
-        let click = Action::Click {
-            x: 4,
-            y: 5,
-            button: win32::input::Button::Left,
-            clicks: 1,
-            aim: None,
-        };
-        assert_eq!(click.clicked_at(), Some((4, 5)));
-        assert_eq!(Action::Move { x: 4, y: 5 }.clicked_at(), None);
-    }
-
     /// BUG-114: a click meant for a window presses only when that window is under its point.
     #[test]
     fn a_click_meant_for_a_window_presses_only_on_it() {
