@@ -1762,6 +1762,27 @@ impl Store {
 mod tests {
     use super::*;
 
+    #[test]
+    fn bundled_sqlite_contains_the_wal_page_size_fix() {
+        let db = Connection::open_in_memory().expect("in-memory SQLite");
+        let version: String = db
+            .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+            .expect("SQLite version");
+        let parts: Vec<u32> = version
+            .split('.')
+            .map_while(|part| part.parse::<u32>().ok())
+            .collect();
+        let patched = match parts.as_slice() {
+            [major, minor, patch, ..] => (*major, *minor, *patch) >= (3, 54, 0),
+            _ => false,
+        };
+
+        assert!(
+            patched,
+            "bundled SQLite {version} predates the WAL page-size fix in 3.54.0"
+        );
+    }
+
     /// M-55: the person's verdict on how an objective's pictures were read is kept with its
     /// route, and counted per route; only an ended operation that read a picture is judged.
     /// BUG-169: an operation in line for the desktop reads waiting_for_desktop, then plain running;

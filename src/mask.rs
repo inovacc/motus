@@ -1279,6 +1279,8 @@ impl Names {
     /// The name of `datum`: the one it has already, or a new one after its field.
     fn name_of(&mut self, datum: &str, field: &str) -> String {
         if !datum.chars().any(char::is_alphanumeric)
+            || says_it_is_empty(datum)
+            || says_it_is_covered(datum)
             || self.given.iter().any(|(name, _)| name == datum)
         {
             return datum.to_owned();
@@ -1287,6 +1289,8 @@ impl Names {
             return name.clone();
         }
         let mut kind = String::new();
+        // A leading line number is not part of the field name.
+        let field = field.trim_start_matches(|c: char| !c.is_alphabetic());
         for c in field.chars().flat_map(char::to_lowercase).map(unaccented) {
             if c.is_ascii_alphanumeric() {
                 kind.push(c.to_ascii_uppercase());
@@ -1313,6 +1317,73 @@ impl Names {
         self.given.push((name.clone(), datum.to_owned()));
         name
     }
+}
+
+/// Whether what stands after the name of a field says it is empty (BUG-262).
+#[cfg(feature = "server")]
+fn says_it_is_empty(text: &str) -> bool {
+    const NOTHING: &[&str] = &[
+        "empty",
+        "blank",
+        "none",
+        "nothing",
+        "null",
+        "missing",
+        "no value",
+        "not filled",
+        "n/a",
+        "vacio",
+        "vacia",
+        "en blanco",
+        "ninguno",
+        "nada",
+        "sin valor",
+        "vazio",
+        "vazia",
+        "em branco",
+        "nenhum",
+        "sem valor",
+    ];
+    let said: String = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(unaccented)
+        .collect();
+    let said = said.trim_matches(|c: char| !c.is_alphanumeric());
+    let said = ["is ", "it is ", "esta ", "es "]
+        .iter()
+        .find_map(|begins| said.strip_prefix(begins))
+        .unwrap_or(said);
+    NOTHING.contains(&said)
+}
+
+/// Whether what stands after a field name is a placeholder for a hidden value (BUG-267).
+#[cfg(feature = "server")]
+fn says_it_is_covered(text: &str) -> bool {
+    const COVERED: &[&str] = &[
+        "covered",
+        "hidden",
+        "masked",
+        "oculto",
+        "oculta",
+        "tapado",
+        "tapada",
+        "coberto",
+        "coberta",
+        "mascarado",
+        "mascarada",
+    ];
+    let said: String = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(unaccented)
+        .collect();
+    let said = said.trim_matches(|c: char| !c.is_alphanumeric());
+    let said = ["is ", "it is ", "esta ", "es "]
+        .iter()
+        .find_map(|begins| said.strip_prefix(begins))
+        .unwrap_or(said);
+    COVERED.contains(&said)
 }
 
 /// Whether a control's whole name is the name of a field that holds personal data or a secret.
@@ -1349,6 +1420,7 @@ mod tests {
         let told = names.hide_text(form);
         let wanted = "Name:        [NAME_1]\nE-mail:      [E_MAIL_1]\nCard:\t[CARD_1]\nSenha:    [SENHA_1]\nCity:        Sample Town\nOrder:       2026-12-18, 3 items\r\nContraseña=[CONTRASENA_1]\nSenha:\n  [SENHA_2]\n";
         assert_eq!(told, wanted);
+        assert_eq!(names.hide_text("4. CPF: 202.795.488-00"), "4. CPF: [CPF_1]");
         // The same datum keeps its name, and a text already told stays as it is.
         assert_eq!(names.hide_text("to ana@example.com"), "to [E_MAIL_1]");
         assert_eq!(names.hide_text(&told), told);
@@ -1360,8 +1432,34 @@ mod tests {
             serde_json::json!({ "code": "not_found", "detail": "no hunter two here" });
         names.hide(&mut refused);
         assert_eq!(refused["detail"], "no [SENHA_1] here");
-        for plain in ["", "\n", "Save", "File name: notes.txt", ":", "12"] {
+        for plain in [
+            "",
+            "\n",
+            "Save",
+            "File name: notes.txt",
+            ":",
+            "12",
+            "4. CPF: (empty)\n5. Telefone: vazio",
+            "Senha: is blank.",
+        ] {
             assert_eq!(names.hide_text(plain), plain);
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_covered_value_is_not_given_a_datum_name() {
+        let mut names = Names::default();
+        for text in [
+            "Name: [COVERED]",
+            "CPF: [HIDDEN]",
+            "Senha: [OCULTO]",
+            "Telefone: [TAPADO]",
+            "Correo: [COBERTO]",
+            "Name: is covered.",
+            "Valor: está oculto.",
+        ] {
+            assert_eq!(names.hide_text(text), text, "{text}");
         }
     }
 

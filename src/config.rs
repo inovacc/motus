@@ -19,6 +19,10 @@ pub struct Config {
     pub idle: Idle,
     pub indicator: Indicator,
     pub recording: Recording,
+    /// Retention limits live in a separate additive file so older Motus versions can still read
+    /// `config.toml` during rollback.
+    #[serde(skip)]
+    pub recording_retention: RecordingRetention,
     pub evidence: Evidence,
     pub ai: Ai,
     /// What each caller may do: an autonomy level, 0 to 4, by default and per caller.
@@ -398,6 +402,23 @@ impl Default for Recording {
     }
 }
 
+/// Age and size limits for completed clips, stored in `recording-retention.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecordingRetention {
+    pub max_age_days: u16,
+    pub max_total_mib: u32,
+}
+
+impl Default for RecordingRetention {
+    fn default() -> Self {
+        Self {
+            max_age_days: 30,
+            max_total_mib: 2048,
+        }
+    }
+}
+
 pub const RECORDING_FPS: std::ops::RangeInclusive<u8> = 1..=15;
 
 /// The narrowest and widest glow accepted (besides 0, off).
@@ -462,6 +483,7 @@ impl std::error::Error for ConfigError {}
 pub struct Paths {
     pub dir: PathBuf,
     pub config: PathBuf,
+    pub recording_retention: PathBuf,
     #[cfg_attr(
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
@@ -750,6 +772,7 @@ impl Paths {
         Self {
             dir: dir.to_path_buf(),
             config: dir.join("config.toml"),
+            recording_retention: dir.join("recording-retention.toml"),
             token: dir.join("token.dpapi"),
             ai_key: dir.join("ai_key.dpapi"),
             operations: dir.join("operations.sqlite"),
@@ -781,13 +804,40 @@ impl Config {
             std::fs::write(&paths.config, text).map_err(io(&paths.config))?;
         }
         let text = std::fs::read_to_string(&paths.config).map_err(io(&paths.config))?;
-        let config = Self::parse(&text).map_err(|e| match e {
+        let mut config = Self::parse(&text).map_err(|e| match e {
             ConfigError::Parse { message, .. } => ConfigError::Parse {
                 path: paths.config.clone(),
                 message,
             },
             other => other,
         })?;
+        if !paths.recording_retention.exists() {
+            let defaults =
+                toml::to_string_pretty(&RecordingRetention::default()).map_err(|error| {
+                    ConfigError::Parse {
+                        path: paths.recording_retention.clone(),
+                        message: error.to_string(),
+                    }
+                })?;
+            std::fs::write(&paths.recording_retention, defaults)
+                .map_err(io(&paths.recording_retention))?;
+        }
+        let retention_text = std::fs::read_to_string(&paths.recording_retention)
+            .map_err(io(&paths.recording_retention))?;
+        config.recording_retention =
+            toml::from_str(&retention_text).map_err(|error| ConfigError::Parse {
+                path: paths.recording_retention.clone(),
+                message: format!("{error} (Motus {})", env!("CARGO_PKG_VERSION")),
+            })?;
+        if !(1..=3650).contains(&config.recording_retention.max_age_days)
+            || config.recording_retention.max_total_mib == 0
+        {
+            return Err(ConfigError::Parse {
+                path: paths.recording_retention.clone(),
+                message: "max_age_days must be 1 to 3650 and max_total_mib must be at least 1"
+                    .into(),
+            });
+        }
         for warning in &config.warnings {
             tracing::warn!(path = %paths.config.display(), "{warning}");
         }
@@ -1365,6 +1415,23 @@ mod tests {
         let c = Config::load_or_create(&paths).expect("created");
         assert_eq!(c, Config::default());
         assert!(paths.config.exists());
+        assert!(paths.recording_retention.exists());
+        let config_text = std::fs::read_to_string(&paths.config).expect("main config");
+        assert!(!config_text.contains("max_age_days"), "{config_text}");
+        let retention_text =
+            std::fs::read_to_string(&paths.recording_retention).expect("retention config");
+        assert!(
+            retention_text.contains("max_total_mib = 2048"),
+            "{retention_text}"
+        );
+        std::fs::write(
+            &paths.recording_retention,
+            "max_age_days = 14\nmax_total_mib = 1024\n",
+        )
+        .expect("retention settings");
+        let configured = Config::load_or_create(&paths).expect("retention settings read");
+        assert_eq!(configured.recording_retention.max_age_days, 14);
+        assert_eq!(configured.recording_retention.max_total_mib, 1024);
         std::fs::write(&paths.config, "[server]\nport = 6000\n").expect("write");
         assert_eq!(
             Config::load_or_create(&paths).expect("read").server.port,

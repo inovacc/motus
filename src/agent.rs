@@ -750,6 +750,9 @@ fn went_to(report: &Value) -> &'static str {
     }
     match report["verification"].as_str() {
         Some("verified") => "the focused text field now holds what was sent",
+        Some("replaced") => {
+            "the focused text field now holds exactly what was sent, in place of what it held before"
+        }
         Some("mismatch") => {
             "the focused text field does not hold what was sent: read it before sending again"
         }
@@ -5206,9 +5209,16 @@ pub async fn run_as<M: Model, W: World>(
         // An answer cut at the output limit carries its tool calls cut too: a finish arrived as
         // `{}` and was refused summary_missing twice (BUG-185, planchet on rc.27: finish_reason
         // "length" at 1024 output tokens). None is run; each is told it was cut.
-        if answer_cut(&answer.finish_reason) && !answer.tool_calls.is_empty() {
+        let was_cut = answer_cut(&answer.finish_reason);
+        if was_cut {
             finish_cut = answer.tool_calls.iter().any(|call| call.name == "finish");
-            for call in &answer.tool_calls {
+            // Complete calls are parsed as whole JSON values by `ai::read`; they can run even
+            // when a later call was cut. A finish summary is not trusted after a length stop.
+            for call in answer
+                .tool_calls
+                .iter()
+                .filter(|call| call.name == "finish")
+            {
                 state.note(json!({ "tool": call.name, "arguments": {},
                     "status": "refused", "code": "answer_cut" }));
                 messages.push(json!({ "role": "tool", "tool_call_id": call.id,
@@ -5217,16 +5227,24 @@ pub async fn run_as<M: Model, W: World>(
                          writing {}; nothing was run. Send it again shorter: one call, and for \
                          finish a summary of at most 150 words", call.name)).to_string() }));
             }
-            continue;
         }
         // Any answer not cut ends the cut finish: only the last answer before a limit counts.
-        finish_cut = false;
+        if !was_cut {
+            finish_cut = false;
+        }
         if answer.tool_calls.is_empty() {
             messages.push(json!({ "role": "user", "content":
-                "Use a tool. Call finish when the objective is reached, or give_up." }));
+                if was_cut {
+                    "Your answer was cut at the output limit. Continue with shorter calls; use finish only with a complete summary."
+                } else {
+                    "Use a tool. Call finish when the objective is reached, or give_up."
+                } }));
             continue;
         }
         for call in &answer.tool_calls {
+            if was_cut && call.name == "finish" {
+                continue;
+            }
             // Between two tools too: what was asked for and not started is not run.
             if cancel.load(Ordering::Relaxed) {
                 break 'run cancelled();
@@ -6613,6 +6631,10 @@ pub async fn run_as<M: Model, W: World>(
             }
             messages.push(json!({ "role": "tool", "tool_call_id": call.id,
                 "content": content }));
+        }
+        if was_cut {
+            messages.push(json!({ "role": "user", "content":
+                "Your answer was cut at the output limit. Complete calls were run; continue any remaining work with shorter calls. Use finish only with a complete summary." }));
         }
     };
     let (status, code, mut summary, checks) = ending;
@@ -8223,6 +8245,48 @@ mod tests {
         );
     }
 
+    /// BUG-261: complete calls in an answer cut later must still run; only the cut call is refused.
+    #[tokio::test]
+    async fn a_cut_answer_runs_calls_that_arrived_before_its_cut() {
+        let brief = Brief {
+            output_keys: Vec::new(),
+            mission: String::new(),
+            tools: Some(vec!["windows_inspect".into()]),
+            allow_clarification: false,
+        };
+        let script = Script::of(vec![
+            Ok(vec![
+                ("windows_inspect", json!({ "window": 7 })),
+                ("finish", json!({ "__cut": true })),
+            ]),
+            Ok(vec![(
+                "finish",
+                json!({ "summary": "I inspected the window.", "checks": [] }),
+            )]),
+        ]);
+        let desk = Desk::new();
+        let report = run_as(
+            &brief,
+            "inspect the window",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+
+        let calls = desk.calls.lock().expect("calls");
+        assert!(
+            calls
+                .iter()
+                .any(|(tool, arguments)| *tool == "windows_inspect" && arguments["window"] == 7),
+            "complete call before cut was not run: {calls:?}; report: {report}"
+        );
+        assert_eq!(report["code"], "answered", "{report}");
+    }
+
     /// BUG-190: a run ended by its cap on model calls says that is what it counted, and when its
     /// last answer was a finish cut at the output limit it says the work may be done; a cap reached
     /// after an ordinary answer does not.
@@ -8432,6 +8496,7 @@ mod tests {
         };
         assert!(edit("verified").contains("now holds"));
         assert!(edit("mismatch").contains("does not hold"));
+        assert!(edit("replaced").contains("in place of what it held"));
         assert!(edit("focus_moved").contains("focus moved"));
         // A focus that moved is said first, whatever the field was before.
         assert!(

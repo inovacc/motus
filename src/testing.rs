@@ -35,6 +35,8 @@ fn fixture() -> &'static Fixture {
             recordings_dir: dir.join("recordings"),
             recording_enabled: false,
             recording_fps: 10,
+            recording_max_age_days: 30,
+            recording_max_total_mib: 2048,
             evidence: crate::evidence::Evidence::new(dir.join("evidence"), false),
             border: None,
             border_timing: (std::time::Duration::ZERO, std::time::Duration::ZERO),

@@ -21,6 +21,12 @@ pub(crate) fn engine(
     config: &Config,
 ) -> Result<(Arc<Desktop>, Option<String>), Error> {
     win32::make_process_dpi_aware()?;
+    crate::recording::apply_retention(
+        &paths.recordings,
+        config.recording_retention.max_age_days,
+        config.recording_retention.max_total_mib,
+        None,
+    );
     let activity = win32::activity::ActivityMonitor::start()?;
     // The action border is a visual aid: if its windows cannot be created, Motus runs without
     // it and says so in the banner.
@@ -48,6 +54,8 @@ pub(crate) fn engine(
         recordings_dir: paths.recordings.clone(),
         recording_enabled: config.recording.enabled,
         recording_fps: config.recording.frames_per_second,
+        recording_max_age_days: config.recording_retention.max_age_days,
+        recording_max_total_mib: config.recording_retention.max_total_mib,
         evidence: crate::evidence::Evidence::new(
             paths.evidence.clone(),
             config.evidence.debug || crate::evidence::debug_from_env(),

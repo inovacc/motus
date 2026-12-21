@@ -417,8 +417,12 @@ it), and `actions_status` / `actions_history` beyond the peer's own operations.
 - "Stop <peer>" sets `suspended` in the peer file: desktop and capture calls are refused, builds and the task
   of that peer are killed. "Resume <peer>" or `motus peer resume` clears it. It survives a restart.
 - The emergency stop is written to disk and read at start, so a restart does not clear it.
-- Peer calls are recorded as MP4 like local ones. `[recording] max_total_mib` (default 2048) deletes the oldest
-  clips, for every caller.
+- Peer calls are recorded as MP4 like local ones. The additive `recording-retention.toml` file sets
+  `max_age_days` (default 30) and `max_total_mib` (default 2048) across clips from every caller. Motus removes
+  clips older than the age limit, then removes the oldest clips until the combined size is within the cap. It
+  keeps the newest clip when that clip alone exceeds the cap. The separate file leaves `config.toml` readable by
+  an older Motus during rollback. A clip is published as `.mp4` only after FFmpeg closes it; in-progress
+  `.mp4.partial` clips are excluded from the size cap and abandoned partials expire by age.
 - A long action by a peer holds the scheduler like a local one; a local agent waits for it. The person's input and
   "Stop <peer>" end it.
 

@@ -97,6 +97,9 @@ impl Evidence {
         }
         let mut frame =
             win32::capture::capture(area).map_err(|e| format!("capture the screen: {e}"))?;
+        crate::mask::cover(&mut frame).map_err(|why| {
+            format!("{why}: personal data could not be covered, so no evidence picture is kept")
+        })?;
         if let Some(mark) = mark {
             outline(&mut frame.pixels, area, mark);
         }

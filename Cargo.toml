@@ -5,7 +5,7 @@ members = [".", "crates/desktop/win32", "crates/build", "crates/link", "crates/c
 # `cargo build`, `cargo test` and `cargo clippy` with no `-p` cover every package, not only the root.
 default-members = [".", "crates/desktop/win32", "crates/build", "crates/link", "crates/cli"]
 # The demo projects are fixtures with their own workspaces (demo/README.md).
-exclude = ["demo"]
+exclude = ["demo", "shared"]
 resolver = "3"
 
 [workspace.lints.rust]
@@ -67,7 +67,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-platform-verifier = { version = "0.7", optional = true }
 webpki-root-certs = { version = "1", optional = true }
 # The operations Motus carries out (src/operations.rs). `bundled` compiles SQLite in: no DLL to ship or find.
-rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 # The SHA-256 of a downloaded release (src/update.rs), checked against the one the release publishes.
 sha2 = { version = "0.10", optional = true }
 # Writes one setting into config.toml keeping the person's comments and order (the tray, BACKLOG M-42).

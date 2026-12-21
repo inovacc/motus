@@ -310,6 +310,14 @@ impl Action {
         }
     }
 
+    /// The screen point of a click, the one pointer act that brings a window to the front.
+    fn clicked_at(&self) -> Option<(i32, i32)> {
+        match self {
+            Self::Click { x, y, .. } => Some((*x, *y)),
+            _ => None,
+        }
+    }
+
     /// Whether the action sends mouse or keyboard input, which Windows drops when an elevated
     /// window is in front. A window act does not: it is how an agent gets out of that state.
     pub(crate) fn sends_input(&self) -> bool {
@@ -545,6 +553,8 @@ pub struct Desktop {
     recordings_dir: PathBuf,
     recording_enabled: bool,
     recording_fps: u8,
+    recording_max_age_days: u16,
+    recording_max_total_mib: u32,
     /// The picture before and after every action; it has no off switch.
     evidence: crate::evidence::Evidence,
     /// The glow on the edge of the monitor being acted on; `None` when turned off or when its
@@ -585,6 +595,8 @@ pub struct EngineParts {
     pub recordings_dir: PathBuf,
     pub recording_enabled: bool,
     pub recording_fps: u8,
+    pub recording_max_age_days: u16,
+    pub recording_max_total_mib: u32,
     pub evidence: crate::evidence::Evidence,
     pub border: Option<win32::border::Border>,
     /// How long a border started later stays up before and after an act.
@@ -606,6 +618,8 @@ impl Desktop {
             recordings_dir,
             recording_enabled,
             recording_fps,
+            recording_max_age_days,
+            recording_max_total_mib,
             evidence,
             border,
             border_timing,
@@ -639,6 +653,8 @@ impl Desktop {
             recordings_dir,
             recording_enabled,
             recording_fps,
+            recording_max_age_days,
+            recording_max_total_mib,
             evidence,
             border: Mutex::new(border.map(Arc::new)),
             border_timing,
@@ -1163,6 +1179,11 @@ impl Desktop {
                 let target = action.target_window();
                 // Where the input of a pointer or keyboard act went, for its report (BUG-085).
                 let input_window = action.sends_input().then_some(target).flatten();
+                // The window under a click, read before it: the click may bring it to the front
+                // (BUG-266) or close it.
+                let clicked = action
+                    .clicked_at()
+                    .and_then(|(x, y)| win32::window::root_at(x, y));
                 let stem = crate::evidence::Evidence::stem(requested_at_ms, &operation_id);
                 // A control act's pictures outline the control it is on (the operator, 2026-12-14);
                 // every other act's pictures are as they were.
@@ -1199,6 +1220,12 @@ impl Desktop {
                     clip_path = path;
                     recording_error = error;
                     recording_frames = frames;
+                    crate::recording::apply_retention(
+                        &self.recordings_dir,
+                        self.recording_max_age_days,
+                        self.recording_max_total_mib,
+                        clip_path.as_deref(),
+                    );
                 }
                 drop(running);
                 #[cfg(feature = "server")]
@@ -1206,7 +1233,12 @@ impl Desktop {
                 match joined {
                     Ok((mut report, shots, window, debug)) => {
                         if report.window.is_none() {
-                            report.input_window = input_window.map(|w| w.0);
+                            report.input_window = went_to(
+                                input_window,
+                                clicked,
+                                win32::window::foreground().map(|f| f.id),
+                            )
+                            .map(|w| w.0);
                         }
                         pictures = Some((shots, window, debug));
                         report
@@ -2154,7 +2186,7 @@ fn read_back(
             return NOT_AVAILABLE;
         };
         verdict = v;
-        if verdict == verify::Verdict::Verified {
+        if verdict != verify::Verdict::Mismatch {
             break;
         }
     }
@@ -2258,6 +2290,18 @@ fn menu_said(reading: Option<win32::window::MenuReading>) -> String {
     }
 }
 
+/// The window an input act went to: the one in `front` before it, or the one under the click when
+/// the click brought it to the front (BUG-266: the next keys were aimed at the window that was in
+/// front before). A menu or a drop-down is under the click and never in front, so the window it
+/// belongs to stays.
+fn went_to<T: PartialEq>(front: Option<T>, clicked: Option<T>, now: Option<T>) -> Option<T> {
+    if clicked.is_some() && clicked == now {
+        clicked
+    } else {
+        front
+    }
+}
+
 /// Whether a press of a click meant for window `aim` may go, with `belongs` saying whether what
 /// is under the point belongs to a window: with no aim, always; with one, only when it does
 /// (BUG-114). `pressed` is how many presses of this click already went.
@@ -2289,6 +2333,31 @@ fn aimed(
 #[cfg(test)]
 mod aim_tests {
     use super::*;
+
+    /// BUG-266: operation 20db9f78 clicked Notepad (9) behind the terminal (6), and the next keys
+    /// were aimed at the terminal.
+    #[test]
+    fn a_click_that_brings_a_window_to_the_front_went_to_that_window() {
+        assert_eq!(went_to(Some(6), Some(9), Some(9)), Some(9));
+        assert_eq!(went_to(None, Some(9), Some(9)), Some(9));
+        assert_eq!(went_to(Some(6), Some(3), Some(6)), Some(6));
+        assert_eq!(went_to(Some(6), Some(6), Some(9)), Some(6));
+        assert_eq!(went_to(Some(6), None, Some(6)), Some(6));
+        assert_eq!(went_to::<i64>(None, None, None), None);
+    }
+
+    #[test]
+    fn only_click_has_a_clicked_point() {
+        let click = Action::Click {
+            x: 4,
+            y: 5,
+            button: win32::input::Button::Left,
+            clicks: 1,
+            aim: None,
+        };
+        assert_eq!(click.clicked_at(), Some((4, 5)));
+        assert_eq!(Action::Move { x: 4, y: 5 }.clicked_at(), None);
+    }
 
     /// BUG-164: a covering window is named by id, class, program and title length, never by its
     /// BUG-178: a covering menu says whether its thread was in a menu and which window owns it, by
