@@ -11,6 +11,7 @@ mod control;
 mod doctor;
 mod pair;
 mod peer;
+mod self_update;
 mod target;
 mod tool;
 
@@ -21,6 +22,16 @@ use clap::Parser;
 use commands::{AiAction, AiKeyAction, Cli, Command, Mcp};
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__self-update")) {
+        return match self_update::apply() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("motus: automatic update: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    self_update::on_start();
     let cli = Cli::parse();
     if std::env::args().nth(1).as_deref() == Some("serve") {
         eprintln!("motus: `serve` is now `run`; `serve` stops working after 2027-01-31.");

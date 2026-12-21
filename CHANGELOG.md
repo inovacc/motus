@@ -26,6 +26,7 @@ uploaded. `motus --version` prints the number.
   and secrets, as `[PASSWORD_1]`: by the same rules as the pictures, the same name for the same datum during an objective.
   Motus acts on the real control. The same for what the person writes in the objective: the model plans with
   `[CARD_1]` and Motus types the number.
+- A word that says a value is covered ("[COVERED]", "oculto", "tapado") is not taken for the value (BUG-267).
 - After a click on a window that was behind, the next keys go to it: they were aimed at the window that was in front
   before the click, and refused (BUG-266).
 - A key that only moves the caret is not counted as an act that changed nothing (BUG-260), and one answer of the

@@ -1,0 +1,3 @@
+[submodule "shared/update"]
+	path = shared/update
+	url = https://github.com/inovacc-shared/update.git

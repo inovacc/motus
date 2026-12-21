@@ -13,6 +13,183 @@ use std::time::{Duration, Instant};
 
 use win32::Rect;
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct RetentionSummary {
+    pub removed_files: usize,
+    pub removed_bytes: u64,
+    pub failures: usize,
+    pub remaining_bytes: u64,
+}
+
+struct Clip {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    bytes: u64,
+}
+
+/// Applies age and total-size limits to completed MP4s in one directory.
+///
+/// This is deliberately non-recursive and ignores links and non-MP4 files. A just-completed clip
+/// can be protected while the limit is applied; without one, the newest clip is kept even when it
+/// alone exceeds the configured cap.
+pub(crate) fn enforce_retention(
+    directory: &Path,
+    max_age: Duration,
+    max_total_bytes: u64,
+    protected: Option<&Path>,
+) -> std::io::Result<RetentionSummary> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RetentionSummary::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let now = std::time::SystemTime::now();
+    let mut summary = RetentionSummary::default();
+    let mut clips = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                summary.failures += 1;
+                continue;
+            }
+        };
+        let path = entry.path();
+        let completed_clip = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"));
+        let partial_clip = path.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".mp4.partial")
+        });
+        if !completed_clip && !partial_clip {
+            continue;
+        }
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => metadata,
+            Ok(_) => continue,
+            Err(_) => {
+                summary.failures += 1;
+                continue;
+            }
+        };
+        let modified = metadata.modified().ok();
+        if partial_clip {
+            if modified
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age > max_age)
+            {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        summary.removed_files += 1;
+                        summary.removed_bytes =
+                            summary.removed_bytes.saturating_add(metadata.len());
+                    }
+                    Err(_) => summary.failures += 1,
+                }
+            }
+            continue;
+        }
+        let clip = Clip {
+            path,
+            modified,
+            bytes: metadata.len(),
+        };
+        if Some(clip.path.as_path()) != protected
+            && clip
+                .modified
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age > max_age)
+        {
+            match std::fs::remove_file(&clip.path) {
+                Ok(()) => {
+                    summary.removed_files += 1;
+                    summary.removed_bytes = summary.removed_bytes.saturating_add(clip.bytes);
+                }
+                Err(_) => {
+                    summary.failures += 1;
+                    clips.push(clip);
+                }
+            }
+        } else {
+            clips.push(clip);
+        }
+    }
+
+    clips.sort_by(|left, right| match (left.modified, right.modified) {
+        (Some(left_time), Some(right_time)) => left_time
+            .cmp(&right_time)
+            .then_with(|| left.path.cmp(&right.path)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => left.path.cmp(&right.path),
+    });
+    let mut total = clips
+        .iter()
+        .fold(0_u64, |sum, clip| sum.saturating_add(clip.bytes));
+    let newest = clips.last().map(|clip| clip.path.as_path());
+    for clip in &clips {
+        if total <= max_total_bytes {
+            break;
+        }
+        if Some(clip.path.as_path()) == protected || Some(clip.path.as_path()) == newest {
+            continue;
+        }
+        match std::fs::remove_file(&clip.path) {
+            Ok(()) => {
+                total = total.saturating_sub(clip.bytes);
+                summary.removed_files += 1;
+                summary.removed_bytes = summary.removed_bytes.saturating_add(clip.bytes);
+            }
+            Err(_) => summary.failures += 1,
+        }
+    }
+    summary.remaining_bytes = total;
+    Ok(summary)
+}
+
+pub(crate) fn apply_retention(
+    directory: &Path,
+    max_age_days: u16,
+    max_total_mib: u32,
+    protected: Option<&Path>,
+) {
+    let max_total_bytes = u64::from(max_total_mib).saturating_mul(1024 * 1024);
+    match enforce_retention(
+        directory,
+        Duration::from_secs(u64::from(max_age_days) * 24 * 60 * 60),
+        max_total_bytes,
+        protected,
+    ) {
+        Ok(summary) => {
+            if summary.removed_files > 0 {
+                tracing::info!(
+                    removed_files = summary.removed_files,
+                    removed_bytes = summary.removed_bytes,
+                    "recording retention removed clips"
+                );
+            }
+            if summary.failures > 0 {
+                tracing::warn!(
+                    failures = summary.failures,
+                    "recording retention could not process some clips"
+                );
+            }
+            if summary.remaining_bytes > max_total_bytes {
+                tracing::warn!(
+                    remaining_bytes = summary.remaining_bytes,
+                    max_total_bytes,
+                    "recording retention remains over its size limit"
+                );
+            }
+        }
+        Err(_) => tracing::warn!("recording retention could not read the recordings directory"),
+    }
+}
+
 struct ResultData {
     frames: u64,
     error: Option<String>,
@@ -22,7 +199,8 @@ pub struct Recording {
     stop: Arc<AtomicBool>,
     result: Arc<Mutex<Option<ResultData>>>,
     thread: Option<JoinHandle<()>>,
-    path: PathBuf,
+    partial_path: PathBuf,
+    final_path: PathBuf,
 }
 
 impl Recording {
@@ -40,7 +218,8 @@ impl Recording {
             .ok_or_else(|| "the recording path has no parent directory".to_owned())?;
         std::fs::create_dir_all(parent).map_err(|e| format!("create recording directory: {e}"))?;
 
-        let mut child = ffmpeg(area, path, frames_per_second)?;
+        let partial_path = path.with_extension("mp4.partial");
+        let mut child = ffmpeg(area, &partial_path, frames_per_second)?;
         let input = child
             .stdin
             .take()
@@ -53,7 +232,7 @@ impl Recording {
             fps: frames_per_second,
             stop: Arc::clone(&stop),
             result: Arc::clone(&result),
-            path: path.to_path_buf(),
+            path: partial_path.clone(),
             active: Arc::clone(&active),
         };
         let thread = match thread::Builder::new()
@@ -63,7 +242,7 @@ impl Recording {
             Ok(thread) => thread,
             Err(e) => {
                 active.store(false, Ordering::Release);
-                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(&partial_path);
                 return Err(format!("start screen recording thread: {e}"));
             }
         };
@@ -71,7 +250,8 @@ impl Recording {
             stop,
             result,
             thread: Some(thread),
-            path: path.to_path_buf(),
+            partial_path,
+            final_path: path.to_path_buf(),
         })
     }
 
@@ -83,14 +263,24 @@ impl Recording {
         }
         let data = self.result.lock().ok().and_then(|mut result| result.take());
         let Some(data) = data else {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(&self.partial_path);
             return (None, Some("recording worker returned no result".into()), 0);
         };
         if let Some(error) = data.error {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(&self.partial_path);
             (None, Some(error), data.frames)
         } else {
-            (Some(self.path.clone()), None, data.frames)
+            match std::fs::rename(&self.partial_path, &self.final_path) {
+                Ok(()) => (Some(self.final_path.clone()), None, data.frames),
+                Err(error) => {
+                    let _ = std::fs::remove_file(&self.partial_path);
+                    (
+                        None,
+                        Some(format!("publish finished video: {error}")),
+                        data.frames,
+                    )
+                }
+            }
         }
     }
 }
@@ -116,6 +306,8 @@ fn ffmpeg(area: Rect, path: &Path, fps: u8) -> Result<Child, String> {
             "-i",
             "pipe:0",
             "-an",
+            "-f",
+            "mp4",
             "-vf",
             "pad=ceil(iw/2)*2:ceil(ih/2)*2",
             "-c:v",
@@ -168,17 +360,19 @@ fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
     while !stop.load(Ordering::Acquire) {
         match win32::capture::capture(area) {
             Ok(mut frame) => {
-                // A window that asks a secret is never in a recording (BUG-106): its frames are
-                // black. Not knowing counts as one being there. Asked after the read only: the
-                // frame is in memory for that moment and is never written; asking twice a frame
-                // would double a cost nobody has measured.
-                if win32::window::secret_window_on(area).unwrap_or(true) {
-                    frame.pixels.fill(0);
-                }
-                match input.write_all(&frame.pixels) {
+                // A window that asks a secret is black; every other frame passes the same local
+                // sanitizer as screen_capture before any bytes reach FFmpeg. A sanitizer error
+                // ends this recording and the partial file is removed below.
+                let secret_window = win32::window::secret_window_on(area).unwrap_or(true);
+                match write_sanitized_frame(
+                    &mut input,
+                    &mut frame,
+                    secret_window,
+                    crate::mask::cover,
+                ) {
                     Ok(()) => frames += 1,
                     Err(e) => {
-                        error = Some(format!("write video frame: {e}"));
+                        error = Some(e);
                         break;
                     }
                 }
@@ -217,5 +411,189 @@ fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
     active.store(false, Ordering::Release);
     if let Ok(mut slot) = result.lock() {
         *slot = Some(ResultData { frames, error });
+    }
+}
+
+/// Sanitizes one raw frame before handing its bytes to a persistence sink.
+///
+/// The injected `cover` function keeps the write boundary testable without a live desktop or OCR.
+fn write_sanitized_frame(
+    input: &mut impl Write,
+    frame: &mut win32::capture::Bgra,
+    secret_window: bool,
+    cover: impl FnOnce(&mut win32::capture::Bgra) -> Result<usize, String>,
+) -> Result<(), String> {
+    if secret_window {
+        frame.pixels.fill(0);
+    } else {
+        cover(frame).map_err(|why| {
+            format!("{why}: personal data could not be covered; the frame was not recorded")
+        })?;
+    }
+    input
+        .write_all(&frame.pixels)
+        .map_err(|e| format!("write sanitized video frame: {e}"))
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    fn directory(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "motus-recording-retention-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("test directory");
+        path
+    }
+
+    fn clip(directory: &Path, name: &str, bytes: usize, age_days: u64) -> PathBuf {
+        let path = directory.join(name);
+        let mut file = std::fs::File::create(&path).expect("clip");
+        file.write_all(&vec![b'x'; bytes]).expect("clip bytes");
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age_days * 86400))
+            .expect("clip time");
+        path
+    }
+
+    #[test]
+    fn age_limit_removes_old_mp4_but_leaves_other_files_and_nested_content() {
+        let dir = directory("age");
+        let old = clip(&dir, "old.mp4", 3, 31);
+        let recent = clip(&dir, "recent.mp4", 4, 1);
+        let other = dir.join("notes.txt");
+        std::fs::write(&other, b"preserve").expect("other file");
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).expect("nested dir");
+        let nested_clip = clip(&nested, "nested.mp4", 5, 60);
+
+        let summary =
+            enforce_retention(&dir, Duration::from_secs(30 * 86400), 100, None).expect("retention");
+
+        assert!(!old.exists());
+        assert!(recent.exists());
+        assert!(other.exists());
+        assert!(nested_clip.exists());
+        assert_eq!(summary.removed_files, 1);
+        assert_eq!(summary.removed_bytes, 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn size_limit_removes_oldest_completed_clips_and_keeps_newest() {
+        let dir = directory("size");
+        let oldest = clip(&dir, "oldest.mp4", 4, 10);
+        let middle = clip(&dir, "middle.mp4", 4, 5);
+        let newest = clip(&dir, "newest.mp4", 4, 1);
+
+        let summary =
+            enforce_retention(&dir, Duration::from_secs(3650 * 86400), 5, None).expect("retention");
+
+        assert!(!oldest.exists());
+        assert!(!middle.exists());
+        assert!(newest.exists());
+        assert_eq!(summary.removed_files, 2);
+        assert_eq!(summary.remaining_bytes, 4);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_oversized_newest_clip_is_kept_and_reported_over_limit() {
+        let dir = directory("oversized");
+        let newest = clip(&dir, "newest.mp4", 8, 1);
+
+        let summary =
+            enforce_retention(&dir, Duration::from_secs(30 * 86400), 5, None).expect("retention");
+
+        assert!(newest.exists());
+        assert_eq!(summary.removed_files, 0);
+        assert_eq!(summary.remaining_bytes, 8);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn active_partial_clip_is_ignored_and_old_partial_is_expired() {
+        let dir = directory("partial");
+        let active = clip(&dir, "active.mp4.partial", 8, 1);
+        let stale = clip(&dir, "stale.mp4.partial", 8, 31);
+        let complete = clip(&dir, "complete.mp4", 8, 1);
+
+        let summary =
+            enforce_retention(&dir, Duration::from_secs(30 * 86400), 1, None).expect("retention");
+
+        assert!(active.exists());
+        assert!(!stale.exists());
+        assert!(complete.exists());
+        assert_eq!(summary.removed_files, 1);
+        assert_eq!(summary.remaining_bytes, 8);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_recordings_directory_is_an_empty_retention_run() {
+        let dir = std::env::temp_dir().join(format!(
+            "motus-recording-retention-missing-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let summary = enforce_retention(&dir, Duration::from_secs(30 * 86400), 5, None)
+            .expect("missing directory");
+
+        assert_eq!(summary, RetentionSummary::default());
+    }
+
+    #[test]
+    fn a_frame_is_not_written_when_sanitization_fails() {
+        let mut frame = win32::capture::Bgra {
+            width: 1,
+            height: 1,
+            pixels: vec![17, 34, 51, 255],
+        };
+        let mut output = Vec::new();
+
+        let result = write_sanitized_frame(&mut output, &mut frame, false, |_| {
+            Err("synthetic sanitizer failure".to_owned())
+        });
+
+        assert!(matches!(result, Err(error) if error.contains("synthetic sanitizer failure")));
+        assert!(output.is_empty(), "the original frame reached the recorder");
+    }
+
+    #[test]
+    fn the_recorded_bytes_are_the_sanitized_frame() {
+        let mut frame = win32::capture::Bgra {
+            width: 1,
+            height: 1,
+            pixels: vec![17, 34, 51, 255],
+        };
+        let mut output = Vec::new();
+
+        let result = write_sanitized_frame(&mut output, &mut frame, false, |frame| {
+            frame.pixels.fill(0);
+            Ok(1)
+        });
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(output, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_secret_window_is_black_without_calling_the_text_sanitizer() {
+        let mut frame = win32::capture::Bgra {
+            width: 1,
+            height: 1,
+            pixels: vec![17, 34, 51, 255],
+        };
+        let mut output = Vec::new();
+
+        let result = write_sanitized_frame(&mut output, &mut frame, true, |_| {
+            panic!("a secret window must not be inspected by OCR")
+        });
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(output, [0, 0, 0, 0]);
     }
 }

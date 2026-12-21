@@ -24,6 +24,9 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
+      # The shared updater treats this as a public app identifier/abuse filter, not as a security
+      # boundary. Empty or missing keeps the self-update path inert in ordinary builds.
+      MOTUS_UPDATE_APP_SECRET: ${{ secrets.MOTUS_UPDATE_APP_SECRET }}
       # The tests that open windows and act on them are left out of this gate (operator, 2026-12-17:
       # the check that decides a release does not drive a desktop). They are built as ignored, so
       # the test set of `task package:tests` carries them and the Windows test VM runs each alone.

@@ -9,7 +9,7 @@
 pub enum Verdict {
     /// `after` is `before` with `typed` inserted at one position.
     Verified,
-    /// The field holds exactly what was typed, in place of what it held (a selection was typed over).
+    /// The field holds exactly what was typed in place of the prior value.
     Replaced,
     /// The field holds something else (an autocomplete added text,
     /// a character was lost or the wrong control had focus).
@@ -338,6 +338,7 @@ mod tests {
     #[test]
     fn labels() {
         assert_eq!(Verdict::Verified.label(), "verified");
+        assert_eq!(Verdict::Replaced.label(), "replaced");
         assert_eq!(Verdict::Mismatch.label(), "mismatch");
     }
 }

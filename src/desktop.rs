@@ -553,6 +553,8 @@ pub struct Desktop {
     recordings_dir: PathBuf,
     recording_enabled: bool,
     recording_fps: u8,
+    recording_max_age_days: u16,
+    recording_max_total_mib: u32,
     /// The picture before and after every action; it has no off switch.
     evidence: crate::evidence::Evidence,
     /// The glow on the edge of the monitor being acted on; `None` when turned off or when its
@@ -593,6 +595,8 @@ pub struct EngineParts {
     pub recordings_dir: PathBuf,
     pub recording_enabled: bool,
     pub recording_fps: u8,
+    pub recording_max_age_days: u16,
+    pub recording_max_total_mib: u32,
     pub evidence: crate::evidence::Evidence,
     pub border: Option<win32::border::Border>,
     /// How long a border started later stays up before and after an act.
@@ -614,6 +618,8 @@ impl Desktop {
             recordings_dir,
             recording_enabled,
             recording_fps,
+            recording_max_age_days,
+            recording_max_total_mib,
             evidence,
             border,
             border_timing,
@@ -647,6 +653,8 @@ impl Desktop {
             recordings_dir,
             recording_enabled,
             recording_fps,
+            recording_max_age_days,
+            recording_max_total_mib,
             evidence,
             border: Mutex::new(border.map(Arc::new)),
             border_timing,
@@ -1212,6 +1220,12 @@ impl Desktop {
                     clip_path = path;
                     recording_error = error;
                     recording_frames = frames;
+                    crate::recording::apply_retention(
+                        &self.recordings_dir,
+                        self.recording_max_age_days,
+                        self.recording_max_total_mib,
+                        clip_path.as_deref(),
+                    );
                 }
                 drop(running);
                 #[cfg(feature = "server")]
@@ -2319,6 +2333,31 @@ fn aimed(
 #[cfg(test)]
 mod aim_tests {
     use super::*;
+
+    /// BUG-266: operation 20db9f78 clicked Notepad (9) behind the terminal (6), and the next keys
+    /// were aimed at the terminal.
+    #[test]
+    fn a_click_that_brings_a_window_to_the_front_went_to_that_window() {
+        assert_eq!(went_to(Some(6), Some(9), Some(9)), Some(9));
+        assert_eq!(went_to(None, Some(9), Some(9)), Some(9));
+        assert_eq!(went_to(Some(6), Some(3), Some(6)), Some(6));
+        assert_eq!(went_to(Some(6), Some(6), Some(9)), Some(6));
+        assert_eq!(went_to(Some(6), None, Some(6)), Some(6));
+        assert_eq!(went_to::<i64>(None, None, None), None);
+    }
+
+    #[test]
+    fn only_click_has_a_clicked_point() {
+        let click = Action::Click {
+            x: 4,
+            y: 5,
+            button: win32::input::Button::Left,
+            clicks: 1,
+            aim: None,
+        };
+        assert_eq!(click.clicked_at(), Some((4, 5)));
+        assert_eq!(Action::Move { x: 4, y: 5 }.clicked_at(), None);
+    }
 
     /// BUG-164: a covering window is named by id, class, program and title length, never by its
     /// BUG-178: a covering menu says whether its thread was in a menu and which window owns it, by

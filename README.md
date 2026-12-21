@@ -135,8 +135,20 @@ All `unsafe` is confined to `crates/desktop/win32`; the library root is `#![forb
 ## Recording
 
 Each accepted action is recorded as a local MP4 under the Motus data directory (`[recording]` in the
-configuration, on by default at 5 fps). Recording runs `ffmpeg`, which must be on `PATH`; without it Motus works
-and records nothing.
+configuration, on by default at 5 fps). The default retention is 30 days and 2048 MiB across completed MP4s;
+Motus applies it at startup and after each recording. When size alone exceeds the cap, it removes the oldest
+clips first and keeps the newest clip, even if that clip alone is larger than the cap. Retention still runs when
+recording is disabled. A clip is written as a `.mp4.partial` file until FFmpeg finishes, so retention skips an
+in-progress clip; abandoned partials expire by age. Change `max_age_days` and `max_total_mib` in the additive
+`recording-retention.toml` file to change the limits; keeping it separate lets an older Motus read `config.toml`
+if the update is rolled back. For example:
+
+```toml
+max_age_days = 30
+max_total_mib = 2048
+```
+
+Recording runs `ffmpeg`, which must be on `PATH`; without it Motus works and records nothing.
 
 ## Build and check
 

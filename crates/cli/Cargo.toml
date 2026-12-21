@@ -26,6 +26,9 @@ base64 = "0.22"
 win32 = { path = "../desktop/win32" }
 # The clock `target clean` measures a directory's age against; the build package keeps the dates.
 time = "0.3"
+# Signed automatic updates through InovaCC Compute. A path dependency conflicts with Cargo's
+# nested-workspace guard; this revision matches the shared/update submodule's pinned commit.
+update = { git = "https://github.com/inovacc-shared/update.git", rev = "39093f60fcf7425718fce5ce6774d5dbd89b2765" }
 
 [dev-dependencies]
 tempfile = "3"

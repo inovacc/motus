@@ -888,35 +888,52 @@ pub fn read(reply: &Reply) -> Result<Answer, AiError> {
     }
     let body = parsed.ok_or_else(|| AiError::BadAnswer("the body is not JSON".into()))?;
     let choice = &body["choices"][0];
-    let message = choice["message"].clone();
+    let mut message = choice["message"].clone();
     if !message.is_object() {
         return Err(AiError::BadAnswer("no choices[0].message".into()));
     }
+    let finish_reason = choice["finish_reason"].as_str().unwrap_or("").to_owned();
+    let cut = matches!(finish_reason.as_str(), "length" | "max_tokens");
     let mut tool_calls = Vec::new();
+    let mut complete_messages = Vec::new();
     for call in message["tool_calls"].as_array().into_iter().flatten() {
         let text = |v: &Value, what: &str| {
             v.as_str()
                 .map(str::to_owned)
                 .ok_or_else(|| AiError::BadAnswer(format!("a tool call without {what}")))
         };
-        let raw = text(&call["function"]["arguments"], "arguments")?;
-        // No arguments arrive as an empty string or as `{}`.
-        let arguments = if raw.trim().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_str(&raw)
-                .map_err(|e| AiError::BadAnswer(format!("tool arguments are not JSON: {e}")))?
-        };
-        tool_calls.push(ToolCall {
-            id: text(&call["id"], "an id")?,
-            name: text(&call["function"]["name"], "a name")?,
-            arguments,
-        });
+        let parsed = (|| {
+            let raw = text(&call["function"]["arguments"], "arguments")?;
+            // No arguments arrive as an empty string or as `{}`.
+            let arguments = if raw.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&raw)
+                    .map_err(|e| AiError::BadAnswer(format!("tool arguments are not JSON: {e}")))?
+            };
+            Ok::<_, AiError>(ToolCall {
+                id: text(&call["id"], "an id")?,
+                name: text(&call["function"]["name"], "a name")?,
+                arguments,
+            })
+        })();
+        match parsed {
+            Ok(tool_call) => {
+                tool_calls.push(tool_call);
+                complete_messages.push(call.clone());
+            }
+            Err(_) if cut => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if cut && message["tool_calls"].is_array() {
+        // Keep the assistant message in step with the calls the agent can safely answer.
+        message["tool_calls"] = Value::Array(complete_messages);
     }
     Ok(Answer {
         text: message["content"].as_str().map(str::to_owned),
         tool_calls,
-        finish_reason: choice["finish_reason"].as_str().unwrap_or("").to_owned(),
+        finish_reason,
         input_tokens: body["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         output_tokens: body["usage"]["completion_tokens"].as_u64().unwrap_or(0),
         model: reply.model.clone(),
@@ -1338,6 +1355,36 @@ mod tests {
         assert!(
             body.get("stream").is_none(),
             "a tool request is never streamed"
+        );
+    }
+
+    #[test]
+    fn a_length_cut_keeps_complete_tool_calls_before_incomplete_arguments() {
+        let fake = Fake::answering(
+            200,
+            json!({
+                "choices": [{ "finish_reason": "length", "message": {
+                    "role": "assistant", "content": null,
+                    "tool_calls": [
+                        { "id": "complete", "type": "function",
+                          "function": { "name": "windows_inspect", "arguments": "{\"window\":7}" } },
+                        { "id": "cut", "type": "function",
+                          "function": { "name": "keyboard_press_keys", "arguments": "{\"keys\":\"ctrl+" } }
+                    ]
+                }}]
+            }),
+        );
+
+        let answer = ask(&fake, &[json!({ "type": "function" })]).expect("a cut answer");
+
+        assert_eq!(answer.finish_reason, "length");
+        assert_eq!(answer.tool_calls.len(), 1);
+        assert_eq!(answer.tool_calls[0].id, "complete");
+        assert_eq!(answer.tool_calls[0].name, "windows_inspect");
+        assert_eq!(answer.tool_calls[0].arguments, json!({ "window": 7 }));
+        assert_eq!(
+            answer.message["tool_calls"].as_array().map(Vec::len),
+            Some(1)
         );
     }
 
