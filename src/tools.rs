@@ -5342,8 +5342,20 @@ fn application_row(app: &win32::application::Application) -> Value {
 /// the words around it and any JSON shape stay (BUG-069). Ids and hashes of hexadecimal digits
 /// alone are kept.
 pub(crate) fn withhold_secrets(text: &str) -> (String, usize) {
+    withhold_secrets_given(text, "")
+}
+
+/// As [`withhold_secrets`], for an answer to the caller who wrote `given` (the objective): a long
+/// run the caller wrote there, whole, is kept, since the caller has it already (BUG-285, the id
+/// of a note). A value with a key's prefix, or one after a credential's name, is withheld all
+/// the same.
+pub(crate) fn withhold_secrets_given(text: &str, given: &str) -> (String, usize) {
     const WITHHELD: &str = "[withheld]";
     let in_run = |c: char| c.is_ascii_alphanumeric() || "-_+/".contains(c);
+    let known: Vec<&str> = given
+        .split(|c: char| !in_run(c))
+        .filter(|run| run.len() >= 24)
+        .collect();
     let prefixes = [
         ["sk", "-"].concat(),
         ["ghp", "_"].concat(),
@@ -5361,7 +5373,7 @@ pub(crate) fn withhold_secrets(text: &str) -> (String, usize) {
             && run.chars().any(|c| c.is_ascii_alphabetic())
             && !run.contains('/')
             && !run.chars().all(|c| c.is_ascii_hexdigit());
-        prefixed || long
+        prefixed || (long && !known.contains(&run))
     };
     // Whether what comes before `at` ends with a credential's name and `:` or `=` (spaces and
     // one quote allowed around them): the run at `at` is then its value.
@@ -11261,6 +11273,27 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&text).unwrap(),
             json!({ "rows": 3, "password": w, "fields": 2 })
+        );
+        // A long run the caller wrote in the objective is kept in the answer, whole runs only; a
+        // key with a known prefix is withheld even then.
+        use super::withhold_secrets_given;
+        let id = format!("{}QK", "01MAE7HZ".repeat(3));
+        let said = format!("the note {id} says ready");
+        assert_eq!(
+            withhold_secrets(&said),
+            (format!("the note {w} says ready"), 1)
+        );
+        assert_eq!(
+            withhold_secrets_given(&said, &format!("read the note {id}.")),
+            (said.clone(), 0)
+        );
+        assert_eq!(
+            withhold_secrets_given(&said, &format!("read the note {id}X")).1,
+            1
+        );
+        assert_eq!(
+            withhold_secrets_given(&format!("key {key}"), &format!("find {key}")),
+            (format!("key {w}"), 1)
         );
         // What is not a credential's value is kept as written.
         for plain in [

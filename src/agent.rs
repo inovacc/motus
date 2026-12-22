@@ -5612,7 +5612,8 @@ pub async fn run_as<M: Model, W: World>(
                     },
                     "message_caller" => match call.arguments["text"].as_str() {
                         Some(text) => {
-                            let (text, withheld) = crate::tools::withhold_secrets(text);
+                            let (text, withheld) =
+                                crate::tools::withhold_secrets_given(text, objective);
                             state.secrets_withheld += withheld;
                             match world.tell_caller(&text) {
                                 Ok(()) => {
@@ -6766,8 +6767,9 @@ pub async fn run_as<M: Model, W: World>(
         let said: Vec<String> = done.iter().map(|(tool, n)| format!("{tool} {n}")).collect();
         summary.push_str(&format!("; acts completed: {}", said.join(", ")));
     }
-    // A credential-shaped value the model wrote from the screen is not handed on (BUG-069).
-    let (summary, withheld) = crate::tools::withhold_secrets(&summary);
+    // A credential-shaped value the model wrote from the screen is not handed on (BUG-069); a
+    // long run the caller wrote in the objective is (BUG-285).
+    let (summary, withheld) = crate::tools::withhold_secrets_given(&summary, objective);
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let model_ms = u64::try_from(model_ms).unwrap_or(u64::MAX);
     let mut report = json!({
@@ -6820,7 +6822,7 @@ pub async fn run_as<M: Model, W: World>(
         report["secrets_withheld"] = json!(withheld);
     }
     if let Some(found) = partial {
-        let (found, withheld) = crate::tools::withhold_secrets(&found);
+        let (found, withheld) = crate::tools::withhold_secrets_given(&found, objective);
         if withheld > 0 {
             report["secrets_withheld"] = json!(
                 report["secrets_withheld"]
