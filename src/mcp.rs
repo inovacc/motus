@@ -202,6 +202,11 @@ pub struct PointArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+    /// Optional: the window the pointer is meant to go over (an `id` from windows_list). When
+    /// another window is under the destination, the pointer is not moved and the answer is
+    /// `window_covered`.
+    #[serde(default)]
+    pub window: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -324,6 +329,13 @@ pub struct ScrollArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+    /// Optional: the window the wheel is meant for (an `id` from windows_list). Windows gives
+    /// the wheel to the window under the pointer or to the one in front, by a setting of the
+    /// person, read at each call: when a notch would go to another window it is not sent, and the
+    /// answer is `window_covered` (another window under the point) or `window_not_foreground`
+    /// (another program in front).
+    #[serde(default)]
+    pub window: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -337,6 +349,10 @@ pub struct DragArgs {
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
+    /// Optional: the window the drag stays in (an `id` from windows_list). When another window
+    /// is under the start or the end, nothing is pressed and the answer is `window_covered`.
+    #[serde(default)]
+    pub window: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]

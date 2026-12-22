@@ -2664,10 +2664,12 @@ impl<W: World> Run<'_, W> {
             arguments["window_id"].as_i64(),
             arguments["selector"].as_str(),
         );
-        let (x, y) = match (control, place) {
+        // The point, and the window it is in when the place was given inside one: the engine
+        // then moves only while that window is under the point (M-106).
+        let (x, y, aim) = match (control, place) {
             ((window, None), (None, None)) if arguments["cell"].is_string() => {
                 match self.cell_point(window, arguments["cell"].as_str().unwrap_or_default()) {
-                    Ok(point) => point,
+                    Ok((x, y)) => (x, y, window),
                     Err(why) => return why,
                 }
             }
@@ -2708,12 +2710,12 @@ impl<W: World> Run<'_, W> {
                         "the map gives this control no usable place",
                     );
                 };
-                (x, y)
+                (x, y, Some(window))
             }
             ((Some(window), None), (Some(px), Some(py))) => {
                 self.ensure_map(window).await;
                 match self.place_in(window, px, py) {
-                    Ok(point) => point,
+                    Ok((x, y)) => (x, y, Some(window)),
                     Err(why) => return why,
                 }
             }
@@ -2735,7 +2737,7 @@ impl<W: World> Run<'_, W> {
                 let (Some(x), Some(y)) = (along(left, width, px), along(top, height, py)) else {
                     return refused("position_unknown", "the desktop has no area");
                 };
-                (x, y)
+                (x, y, None)
             }
             _ => {
                 return refused(
@@ -2748,13 +2750,11 @@ impl<W: World> Run<'_, W> {
         if i32::try_from(x).is_err() || i32::try_from(y).is_err() {
             return refused("position_unknown", "that place is outside the desktop");
         }
-        let report = self
-            .world
-            .call(
-                "mouse_move",
-                json!({ "x": x, "y": y, "idempotency_key": self.key() }),
-            )
-            .await;
+        let mut call = json!({ "x": x, "y": y, "idempotency_key": self.key() });
+        if let Some(window) = aim {
+            call["window"] = json!(window);
+        }
+        let report = self.world.call("mouse_move", call).await;
         if report["status"] == "completed" {
             self.acted += 1;
         }
@@ -2822,7 +2822,8 @@ impl<W: World> Run<'_, W> {
             }
             (
                 "mouse_scroll",
-                json!({ "x": x, "y": y, "dy": dy, "dx": dx, "idempotency_key": self.key() }),
+                // The window the wheel is for: the engine sends no notch to another (BUG-294).
+                json!({ "x": x, "y": y, "dy": dy, "dx": dx, "window": window, "idempotency_key": self.key() }),
                 window,
             )
         } else {
@@ -2838,11 +2839,13 @@ impl<W: World> Run<'_, W> {
             if (to_x, to_y) == (x, y) {
                 return refused("invalid", "the drag ends where it starts");
             }
-            (
-                "mouse_drag",
-                json!({ "from_x": x, "from_y": y, "to_x": to_x, "to_y": to_y, "idempotency_key": self.key() }),
-                to_window,
-            )
+            let mut call = json!({ "from_x": x, "from_y": y, "to_x": to_x, "to_y": to_y, "idempotency_key": self.key() });
+            // The engine's test takes one window for both ends: a drag from one window to another
+            // names none.
+            if to_window == window {
+                call["window"] = json!(window);
+            }
+            ("mouse_drag", call, to_window)
         };
         let report = self.world.call(name, call).await;
         if report["status"] == "completed" {
@@ -2901,9 +2904,11 @@ impl<W: World> Run<'_, W> {
                 .world
                 .call(
                     "mouse_scroll",
-                    json!({ "x": x, "y": y, "dy": notches, "dx": 0, "idempotency_key": key }),
+                    json!({ "x": x, "y": y, "dy": notches, "dx": 0, "window": window, "idempotency_key": key }),
                 )
                 .await;
+            // A turn the engine refused (another window would have received the wheel) ends the
+            // reading there, with the views read so far.
             if report["status"] != "completed" {
                 stopped = Some(report["code"].as_str().unwrap_or("failed").to_owned());
                 break;
@@ -12111,6 +12116,9 @@ mod tests {
             (&last["button"], &last["window"]),
             (&json!("right"), &json!(7))
         );
+        // M-106: the pointer move to a cell of window 7 names that window to the engine.
+        let (_, moved) = pressed.iter().find(|(t, _)| *t == "mouse_move").unwrap();
+        assert_eq!(moved["window"], 7, "{moved}");
     }
 
     #[tokio::test]
@@ -12448,6 +12456,114 @@ mod tests {
         assert_eq!(answer["reached_top"], true);
     }
 
+    /// M-106, BUG-294: each wheel turn of a read back names the window it is for, and a turn the
+    /// engine refuses because another window would receive it ends the reading there: two views
+    /// read, the refusal's code as the reason, no third turn.
+    #[tokio::test]
+    async fn read_back_names_its_window_on_each_turn_and_stops_at_a_refused_one() {
+        struct Chat {
+            views: Mutex<Vec<Vec<&'static str>>>,
+            scrolls: Mutex<Vec<Value>>,
+        }
+        impl World for Chat {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "screen_capture" => {
+                        let mut views = self.views.lock().unwrap();
+                        let lines = if views.len() > 1 {
+                            views.remove(0)
+                        } else {
+                            views[0].clone()
+                        };
+                        let lines: Vec<Value> =
+                            lines.iter().map(|t| json!({ "text": t })).collect();
+                        json!({ "status": "completed", "code": "ok", "text": { "lines": lines } })
+                    }
+                    "mouse_scroll" => {
+                        let mut scrolls = self.scrolls.lock().unwrap();
+                        scrolls.push(arguments);
+                        // A browser came over the list before the second turn.
+                        if scrolls.len() == 2 {
+                            return json!({ "status": "refused", "code": "window_covered",
+                                "detail": "window 9 is under the point meant for window 7: nothing was sent" });
+                        }
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let chat = Chat {
+            views: Mutex::new(vec![
+                vec!["wednesday 10:00", "words five", "words six"],
+                vec![
+                    "tuesday 10:00",
+                    "words four",
+                    "wednesday 10:00",
+                    "words five",
+                ],
+                // Never read: the turn before it is refused.
+                vec!["monday 09:00", "words three", "tuesday 10:00", "words four"],
+            ]),
+            scrolls: Mutex::new(Vec::new()),
+        };
+        let brief = Brief {
+            tools: Some(vec!["screen_read_back".into()]),
+            ..Brief::default()
+        };
+        let script = Script::of(vec![
+            Ok(vec![(
+                "screen_read_back",
+                json!({ "window": 7, "x": 300, "y": 400, "max_views": 3 }),
+            )]),
+            Ok(vec![("give_up", json!({ "reason": "read" }))]),
+        ]);
+        let report = run_as(
+            &brief,
+            "read the chat back",
+            Limits {
+                allow_mutations: false,
+                ..limits()
+            },
+            "motus-exec-test",
+            &script,
+            &chat,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let scrolls = chat.scrolls.lock().unwrap().clone();
+        assert_eq!(scrolls.len(), 2, "{scrolls:?}");
+        assert!(scrolls.iter().all(|s| s["window"] == 7), "{scrolls:?}");
+        // The third view was never asked for.
+        assert_eq!(chat.views.lock().unwrap().len(), 1, "{report}");
+        let seen = script.seen.lock().unwrap();
+        let answer = seen
+            .iter()
+            .flatten()
+            .filter_map(|m| m["content"].as_str())
+            .find(|c| c.contains("views_read"))
+            .expect("the answer reached the model");
+        let answer: Value = serde_json::from_str(answer).unwrap();
+        assert_eq!(answer["views_read"], 2, "{answer}");
+        assert_eq!(answer["stopped"], "window_covered", "{answer}");
+        assert_eq!(answer["reached_top"], false, "{answer}");
+        assert_eq!(
+            answer["detail"], "reading stopped at view 2: window_covered",
+            "{answer}"
+        );
+        assert_eq!(
+            answer["lines"],
+            json!([
+                "tuesday 10:00",
+                "words four",
+                "wednesday 10:00",
+                "words five",
+                "words six"
+            ])
+        );
+    }
+
     #[tokio::test]
     async fn the_wheel_and_the_drag_go_from_and_to_controls_of_the_map_only() {
         struct Screen(Mutex<Vec<(&'static str, Value)>>);
@@ -12545,7 +12661,8 @@ mod tests {
                 "done"
             ]
         );
-        // The middle of the list (100 + 50, 200 + 50) and of the bin (100 + 250, 200 + 50), each act with its step's key.
+        // The middle of the list (100 + 50, 200 + 50) and of the bin (100 + 250, 200 + 50), each act with its step's key
+        // and the window it is for (M-106: the engine refuses a wheel or a drag that would go to another).
         assert_eq!(
             screen
                 .0
@@ -12559,15 +12676,15 @@ mod tests {
                 // Step 0 found no map: Motus read the window itself and scrolled (BUG-054).
                 (
                     "mouse_scroll",
-                    json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "idempotency_key": "motus-exec-test-s0" })
+                    json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "window": 7, "idempotency_key": "motus-exec-test-s0" })
                 ),
                 (
                     "mouse_scroll",
-                    json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "idempotency_key": "motus-exec-test-s2" })
+                    json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "window": 7, "idempotency_key": "motus-exec-test-s2" })
                 ),
                 (
                     "mouse_drag",
-                    json!({ "from_x": 150, "from_y": 250, "to_x": 350, "to_y": 250, "idempotency_key": "motus-exec-test-s3" })
+                    json!({ "from_x": 150, "from_y": 250, "to_x": 350, "to_y": 250, "window": 7, "idempotency_key": "motus-exec-test-s3" })
                 ),
             ]
         );

@@ -16,7 +16,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_TAB, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
+    GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SPI_GETMOUSEWHEELROUTING,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 
 use crate::{Error, Rect, virtual_screen};
@@ -120,6 +121,54 @@ pub fn wheel(delta: i32, horizontal: bool) -> Result<(), Error> {
     };
     // mouseData carries the signed delta in an unsigned field, as the API defines it.
     send_mouse(0, 0, delta as u32, flags)
+}
+
+/// Which window Windows gives the wheel to: a setting of the person (`MouseWheelRouting`), as
+/// the Windows documentation names its values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelRouting {
+    /// 0: the window with the focus.
+    Focus,
+    /// 1: the hybrid; what it does is not established here.
+    Hybrid,
+    /// 2: the window under the pointer ("scroll inactive windows when I hover over them").
+    MousePosition,
+    /// Any other value, or a setting Windows did not give.
+    Unknown(u32),
+}
+
+impl WheelRouting {
+    /// The setting's value as Windows gives it.
+    #[must_use]
+    pub const fn from_raw(value: u32) -> Self {
+        match value {
+            0 => Self::Focus,
+            1 => Self::Hybrid,
+            2 => Self::MousePosition,
+            other => Self::Unknown(other),
+        }
+    }
+}
+
+/// The person's wheel routing, read from the system now (`SPI_GETMOUSEWHEELROUTING`). A read
+/// Windows refuses is `Unknown(u32::MAX)`.
+#[must_use]
+pub fn wheel_routing() -> WheelRouting {
+    let mut value: u32 = u32::MAX;
+    // SAFETY: `value` is a valid, writable u32 for the duration of the call, which is what
+    // SPI_GETMOUSEWHEELROUTING writes through `pvParam`; no flag asks for a change.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETMOUSEWHEELROUTING,
+            0,
+            Some((&raw mut value).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    match read {
+        Ok(()) => WheelRouting::from_raw(value),
+        Err(_) => WheelRouting::Unknown(u32::MAX),
+    }
 }
 
 /// What every input Motus puts in carries in `dwExtraInfo`, so its own keys are told from another
@@ -303,6 +352,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// M-106: the three values Windows documents, and anything else kept as it came.
+    #[test]
+    fn a_wheel_routing_value_is_named_or_kept_as_unknown() {
+        assert_eq!(WheelRouting::from_raw(0), WheelRouting::Focus);
+        assert_eq!(WheelRouting::from_raw(1), WheelRouting::Hybrid);
+        assert_eq!(WheelRouting::from_raw(2), WheelRouting::MousePosition);
+        assert_eq!(WheelRouting::from_raw(3), WheelRouting::Unknown(3));
+        assert_eq!(
+            WheelRouting::from_raw(u32::MAX),
+            WheelRouting::Unknown(u32::MAX)
+        );
     }
 
     #[test]
