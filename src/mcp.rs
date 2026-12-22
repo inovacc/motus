@@ -227,6 +227,10 @@ pub struct ClickArgs {
     /// is `window_covered`.
     #[serde(default)]
     pub window: Option<i64>,
+    /// Optional: how long the button stays down, in milliseconds (1-10000), for a control that
+    /// answers a long press. Not for a double click.
+    #[serde(default)]
+    pub hold_ms: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]

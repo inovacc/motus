@@ -14,7 +14,7 @@ Give Motus an objective, here, without any other program. It answers when the ob
 
 | Option | What it does |
 |---|---|
-| `<objective>` | What you want done, in your words |
+| `<objective>` | What you want done, in your words. To keep a picture of a window, name its file in the objective: an absolute path on a fixed disk of this computer, ending in .png, of a file that does not exist yet |
 | `--read-only` | Motus may look and answer but changes nothing |
 | `--browse` | Only read, but may open web addresses and go back and forward in a browser window |
 | `--navigate` | With --read-only, may still open a link, a tab, a list item or a tree item to read what is behind it; each such click is marked in the report |

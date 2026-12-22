@@ -19,7 +19,7 @@ pub struct Cli {
 pub enum Command {
     /// Give Motus an objective, here, without any other program. It answers when the objective ended.
     Do {
-        /// What you want done, in your words
+        /// What you want done, in your words. To keep a picture of a window, name its file in the objective: an absolute path on a fixed disk of this computer, ending in .png, of a file that does not exist yet
         objective: String,
         /// Motus may look and answer but changes nothing.
         #[arg(long)]
