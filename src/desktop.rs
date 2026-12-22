@@ -1520,6 +1520,10 @@ impl Desktop {
         Ok(at)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one value per field of Action::Click"
+    )]
     fn do_click(
         &self,
         guard: &Guard<'_>,
