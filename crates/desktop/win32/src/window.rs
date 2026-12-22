@@ -354,19 +354,9 @@ pub fn foreground() -> Option<Foreground> {
     })
 }
 
-/// The window that holds the mouse capture in the thread of `window`, `None` when none does or
-/// the thread cannot be asked. A held capture takes every click of the pointer while that thread
-/// is in front (BUG-302).
-pub(crate) fn capture_in_thread_of(window: HWND) -> Option<HWND> {
-    // SAFETY: a stale handle gives thread 0, which is not asked.
-    let thread = unsafe { GetWindowThreadProcessId(window, None) };
-    if thread == 0 {
-        return None;
-    }
-    capture_of_thread(thread)
-}
-
-/// [`capture_in_thread_of`] for a thread id; 0 asks the thread that is in front.
+/// The window that holds the mouse capture in a thread, `None` when none does or the thread
+/// cannot be asked; 0 asks the thread that is in front. A held capture takes every click of the
+/// pointer while that thread is in front (BUG-302).
 fn capture_of_thread(thread: u32) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
     let mut info = GUITHREADINFO {
