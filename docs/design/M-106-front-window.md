@@ -1,8 +1,8 @@
 # M-106: the front window is known at the start, and every input is checked where it is sent
-<!-- rev:003 (RFC 3339) 2026-12-22T16:51:09Z -->
+<!-- rev:004 (RFC 3339) 2026-12-22T16:53:36Z -->
 
-Status: reviewed by two fresh readers (EGM zoom-out and codebase details, 2026-12-22), findings applied below;
-not judged by Codex yet; no code. Read on main e0e6fbc.
+Status: reviewed by two fresh readers (EGM zoom-out and codebase details) and judged once by Codex, 2026-12-22;
+findings applied below; no code. Read on main e0e6fbc.
 
 ## Why
 
@@ -11,7 +11,7 @@ front. First, and AutoIt did that, take the metadata of the open window, always,
 whether the work you were doing was in that window or in another."
 
 Who uses the result: the caller of an objective (a session, an automation, the operator). After this change no
-input of a run reaches a window that is not its target, and the report says which window was in front at each
+input the agent sends (keys, text, click, wheel, drag, pointer move) leaves without a check against its target, and the report says which window was in front at each
 act.
 
 Seen on 2026-12-22, version rc.47: a wheel scroll of a read-only objective went to a browser instead of the target
@@ -57,29 +57,40 @@ separate send leaves time between the two, and an act that sends several inputs 
 2. **Which test per input.** Keys and text: the front window, by process (`expected_in_front`). Pointer acts:
    the window under the point (`aimed`). A control act on a Win32 control: none, it does not go through the
    front or the pointer. One rule per input, the two existing functions, no third comparison.
-3. **The agent names its target on every send.** The wheel (each turn of a read back), the drag, the pointer
+3. **The agent names its target on every send, through one door.** Every input call of the agent (`mouse_click`,
+   `mouse_double_click`, `mouse_scroll`, `mouse_drag`, `mouse_move`, `keyboard_type_text`, `keyboard_press_keys`)
+   goes through one function that refuses to send a call with no `window` (`window_required`), so a path cannot
+   forget it; a test lists the input calls of a desk run and fails on one without it. The wheel (each turn of a read back), the drag, the pointer
    move, the click by selector, and the three sends of a control act on an accessibility element pass the
-   window they are for; the keys of `browser_go` pass the browser window. The agent's own list readings before
+   window they are for: its click is checked under the point, its `ctrl+a` and its text against the front
+   window. The keys of `browser_go` pass the browser window and keep the agent's comparison by exact id before
+   each key, since the engine's test is by process. The agent's own list readings before
    a click by label stay as they are.
-4. **Keys with no known target.** When neither `self.front` nor `typing_window()` names a window, the agent
+4. **Keys and text with no known target.** For a key press and for a typed text alike: when neither `self.front` nor `typing_window()` names a window, the agent
    reads the list once and names the window in front as the target if the run has read or acted in it; if it
    has not, the key is refused with `window_required` (the existing answer of `window_required`,
    `src/agent.rs:1720`). No key leaves with no comparison.
-5. **At the start, always.** The run reads `windows_list` once before its first step, whatever the first tool
-   is, and keeps `front_at_start: {id, process}` at the top level of the report, beside `in_front_at_end`.
+5. **At the start, always.** The run reads the front window in its own initialisation, before the model is
+   asked anything, and keeps `front_at_start: {id, process}` at the top level of the report, beside `in_front_at_end`.
    `None` (no window in front) is written as such.
 6. **In the report.** Each step that sent input carries `front: {id, process}`, taken from the engine's own
    report of that act, next to `person_before` and `program`. No title: the two fields come from
-   `foreground_window_id` and `foreground_process`, which hold none.
-7. **Recovery is what exists.** A refusal goes back to the agent; `activate_first` then asks for the activation
-   before the next input, extended from the two key tools to the pointer tools. Motus activates nothing by
-   itself. With the person at the machine the engine refuses the act as today and the run ends
+   `foreground_window_id` and `foreground_process`, which hold none. For keys the id is the window that was in
+   front at the send, which may be a dialog of the same program and not the target itself; the report says
+   "front", not "received by".
+7. **Recovery is what exists.** A refusal goes back to the agent. `activate_first` stays as it is, for the two
+   key tools after `window_not_foreground`. A pointer refusal is `window_covered`, a different fact (something
+   is over the point, the focus may not have moved): its detail already names what covers the window and what
+   to do, and it is not folded into `activate_first`. Motus activates nothing by itself. With the person at the machine the engine refuses the act as today and the run ends
    `stopped_by_person`.
 
 ## What this does not do
 
 - It captures and stores no content of any window, and no title.
-- It does not change `keyboard_type_file`; named so it is not read as covered. A row of its own if wanted.
+- It does not change `keyboard_type_file`: the agent does not call it (0 uses in `src/agent.rs`), so the
+  promise above holds for the agent; a direct caller of that tool stays unchecked. A row of its own if wanted.
+- A direct caller that gives no `window` to a pointer tool is not checked: the argument is optional outside
+  the agent, so nothing changes for it.
 - It does not answer BUG-287 (a window in front and yet covered at the next capture) for keys: keys go to the
   front window whatever covers it on screen.
 - `browser_go` keeps its code `focus_moved` for the agent's own comparison.
@@ -89,8 +100,8 @@ separate send leaves time between the two, and an act that sends several inputs 
 It is a setting of the person, read from the system: `MouseWheelRouting` under `HKCU\Control Panel\Desktop`
 (`SPI_GETMOUSEWHEELROUTING`): 0 sends the wheel to the window with the focus, 2 to the window under the
 pointer ("scroll inactive windows when I hover over them"). Read on this machine on 2026-12-22: 2. So the test
-of point 1 follows the setting: with 2 (and 1, the hybrid) the window under the point (`aimed`); with 0 the
-front window (`expected_in_front`). The engine reads the setting at each wheel act, in
+of point 1 follows the setting: with 2 the window under the point (`aimed`); with 0 the front window (`expected_in_front`); with any other
+value (1, the hybrid, whose behaviour is not established here) both tests must pass. The engine reads the setting at each wheel act, in
 `crates/desktop/win32`; it is not assumed. The meaning of the three values is from the Windows documentation,
 not observed here: the proof on the real desktop below checks it for value 2.
 
@@ -115,4 +126,7 @@ Two readers, read-only, 2026-12-22. Applied: the check moved from an agent gate 
 I1); the test per input (C2, I4); the false sentence on `mouse_scroll`'s window argument; keys with no target;
 the start read unconditionally; the fields cut to id and process; `stopped_by_person`; recovery left to
 `activate_first`; BUG-287 named as not covered. The wheel routing: the setting was read (2); what each value does is from documentation until the proof run.
-Not checked by the readers: the repository's `AGENTS.md`, which the worktree did not show them.
+Codex, one pass: one Critical (a path could forget the optional `window`: answered by the one door of point 3)
+and seven Important, applied in rev 004: the accessibility act's three checks, `browser_go` by exact id, text
+and keys alike in point 4, pointer refusals kept apart from `activate_first`, the hybrid wheel value, the start
+read in initialisation, the promise scoped to what the agent sends. Not checked by the readers: the repository's `AGENTS.md`, which the worktree did not show them.
