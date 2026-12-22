@@ -1969,6 +1969,8 @@ impl LiveTools {
                 allow_mutations: Some(arguments["allow_mutations"].as_bool().unwrap_or(false)),
                 // The run it starts browses only if the one that started it may (Codex review of M-51).
                 browse: Some(arguments["browse"].as_bool().unwrap_or(false)),
+                // Nor does it open a link, a tab or an item unless that one may (BUG-272).
+                navigate: Some(arguments["navigate"].as_bool().unwrap_or(false)),
                 max_steps: None,
                 timeout_ms: None,
                 max_tokens: None,
@@ -2646,6 +2648,8 @@ fn prepare_with_budget(
         allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
         // An agent that may not change things may not browse either (Codex review of M-51).
         browse: a.browse.unwrap_or(false) && agent.allow_mutations.unwrap_or(true),
+        // Nor open a link, a tab or an item to read it (BUG-272).
+        navigate: a.navigate.unwrap_or(false) && agent.allow_mutations.unwrap_or(true),
         max_model_calls: a
             .max_steps
             .unwrap_or(if agent.name == crate::agents::BUILT_IN {
@@ -3687,6 +3691,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         then_inputs: later_inputs.filter(|_| rest.is_some()),
         allow_mutations: a.allow_mutations,
         browse: a.browse,
+        navigate: a.navigate,
         max_steps: a.max_steps,
         timeout_ms: a.timeout_ms,
         max_tokens: a.max_tokens,
@@ -4094,6 +4099,7 @@ pub(crate) async fn motus_mission_submit(
             objective: a.objective,
             allow_mutations: Some(a.allow_mutations),
             browse: None,
+            navigate: None,
             acquisition: None,
             max_steps: a.max_steps,
             timeout_ms: a.max_duration_ms,
@@ -4686,6 +4692,7 @@ fn start_acquirer(
     let limits = crate::agent::Limits {
         clipboard_secret: false,
         browse: false,
+        navigate: false,
         allow_mutations: false,
         max_model_calls: 60,
         // The duration counts executing time only: a resumed run has what the paused ones left.
@@ -7502,6 +7509,7 @@ mod episode_tests {
             objective: "fill the form".into(),
             allow_mutations: Some(true),
             browse: None,
+            navigate: None,
             max_steps: Some(7),
             timeout_ms: None,
             max_tokens: Some(9000),

@@ -176,6 +176,11 @@ pub struct Limits {
     /// forward in a browser window (`browser_go`, BACKLOG M-51); not a file of this machine (BUG-174);
     /// nothing else that changes the desktop.
     pub browse: bool,
+    /// With `allow_mutations` false, the agent may still open a link, a tab, a list item or a tree
+    /// item of a map Motus read, to read what is behind it (`windows_control_act` with `press`,
+    /// BUG-272); nothing else that changes the desktop. With `allow_mutations` true or in an
+    /// acquisition it changes nothing.
+    pub navigate: bool,
     /// Requests to the model.
     pub max_model_calls: u32,
     pub max_time: Duration,
@@ -1667,6 +1672,32 @@ const READ_ONLY_BROWSING: &str = "This objective may only read, with browse: it 
      into it, no clicks on it, no selecting or dragging, no clipboard). Copying or transcribing a \
      text here means writing what you read, exactly, into your answer.";
 
+/// What a read-only objective given navigate is told besides: the one act it may make, and on
+/// which kinds of element (BUG-272).
+const READ_ONLY_NAVIGATING: &str = "This objective was also given navigate: to read what is behind \
+     it, it may open a link, a tab, a list item or a tree item of a map (windows_control_act with \
+     the action press on an element whose kind is hyperlink, tab_item, list_item or tree_item). \
+     Nothing else is pressed (no button, no check box, no menu), and nothing is typed or changed.";
+
+/// The kinds of element a read-only objective given navigate may press: the control's own kind,
+/// as the accessibility reading of the window gives it (BUG-272).
+const NAVIGABLE_KINDS: [&str; 4] = ["hyperlink", "tab_item", "list_item", "tree_item"];
+
+/// The refusal of any other act to a read-only objective given navigate (BUG-272).
+const NOT_NAVIGABLE: &str = "this objective may only read, with navigate: it may open a link, a \
+     tab, a list item or a tree item (the action press on an element of kind hyperlink, tab_item, \
+     list_item or tree_item), and nothing else";
+
+/// Whether a read-only objective given navigate may make this act: a press on an accessibility
+/// element of one of [`NAVIGABLE_KINDS`]. The kind is the map row's own, never the model's word.
+fn navigable(row: &Value, action: &str) -> bool {
+    action == "press"
+        && row["reader"] == "uia"
+        && row["kind"]
+            .as_str()
+            .is_some_and(|kind| NAVIGABLE_KINDS.contains(&kind))
+}
+
 fn refused(code: &str, detail: impl Into<String>) -> Value {
     json!({ "status": "refused", "code": code, "detail": detail.into() })
 }
@@ -2369,7 +2400,10 @@ impl<W: World> Run<'_, W> {
 
     /// `windows_control_act`, behind the gate: from a map Motus read, an action that map offers.
     async fn act(&mut self, arguments: &Value) -> Value {
-        if !self.limits.allow_mutations && !self.limits.acquisition {
+        // A read-only objective given navigate goes on to the map: the kind of the control
+        // decides, below (BUG-272).
+        let navigating = !self.limits.allow_mutations && !self.limits.acquisition;
+        if navigating && !self.limits.navigate {
             return refused("mutation_not_allowed", "this objective may only read");
         }
         let (Some(window), Some(selector), Some(action)) = (
@@ -2397,6 +2431,21 @@ impl<W: World> Run<'_, W> {
                 "action_not_offered",
                 format!("the map offers {} for this control", row["actions"]),
             );
+        }
+        if navigating {
+            // Only a press on a link, a tab, a list item or a tree item, by the kind the map
+            // holds for this selector; nothing reaches the desktop for anything else (BUG-272).
+            if !navigable(row, action) {
+                return refused("mutation_not_allowed", NOT_NAVIGABLE);
+            }
+            // What it opens is read, not changed: finish asks no check for it.
+            let keyed = self.keyed;
+            let mut report = self.act_on_element(window, selector, action, None).await;
+            self.keyed = keyed;
+            if report["status"] == "completed" {
+                report["navigation"] = json!(true);
+            }
+            return report;
         }
         if self.limits.acquisition {
             // An acquisition sets only the page's search field, and only to a text: never empties a field.
@@ -4974,7 +5023,10 @@ fn offered_within(brief: &Brief, limits: &Limits) -> Vec<Value> {
     let mut tools = brief.offered();
     tools.retain(|tool| {
         let name = tool["function"]["name"].as_str().unwrap_or_default();
+        // With navigate a reading may press a link, a tab or an item of a map (BUG-272).
+        let navigates = limits.navigate && name == "windows_control_act";
         !reading
+            || navigates
             || !(REFUSED_TO_A_READING.contains(&name) || (name == "browser_go" && !limits.browse))
     });
     tools
@@ -5075,6 +5127,9 @@ pub async fn run_as<M: Model, W: World>(
             READ_ONLY
         };
         system = format!("{system}\n\n{line}");
+        if limits.navigate {
+            system = format!("{system}\n\n{READ_ONLY_NAVIGATING}");
+        }
     }
     // The model plans with names for the data the person gave; Motus types the data (M-96).
     let told_objective = state.names.hide_request(objective);
@@ -5814,7 +5869,7 @@ pub async fn run_as<M: Model, W: World>(
                             let (objective, withheld) = crate::tools::withhold_secrets(objective);
                             state.secrets_withheld += withheld;
                             // The run it starts changes the desktop only if this objective may.
-                            world.call("agent_run", json!({ "agent": agent, "objective": objective, "allow_mutations": limits.allow_mutations, "browse": limits.browse })).await
+                            world.call("agent_run", json!({ "agent": agent, "objective": objective, "allow_mutations": limits.allow_mutations, "browse": limits.browse, "navigate": limits.navigate })).await
                         }
                         _ => refused("invalid", "agent and objective are required"),
                     },
@@ -6374,6 +6429,11 @@ pub async fn run_as<M: Model, W: World>(
                 step["state_before"] = report["state_before"].clone();
                 step["state_after"] = report["state_after"].clone();
             }
+            // A click a read-only objective made with navigate: marked, so the caller sees each
+            // one (BUG-272).
+            if call.name == "windows_control_act" && report["navigation"] == true {
+                step["navigation"] = json!(true);
+            }
             // An act after which the window looked the same (M-50).
             if report["screen_unchanged"] == true {
                 step["screen_unchanged"] = json!(true);
@@ -6861,6 +6921,16 @@ pub async fn run_as<M: Model, W: World>(
     });
     if !done.is_empty() {
         report["acts_done"] = json!(done);
+    }
+    // How many clicks a read-only objective given navigate made, none included (BUG-272).
+    if limits.navigate && !limits.allow_mutations && !limits.acquisition {
+        let navigations = report["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|step| step["navigation"] == true)
+            .count();
+        report["navigations"] = json!(navigations);
     }
     if let Some(front) = state.in_front_at_end {
         report["in_front_at_end"] = front;
@@ -7584,6 +7654,7 @@ mod tests {
         Limits {
             clipboard_secret: false,
             browse: false,
+            navigate: false,
             allow_mutations: true,
             max_model_calls: 6,
             max_time: Duration::from_secs(60),
@@ -9413,8 +9484,8 @@ mod tests {
         assert_eq!(
             *world.0.lock().unwrap(),
             [
-                json!({ "agent": "filler", "objective": "fill the form", "allow_mutations": false, "browse": false }),
-                json!({ "agent": "filler", "objective": "check the form", "allow_mutations": false, "browse": false }),
+                json!({ "agent": "filler", "objective": "fill the form", "allow_mutations": false, "browse": false, "navigate": false }),
+                json!({ "agent": "filler", "objective": "check the form", "allow_mutations": false, "browse": false, "navigate": false }),
             ]
         );
         // What the started run answered reached the model.
@@ -10947,6 +11018,106 @@ mod tests {
         // A button with no state says nothing of one.
         assert_eq!(steps[3]["code"], "ok", "{report}");
         assert!(steps[3].get("state_before").is_none(), "{report}");
+    }
+
+    /// BUG-272: a read-only objective given navigate opens a list item, and the step and the
+    /// report say so; a button is refused and nothing is clicked; without navigate the list item
+    /// is refused as before.
+    #[tokio::test]
+    async fn a_reading_given_navigate_opens_a_list_item_and_nothing_else() {
+        struct Page(Mutex<Vec<&'static str>>);
+        impl World for Page {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                if tool != "windows_inspect" {
+                    // What reaches the desktop: the pointer, the keyboard or an act on a control.
+                    if tool.starts_with("mouse_")
+                        || tool.starts_with("keyboard_")
+                        || tool == "windows_control_act"
+                    {
+                        self.0.lock().unwrap().push(tool);
+                    }
+                    return json!({ "status": "completed", "code": "ok" });
+                }
+                let element = |kind: &str, name: &str, left: i64| {
+                    json!({ "reader": "uia", "kind": kind, "name": name, "enabled": true, "offscreen": false,
+                    "position": { "left": left, "top": 270, "right": left + 60, "bottom": 300 }, "actions": [] })
+                };
+                json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 100, "y": 200 } },
+                    "controls": [{ "selector": "[CLASS:Chrome_RenderWidgetHostHWND; INSTANCE:1]", "position": { "left": 0, "top": 0, "right": 800, "bottom": 600 } }],
+                    "elements": [element("list_item", "Report", 140), element("button", "Delete", 240)] })
+            }
+        }
+        const ITEM: &str = "[ELEMENT:list_item; NAME:Report]";
+        const BUTTON: &str = "[ELEMENT:button; NAME:Delete]";
+        async fn pressed(selector: &str, limits: Limits) -> (Value, Vec<&'static str>) {
+            let script = Script::of(vec![
+                Ok(vec![inspect()]),
+                Ok(vec![(
+                    "windows_control_act",
+                    json!({ "window_id": 7, "selector": selector, "action": "press" }),
+                )]),
+                Ok(vec![finish(json!([]))]),
+            ]);
+            let page = Page(Mutex::new(Vec::new()));
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["windows_inspect".into(), "windows_control_act".into()]),
+                    ..Brief::default()
+                },
+                "read the report",
+                limits,
+                "motus-exec-test",
+                &script,
+                &page,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let acts = page.0.lock().unwrap().clone();
+            (report, acts)
+        }
+        let navigating = Limits {
+            allow_mutations: false,
+            navigate: true,
+            ..limits()
+        };
+        // The list item is clicked once, the step is marked and the report counts it.
+        let (report, acts) = pressed(ITEM, navigating).await;
+        assert_eq!(report["steps"][1]["code"], "ok", "{report}");
+        assert_eq!(report["steps"][1]["navigation"], true, "{report}");
+        assert_eq!(report["navigations"], 1, "{report}");
+        assert_eq!(acts, ["mouse_click"], "{report}");
+        // A button is not opened: refused, and nothing reaches the desktop.
+        let (report, acts) = pressed(BUTTON, navigating).await;
+        assert_eq!(
+            report["steps"][1]["code"], "mutation_not_allowed",
+            "{report}"
+        );
+        assert!(
+            report["steps"][1]["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("tree item")),
+            "{report}"
+        );
+        assert!(report["steps"][1].get("navigation").is_none(), "{report}");
+        assert_eq!(report["navigations"], 0, "{report}");
+        assert!(acts.is_empty(), "{acts:?}");
+        // Without navigate the list item is refused as before, and the report counts nothing.
+        let reading = Limits {
+            navigate: false,
+            ..navigating
+        };
+        let (report, acts) = pressed(ITEM, reading).await;
+        assert_eq!(
+            report["steps"][1]["code"], "mutation_not_allowed",
+            "{report}"
+        );
+        assert_eq!(
+            report["steps"][1]["detail"], "this objective may only read",
+            "{report}"
+        );
+        assert!(report.get("navigations").is_none(), "{report}");
+        assert!(acts.is_empty(), "{acts:?}");
     }
 
     #[tokio::test]

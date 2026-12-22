@@ -17,6 +17,7 @@ Give Motus an objective, here, without any other program. It answers when the ob
 | `<objective>` | What you want done, in your words. To keep a picture of a window, name its file in the objective: an absolute path on a fixed disk of this computer, ending in .png, of a file that does not exist yet |
 | `--read-only` | Motus may look and answer but changes nothing |
 | `--browse` | Only read, but may open web addresses and go back and forward in a browser window |
+| `--navigate` | With --read-only, may still open a link, a tab, a list item or a tree item to read what is behind it; each such click is marked in the report |
 | `--clipboard-secret` | The clipboard holds a secret you put there (a password): a paste goes only into a password field |
 | `--paste-file` | A file whose text Motus puts on the clipboard for the objective to paste with ctrl+v, so a text longer than an objective may be is never typed into it; the text the clipboard held is put back after the run (an image or files on it are not) |
 | `--vision-route` | The route this objective's pictures of the screen are read by: anthropic/fast, medium, smart or max. Not given: [ai] vision_model, else [ai] model |

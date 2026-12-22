@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus do --read-only --navigate` (`navigate: true` in `motus_execute`) lets an objective that only reads open a link, a tab,
+  a list item or a tree item to read what is behind it; buttons, fields and keys stay refused, each such click is marked
+  in its step (`navigation`) and the report counts them (`navigations`) (BUG-272).
 - A picture question asked again is answered from the one before only when the picture is the very same; a small mark that changed, like a status dot, is read anew (BUG-282).
 - `motus do --help` says which file a picture may be saved to (BUG-276).
 - An objective sends the model at most 8 pictures with a question; after that the window is read as text
