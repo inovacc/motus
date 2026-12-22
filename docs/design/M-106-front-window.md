@@ -1,5 +1,5 @@
 # M-106: the front window is known at the start, and every input is checked where it is sent
-<!-- rev:002 (RFC 3339) 2026-12-22T16:49:44Z -->
+<!-- rev:003 (RFC 3339) 2026-12-22T16:51:09Z -->
 
 Status: reviewed by two fresh readers (EGM zoom-out and codebase details, 2026-12-22), findings applied below;
 not judged by Codex yet; no code. Read on main e0e6fbc.
@@ -84,11 +84,15 @@ separate send leaves time between the two, and an act that sends several inputs 
   front window whatever covers it on screen.
 - `browser_go` keeps its code `focus_moved` for the agent's own comparison.
 
-## To prove in the live desktop before any code
+## Which window receives the wheel
 
-Whether Windows delivers the wheel to the window under the pointer or to the one in front, on this machine,
-for a native window and for a browser: one read-only objective per case, with the operator's go. Point 1 rests
-on "under the pointer"; no line in this repository states it.
+It is a setting of the person, read from the system: `MouseWheelRouting` under `HKCU\Control Panel\Desktop`
+(`SPI_GETMOUSEWHEELROUTING`): 0 sends the wheel to the window with the focus, 2 to the window under the
+pointer ("scroll inactive windows when I hover over them"). Read on this machine on 2026-12-22: 2. So the test
+of point 1 follows the setting: with 2 (and 1, the hybrid) the window under the point (`aimed`); with 0 the
+front window (`expected_in_front`). The engine reads the setting at each wheel act, in
+`crates/desktop/win32`; it is not assumed. The meaning of the three values is from the Windows documentation,
+not observed here: the proof on the real desktop below checks it for value 2.
 
 ## Tests
 
@@ -110,5 +114,5 @@ with the operator's go, from an installed build.
 Two readers, read-only, 2026-12-22. Applied: the check moved from an agent gate to the engine's send (their C1,
 I1); the test per input (C2, I4); the false sentence on `mouse_scroll`'s window argument; keys with no target;
 the start read unconditionally; the fields cut to id and process; `stopped_by_person`; recovery left to
-`activate_first`; BUG-287 named as not covered. Not verified by anyone: the wheel's routing in Windows (above).
+`activate_first`; BUG-287 named as not covered. The wheel routing: the setting was read (2); what each value does is from documentation until the proof run.
 Not checked by the readers: the repository's `AGENTS.md`, which the worktree did not show them.
