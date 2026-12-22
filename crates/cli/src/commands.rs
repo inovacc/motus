@@ -27,6 +27,9 @@ pub enum Command {
         /// Only read, but may open web addresses and go back and forward in a browser window.
         #[arg(long)]
         browse: bool,
+        /// With --read-only, may still open a link, a tab, a list item or a tree item to read what is behind it; each such click is marked in the report.
+        #[arg(long)]
+        navigate: bool,
         /// The clipboard holds a secret you put there (a password): a paste goes only into a password field.
         #[arg(long)]
         clipboard_secret: bool,

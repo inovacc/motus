@@ -17,6 +17,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus do --read-only --navigate` (`navigate: true` in `motus_execute`) lets an objective that only reads open a link, a tab,
+  a list item or a tree item to read what is behind it; buttons, fields and keys stay refused, each such click is marked
+  in its step (`navigation`) and the report counts them (`navigations`) (BUG-272).
 - Personal data and secrets are covered in every picture Motus takes to read or to send, by fixed rules on this
   computer, with no model and no setting that turns it off: what follows the name of a field that holds one
   (passport, card, address and the like, in English, Spanish and Portuguese), and what has the shape of an e-mail

@@ -2093,6 +2093,7 @@ mod tests {
         let limits = crate::agent::Limits {
             clipboard_secret: false,
             browse: false,
+            navigate: false,
             allow_mutations: false,
             max_model_calls: 12,
             max_time: std::time::Duration::from_secs(30),
@@ -2181,6 +2182,7 @@ mod tests {
             let limits = crate::agent::Limits {
                 clipboard_secret: false,
                 browse: false,
+                navigate: false,
                 allow_mutations: false,
                 max_model_calls: 4,
                 max_time: std::time::Duration::from_secs(30),
@@ -2751,6 +2753,7 @@ mod tests {
         let limits = crate::agent::Limits {
             clipboard_secret: false,
             browse: false,
+            navigate: false,
             allow_mutations: false,
             max_model_calls: 20,
             max_time: std::time::Duration::from_secs(60),
@@ -2889,6 +2892,7 @@ mod tests {
             let limits = crate::agent::Limits {
                 clipboard_secret: false,
                 browse: false,
+                navigate: false,
                 allow_mutations: false,
                 max_model_calls: 10,
                 max_time: std::time::Duration::from_secs(60),
@@ -3095,6 +3099,7 @@ mod tests {
         let limits = crate::agent::Limits {
             clipboard_secret: false,
             browse: false,
+            navigate: false,
             allow_mutations: false,
             max_model_calls: 10,
             max_time: std::time::Duration::from_secs(60),
