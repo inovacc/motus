@@ -19,7 +19,7 @@ pub struct Cli {
 pub enum Command {
     /// Give Motus an objective, here, without any other program. It answers when the objective ended.
     Do {
-        /// What you want done, in your words
+        /// What you want done, in your words. To keep a picture of a window, name its file in the objective: an absolute path on a fixed disk of this computer, ending in .png, of a file that does not exist yet
         objective: String,
         /// Motus may look and answer but changes nothing.
         #[arg(long)]
@@ -27,6 +27,9 @@ pub enum Command {
         /// Only read, but may open web addresses and go back and forward in a browser window.
         #[arg(long)]
         browse: bool,
+        /// With --read-only, may still open a link, a tab, a list item or a tree item to read what is behind it; each such click is marked in the report.
+        #[arg(long)]
+        navigate: bool,
         /// The clipboard holds a secret you put there (a password): a paste goes only into a password field.
         #[arg(long)]
         clipboard_secret: bool,

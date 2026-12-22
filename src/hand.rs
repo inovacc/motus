@@ -109,6 +109,7 @@ impl Hand {
             button: button.into(),
             clicks: 1,
             aim: None,
+            hold_ms: 0,
         };
         self.desktop.run(action, key, caller()).await
     }
@@ -121,6 +122,7 @@ impl Hand {
             button: button.into(),
             clicks: 2,
             aim: None,
+            hold_ms: 0,
         };
         self.desktop.run(action, key, caller()).await
     }
@@ -129,6 +131,7 @@ impl Hand {
     pub async fn type_text(&self, text: &str, key: Option<String>) -> Value {
         let action = Action::Type {
             text: text.to_owned(),
+            window: None,
         };
         self.desktop.run(action, key, caller()).await
     }
@@ -143,7 +146,14 @@ impl Hand {
             Ok(file) => {
                 let report = self
                     .desktop
-                    .run(Action::Type { text: file.text }, key, caller())
+                    .run(
+                        Action::Type {
+                            text: file.text,
+                            window: None,
+                        },
+                        key,
+                        caller(),
+                    )
                     .await;
                 crate::text_file::annotate(report, &path, file.bytes)
             }
@@ -535,6 +545,7 @@ mod tests {
             ),
             allow_mutations: Some(true),
             browse: None,
+            navigate: None,
             max_steps: Some(10),
             timeout_ms: Some(180_000),
             max_tokens: Some(60_000),
@@ -1351,6 +1362,7 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
             ),
             allow_mutations: Some(true),
             browse: None,
+            navigate: None,
             max_steps: Some(10),
             timeout_ms: Some(180_000),
             max_tokens: Some(60_000),
@@ -1511,6 +1523,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             objective: "Microsoft Edge shows a page with a small form. Type Ana in the field named Nombre and Lisboa in the field named Ciudad, then press the button Guardar. Use the pointer and the keyboard.".to_owned(),
             allow_mutations: Some(true),
             browse: None,
+navigate: None,
             max_steps: Some(16),
             timeout_ms: Some(200_000),
             max_tokens: Some(200_000),
@@ -1734,6 +1747,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
                     .to_owned(),
             allow_mutations: Some(true),
             browse: None,
+            navigate: None,
             max_steps: Some(12),
             timeout_ms: Some(200_000),
             max_tokens: Some(50_000),
@@ -2101,6 +2115,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let limits = crate::agent::Limits {
             clipboard_secret: false,
             browse: false,
+            navigate: false,
             allow_mutations: true,
             max_model_calls: 14,
             max_time: std::time::Duration::from_secs(150),
@@ -2653,6 +2668,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         let limits = crate::agent::Limits {
             clipboard_secret: false,
             browse: false,
+            navigate: false,
             allow_mutations: true,
             max_model_calls: 8,
             max_time: std::time::Duration::from_secs(120),

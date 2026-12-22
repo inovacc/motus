@@ -102,6 +102,20 @@ pub fn decide(
     }
 }
 
+/// The longest a button is held by request (M-103).
+pub const HOLD_MOST_MS: u32 = 10_000;
+
+/// The hold a click may have: none for a double click, and no longer than `HOLD_MOST_MS`.
+fn held_for(hold_ms: u32, clicks: u8) -> Result<u32, Stop> {
+    if hold_ms > HOLD_MOST_MS {
+        return Err(Stop::Os(format!("hold_ms is at most {HOLD_MOST_MS}")));
+    }
+    if hold_ms > 0 && clicks > 1 {
+        return Err(Stop::Os("hold_ms is for a single click".to_owned()));
+    }
+    Ok(hold_ms)
+}
+
 /// What an agent asked for.
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -117,9 +131,15 @@ pub enum Action {
         /// The top-level window the click is meant for: when another one is under the point at
         /// the press, nothing is pressed (`window_covered`, BUG-114).
         aim: Option<i64>,
+        /// How long the button stays down, in milliseconds; 0 is the length of a person's press
+        /// (M-103). At most `HOLD_MOST_MS`, and only for a single click.
+        hold_ms: u32,
     },
     Type {
         text: String,
+        /// The window the caller expects in front; another program's window there before the first
+        /// character refuses the typing, nothing sent (BUG-284). `None`: no comparison.
+        window: Option<i64>,
     },
     /// Wheel notches at a point: positive dy scrolls up, positive dx right.
     Scroll {
@@ -185,6 +205,9 @@ pub enum Action {
     /// other: the text is never recorded, only its size.
     Paste {
         text: String,
+        /// The window the caller expects in front; another program's window there refuses the
+        /// paste before the clipboard is written (BUG-284). `None`: no comparison.
+        window: Option<i64>,
     },
 }
 
@@ -363,10 +386,11 @@ impl Action {
                 button,
                 clicks,
                 aim,
+                hold_ms,
             } => {
-                serde_json::json!({"x": x, "y": y, "button": format!("{button:?}"), "clicks": clicks, "aim": aim})
+                serde_json::json!({"x": x, "y": y, "button": format!("{button:?}"), "clicks": clicks, "aim": aim, "hold_ms": hold_ms})
             }
-            Self::Type { text } => {
+            Self::Type { text, .. } => {
                 serde_json::json!({"characters": text.chars().count(), "content_recorded": false})
             }
             Self::Scroll { x, y, dx, dy } => {
@@ -414,7 +438,7 @@ impl Action {
             Self::SetTopmost { window, topmost } => {
                 serde_json::json!({"window_id": window, "topmost": topmost})
             }
-            Self::Paste { text } => crate::clipboard::text_parameters(text),
+            Self::Paste { text, .. } => crate::clipboard::text_parameters(text),
         }
     }
 }
@@ -1399,8 +1423,14 @@ impl Desktop {
                 button,
                 clicks,
                 aim,
-            } => self.do_click(&guard, x, y, button, clicks, aim),
-            Action::Type { text } => return self.do_type(&guard, &operation_id, &text),
+                hold_ms,
+            } => self.do_click(&guard, x, y, button, clicks, aim, hold_ms),
+            // The window the text is for, compared before the first character with the rule of the
+            // keys: another program in front refuses the typing, nothing sent (BUG-284).
+            Action::Type { text, window } => match expected_in_front(window) {
+                Ok(()) => return self.do_type(&guard, &operation_id, &text),
+                Err(stop) => Err(stop),
+            },
             Action::Scroll { x, y, dx, dy } => self.do_scroll(&guard, x, y, dx, dy),
             Action::Drag { from, to, button } => self.do_drag(&guard, from, to, button),
             Action::Keys { combo, window } => self.do_keys(&guard, &combo, window),
@@ -1446,7 +1476,7 @@ impl Desktop {
                 let act = (act, value.as_deref());
                 return self.do_control(&guard, &operation_id, kind, (window, &selector), act);
             }
-            Action::Paste { text } => self.do_paste(&guard, &text),
+            Action::Paste { text, window } => self.do_paste(&guard, &text, window),
         };
         match result {
             Ok((at, partial)) => Report {
@@ -1501,6 +1531,10 @@ impl Desktop {
         Ok(at)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one value per field of Action::Click"
+    )]
     fn do_click(
         &self,
         guard: &Guard<'_>,
@@ -1509,8 +1543,10 @@ impl Desktop {
         button: Button,
         clicks: u8,
         aim: Option<i64>,
+        hold_ms: u32,
     ) -> Result<((i32, i32), Option<String>), Stop> {
         let at = self.do_move(guard, x, y)?;
+        let hold_ms = held_for(hold_ms, clicks)?;
         let mut rng = Rng::from_entropy();
         // A short hesitation between arriving and pressing.
         guard.wait(rng.range(40.0, 120.0) as u64, Some(at), false)?;
@@ -1537,12 +1573,16 @@ impl Desktop {
             input::button(button, Press::Down).map_err(Stop::os)?;
             // Held for a human-length press; the button is always released, even when
             // interrupted, because Motus pressed it.
-            let held = guard.wait(rng.range(55.0, 115.0) as u64, Some(at), true);
+            let down_for = match hold_ms {
+                0 => rng.range(55.0, 115.0) as u64,
+                ms => u64::from(ms),
+            };
+            let held = guard.wait(down_for, Some(at), true);
             let up = input::button(button, Press::Up);
             held?;
             up.map_err(Stop::os)?;
         }
-        Ok((at, None))
+        Ok((at, (hold_ms > 0).then(|| format!("held {hold_ms} ms"))))
     }
 
     /// Moves to the point, then turns the wheel one notch at a time, in short bursts that
@@ -1646,22 +1686,7 @@ impl Desktop {
         guard.check(Some(at), false)?;
         // The window the keys are for, compared at the first key with typing's rule: a dialog of
         // the same program passes, another program's window refuses, nothing sent (BUG-045).
-        if let Some(expected) = window {
-            let pid = win32::window::window_info_untitled(win32::window::WindowId(expected))
-                .map_or(0, |w| w.pid);
-            let now = win32::window::foreground();
-            if front_moved(Some((expected, pid)), now.as_ref().map(|f| (f.id.0, f.pid))) {
-                let closed = !win32::window::exists(win32::window::WindowId(expected));
-                return Err(Stop::Refused {
-                    code: if closed {
-                        crate::code::WINDOW_CLOSED
-                    } else {
-                        crate::code::WINDOW_NOT_FOREGROUND
-                    },
-                    detail: not_in_front_detail(expected, closed, now.as_ref()),
-                });
-            }
-        }
+        expected_in_front(window)?;
         let mut held: Vec<u16> = Vec::new();
         let pressed = (|| {
             for &m in &combo.modifiers {
@@ -1702,12 +1727,15 @@ impl Desktop {
         &self,
         guard: &Guard<'_>,
         text: &str,
+        window: Option<i64>,
     ) -> Result<((i32, i32), Option<String>), Stop> {
         let at = input::cursor_pos().map_err(Stop::os)?;
         guard.check(Some(at), false)?;
+        // Before the clipboard is written: a paste refused for its window leaves it as it was (BUG-284).
+        expected_in_front(window)?;
         win32::clipboard::write_text(text).map_err(Stop::os)?;
         let combo = keys::parse("ctrl+v").map_err(Stop::Os)?;
-        let (at, _) = self.do_keys(guard, &combo, None)?;
+        let (at, _) = self.do_keys(guard, &combo, window)?;
         Ok((
             at,
             Some(format!("pasted {} characters", text.chars().count())),
@@ -2065,6 +2093,31 @@ fn front_moved(target: Option<(i64, u32)>, now: Option<(i64, u32)>) -> bool {
     }
 }
 
+/// The window keys or a text are for, compared before anything is sent: a dialog of the same
+/// program passes, another program's window in front (or none) refuses, with both ids, and a
+/// window that has closed refuses as closed (BUG-045 for keys, BUG-284 for a text). `None`: no
+/// comparison.
+fn expected_in_front(window: Option<i64>) -> Result<(), Stop> {
+    let Some(expected) = window else {
+        return Ok(());
+    };
+    let pid =
+        win32::window::window_info_untitled(win32::window::WindowId(expected)).map_or(0, |w| w.pid);
+    let now = win32::window::foreground();
+    if front_moved(Some((expected, pid)), now.as_ref().map(|f| (f.id.0, f.pid))) {
+        let closed = !win32::window::exists(win32::window::WindowId(expected));
+        return Err(Stop::Refused {
+            code: if closed {
+                crate::code::WINDOW_CLOSED
+            } else {
+                crate::code::WINDOW_NOT_FOREGROUND
+            },
+            detail: not_in_front_detail(expected, closed, now.as_ref()),
+        });
+    }
+    Ok(())
+}
+
 /// Why a key press was refused: the window it was for and the one in front, by id, and the
 /// process name of the one in front; never a title.
 fn not_in_front_detail(
@@ -2346,6 +2399,18 @@ mod aim_tests {
         assert_eq!(went_to::<i64>(None, None, None), None);
     }
 
+    /// M-103: a hold is 0 (a person's press) to `HOLD_MOST_MS`, and never with a double click.
+    #[test]
+    fn a_hold_is_bounded_and_only_for_one_click() {
+        assert!(matches!(held_for(0, 1), Ok(0)));
+        assert!(matches!(held_for(0, 2), Ok(0)));
+        assert!(matches!(held_for(1, 1), Ok(1)));
+        assert!(matches!(held_for(HOLD_MOST_MS, 1), Ok(HOLD_MOST_MS)));
+        assert!(matches!(held_for(HOLD_MOST_MS + 1, 1), Err(Stop::Os(_))));
+        assert!(matches!(held_for(u32::MAX, 1), Err(Stop::Os(_))));
+        assert!(matches!(held_for(1, 2), Err(Stop::Os(_))));
+    }
+
     #[test]
     fn only_click_has_a_clicked_point() {
         let click = Action::Click {
@@ -2354,6 +2419,7 @@ mod aim_tests {
             button: win32::input::Button::Left,
             clicks: 1,
             aim: None,
+            hold_ms: 0,
         };
         assert_eq!(click.clicked_at(), Some((4, 5)));
         assert_eq!(Action::Move { x: 4, y: 5 }.clicked_at(), None);
@@ -2952,6 +3018,7 @@ mod tests {
     fn a_paste_is_input_so_the_elevated_window_refusal_covers_it() {
         let paste = Action::Paste {
             text: "anything".into(),
+            window: None,
         };
         assert!(paste.sends_input());
         assert_eq!(paste.kind(), "clipboard_paste");
@@ -3015,6 +3082,7 @@ mod tests {
     fn a_paste_steps_carry_the_size_of_the_text_and_never_the_text() {
         let paste = Action::Paste {
             text: "pass word\nline two".into(),
+            window: None,
         };
         let parameters = paste.audit_parameters();
         assert_eq!(parameters["characters"], 18);

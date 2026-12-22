@@ -227,6 +227,10 @@ pub struct ClickArgs {
     /// is `window_covered`.
     #[serde(default)]
     pub window: Option<i64>,
+    /// Optional: how long the button stays down, in milliseconds (1-10000), for a control that
+    /// answers a long press. Not for a double click.
+    #[serde(default)]
+    pub hold_ms: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -236,6 +240,12 @@ pub struct TypeArgs {
     /// `type` (the default): key by key at a human rhythm. `paste`: the text is put on the clipboard and
     /// pasted with one Ctrl+V, for a script or a long text (the clipboard then holds it).
     pub by: Option<TypeBy>,
+    /// The window you expect the text to go to: when a window of another program is in front
+    /// before the first character, nothing is typed and the clipboard is not written
+    /// (`window_not_foreground`, with both ids). A dialog of the same program passes. Omit for no
+    /// comparison.
+    #[serde(default, alias = "window_id", skip_serializing_if = "Option::is_none")]
+    pub window: Option<i64>,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
@@ -452,6 +462,8 @@ pub struct ExecuteArgs {
     pub clipboard_secret: Option<bool>,
     /// With allow_mutations false, still lets the agent open an http(s) address, go back and forward in a browser window (browser_go); not a file of this machine (file:/// needs allow_mutations); nothing else that changes the desktop. Default false.
     pub browse: Option<bool>,
+    /// With allow_mutations false, still lets the agent open a link, a tab, a list item or a tree item of a window to read what is behind it (windows_control_act with press on an element of that kind); no button, no typing, nothing else that changes the desktop. Each such click is marked in its step (navigation) and counted in the report (navigations). Default false.
+    pub navigate: Option<bool>,
     /// The most requests Motus makes to its model (1-40). Default 12.
     pub max_steps: Option<u32>,
     /// The most time, in milliseconds (1000-600000). Default 180000.

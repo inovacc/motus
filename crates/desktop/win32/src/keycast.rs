@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyNameTextW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_TOPMOST, MSG, PM_REMOVE,
     PeekMessageW, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -87,18 +87,18 @@ fn writes_text(vk: u32) -> bool {
 }
 
 /// What the band shows, built from the key events one by one. A combination with Ctrl, Alt or
-/// Win is shown by name (`Ctrl + Alt + Supr`, `Ctrl + C`); a key that does not write is shown by
-/// its name (`Entrar`, `Mayús + Tab`); a key that writes text is not shown.
+/// Win is shown by name (`Ctrl + Alt + Delete`, `Ctrl + C`); a key that does not write is shown by
+/// its name (`Enter`, `Shift + Tab`); a key that writes text is not shown.
 #[derive(Debug, Default)]
 pub struct Cast {
-    /// The names of the modifiers held now, as Windows names them on this keyboard.
+    /// The names of the modifiers held now, in English.
     held: [Option<String>; 4],
 }
 
 impl Cast {
     /// Takes one key event; answers the line to show and whose keys it holds, or `None` when
     /// there is nothing to show (a modifier alone, a key let go, a key that writes text).
-    /// `name` gives the name of a key as this keyboard writes it.
+    /// `name` gives the name of a key.
     pub fn key(&mut self, key: Key, name: impl Fn(&Key) -> String) -> Option<(String, Who)> {
         if let Some(m) = modifier(key.vk) {
             let slot = &mut self.held[m as usize];
@@ -127,7 +127,7 @@ impl Cast {
     }
 }
 
-/// `SUPR` → `Supr`, `BLOQ MAYÚS` → `Bloq mayús`: the first letter up, the rest down.
+/// `DELETE` → `Delete`, `CAPS LOCK` → `Caps lock`: the first letter up, the rest down.
 fn title(name: &str) -> String {
     let lower = name.to_lowercase();
     let mut chars = lower.chars();
@@ -136,18 +136,67 @@ fn title(name: &str) -> String {
     })
 }
 
-/// The name of a key as the keyboard layout of this session writes it (`Supr`, `Espacio`).
+/// The English name of a key that has one, whatever the keyboard of this session (BUG-255: a
+/// Spanish keyboard gave `Supr`, `Entrar`, `Mayús`). Written so that `title` leaves it as it is.
+pub fn english_name(vk: u32) -> Option<&'static str> {
+    Some(match vk {
+        0x08 => "Backspace",
+        0x09 => "Tab",
+        0x0C => "Clear",
+        0x0D => "Enter",
+        0x10 | 0xA0 | 0xA1 => "Shift",
+        0x11 | 0xA2 | 0xA3 => "Ctrl",
+        0x12 | 0xA4 | 0xA5 => "Alt",
+        0x13 => "Pause",
+        0x14 => "Caps lock",
+        0x1B => "Esc",
+        0x20 => "Space",
+        0x21 => "Page up",
+        0x22 => "Page down",
+        0x23 => "End",
+        0x24 => "Home",
+        0x25 => "Left",
+        0x26 => "Up",
+        0x27 => "Right",
+        0x28 => "Down",
+        0x2C => "Print screen",
+        0x2D => "Insert",
+        0x2E => "Delete",
+        0x5B | 0x5C => "Win",
+        0x5D => "Menu",
+        0x90 => "Num lock",
+        0x91 => "Scroll lock",
+        0xAD => "Mute",
+        0xAE => "Volume down",
+        0xAF => "Volume up",
+        0xB0 => "Next track",
+        0xB1 => "Previous track",
+        0xB2 => "Stop",
+        0xB3 => "Play",
+        _ => return None,
+    })
+}
+
+/// The name of a key in English: its fixed name, `F1` to `F24`, the letter or digit of the key,
+/// `Num 0` to `Num 9`, or the character this keyboard writes with it; `#XX` for a key with none.
 pub fn key_name(key: &Key) -> String {
-    let lparam = (i32::try_from(key.scan & 0xFF).unwrap_or(0) << 16)
-        | if key.extended { 1 << 24 } else { 0 };
-    let mut buffer = [0u16; 64];
-    // SAFETY: `buffer` is a valid, writable UTF-16 buffer of the length passed.
-    let units = unsafe { GetKeyNameTextW(lparam, &mut buffer) };
-    let units = usize::try_from(units).unwrap_or(0).min(buffer.len());
-    if units == 0 {
-        return format!("#{:02X}", key.vk);
+    if let Some(name) = english_name(key.vk) {
+        return name.to_owned();
     }
-    String::from_utf16_lossy(&buffer[..units])
+    match key.vk {
+        0x70..=0x87 => return format!("F{}", key.vk - 0x6F),
+        0x60..=0x69 => return format!("Num {}", key.vk - 0x60),
+        0x30..=0x39 | 0x41..=0x5A => {
+            return char::from_u32(key.vk).map_or_else(String::new, String::from);
+        }
+        _ => {}
+    }
+    // SAFETY: MapVirtualKeyW takes two integers and reads the layout of the calling thread.
+    let written = unsafe { MapVirtualKeyW(key.vk, MAPVK_VK_TO_CHAR) } & 0xFFFF;
+    match char::from_u32(written) {
+        Some(c) if !c.is_control() && !c.is_whitespace() => c.to_string(),
+        _ => format!("#{:02X}", key.vk),
+    }
 }
 
 /// The band's pixels, premultiplied BGRA rows top down: a rounded dark plate of `width` ×
@@ -646,10 +695,10 @@ mod tests {
         match key.vk {
             0x11 | 0xA2 => "CTRL".into(),
             0x12 | 0xA4 => "ALT".into(),
-            0x10 | 0xA0 => "MAYÚS".into(),
-            0x2E => "SUPR".into(),
-            0x20 => "ESPACIO".into(),
-            0x0D => "ENTRAR".into(),
+            0x10 | 0xA0 => "SHIFT".into(),
+            0x2E => "DELETE".into(),
+            0x20 => "SPACE".into(),
+            0x0D => "ENTER".into(),
             vk => format!("K{vk:X}"),
         }
     }
@@ -687,13 +736,13 @@ mod tests {
         hold(&mut cast, 0xA2, true);
         assert_eq!(
             press(&mut cast, 0x2E),
-            Some(("Ctrl + Alt + Supr".to_owned(), Who::Person))
+            Some(("Ctrl + Alt + Delete".to_owned(), Who::Person))
         );
         hold(&mut cast, 0xA4, false);
         hold(&mut cast, 0xA2, false);
         assert_eq!(
             press(&mut cast, 0x0D),
-            Some(("Entrar".to_owned(), Who::Person))
+            Some(("Enter".to_owned(), Who::Person))
         );
     }
 
@@ -710,7 +759,7 @@ mod tests {
         assert_eq!(press(&mut cast, 0x4F), None, "Shift + a letter is text");
         assert_eq!(
             press(&mut cast, 0x09).unwrap().0,
-            "Mayús + K9",
+            "Shift + K9",
             "Shift + a key that does not write is shown"
         );
         hold(&mut cast, 0xA0, false);
@@ -719,7 +768,7 @@ mod tests {
         }
         hold(&mut cast, 0xA2, true);
         assert_eq!(press(&mut cast, 0x43).unwrap().0, "Ctrl + K43");
-        assert_eq!(press(&mut cast, 0x20).unwrap().0, "Ctrl + Espacio");
+        assert_eq!(press(&mut cast, 0x20).unwrap().0, "Ctrl + Space");
         hold(&mut cast, 0xA2, false);
         let typed = |c: char| Key {
             vk: VK_PACKET,
@@ -784,6 +833,47 @@ mod tests {
     }
 
     /// Windows names keys on this machine's keyboard: a space has a name.
+    /// BUG-255: every key with a name has it in English, and none of them is a name a Spanish
+    /// keyboard gives.
+    #[test]
+    fn named_keys_are_in_english() {
+        let key = |vk| Key {
+            vk,
+            scan: 0,
+            extended: false,
+            down: true,
+            who: Who::Person,
+            at_ms: 0,
+        };
+        for (vk, name) in [
+            (0x0D, "Enter"),
+            (0x2E, "Delete"),
+            (0x10, "Shift"),
+            (0xA1, "Shift"),
+            (0x20, "Space"),
+            (0x1B, "Esc"),
+            (0x08, "Backspace"),
+            (0x21, "Page up"),
+            (0x14, "Caps lock"),
+            (0x70, "F1"),
+            (0x87, "F24"),
+            (0x60, "Num 0"),
+            (0x69, "Num 9"),
+            (0x41, "A"),
+            (0x5A, "Z"),
+            (0x30, "0"),
+        ] {
+            assert_eq!(key_name(&key(vk)), name, "vk {vk:X}");
+            assert_eq!(title(name), name, "the band leaves {name} as it is");
+        }
+        // One past each range has no fixed name.
+        assert_eq!(english_name(0x88), None);
+        assert_eq!(key_name(&key(0x07)), "#07");
+        let mut cast = Cast::default();
+        let _ = cast.key(key(0xA0), key_name);
+        assert_eq!(cast.key(key(0x09), key_name).unwrap().0, "Shift + Tab");
+    }
+
     #[test]
     fn this_keyboard_names_the_space_bar() {
         let space = Key {

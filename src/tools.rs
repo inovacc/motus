@@ -1969,6 +1969,8 @@ impl LiveTools {
                 allow_mutations: Some(arguments["allow_mutations"].as_bool().unwrap_or(false)),
                 // The run it starts browses only if the one that started it may (Codex review of M-51).
                 browse: Some(arguments["browse"].as_bool().unwrap_or(false)),
+                // Nor does it open a link, a tab or an item unless that one may (BUG-272).
+                navigate: Some(arguments["navigate"].as_bool().unwrap_or(false)),
                 max_steps: None,
                 timeout_ms: None,
                 max_tokens: None,
@@ -2646,6 +2648,8 @@ fn prepare_with_budget(
         allow_mutations: a.allow_mutations.unwrap_or(true) && agent.allow_mutations.unwrap_or(true),
         // An agent that may not change things may not browse either (Codex review of M-51).
         browse: a.browse.unwrap_or(false) && agent.allow_mutations.unwrap_or(true),
+        // Nor open a link, a tab or an item to read it (BUG-272).
+        navigate: a.navigate.unwrap_or(false) && agent.allow_mutations.unwrap_or(true),
         max_model_calls: a
             .max_steps
             .unwrap_or(if agent.name == crate::agents::BUILT_IN {
@@ -3687,6 +3691,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         then_inputs: later_inputs.filter(|_| rest.is_some()),
         allow_mutations: a.allow_mutations,
         browse: a.browse,
+        navigate: a.navigate,
         max_steps: a.max_steps,
         timeout_ms: a.timeout_ms,
         max_tokens: a.max_tokens,
@@ -4094,6 +4099,7 @@ pub(crate) async fn motus_mission_submit(
             objective: a.objective,
             allow_mutations: Some(a.allow_mutations),
             browse: None,
+            navigate: None,
             acquisition: None,
             max_steps: a.max_steps,
             timeout_ms: a.max_duration_ms,
@@ -4686,6 +4692,7 @@ fn start_acquirer(
     let limits = crate::agent::Limits {
         clipboard_secret: false,
         browse: false,
+        navigate: false,
         allow_mutations: false,
         max_model_calls: 60,
         // The duration counts executing time only: a resumed run has what the paused ones left.
@@ -7081,15 +7088,18 @@ pub(crate) async fn mouse_click(
         button: button(p.button),
         clicks,
         aim: p.window,
+        hold_ms: p.hold_ms.unwrap_or(0),
     };
     ToolOutcome::of(d.run(action, p.idempotency_key, caller.clone()).await)
 }
 
 /// The action that puts `text` in the focused control: typed key by key, or pasted with one Ctrl+V.
-fn typing(by: Option<crate::mcp::TypeBy>, text: String) -> Action {
+/// `window` is the window the caller expects in front; either way nothing is sent, and the
+/// clipboard is not written, while another program's window is there (BUG-284).
+fn typing(by: Option<crate::mcp::TypeBy>, text: String, window: Option<i64>) -> Action {
     match by {
-        Some(crate::mcp::TypeBy::Paste) => Action::Paste { text },
-        Some(crate::mcp::TypeBy::Type) | None => Action::Type { text },
+        Some(crate::mcp::TypeBy::Paste) => Action::Paste { text, window },
+        Some(crate::mcp::TypeBy::Type) | None => Action::Type { text, window },
     }
 }
 
@@ -7099,7 +7109,11 @@ pub(crate) async fn keyboard_type_text(
     t: TypeArgs,
 ) -> ToolOutcome {
     let report = d
-        .run(typing(t.by, t.text), t.idempotency_key, caller.clone())
+        .run(
+            typing(t.by, t.text, t.window),
+            t.idempotency_key,
+            caller.clone(),
+        )
         .await;
     ToolOutcome::of(report)
 }
@@ -7113,7 +7127,11 @@ pub(crate) async fn keyboard_type_file(
     let report = match crate::text_file::read_async(path.clone()).await {
         Ok(file) => {
             let report = d
-                .run(typing(f.by, file.text), f.idempotency_key, caller.clone())
+                .run(
+                    typing(f.by, file.text, None),
+                    f.idempotency_key,
+                    caller.clone(),
+                )
                 .await;
             crate::text_file::annotate(report, &path, file.bytes)
         }
@@ -7513,6 +7531,7 @@ mod episode_tests {
             objective: "fill the form".into(),
             allow_mutations: Some(true),
             browse: None,
+            navigate: None,
             max_steps: Some(7),
             timeout_ms: None,
             max_tokens: Some(9000),
@@ -8729,14 +8748,45 @@ mod tests {
     #[test]
     fn by_paste_is_the_paste_action_and_the_default_types() {
         use crate::mcp::TypeBy;
-        let paste = super::typing(Some(TypeBy::Paste), "a\nb".into());
-        assert!(matches!(paste, super::Action::Paste { ref text } if text == "a\nb"));
+        let paste = super::typing(Some(TypeBy::Paste), "a\nb".into(), None);
+        assert!(matches!(paste, super::Action::Paste { ref text, window: None } if text == "a\nb"));
         for by in [None, Some(TypeBy::Type)] {
             assert!(matches!(
-                super::typing(by, "a".into()),
-                super::Action::Type { .. }
+                super::typing(by, "a".into(), None),
+                super::Action::Type { window: None, .. }
             ));
         }
+        // BUG-284: the window the text is for goes with the action, typed or pasted, so the engine
+        // compares it before a character is sent or the clipboard is written.
+        assert!(matches!(
+            super::typing(Some(TypeBy::Paste), "a".into(), Some(7)),
+            super::Action::Paste {
+                window: Some(7),
+                ..
+            }
+        ));
+        assert!(matches!(
+            super::typing(None, "a".into(), Some(7)),
+            super::Action::Type {
+                window: Some(7),
+                ..
+            }
+        ));
+        for name in ["window", "window_id"] {
+            let args: crate::mcp::TypeArgs =
+                serde_json::from_value(serde_json::json!({ "text": "x", name: 7 })).unwrap();
+            assert_eq!(args.window, Some(7));
+        }
+        // A call that names no window is the same payload as before: no `window` key.
+        let plain: crate::mcp::TypeArgs =
+            serde_json::from_value(serde_json::json!({ "text": "x" })).unwrap();
+        assert_eq!(plain.window, None);
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("window")
+                .is_none()
+        );
         let args: crate::mcp::TypeArgs =
             serde_json::from_value(serde_json::json!({ "text": "x", "by": "paste" })).unwrap();
         assert_eq!(args.by, Some(TypeBy::Paste));
