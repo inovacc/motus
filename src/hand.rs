@@ -129,6 +129,7 @@ impl Hand {
     pub async fn type_text(&self, text: &str, key: Option<String>) -> Value {
         let action = Action::Type {
             text: text.to_owned(),
+            window: None,
         };
         self.desktop.run(action, key, caller()).await
     }
@@ -143,7 +144,14 @@ impl Hand {
             Ok(file) => {
                 let report = self
                     .desktop
-                    .run(Action::Type { text: file.text }, key, caller())
+                    .run(
+                        Action::Type {
+                            text: file.text,
+                            window: None,
+                        },
+                        key,
+                        caller(),
+                    )
                     .await;
                 crate::text_file::annotate(report, &path, file.bytes)
             }

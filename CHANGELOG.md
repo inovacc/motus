@@ -17,6 +17,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A text an objective types goes only to the window it is working in: `keyboard_type_text` takes `window`, as
+  `keyboard_press_keys` does, and with a window of another program in front nothing is typed and the clipboard is
+  not written (`window_not_foreground`, with both ids). An objective sends the window it put in front or last read
+  (BUG-284).
 - Personal data and secrets are covered in every picture Motus takes to read or to send, by fixed rules on this
   computer, with no model and no setting that turns it off: what follows the name of a field that holds one
   (passport, card, address and the like, in English, Spanish and Portuguese), and what has the shape of an e-mail

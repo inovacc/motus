@@ -1554,6 +1554,10 @@ struct Run<'a, W> {
     /// a click, a drag, keys): a key press names it, and another program in front refuses the
     /// press (BUG-045). `None` after a key that itself changes the front, and before any such act.
     front: Option<i64>,
+    /// A key of this objective changed the front itself (alt+tab and the like), or it started a
+    /// program, and it has neither read a window nor put one in front since: a text then names no
+    /// window, as a key press names none (BUG-284).
+    front_left: bool,
     /// The window ids of the last list this run read; an act compares against it (BUG-066).
     listed: Option<Vec<i64>>,
     /// BUG-198: the windows open before this run acted, from its first list read before any act;
@@ -2208,6 +2212,8 @@ impl<W: World> Run<'_, W> {
             self.maps.insert(window, by_selector);
             self.elevated.retain(|w| *w != window);
             self.last_window = Some(window);
+            // A window read since the front changed: a text is for it again (BUG-284).
+            self.front_left = false;
             let origin = &report["window"]["client_origin"];
             match (origin["x"].as_i64(), origin["y"].as_i64()) {
                 (Some(x), Some(y)) => self.origins.insert(window, (x, y)),
@@ -3394,6 +3400,21 @@ impl<W: World> Run<'_, W> {
         }
     }
 
+    /// The window a text of this objective is for (BUG-284): the one its last act put in front;
+    /// with none, the window it last read, then the last one its input went to. `None` when the
+    /// run read and acted in no window, and after a key of its own that changed the front or a
+    /// program it started, until it reads a window again: the text then goes with no comparison,
+    /// as before.
+    fn typing_window(&self) -> Option<i64> {
+        if self.front.is_some() {
+            return self.front;
+        }
+        if self.front_left {
+            return None;
+        }
+        self.last_window.or_else(|| self.acted_in.last().copied())
+    }
+
     async fn keyboard(&mut self, tool: &'static str, field: &str, arguments: &Value) -> Value {
         if !self.limits.allow_mutations && !self.limits.acquisition {
             // Keys stay refused with browse too; without it, the caller can give browse (BUG-122).
@@ -3468,6 +3489,13 @@ impl<W: World> Run<'_, W> {
         {
             arguments["window"] = json!(window);
         }
+        // BUG-284: a text names the window this objective is working in, so it is not typed into
+        // a window of another program that happens to be in front.
+        if tool == "keyboard_type_text"
+            && let Some(window) = self.typing_window()
+        {
+            arguments["window"] = json!(window);
+        }
         // The clipboard holds a secret: a paste goes only into a password field (BUG-090).
         if tool == "keyboard_press_keys" && self.limits.clipboard_secret && is_paste(value) {
             arguments["only_into_password"] = json!(true);
@@ -3487,6 +3515,7 @@ impl<W: World> Run<'_, W> {
                 && (self.maps.contains_key(&now) || self.acted_in.contains(&now))
             {
                 self.front = Some(now);
+                self.front_left = false;
                 arguments["window"] = json!(now);
                 // A key of its own: the refused press is remembered under the first one.
                 arguments["idempotency_key"] = json!(format!("{}-front", self.key()));
@@ -4995,6 +5024,7 @@ pub async fn run_as<M: Model, W: World>(
         behind: None,
         acted_in: Vec::new(),
         front: None,
+        front_left: false,
         listed: None,
         at_start: None,
         wants_new_window: asks_for_a_new_window(objective),
@@ -5385,6 +5415,7 @@ pub async fn run_as<M: Model, W: World>(
                             // The window this objective put in front, for its next key press (BUG-045).
                             if report["status"] == "completed" {
                                 state.front = Some(window);
+                                state.front_left = false;
                             }
                             report
                         }
@@ -5830,6 +5861,9 @@ pub async fn run_as<M: Model, W: World>(
                             }
                             let report = world.call("command_run", run).await;
                             files_moved |= report["status"] == "completed";
+                            // A program run may open a window in front: a text names none until
+                            // this objective reads or acts in a window again (BUG-284).
+                            state.front_left |= report["status"] == "completed";
                             report
                         }
                         None => refused("invalid", "program is required"),
@@ -5846,6 +5880,9 @@ pub async fn run_as<M: Model, W: World>(
                         // A change, as a program run is, when the new window was seen: its id is
                         // read from the window list, not taken from the model.
                         files_moved |= report["status"] == "completed" && report["window"].is_i64();
+                        // The new window comes to the front: a text names none until this
+                        // objective reads or acts in a window again (BUG-284).
+                        state.front_left |= report["status"] == "completed";
                         report
                     }
                     // Moving files is a change: only where the caller allowed changes.
@@ -6186,11 +6223,15 @@ pub async fn run_as<M: Model, W: World>(
                 // the pointer (a control act, a scroll, a move of the pointer) leave the front as it was.
                 if FRONTING_TOOLS.contains(&call.name.as_str()) {
                     state.front = went;
+                    if went.is_some() {
+                        state.front_left = false;
+                    }
                 }
                 if call.name == "keyboard_press_keys"
                     && call.arguments["keys"].as_str().is_some_and(changes_front)
                 {
                     state.front = None;
+                    state.front_left = true;
                 }
             }
             let code = report["code"].as_str().unwrap_or("ok").to_owned();
@@ -13764,6 +13805,126 @@ a" })]
             .filter(|s| s["code"] == "window_not_foreground")
             .count();
         assert_eq!(refused, 1, "{report}");
+    }
+
+    /// A desk for BUG-284: window 7 can be read, and each typing call is kept with its arguments.
+    /// With `behind`, the first typing is refused as the engine refuses it when a window of
+    /// another program is in front.
+    struct Typed {
+        behind: bool,
+        sent: Mutex<Vec<Value>>,
+    }
+
+    impl World for Typed {
+        async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+            match tool {
+                "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                    "controls": [{ "selector": "[CLASS:Button; INSTANCE:1]", "kind": "button", "actions": ["press"],
+                        "position": { "left": 0, "top": 0, "right": 80, "bottom": 30 } }] }),
+                "keyboard_type_text" => {
+                    let mut sent = self.sent.lock().unwrap();
+                    sent.push(arguments.clone());
+                    if self.behind && sent.len() == 1 {
+                        json!({ "status": "refused", "code": "window_not_foreground" })
+                    } else {
+                        json!({ "status": "completed", "code": "ok",
+                            "window_id": arguments["window"].as_i64().unwrap_or(9) })
+                    }
+                }
+                "keyboard_press_keys" => {
+                    json!({ "status": "completed", "code": "ok", "window_id": 9 })
+                }
+                "windows_list" => json!({ "foreground_window_id": 9, "windows": [] }),
+                _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
+            }
+        }
+    }
+
+    /// BUG-284: a text names the window this objective is working in: the one it read, then the
+    /// one it put in front; after a key that itself changes the front it names none.
+    #[tokio::test]
+    async fn a_text_names_the_window_the_objective_is_working_in() {
+        let text = |text: &str| ("keyboard_type_text", json!({ "text": text }));
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![text("x")]),
+            Ok(vec![("windows_activate", json!({ "window_id": 9 }))]),
+            Ok(vec![text("y")]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "alt+tab" }))]),
+            Ok(vec![text("z")]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let world = Typed {
+            behind: false,
+            sent: Mutex::new(Vec::new()),
+        };
+        let mut many = limits();
+        many.max_model_calls = 10;
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "windows_inspect".into(),
+                    "windows_activate".into(),
+                    "keyboard_type_text".into(),
+                    "keyboard_press_keys".into(),
+                ]),
+                ..Brief::default()
+            },
+            "write it down",
+            many,
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let sent = world.sent.lock().unwrap().clone();
+        let named: Vec<Option<i64>> = sent.iter().map(|a| a["window"].as_i64()).collect();
+        // After the reading of window 7: 7. After the activation of 9: 9. After the alt+tab: none.
+        assert_eq!(named, [Some(7), Some(9), None], "{report}");
+    }
+
+    /// BUG-284: with a window of another program in front the text is refused, the step carries the
+    /// code, and Motus sends no second typing on its own: the next one waits for an activation.
+    #[tokio::test]
+    async fn a_text_refused_for_its_window_is_not_typed_again_by_motus() {
+        let text = |text: &str| ("keyboard_type_text", json!({ "text": text }));
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![text("x")]),
+            Ok(vec![text("x")]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let world = Typed {
+            behind: true,
+            sent: Mutex::new(Vec::new()),
+        };
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "windows_inspect".into(),
+                    "windows_activate".into(),
+                    "keyboard_type_text".into(),
+                ]),
+                ..Brief::default()
+            },
+            "write it down",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let steps = report["steps"].as_array().unwrap();
+        assert_eq!(steps[1]["code"], "window_not_foreground", "{report}");
+        assert_eq!(steps[2]["code"], "activate_first", "{report}");
+        let sent = world.sent.lock().unwrap().clone();
+        // One call reached the desk, with the window the objective read; none after the refusal.
+        assert_eq!(sent.len(), 1, "{report}");
+        assert_eq!(sent[0]["window"], 7, "{report}");
     }
 
     /// BUG-121: a give_up with no reason still says why, from the refusals the run met.

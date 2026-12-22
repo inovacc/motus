@@ -236,6 +236,12 @@ pub struct TypeArgs {
     /// `type` (the default): key by key at a human rhythm. `paste`: the text is put on the clipboard and
     /// pasted with one Ctrl+V, for a script or a long text (the clipboard then holds it).
     pub by: Option<TypeBy>,
+    /// The window you expect the text to go to: when a window of another program is in front
+    /// before the first character, nothing is typed and the clipboard is not written
+    /// (`window_not_foreground`, with both ids). A dialog of the same program passes. Omit for no
+    /// comparison.
+    #[serde(default, alias = "window_id", skip_serializing_if = "Option::is_none")]
+    pub window: Option<i64>,
     /// Optional idempotency key (1-128 visible ASCII). Sending the same key again returns the
     /// earlier report marked `replayed` instead of acting twice; keys survive a restart.
     pub idempotency_key: Option<String>,
