@@ -1402,7 +1402,8 @@ const EMPTY_ASKS_MOST: usize = 2;
 
 /// The pictures one objective sends to the model with a question (BUG-268, BUG-269; the operator,
 /// 2026-12-22: "avoid sending so many captures"). One answered again without the model does not
-/// count, and a picture with a grid is always taken: it is what a click by cell needs.
+/// count. A picture with a grid, which a click by cell needs, has its own count of the same size, so
+/// that asking for a grid is no way around the limit (Codex on #391).
 const PICTURES_MOST: u32 = 8;
 
 /// The longest one `wait` of the agent (BUG-136).
@@ -1591,6 +1592,8 @@ struct Run<'a, W> {
     skipped: u32,
     /// The pictures sent to the model with a question in this run, up to [`PICTURES_MOST`].
     pictures: u32,
+    /// The pictures with a grid sent to the model in this run, up to [`PICTURES_MOST`] too.
+    grid_pictures: u32,
     /// Credential-shaped values left out of what the model told its caller (BUG-069).
     secrets_withheld: usize,
     /// The personal data the model got names for.
@@ -5028,6 +5031,7 @@ pub async fn run_as<M: Model, W: World>(
         empty_asks: std::collections::HashMap::new(),
         skipped: 0,
         pictures: 0,
+        grid_pictures: 0,
         secrets_withheld: 0,
         names: crate::mask::Names::default(),
         asked_for_reason: false,
@@ -5549,8 +5553,11 @@ pub async fn run_as<M: Model, W: World>(
                         }
                         // The pictures of this objective are spent: the window is read as text.
                         (Some(_), Some(_))
-                            if state.pictures >= PICTURES_MOST
-                                && call.arguments["grid"] != true =>
+                            if (if call.arguments["grid"] == true {
+                                state.grid_pictures
+                            } else {
+                                state.pictures
+                            }) >= PICTURES_MOST =>
                         {
                             json!({ "status": "refused", "code": "picture_limit",
                                 "model_call_skipped": true,
@@ -5594,7 +5601,11 @@ pub async fn run_as<M: Model, W: World>(
                                 }
                                 _ => {
                                     // The reading is a model call of this objective: its tokens are the objective's.
-                                    state.pictures = state.pictures.saturating_add(1);
+                                    if gridded {
+                                        state.grid_pictures = state.grid_pictures.saturating_add(1);
+                                    } else {
+                                        state.pictures = state.pictures.saturating_add(1);
+                                    }
                                     input_tokens +=
                                         report["usage"]["input_tokens"].as_u64().unwrap_or(0);
                                     output_tokens +=
@@ -10348,7 +10359,8 @@ mod tests {
     }
 
     /// BUG-268, BUG-269: an objective sends the model at most `PICTURES_MOST` pictures with a
-    /// question; the next one is refused without a capture, and one with a grid is still taken.
+    /// question; the next one is refused without a capture. Pictures with a grid have their own
+    /// count of the same size: one is still taken then, and the one past that count is refused.
     #[tokio::test]
     async fn an_objective_sends_the_model_a_bounded_number_of_pictures() {
         struct Eyes(Mutex<Vec<Value>>);
@@ -10379,10 +10391,12 @@ mod tests {
                 )])
             })
             .collect();
-        turns.push(Ok(vec![(
-            "screen_ask",
-            json!({ "window": 7, "question": "where is it?", "grid": true }),
-        )]));
+        for n in 0..=PICTURES_MOST {
+            turns.push(Ok(vec![(
+                "screen_ask",
+                json!({ "window": 7, "question": format!("where is {n}?"), "grid": true }),
+            )]));
+        }
         turns.push(Ok(vec![("give_up", json!({ "reason": "read enough" }))]));
         let script = Script::of(turns);
         let eyes = Eyes(Mutex::new(Vec::new()));
@@ -10390,7 +10404,7 @@ mod tests {
             clipboard_secret: false,
             browse: false,
             allow_mutations: false,
-            max_model_calls: 20,
+            max_model_calls: 30,
             ..limits()
         };
         let report = run_as(
@@ -10404,9 +10418,10 @@ mod tests {
             &AtomicBool::new(false),
         )
         .await;
-        // One capture for each picture up to the limit, none for the one past it, one for the grid.
+        // One capture for each picture up to the limit and none for the one past it, plain and
+        // with a grid alike.
         let taken = eyes.0.lock().unwrap().len();
-        assert_eq!(taken as u32, PICTURES_MOST + 1, "{report}");
+        assert_eq!(taken as u32, PICTURES_MOST * 2, "{report}");
         let told = script.seen.lock().unwrap()[PICTURES_MOST as usize + 1]
             .last()
             .unwrap()["content"]
