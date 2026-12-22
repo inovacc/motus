@@ -10390,6 +10390,7 @@ mod tests {
             clipboard_secret: false,
             browse: false,
             allow_mutations: false,
+            max_model_calls: 20,
             ..limits()
         };
         let report = run_as(
@@ -14796,7 +14797,8 @@ a" })]
     }
 
     /// BUG-110: a screen_text check that did not hold says how it is compared and how many lines
-    /// were read; a changed control no check covers is named in the same refusal.
+    /// were read. Since BUG-274 a reading of the window covers the control changed in it, so the
+    /// refusal is for the failed check alone.
     #[tokio::test]
     async fn a_failed_screen_text_check_says_how_it_is_compared() {
         let script = Script::of(vec![
@@ -14820,26 +14822,12 @@ a" })]
             .find(|s| s["tool"] == "finish" && s["status"] == "refused")
             .cloned()
             .unwrap_or_default();
-        assert_eq!(step["code"], "checks_missing", "{report}");
+        assert_eq!(step["code"], "checks_failed", "{report}");
         let why = step["detail"].as_str().unwrap_or_default();
-        assert!(
-            why.starts_with("lacks: checks_missing, checks_failed. "),
-            "{why}"
-        );
+        assert!(why.starts_with("lacks: checks_failed. "), "{why}");
+        assert!(!why.contains("no check covers"), "{why}");
         assert!(why.contains("contains equals"), "{why}");
         assert!(why.contains("lines read: "), "{why}");
-        // BUG-190 (c): the model is shown a check of the control it changed, with no typed text.
-        let told = script.seen.lock().unwrap()[3].last().unwrap()["content"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let refusal: Value = serde_json::from_str(&told).unwrap_or_default();
-        assert_eq!(
-            refusal["example"],
-            json!({ "window_id": 7, "selector": "[CLASS:Edit; INSTANCE:1]", "field": "text",
-                "equals": "<the exact text it holds now>" }),
-            "{told}"
-        );
         let codes: Vec<&str> = report["steps"]
             .as_array()
             .unwrap()
