@@ -198,7 +198,14 @@ impl Desktop {
         };
         // The step is written by `run`, with the size of the text and nothing else.
         let paste = self
-            .run(Action::Paste { text: entry.text }, None, caller)
+            .run(
+                Action::Paste {
+                    text: entry.text,
+                    window: None,
+                },
+                None,
+                caller,
+            )
             .await;
         json!({
             "action": "clipboard_paste",

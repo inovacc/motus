@@ -137,6 +137,9 @@ pub enum Action {
     },
     Type {
         text: String,
+        /// The window the caller expects in front; another program's window there before the first
+        /// character refuses the typing, nothing sent (BUG-284). `None`: no comparison.
+        window: Option<i64>,
     },
     /// Wheel notches at a point: positive dy scrolls up, positive dx right.
     Scroll {
@@ -202,6 +205,9 @@ pub enum Action {
     /// other: the text is never recorded, only its size.
     Paste {
         text: String,
+        /// The window the caller expects in front; another program's window there refuses the
+        /// paste before the clipboard is written (BUG-284). `None`: no comparison.
+        window: Option<i64>,
     },
 }
 
@@ -384,7 +390,7 @@ impl Action {
             } => {
                 serde_json::json!({"x": x, "y": y, "button": format!("{button:?}"), "clicks": clicks, "aim": aim, "hold_ms": hold_ms})
             }
-            Self::Type { text } => {
+            Self::Type { text, .. } => {
                 serde_json::json!({"characters": text.chars().count(), "content_recorded": false})
             }
             Self::Scroll { x, y, dx, dy } => {
@@ -432,7 +438,7 @@ impl Action {
             Self::SetTopmost { window, topmost } => {
                 serde_json::json!({"window_id": window, "topmost": topmost})
             }
-            Self::Paste { text } => crate::clipboard::text_parameters(text),
+            Self::Paste { text, .. } => crate::clipboard::text_parameters(text),
         }
     }
 }
@@ -1419,7 +1425,12 @@ impl Desktop {
                 aim,
                 hold_ms,
             } => self.do_click(&guard, x, y, button, clicks, aim, hold_ms),
-            Action::Type { text } => return self.do_type(&guard, &operation_id, &text),
+            // The window the text is for, compared before the first character with the rule of the
+            // keys: another program in front refuses the typing, nothing sent (BUG-284).
+            Action::Type { text, window } => match expected_in_front(window) {
+                Ok(()) => return self.do_type(&guard, &operation_id, &text),
+                Err(stop) => Err(stop),
+            },
             Action::Scroll { x, y, dx, dy } => self.do_scroll(&guard, x, y, dx, dy),
             Action::Drag { from, to, button } => self.do_drag(&guard, from, to, button),
             Action::Keys { combo, window } => self.do_keys(&guard, &combo, window),
@@ -1465,7 +1476,7 @@ impl Desktop {
                 let act = (act, value.as_deref());
                 return self.do_control(&guard, &operation_id, kind, (window, &selector), act);
             }
-            Action::Paste { text } => self.do_paste(&guard, &text),
+            Action::Paste { text, window } => self.do_paste(&guard, &text, window),
         };
         match result {
             Ok((at, partial)) => Report {
@@ -1675,22 +1686,7 @@ impl Desktop {
         guard.check(Some(at), false)?;
         // The window the keys are for, compared at the first key with typing's rule: a dialog of
         // the same program passes, another program's window refuses, nothing sent (BUG-045).
-        if let Some(expected) = window {
-            let pid = win32::window::window_info_untitled(win32::window::WindowId(expected))
-                .map_or(0, |w| w.pid);
-            let now = win32::window::foreground();
-            if front_moved(Some((expected, pid)), now.as_ref().map(|f| (f.id.0, f.pid))) {
-                let closed = !win32::window::exists(win32::window::WindowId(expected));
-                return Err(Stop::Refused {
-                    code: if closed {
-                        crate::code::WINDOW_CLOSED
-                    } else {
-                        crate::code::WINDOW_NOT_FOREGROUND
-                    },
-                    detail: not_in_front_detail(expected, closed, now.as_ref()),
-                });
-            }
-        }
+        expected_in_front(window)?;
         let mut held: Vec<u16> = Vec::new();
         let pressed = (|| {
             for &m in &combo.modifiers {
@@ -1731,12 +1727,15 @@ impl Desktop {
         &self,
         guard: &Guard<'_>,
         text: &str,
+        window: Option<i64>,
     ) -> Result<((i32, i32), Option<String>), Stop> {
         let at = input::cursor_pos().map_err(Stop::os)?;
         guard.check(Some(at), false)?;
+        // Before the clipboard is written: a paste refused for its window leaves it as it was (BUG-284).
+        expected_in_front(window)?;
         win32::clipboard::write_text(text).map_err(Stop::os)?;
         let combo = keys::parse("ctrl+v").map_err(Stop::Os)?;
-        let (at, _) = self.do_keys(guard, &combo, None)?;
+        let (at, _) = self.do_keys(guard, &combo, window)?;
         Ok((
             at,
             Some(format!("pasted {} characters", text.chars().count())),
@@ -2092,6 +2091,31 @@ fn front_moved(target: Option<(i64, u32)>, now: Option<(i64, u32)>) -> bool {
         (Some((_, pid)), Some((_, now_pid))) if pid != 0 && now_pid != 0 => pid != now_pid,
         (Some((id, _)), Some((now_id, _))) => id != now_id,
     }
+}
+
+/// The window keys or a text are for, compared before anything is sent: a dialog of the same
+/// program passes, another program's window in front (or none) refuses, with both ids, and a
+/// window that has closed refuses as closed (BUG-045 for keys, BUG-284 for a text). `None`: no
+/// comparison.
+fn expected_in_front(window: Option<i64>) -> Result<(), Stop> {
+    let Some(expected) = window else {
+        return Ok(());
+    };
+    let pid =
+        win32::window::window_info_untitled(win32::window::WindowId(expected)).map_or(0, |w| w.pid);
+    let now = win32::window::foreground();
+    if front_moved(Some((expected, pid)), now.as_ref().map(|f| (f.id.0, f.pid))) {
+        let closed = !win32::window::exists(win32::window::WindowId(expected));
+        return Err(Stop::Refused {
+            code: if closed {
+                crate::code::WINDOW_CLOSED
+            } else {
+                crate::code::WINDOW_NOT_FOREGROUND
+            },
+            detail: not_in_front_detail(expected, closed, now.as_ref()),
+        });
+    }
+    Ok(())
 }
 
 /// Why a key press was refused: the window it was for and the one in front, by id, and the
@@ -2994,6 +3018,7 @@ mod tests {
     fn a_paste_is_input_so_the_elevated_window_refusal_covers_it() {
         let paste = Action::Paste {
             text: "anything".into(),
+            window: None,
         };
         assert!(paste.sends_input());
         assert_eq!(paste.kind(), "clipboard_paste");
@@ -3057,6 +3082,7 @@ mod tests {
     fn a_paste_steps_carry_the_size_of_the_text_and_never_the_text() {
         let paste = Action::Paste {
             text: "pass word\nline two".into(),
+            window: None,
         };
         let parameters = paste.audit_parameters();
         assert_eq!(parameters["characters"], 18);

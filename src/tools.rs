@@ -7082,10 +7082,12 @@ pub(crate) async fn mouse_click(
 }
 
 /// The action that puts `text` in the focused control: typed key by key, or pasted with one Ctrl+V.
-fn typing(by: Option<crate::mcp::TypeBy>, text: String) -> Action {
+/// `window` is the window the caller expects in front; either way nothing is sent, and the
+/// clipboard is not written, while another program's window is there (BUG-284).
+fn typing(by: Option<crate::mcp::TypeBy>, text: String, window: Option<i64>) -> Action {
     match by {
-        Some(crate::mcp::TypeBy::Paste) => Action::Paste { text },
-        Some(crate::mcp::TypeBy::Type) | None => Action::Type { text },
+        Some(crate::mcp::TypeBy::Paste) => Action::Paste { text, window },
+        Some(crate::mcp::TypeBy::Type) | None => Action::Type { text, window },
     }
 }
 
@@ -7095,7 +7097,11 @@ pub(crate) async fn keyboard_type_text(
     t: TypeArgs,
 ) -> ToolOutcome {
     let report = d
-        .run(typing(t.by, t.text), t.idempotency_key, caller.clone())
+        .run(
+            typing(t.by, t.text, t.window),
+            t.idempotency_key,
+            caller.clone(),
+        )
         .await;
     ToolOutcome::of(report)
 }
@@ -7109,7 +7115,11 @@ pub(crate) async fn keyboard_type_file(
     let report = match crate::text_file::read_async(path.clone()).await {
         Ok(file) => {
             let report = d
-                .run(typing(f.by, file.text), f.idempotency_key, caller.clone())
+                .run(
+                    typing(f.by, file.text, None),
+                    f.idempotency_key,
+                    caller.clone(),
+                )
                 .await;
             crate::text_file::annotate(report, &path, file.bytes)
         }
@@ -8726,14 +8736,45 @@ mod tests {
     #[test]
     fn by_paste_is_the_paste_action_and_the_default_types() {
         use crate::mcp::TypeBy;
-        let paste = super::typing(Some(TypeBy::Paste), "a\nb".into());
-        assert!(matches!(paste, super::Action::Paste { ref text } if text == "a\nb"));
+        let paste = super::typing(Some(TypeBy::Paste), "a\nb".into(), None);
+        assert!(matches!(paste, super::Action::Paste { ref text, window: None } if text == "a\nb"));
         for by in [None, Some(TypeBy::Type)] {
             assert!(matches!(
-                super::typing(by, "a".into()),
-                super::Action::Type { .. }
+                super::typing(by, "a".into(), None),
+                super::Action::Type { window: None, .. }
             ));
         }
+        // BUG-284: the window the text is for goes with the action, typed or pasted, so the engine
+        // compares it before a character is sent or the clipboard is written.
+        assert!(matches!(
+            super::typing(Some(TypeBy::Paste), "a".into(), Some(7)),
+            super::Action::Paste {
+                window: Some(7),
+                ..
+            }
+        ));
+        assert!(matches!(
+            super::typing(None, "a".into(), Some(7)),
+            super::Action::Type {
+                window: Some(7),
+                ..
+            }
+        ));
+        for name in ["window", "window_id"] {
+            let args: crate::mcp::TypeArgs =
+                serde_json::from_value(serde_json::json!({ "text": "x", name: 7 })).unwrap();
+            assert_eq!(args.window, Some(7));
+        }
+        // A call that names no window is the same payload as before: no `window` key.
+        let plain: crate::mcp::TypeArgs =
+            serde_json::from_value(serde_json::json!({ "text": "x" })).unwrap();
+        assert_eq!(plain.window, None);
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("window")
+                .is_none()
+        );
         let args: crate::mcp::TypeArgs =
             serde_json::from_value(serde_json::json!({ "text": "x", "by": "paste" })).unwrap();
         assert_eq!(args.by, Some(TypeBy::Paste));

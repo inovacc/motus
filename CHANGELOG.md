@@ -17,6 +17,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A text an objective types goes only to the window it is working in: `keyboard_type_text` takes `window`, as
+  `keyboard_press_keys` does, and with a window of another program in front nothing is typed and the clipboard is
+  not written (`window_not_foreground`, with both ids). An objective sends the window it put in front or last read
+  (BUG-284).
 - `motus do --read-only --navigate` (`navigate: true` in `motus_execute`) lets an objective that only reads open a link, a tab,
   a list item or a tree item to read what is behind it; buttons, fields and keys stay refused, each such click is marked
   in its step (`navigation`) and the report counts them (`navigations`) (BUG-272).
