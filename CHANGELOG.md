@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A picture question asked again is answered from the one before only when the picture is the very same; a small mark that changed, like a status dot, is read anew (BUG-282).
 - Personal data and secrets are covered in every picture Motus takes to read or to send, by fixed rules on this
   computer, with no model and no setting that turns it off: what follows the name of a field that holds one
   (passport, card, address and the like, in English, Spanish and Portuguese), and what has the shape of an e-mail
