@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- An id the caller wrote in the objective is no longer replaced by `[withheld]` in the answer; a value with a key's prefix or after a credential's name still is (BUG-285).
 - A text an objective types goes only to the window it is working in: `keyboard_type_text` takes `window`, as
   `keyboard_press_keys` does, and with a window of another program in front nothing is typed and the clipboard is
   not written (`window_not_foreground`, with both ids). An objective sends the window it put in front or last read
