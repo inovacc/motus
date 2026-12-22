@@ -51,7 +51,8 @@ taps (alt held, tab twice: the window switcher). clipboard_read, clipboard_copy,
 clipboard_history and clipboard_paste work with text through the clipboard, with a history \
 kept in memory only. Call desktop_acquire before using the desktop \
 and desktop_release after: while another caller holds the turn your desktop tools are refused \
-with desktop_busy.";
+with desktop_busy. A turn needs a stdio session: over HTTP every request is a new caller, so \
+desktop_acquire is refused there and an HTTP caller works without a turn.";
 
 /// One MCP session. `session` names it in the step history and in its rate-limit bucket:
 /// `stdio`, or `http:` and 8 hex digits for each HTTP session.
@@ -235,7 +236,9 @@ pub struct ClickArgs {
 
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct TypeArgs {
-    /// The exact text to type into the focused control. `\n` presses Enter.
+    /// The exact text to type into the focused control. With `type`, `\n` presses Enter. With
+    /// `paste`, a line break is pasted as it is and no Enter is pressed: send the key yourself
+    /// (`keyboard_press_keys`) when the text has to be submitted.
     pub text: String,
     /// `type` (the default): key by key at a human rhythm. `paste`: the text is put on the clipboard and
     /// pasted with one Ctrl+V, for a script or a long text (the clipboard then holds it).
