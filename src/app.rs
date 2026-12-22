@@ -1206,6 +1206,16 @@ pub(crate) fn doctor(lines: &Lines) -> Outcome {
         Ok(_) => "input hooks                ok".to_owned(),
         Err(e) => format!("input hooks                {e}"),
     });
+    // Who holds the mouse capture in the thread in front: a held one takes the person's clicks
+    // (BUG-302). The program only, never a title.
+    lines(&match win32::window::front_capture() {
+        None => "mouse capture              none".to_owned(),
+        Some((id, program)) => format!(
+            "mouse capture              held by window {} of {}",
+            id.0,
+            program.as_deref().unwrap_or("an unknown program")
+        ),
+    });
     lines(&match win32::input::cursor_pos() {
         Ok((x, y)) => format!("pointer                    ({x}, {y})"),
         Err(e) => format!("pointer                    {e}"),

@@ -671,6 +671,9 @@ pub enum ClickError {
     Unsupported(String),
     /// A message could not be queued to the control (a handle that is gone).
     NotPosted,
+    /// Every message was queued, and afterwards a window of the control's thread held the mouse
+    /// capture it did not hold before: it was told to let go (`WM_CANCELMODE`).
+    CaptureHeld,
 }
 
 /// The button a name means (B6.1): `left` and `""` left, `right`, `middle`; `main` and `primary`
@@ -746,6 +749,9 @@ pub fn click(control: HWND, button: &str, clicks: i32, x: i32, y: i32) -> Result
     let Some(point) = click_point((rect.right, rect.bottom), x, y) else {
         return Ok(());
     };
+    // Whether a window of the control's thread held the mouse capture before anything is posted:
+    // then it is the person's, or another program's, and is left alone.
+    let held_before = crate::window::capture_in_thread_of(control);
     let point = LPARAM(point);
     // SAFETY: posting only queues a message to a window; a stale handle makes the call fail.
     let post = |message: u32, wparam: usize| unsafe {
@@ -760,8 +766,23 @@ pub fn click(control: HWND, button: &str, clicks: i32, x: i32, y: i32) -> Result
         // reaches it as a move outside, and a button let go there clicks nothing (BUG-225). Back
         // on the point, with the release queued right behind it. The same point as the press, so
         // it starts no drag. AutoItX sends no such move.
-        post(WM_MOUSEMOVE, flag)?;
+        // The button-up is queued whatever became of the move: a down is never left without its
+        // up (BUG-302).
+        let moved = post(WM_MOUSEMOVE, flag);
         post(up, 0)?;
+        moved?;
+    }
+    // A control that kept the mouse capture after its button-up would take the person's next
+    // clicks: one that was not held before this click is told to let go, and the click is
+    // reported as not done (BUG-302).
+    if held_before.is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        if let Some(holder) = crate::window::capture_in_thread_of(control) {
+            const WM_CANCELMODE: u32 = 0x001F;
+            // SAFETY: posting only queues a message to a window; a stale handle makes it fail.
+            let _ = unsafe { PostMessageW(Some(holder), WM_CANCELMODE, WPARAM(0), LPARAM(0)) };
+            return Err(ClickError::CaptureHeld);
+        }
     }
     Ok(())
 }
