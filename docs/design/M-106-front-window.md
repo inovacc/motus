@@ -1,7 +1,8 @@
-# M-106: the front window is known at the start and before every input act
-<!-- rev:001 (RFC 3339) 2026-12-22T16:45:24Z -->
+# M-106: the front window is known at the start, and every input is checked where it is sent
+<!-- rev:002 (RFC 3339) 2026-12-22T16:49:44Z -->
 
-Status: draft, not reviewed. Read on main e0e6fbc.
+Status: reviewed by two fresh readers (EGM zoom-out and codebase details, 2026-12-22), findings applied below;
+not judged by Codex yet; no code. Read on main e0e6fbc.
 
 ## Why
 
@@ -9,71 +10,105 @@ Operator, 2026-12-22 (translated): "I want to know, always, when Motus opens, wh
 front. First, and AutoIt did that, take the metadata of the open window, always, deterministically, and know
 whether the work you were doing was in that window or in another."
 
-Who uses the result: the caller of an objective (a session, an automation, the operator). After this change a
-run never sends input to a window that is not its own, and its report says where the front window was at each act.
+Who uses the result: the caller of an objective (a session, an automation, the operator). After this change no
+input of a run reaches a window that is not its target, and the report says which window was in front at each
+act.
 
 Seen on 2026-12-22, version rc.47: a wheel scroll of a read-only objective went to a browser instead of the target
-window (BUG-294); a window reported in front was covered at the next capture (BUG-287); before #395 a typed text
-went to whatever window was in front (BUG-284).
+window (BUG-294). Before #395 a typed text went to whatever window was in front (BUG-284).
 
 ## What exists
 
 | Fact | Where |
 |---|---|
-| The front window is read from the system with no model: id, pid, process, menu owner | `crates/desktop/win32/src/window.rs:338` |
-| A listed window carries title, class, bounds, minimized, maximized, topmost | `crates/desktop/win32/src/window.rs:48` |
-| `windows_list` reads the front window at each call and keeps nothing | `src/tools.rs:1051` |
-| A click by label compares the front window with its target twice, code `window_not_foreground` | `src/agent.rs:3381`, `:3411` |
-| A typed text is compared with the run's own window (`typing_window`) | `src/agent.rs:3482` |
-| The wheel and the drag send `mouse_scroll` / the drag with no comparison | `src/agent.rs:2765` |
-| The run keeps the windows open at its start (`at_start`) but not which one was in front | `src/agent.rs:1596`, `:3476` |
-| The ten input tools are one list | `src/agent.rs:453` (`INPUT_TOOLS`) |
+| The front window is read from the system with no model: id, pid, process, menu owner; `None` in a moment of transition | `crates/desktop/win32/src/window.rs:326`, `:338` |
+| `windows_list` reads it at each call and answers `foreground_window_id` and `foreground_process` | `src/tools.rs:1049`, `src/window_act.rs:931` |
+| **Keys and text:** the engine compares at the moment of sending, by process (a dialog of the same program passes), codes `window_not_foreground` / `window_closed`, both windows named by id and process | `src/desktop.rs:2086`, `:2100`; argument `window` at `src/mcp.rs:246`, `:351` |
+| **Click:** the engine refuses when another window is under the point, at each press, code `window_covered` | `src/desktop.rs:2361`; argument `window` at `src/mcp.rs:226` |
+| The agent passes `window` on a typed text when `typing_window()` is known, on a key press when `self.front` is known | `src/agent.rs:3566`, `:3573` |
+| The click by label reads the list twice (by id) and passes `window` on the click | `src/agent.rs:3381`, `:3411`, `:3423` |
+| `browser_go` activates, then compares before each key, code `focus_moved` | `src/agent.rs:3713` |
+| After a `window_not_foreground` refusal the next keys are refused with `activate_first` and the exact call | `src/agent.rs:5823`, `:6359` |
+| Each step that ran carries `person_before`; the report carries `in_front_at_end` and per-step `program` | `src/agent.rs:6413`, `:6132`, `:6514` |
+| A control act on a Win32 control goes by window id and selector, with no pointer and no keyboard | `src/agent.rs:2485` |
 
-So the reading is deterministic already. What is missing is one place that applies it to every input act, a
-record of it at the start, and its place in the report.
+## The gap
+
+| Input | Today | Where |
+|---|---|---|
+| Wheel, drag, pointer move | `mouse_scroll`, `mouse_drag`, `mouse_move` have no window argument and no check | `src/mcp.rs:309`, `:329`; `src/desktop.rs:122`, `:145` |
+| Read back | one unguarded wheel turn per view, in a loop | `src/agent.rs:2891` |
+| Control act on an accessibility element | a click with no `window`, then `ctrl+a`, then a text, none checked | `src/agent.rs:2537` |
+| Click by control (selector) | no `window` on the click | `src/agent.rs:3049` |
+| Keys of `browser_go` | carry no `window` (compared by the agent just before, not at the send) | `src/agent.rs:3700` |
+| Key press or text with no known target | sent with no comparison | `src/agent.rs:3482` |
+| Front window at the start | recorded only when the run lists before it acts | `src/agent.rs:3476` |
+| `keyboard_type_file` | always sent with no window | `src/tools.rs:7131` |
 
 ## Design
 
-1. **One reading, `FrontReading`.** Id, pid, process name, class, bounds, minimized, and the title as a length
-   and nothing else. Taken through the existing `windows_list` call of the run's world, so the test desk can
-   answer it. The title's text never enters a log, the step history or the report (repository boundary).
-2. **At the start.** The first list the run reads fills `front_at_start` next to `at_start`. The report's
-   header carries it: id and process.
-3. **Before every input act.** One function, `front_gate(tool, target)`, called from the dispatch for each name
-   in `INPUT_TOOLS`, replaces the two comparisons of the click by label and adds the missing ones (wheel, drag,
-   click by control, pointer move, read back, control act). It answers:
-   - the front window is the act's target: go on;
-   - the act names no window (a key press): the target is `typing_window()`, as today;
-   - the front window is another one: refused, code `window_not_foreground`, with both windows by id and
-     process. Nothing is sent.
-   `browser_go` and an activation bring their own window to the front and are compared after, not before.
-4. **Who moved the front.** When the gate refuses, the answer says whether the person acted since the run's
-   last act (Motus already knows: `person not here since Motus last acted`). With the person, the run ends
-   `paused_by_human` as today; without, the agent may activate its window once and repeat the act.
-5. **In the report.** Each step that sent input carries `front: {id, process}`; a change of front between two
-   steps is one line of the summary: step number, from, to, by the run or not.
+The check lives where the input is sent, in the engine, not in the agent: a reading in the agent followed by a
+separate send leaves time between the two, and an act that sends several inputs would be checked only once.
+
+1. **Pointer acts get the click's test.** `mouse_scroll`, `mouse_drag` and `mouse_move` take an optional
+   `window`; `Action::Scroll`, `Action::Drag` and `Action::Move` carry it as `aim`, and `aimed` refuses
+   with `window_covered` when another window is under the point (for a drag: under the start, and under the end
+   before the release). Without the argument nothing changes for an outside caller.
+2. **Which test per input.** Keys and text: the front window, by process (`expected_in_front`). Pointer acts:
+   the window under the point (`aimed`). A control act on a Win32 control: none, it does not go through the
+   front or the pointer. One rule per input, the two existing functions, no third comparison.
+3. **The agent names its target on every send.** The wheel (each turn of a read back), the drag, the pointer
+   move, the click by selector, and the three sends of a control act on an accessibility element pass the
+   window they are for; the keys of `browser_go` pass the browser window. The agent's own list readings before
+   a click by label stay as they are.
+4. **Keys with no known target.** When neither `self.front` nor `typing_window()` names a window, the agent
+   reads the list once and names the window in front as the target if the run has read or acted in it; if it
+   has not, the key is refused with `window_required` (the existing answer of `window_required`,
+   `src/agent.rs:1720`). No key leaves with no comparison.
+5. **At the start, always.** The run reads `windows_list` once before its first step, whatever the first tool
+   is, and keeps `front_at_start: {id, process}` at the top level of the report, beside `in_front_at_end`.
+   `None` (no window in front) is written as such.
+6. **In the report.** Each step that sent input carries `front: {id, process}`, taken from the engine's own
+   report of that act, next to `person_before` and `program`. No title: the two fields come from
+   `foreground_window_id` and `foreground_process`, which hold none.
+7. **Recovery is what exists.** A refusal goes back to the agent; `activate_first` then asks for the activation
+   before the next input, extended from the two key tools to the pointer tools. Motus activates nothing by
+   itself. With the person at the machine the engine refuses the act as today and the run ends
+   `stopped_by_person`.
 
 ## What this does not do
 
-- It does not capture, read or store the content of any window.
-- It does not bring a window to the front by itself before an act: an activation stays an act the agent asks for.
-- It does not change the direct tools (`mouse_scroll`, `keyboard_*`) for a caller outside the agent; their own
-  `window` argument stays as it is. Named here so it is not read as covered.
+- It captures and stores no content of any window, and no title.
+- It does not change `keyboard_type_file`; named so it is not read as covered. A row of its own if wanted.
+- It does not answer BUG-287 (a window in front and yet covered at the next capture) for keys: keys go to the
+  front window whatever covers it on screen.
+- `browser_go` keeps its code `focus_moved` for the agent's own comparison.
+
+## To prove in the live desktop before any code
+
+Whether Windows delivers the wheel to the window under the pointer or to the one in front, on this machine,
+for a native window and for a browser: one read-only objective per case, with the operator's go. Point 1 rests
+on "under the pointer"; no line in this repository states it.
 
 ## Tests
 
-- Desk test per input tool: the front window is another one, the act is refused with `window_not_foreground`
-  and the world received no input call. Falsified by removing the gate call for that tool.
-- The click by label keeps its two refusals (existing tests stay).
-- The report of a run with a change of front between two acts holds the line and no title text.
+- Engine: a scroll, a drag and a move with `window` and another window under the point are refused with
+  `window_covered` and send nothing; without `window` they are sent. Falsified by removing the `aim`.
+- Agent desk: for each row of "The gap", the world receives the send with its `window`; a read back of three
+  views whose second turn is refused stops there and reports two views.
+- A key with no known target and a front window the run never read is refused with `window_required`.
+- The report holds `front_at_start` when the run's first tool is a scroll, and no title anywhere.
 
 ## Proof on the real desktop (the operator's verdict)
 
-An objective that scrolls a list in window A while a second objective, or the operator, brings window B in front
-between two acts: the scroll is refused, B receives nothing, and the report names A and B by process. Run by
-Motus itself on this desktop with the operator's go, from an installed build.
+An objective scrolls a list in window A while window B is brought over it between two turns: the second turn
+is refused, B receives nothing, and the report names A and B by id and process. Run by Motus on this desktop
+with the operator's go, from an installed build.
 
-## Open
+## Review record
 
-- Whether the gate also holds for `--read-only` navigation clicks (#394): proposed yes, same function.
-- Whether one automatic activation after a refusal is wanted, or every refusal goes back to the agent.
+Two readers, read-only, 2026-12-22. Applied: the check moved from an agent gate to the engine's send (their C1,
+I1); the test per input (C2, I4); the false sentence on `mouse_scroll`'s window argument; keys with no target;
+the start read unconditionally; the fields cut to id and process; `stopped_by_person`; recovery left to
+`activate_first`; BUG-287 named as not covered. Not verified by anyone: the wheel's routing in Windows (above).
+Not checked by the readers: the repository's `AGENTS.md`, which the worktree did not show them.
