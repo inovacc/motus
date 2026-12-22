@@ -776,6 +776,10 @@ pub struct Answer {
     pub finish_reason: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// The bytes of the request body sent for this call; 0 when no request was made (M-107).
+    pub bytes_out: u64,
+    /// The bytes of the reply body received for this call (M-107).
+    pub bytes_in: u64,
     pub model: Option<String>,
     pub route: Option<String>,
     /// The assistant message exactly as returned, to put back in the next request.
@@ -831,9 +835,11 @@ impl<T: Transport> Client<T> {
         }
         let url = format!("{}/v1/chat/completions", self.base);
         let started = std::time::Instant::now();
+        let request = body.to_string();
+        let bytes_out = u64::try_from(request.len()).unwrap_or(u64::MAX);
         let sent = self
             .transport
-            .post(&url, &self.key.0, operation_id, &body.to_string());
+            .post(&url, &self.key.0, operation_id, &request);
         if let Some(dir) = &self.record {
             let at_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -853,11 +859,14 @@ impl<T: Transport> Client<T> {
                 tracing::warn!(%error, "debugger mode: a model call was not recorded");
             }
         }
-        read(&sent.map_err(AiError::Unavailable)?)
+        let mut answer = read(&sent.map_err(AiError::Unavailable)?)?;
+        answer.bytes_out = bytes_out;
+        Ok(answer)
     }
 }
 
-/// Turns one reply into an answer or the error its status and code mean.
+/// Turns one reply into an answer or the error its status and code mean. `bytes_in` is the
+/// length of the reply's body; `bytes_out` is 0 here and set by the caller that sent the request.
 pub fn read(reply: &Reply) -> Result<Answer, AiError> {
     let parsed: Option<Value> = serde_json::from_str(&reply.body).ok();
     if reply.status != 200 {
@@ -936,6 +945,8 @@ pub fn read(reply: &Reply) -> Result<Answer, AiError> {
         finish_reason,
         input_tokens: body["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         output_tokens: body["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        bytes_out: 0,
+        bytes_in: u64::try_from(reply.body.len()).unwrap_or(u64::MAX),
         model: reply.model.clone(),
         route: reply.route.clone(),
         message,
@@ -1349,6 +1360,13 @@ mod tests {
         assert_eq!(url, "https://example.invalid/v1/chat/completions");
         assert_eq!(operation, "motus-test-0001");
         assert!(!body.contains("aik_"), "the key is not in the body");
+        // M-107: the answer carries the bytes of the body sent and of the body received.
+        assert!(answer.bytes_out > 0 && answer.bytes_in > 0);
+        assert_eq!(answer.bytes_out, body.len() as u64);
+        assert_eq!(
+            answer.bytes_in,
+            fake.reply.as_ref().expect("a reply").body.len() as u64
+        );
         let body: Value = serde_json::from_str(body).expect("the request is JSON");
         assert_eq!(body["model"], "anthropic/fast");
         assert_eq!(body["tool_choice"], "auto");

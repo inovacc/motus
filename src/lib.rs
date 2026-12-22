@@ -1434,7 +1434,96 @@ fn objective_lines(report: &serde_json::Value) -> Vec<String> {
             }
         ));
     }
+    out.extend(receipt_lines(&report["receipt"]));
     out
+}
+
+#[cfg(feature = "server")]
+/// A count of bytes for a person: `B` below 1000, else kB (1000 bytes) rounded to the nearest.
+fn bytes_text(bytes: u64) -> String {
+    if bytes < 1000 {
+        format!("{bytes} B")
+    } else {
+        format!("{} kB", bytes.saturating_add(500) / 1000)
+    }
+}
+
+#[cfg(feature = "server")]
+/// A time elapsed for a person: `ms` below one second, else whole seconds, rounded down.
+fn elapsed_text(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        format!("{} s", ms / 1000)
+    }
+}
+
+#[cfg(feature = "server")]
+/// A time kept as milliseconds since 1970-01-01 as a UTC date and a UTC time of day to the
+/// second: (`2026-12-22`, `18:03:11Z`).
+fn utc_day_and_time(ms: u64) -> (String, String) {
+    let days = i64::try_from(ms / 86_400_000).unwrap_or(i64::MAX);
+    let of_day = ms % 86_400_000;
+    // The civil date of a day count, for days from 1970-01-01 on (Howard Hinnant's algorithm).
+    let shifted = days.saturating_add(719_468);
+    let era = shifted / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_part = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_part + 2) / 5 + 1;
+    let month = if month_part < 10 {
+        month_part + 3
+    } else {
+        month_part - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (
+        format!("{year:04}-{month:02}-{day:02}"),
+        format!(
+            "{:02}:{:02}:{:02}Z",
+            of_day / 3_600_000,
+            of_day / 60_000 % 60,
+            of_day / 1000 % 60
+        ),
+    )
+}
+
+#[cfg(feature = "server")]
+/// The receipt of an objective as four lines (M-107): when it started and ended, the pictures
+/// taken and how many went to a model, the data out and in, and the calls. A report without a
+/// receipt (one stored before M-107) gives no line. Counts and sizes only.
+fn receipt_lines(receipt: &serde_json::Value) -> Vec<String> {
+    if !receipt.is_object() {
+        return Vec::new();
+    }
+    let number = |key: &str| receipt[key].as_u64().unwrap_or(0);
+    let (day, started) = utc_day_and_time(number("started_unix_ms"));
+    let (_, ended) = utc_day_and_time(number("ended_unix_ms"));
+    vec![
+        format!(
+            "started {day} {started} · ended {ended} ({})",
+            elapsed_text(number("elapsed_ms"))
+        ),
+        format!(
+            "pictures {} taken, {} sent to a model",
+            number("pictures_taken"),
+            number("pictures_sent_to_model")
+        ),
+        format!(
+            "out {} ({} tokens) · in {} ({} tokens)",
+            bytes_text(number("bytes_out")),
+            number("input_tokens"),
+            bytes_text(number("bytes_in")),
+            number("output_tokens")
+        ),
+        format!(
+            "model calls {} · tool calls {}",
+            number("model_calls"),
+            number("tool_calls")
+        ),
+    ]
 }
 
 #[cfg(feature = "server")]
@@ -2555,6 +2644,73 @@ mod operation_tests {
         assert_eq!(
             with.last().map(String::as_str),
             Some("in front at the end: window 9, which this objective typed or clicked in: no")
+        );
+    }
+
+    /// M-107: `motus do` ends with the receipt of the run in four lines, counts and sizes only;
+    /// a report without a receipt (one stored before M-107) prints nothing more.
+    #[test]
+    fn an_objective_prints_its_receipt_in_four_lines() {
+        let mut answer = serde_json::json!({ "status": "completed", "code": "done",
+            "summary": "typed", "operation_id": "op3", "agent": { "name": "desk" },
+            "numbers": { "tool_calls": 2, "model_ms": 10 }, "elapsed_ms": 20,
+            "in_front_at_end": { "window_id": 9, "acted_in": false } });
+        let without = super::objective_lines(&answer);
+        assert_eq!(without.len(), 4, "{without:?}");
+        assert!(super::receipt_lines(&answer["receipt"]).is_empty());
+        assert!(super::receipt_lines(&serde_json::json!("x")).is_empty());
+        // 2026-12-22 18:03:11.250 UTC, and 33.5 seconds later.
+        answer["receipt"] = serde_json::json!({
+            "started_unix_ms": 1_797_962_591_250_u64, "ended_unix_ms": 1_797_962_624_750_u64,
+            "elapsed_ms": 33_500, "pictures_taken": 6, "pictures_sent_to_model": 4,
+            "bytes_out": 411_600, "bytes_in": 9_499, "input_tokens": 133_764,
+            "output_tokens": 7_001, "model_calls": 11, "tool_calls": 11 });
+        let with = super::objective_lines(&answer);
+        assert_eq!(with.len(), 8, "{with:?}");
+        assert_eq!(with[..4], without[..]);
+        assert_eq!(
+            with[4..],
+            [
+                "started 2026-12-22 18:03:11Z · ended 18:03:44Z (33 s)",
+                "pictures 6 taken, 4 sent to a model",
+                "out 412 kB (133764 tokens) · in 9 kB (7001 tokens)",
+                "model calls 11 · tool calls 11",
+            ]
+        );
+        // Bytes: B below 1000, then kB to the nearest.
+        for (bytes, text) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1000, "1 kB"),
+            (1499, "1 kB"),
+            (1500, "2 kB"),
+            (u64::MAX, "18446744073709551 kB"),
+        ] {
+            assert_eq!(super::bytes_text(bytes), text);
+        }
+        // Time: ms below one second, then whole seconds, rounded down.
+        for (ms, text) in [(0, "0 ms"), (999, "999 ms"), (1000, "1 s"), (1999, "1 s")] {
+            assert_eq!(super::elapsed_text(ms), text);
+        }
+        assert_eq!(
+            super::utc_day_and_time(0),
+            ("1970-01-01".to_owned(), "00:00:00Z".to_owned())
+        );
+        assert_eq!(
+            super::utc_day_and_time(951_868_799_999),
+            ("2000-02-29".to_owned(), "23:59:59Z".to_owned())
+        );
+        // The largest time is written, not a panic.
+        assert!(super::utc_day_and_time(u64::MAX).1.ends_with('Z'));
+        // A receipt with nothing in it prints zeros.
+        assert_eq!(
+            super::receipt_lines(&serde_json::json!({})),
+            [
+                "started 1970-01-01 00:00:00Z · ended 00:00:00Z (0 ms)",
+                "pictures 0 taken, 0 sent to a model",
+                "out 0 B (0 tokens) · in 0 B (0 tokens)",
+                "model calls 0 · tool calls 0",
+            ]
         );
     }
 

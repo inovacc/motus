@@ -3308,6 +3308,7 @@ fn at_level(operation: &Value, level: &str) -> Value {
         "resumes",
         "agent",
         "partial",
+        "receipt",
     ] {
         if !report[key].is_null() {
             out[key] = report[key].clone();
@@ -3592,6 +3593,10 @@ fn compact_execute_report(report: &Value) -> Value {
     // What a run cut at a limit had read (BUG-161) is its answer: never left out.
     if !report["partial"].is_null() {
         compact["partial"] = report["partial"].clone();
+    }
+    // The receipt of the run (M-107): counts and sizes, shown to the caller after every objective.
+    if report["receipt"].is_object() {
+        compact["receipt"] = report["receipt"].clone();
     }
     if report["record"]["stored"] == false {
         compact["record"] = report["record"].clone();
@@ -7003,6 +7008,8 @@ fn asked(meta: &mut Value, answer: crate::ai::Answer) {
     meta["usage"] = json!({
         "input_tokens": answer.input_tokens,
         "output_tokens": answer.output_tokens,
+        "bytes_out": answer.bytes_out,
+        "bytes_in": answer.bytes_in,
         "served_by": answer.model,
     });
     match answer.text.filter(|t| !t.trim().is_empty()) {
@@ -8470,6 +8477,19 @@ input_micros_per_million = 7
         println!("synthetic compact synchronous-result bytes for 1/10/100 observations: {sizes:?}");
         assert!(sizes[2] - sizes[0] <= 4, "result sizes by scale: {sizes:?}");
 
+        // M-107: the receipt reaches the caller whole; a report without one gets none.
+        assert!(
+            super::compact_execute_report(&report_with_steps(1))
+                .get("receipt")
+                .is_none()
+        );
+        let mut with_receipt = report_with_steps(1);
+        with_receipt["receipt"] = json!({ "pictures_taken": 1, "bytes_out": 2048 });
+        assert_eq!(
+            super::compact_execute_report(&with_receipt)["receipt"],
+            json!({ "pictures_taken": 1, "bytes_out": 2048 })
+        );
+
         let mut unrecorded = report_with_steps(1);
         unrecorded["record"] = json!({ "stored": false, "code": "operations_store_failed" });
         assert_eq!(
@@ -9091,6 +9111,8 @@ mod tests {
             finish_reason: "stop".into(),
             input_tokens: 7,
             output_tokens: 3,
+            bytes_out: 0,
+            bytes_in: 0,
             model: None,
             route: None,
             message: Value::Null,
@@ -9144,6 +9166,8 @@ mod tests {
             finish_reason: "stop".into(),
             input_tokens: 7,
             output_tokens: 3,
+            bytes_out: 0,
+            bytes_in: 0,
             model: None,
             route: None,
             message: Value::Null,
@@ -9183,6 +9207,8 @@ mod tests {
             finish_reason: "stop".into(),
             input_tokens: 90,
             output_tokens: 0,
+            bytes_out: 0,
+            bytes_in: 0,
             model: None,
             route: None,
             message: Value::Null,
@@ -9456,6 +9482,8 @@ mod tests {
             finish_reason: "stop".to_owned(),
             input_tokens: 1200,
             output_tokens: 0,
+            bytes_out: 5000,
+            bytes_in: 300,
             model: Some("vision-x".to_owned()),
             route: None,
             message: json!({}),
@@ -9472,6 +9500,9 @@ mod tests {
                 "{detail}"
             );
             assert_eq!(meta["usage"]["input_tokens"], 1200);
+            // M-107: the bytes sent and received for the picture, for the run's receipt.
+            assert_eq!(meta["usage"]["bytes_out"], 5000);
+            assert_eq!(meta["usage"]["bytes_in"], 300);
             assert!(meta.get("answer").is_none());
         }
         let mut meta = json!({ "action": "screen_capture", "status": "completed", "code": "ok" });

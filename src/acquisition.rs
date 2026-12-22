@@ -2017,6 +2017,8 @@ mod tests {
                 finish_reason: "tool_calls".into(),
                 input_tokens: 10,
                 output_tokens: 1,
+                bytes_out: 0,
+                bytes_in: 0,
                 model: None,
                 route: None,
                 message: json!({ "role": "assistant", "content": null }),

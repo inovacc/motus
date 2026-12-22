@@ -5168,6 +5168,9 @@ pub async fn run_as<M: Model, W: World>(
         json!({ "role": "user", "content": told_objective }),
     ];
     let (mut calls, mut input_tokens, mut output_tokens) = (0u32, 0u64, 0u64);
+    // The bytes of the request and reply bodies of every model call of this run, the ones a
+    // picture question made included (M-107).
+    let (mut bytes_out, mut bytes_in) = (0u64, 0u64);
     // The tokens of the last request to the model: the next one is judged by it (BUG-125).
     let mut last_request_tokens = 0u64;
     let mut told_to_end = false;
@@ -5325,6 +5328,8 @@ pub async fn run_as<M: Model, W: World>(
         }));
         input_tokens += answer.input_tokens;
         output_tokens += answer.output_tokens;
+        bytes_out = bytes_out.saturating_add(answer.bytes_out);
+        bytes_in = bytes_in.saturating_add(answer.bytes_in);
         last_request_tokens = answer.input_tokens + answer.output_tokens;
         if answer.model.is_some() {
             served_by.clone_from(&answer.model);
@@ -5647,6 +5652,10 @@ pub async fn run_as<M: Model, W: World>(
                         let report = state.find_in_picture(&call.arguments).await;
                         input_tokens += report["usage"]["input_tokens"].as_u64().unwrap_or(0);
                         output_tokens += report["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                        bytes_out = bytes_out
+                            .saturating_add(report["usage"]["bytes_out"].as_u64().unwrap_or(0));
+                        bytes_in = bytes_in
+                            .saturating_add(report["usage"]["bytes_in"].as_u64().unwrap_or(0));
                         report
                     }
                     "screen_ask" => match ask_target(&call.arguments, state.last_ask.as_ref()) {
@@ -5719,6 +5728,12 @@ pub async fn run_as<M: Model, W: World>(
                                         report["usage"]["input_tokens"].as_u64().unwrap_or(0);
                                     output_tokens +=
                                         report["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                                    bytes_out = bytes_out.saturating_add(
+                                        report["usage"]["bytes_out"].as_u64().unwrap_or(0),
+                                    );
+                                    bytes_in = bytes_in.saturating_add(
+                                        report["usage"]["bytes_in"].as_u64().unwrap_or(0),
+                                    );
                                     // Asked fresh, the answer says it was read anew, and whether
                                     // it is what this question got last time: an equal answer
                                     // was taken for a cached one (BUG-133, rc.13).
@@ -6494,6 +6509,11 @@ pub async fn run_as<M: Model, W: World>(
                 step["model_call_skipped"] = json!(true);
                 step["changed_per_thousand"] = report["changed_per_thousand"].clone();
             }
+            // A picture a model answered about: only its usage says so, and the receipt counts it
+            // (M-107). A flag, never what the picture showed.
+            if PICTURE_QUESTION_TOOLS.contains(&call.name.as_str()) && report["usage"].is_object() {
+                step["picture_to_model"] = json!(true);
+            }
             // Which windows the list gave, by id only (a title is screen content): a later step that
             // names a window can be checked against it (BUG-105).
             let ids = listed_ids(
@@ -6903,6 +6923,8 @@ pub async fn run_as<M: Model, W: World>(
                 }));
                 input_tokens += answer.input_tokens;
                 output_tokens += answer.output_tokens;
+                bytes_out = bytes_out.saturating_add(answer.bytes_out);
+                bytes_in = bytes_in.saturating_add(answer.bytes_in);
                 partial = answer
                     .tool_calls
                     .first()
@@ -6943,12 +6965,21 @@ pub async fn run_as<M: Model, W: World>(
     let (summary, withheld) = crate::tools::withhold_secrets_given(&summary, objective);
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let model_ms = u64::try_from(model_ms).unwrap_or(u64::MAX);
+    let run_receipt = receipt(
+        &state.steps,
+        started_unix_ms,
+        elapsed_ms,
+        (bytes_out, bytes_in),
+        (input_tokens, output_tokens),
+        u64::from(calls),
+    );
     let mut report = json!({
         "action": "motus_execute",
         "status": status,
         "code": code,
         "summary": summary,
         "objective": objective,
+        "receipt": run_receipt,
         "verification": { "checks_held": checks, "controls_acted_on": state.acted },
         "steps": state.steps,
         "usage": {
@@ -7101,6 +7132,70 @@ fn numbers(steps: &[Value], model_ms: u64, elapsed_ms: u64) -> Value {
         "model_ms": model_ms,
         "motus_ms": elapsed_ms.saturating_sub(model_ms),
         "model_percent": model_ms.saturating_mul(100).checked_div(elapsed_ms).unwrap_or(0),
+    })
+}
+
+/// The tools of the loop that take a picture of the screen or of a window when they work: the
+/// two that ask a model about it, the three that read or compare it on this machine, and the one
+/// that saves it to a file.
+const PICTURE_TOOLS: [&str; 6] = [
+    "screen_ask",
+    "screen_find",
+    "screen_text",
+    "screen_read_back",
+    "screen_changed",
+    "screen_save",
+];
+
+/// The picture tools whose picture goes to a model with a question.
+const PICTURE_QUESTION_TOOLS: [&str; 2] = ["screen_ask", "screen_find"];
+
+/// The receipt of an objective (M-107): when it started and ended, how many pictures it took and
+/// how many of them went to a model, the bytes and tokens that went out and came in, and the
+/// calls. Counts and sizes only, from the steps and the run's sums.
+///
+/// A step of a picture tool is one picture taken when its code is `ok`, or when its picture went
+/// to a model whatever the model answered (`picture_to_model`); a refused or failed capture took
+/// none. Each such step counts once, however many views it read. `bytes` and `tokens` are
+/// (out, in) and (input, output). The end is the start plus the time elapsed, never past
+/// `u64::MAX`.
+fn receipt(
+    steps: &[Value],
+    started_unix_ms: u64,
+    elapsed_ms: u64,
+    (bytes_out, bytes_in): (u64, u64),
+    (input_tokens, output_tokens): (u64, u64),
+    model_calls: u64,
+) -> Value {
+    let tool = |step: &Value| step["tool"].as_str().unwrap_or_default().to_owned();
+    let sent = |step: &Value| {
+        PICTURE_QUESTION_TOOLS.contains(&tool(step).as_str()) && step["picture_to_model"] == true
+    };
+    let taken = |step: &Value| {
+        PICTURE_TOOLS.contains(&tool(step).as_str())
+            && (step["code"].as_str().is_some_and(worked) || sent(step))
+    };
+    let count = |which: &dyn Fn(&Value) -> bool| {
+        steps.iter().fold(0u64, |total, step| {
+            total.saturating_add(u64::from(which(step)))
+        })
+    };
+    let tool_calls = steps.iter().fold(0u64, |total, step| {
+        let ends = ["finish", "give_up", "message_caller"].contains(&tool(step).as_str());
+        total.saturating_add(u64::from(!ends))
+    });
+    json!({
+        "started_unix_ms": started_unix_ms,
+        "ended_unix_ms": started_unix_ms.saturating_add(elapsed_ms),
+        "elapsed_ms": elapsed_ms,
+        "pictures_taken": count(&taken),
+        "pictures_sent_to_model": count(&sent),
+        "bytes_out": bytes_out,
+        "bytes_in": bytes_in,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "model_calls": model_calls,
+        "tool_calls": tool_calls,
     })
 }
 
@@ -7563,6 +7658,70 @@ mod tests {
         assert_eq!(numbers(&[], 0, 0)["model_percent"], 0);
     }
 
+    /// M-107: the receipt counts each picture once, says how many went to a model, and repeats
+    /// the run's sums; a capture that was refused or failed took no picture.
+    #[test]
+    fn the_receipt_of_an_objective_counts_its_pictures_its_bytes_and_its_calls() {
+        let steps = [
+            json!({ "tool": "windows_list", "code": "ok" }),
+            // Read on this machine: taken, sent to no model.
+            json!({ "tool": "screen_text", "code": "ok" }),
+            json!({ "tool": "screen_read_back", "code": "ok", "views_read": 4 }),
+            json!({ "tool": "screen_changed", "code": "ok" }),
+            json!({ "tool": "screen_save", "code": "ok" }),
+            // Asked of a model and answered.
+            json!({ "tool": "screen_ask", "code": "ok", "picture_to_model": true }),
+            json!({ "tool": "screen_find", "code": "ok", "picture_to_model": true }),
+            // Sent, and the model answered nothing: the picture was taken and sent all the same.
+            json!({ "tool": "screen_ask", "code": "empty_answer", "picture_to_model": true }),
+            // The same picture as before: taken, compared, not sent.
+            json!({ "tool": "screen_ask", "code": "ok", "model_call_skipped": true }),
+            // Refused or failed before a picture: none taken.
+            json!({ "tool": "screen_ask", "code": "picture_limit", "model_call_skipped": true }),
+            json!({ "tool": "screen_text", "code": "window_not_found" }),
+            json!({ "tool": "screen_save", "code": "invalid" }),
+            // Not a picture tool, whatever flag it carries.
+            json!({ "tool": "windows_inspect", "code": "ok", "picture_to_model": true }),
+            json!({ "tool": "message_caller", "code": "ok" }),
+            json!({ "tool": "finish", "status": "completed" }),
+        ];
+        let r = receipt(
+            &steps,
+            1_000,
+            33_500,
+            (412_000, 9_000),
+            (133_764, 7_001),
+            11,
+        );
+        assert_eq!(
+            r,
+            json!({
+                "started_unix_ms": 1_000, "ended_unix_ms": 34_500, "elapsed_ms": 33_500,
+                "pictures_taken": 8, "pictures_sent_to_model": 3,
+                "bytes_out": 412_000, "bytes_in": 9_000,
+                "input_tokens": 133_764, "output_tokens": 7_001,
+                "model_calls": 11, "tool_calls": 13,
+            })
+        );
+        // The same count of tool calls as the numbers give.
+        assert_eq!(r["tool_calls"], numbers(&steps, 0, 0)["tool_calls"]);
+        // A run with no step.
+        assert_eq!(
+            receipt(&[], 5, 0, (0, 0), (0, 0), 0),
+            json!({
+                "started_unix_ms": 5, "ended_unix_ms": 5, "elapsed_ms": 0,
+                "pictures_taken": 0, "pictures_sent_to_model": 0,
+                "bytes_out": 0, "bytes_in": 0, "input_tokens": 0, "output_tokens": 0,
+                "model_calls": 0, "tool_calls": 0,
+            })
+        );
+        // The end never wraps past the largest time.
+        let late = receipt(&[], u64::MAX, 1, (u64::MAX, 0), (0, 0), 0);
+        assert_eq!(late["ended_unix_ms"], u64::MAX);
+        assert_eq!(late["started_unix_ms"], u64::MAX);
+        assert_eq!(late["bytes_out"], u64::MAX);
+    }
+
     /// What the scripted model answers to one call: tool calls, or a failure.
     type Turn = Result<Vec<(&'static str, Value)>, AiError>;
 
@@ -7616,6 +7775,8 @@ mod tests {
                 finish_reason: if cut { "length" } else { "tool_calls" }.into(),
                 input_tokens: 100,
                 output_tokens: 10,
+                bytes_out: 1000,
+                bytes_in: 200,
                 model: Some("anthropic/fast".into()),
                 route: None,
             })
@@ -8239,6 +8400,20 @@ mod tests {
         assert_eq!(report["verification"]["controls_acted_on"], 1);
         assert_eq!(report["usage"]["model_calls"], 3);
         assert_eq!(report["usage"]["input_tokens"], 300);
+        // M-107: the receipt sums the bytes of the three model calls and repeats the counts.
+        let receipt = &report["receipt"];
+        assert_eq!(receipt["bytes_out"], 3000, "{receipt}");
+        assert_eq!(receipt["bytes_in"], 600, "{receipt}");
+        assert_eq!(receipt["model_calls"], 3);
+        assert_eq!(receipt["input_tokens"], 300);
+        assert_eq!(receipt["output_tokens"], 30);
+        assert_eq!(receipt["tool_calls"], report["numbers"]["tool_calls"]);
+        assert_eq!(
+            receipt["started_unix_ms"],
+            report["marks"]["started_unix_ms"]
+        );
+        assert_eq!(receipt["elapsed_ms"], report["elapsed_ms"]);
+        assert_eq!(receipt["pictures_taken"], 0);
         // The value written is not kept in the steps, only its length.
         let step = &report["steps"][1];
         assert_eq!(step["arguments"]["value_chars"], 5);
