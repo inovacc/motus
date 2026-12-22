@@ -145,6 +145,7 @@ impl<W: World> World for Bounded<'_, W> {
             .flatten()
             .map(|until| until.saturating_duration_since(Instant::now()));
         let answer = self.inner.call(tool, arguments);
+        let pictures = &self.pictures;
         async move {
             let report = match left {
                 None => answer.await,
@@ -156,7 +157,7 @@ impl<W: World> World for Bounded<'_, W> {
                     }),
             };
             if took_a_picture(tool, &report) {
-                self.pictures.fetch_add(1, Ordering::Relaxed);
+                pictures.fetch_add(1, Ordering::Relaxed);
             }
             report
         }
