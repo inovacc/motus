@@ -109,6 +109,7 @@ impl Hand {
             button: button.into(),
             clicks: 1,
             aim: None,
+            hold_ms: 0,
         };
         self.desktop.run(action, key, caller()).await
     }
@@ -121,6 +122,7 @@ impl Hand {
             button: button.into(),
             clicks: 2,
             aim: None,
+            hold_ms: 0,
         };
         self.desktop.run(action, key, caller()).await
     }

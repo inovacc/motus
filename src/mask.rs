@@ -1108,22 +1108,26 @@ impl Names {
         }
     }
 
-    /// Puts the data back in the selectors a model gives: it got them with names.
-    pub(crate) fn restore_selectors(&self, arguments: &mut serde_json::Value) {
+    /// Puts the data back in what a model gives to a tool of this computer: it got names for it. What goes
+    /// on to a model or into the answer keeps the names.
+    pub(crate) fn restore(&self, arguments: &mut serde_json::Value) {
+        const TO_A_MODEL: &[&str] = &[
+            "question", "items", "summary", "answer", "reason", "not_done",
+        ];
         use serde_json::Value;
         match arguments {
-            Value::Array(items) => items.iter_mut().for_each(|i| self.restore_selectors(i)),
-            Value::Object(fields) => {
-                for (key, value) in fields.iter_mut() {
-                    if let ("selector", Value::String(selector)) = (key.as_str(), &mut *value) {
-                        for (name, datum) in &self.given {
-                            *selector = selector.replace(name.as_str(), datum);
-                        }
-                    } else {
-                        self.restore_selectors(value);
+            Value::String(text) => {
+                for (name, datum) in &self.given {
+                    if text.contains(name.as_str()) {
+                        *text = text.replace(name.as_str(), datum);
                     }
                 }
             }
+            Value::Array(items) => items.iter_mut().for_each(|item| self.restore(item)),
+            Value::Object(fields) => fields
+                .iter_mut()
+                .filter(|(key, _)| !TO_A_MODEL.contains(&key.as_str()))
+                .for_each(|(_, value)| self.restore(value)),
             _ => {}
         }
     }
@@ -1245,35 +1249,167 @@ impl Names {
         let told: Vec<String> = lines
             .iter()
             .zip(hidden)
-            .map(|(line, mut hidden)| {
-                hidden.retain(|(range, _)| range.start < range.end);
-                // The name of a field comes first among those that begin together.
-                hidden.sort_by_key(|(range, _)| range.start);
-                let mut told = String::new();
-                let mut at = 0;
-                let mut n = 0;
-                while n < hidden.len() {
-                    let (Range { start, mut end }, field) = hidden[n].clone();
-                    n += 1;
-                    while n < hidden.len() && hidden[n].0.start < end {
-                        end = end.max(hidden[n].0.end);
-                        n += 1;
+            .map(|(line, hidden)| self.named(line, hidden))
+            .collect();
+        told.join("\n")
+    }
+
+    /// What a person wrote for the model, with names for its data. A sentence goes on after a datum, so
+    /// less is taken than in a window: what is in quotes, or up to a comma or a word that joins; a line
+    /// that begins with the name of a field and a sign is all of it.
+    pub(crate) fn hide_request(&mut self, text: &str) -> String {
+        const JOINS: &[&str] = &[
+            "and", "then", "in", "into", "on", "to", "with", "for", "y", "e", "o", "or", "luego",
+            "en", "a", "con", "para", "em", "no", "na", "com", "depois",
+        ];
+        // Between the name of a field and its datum in a sentence: "the card number is 5500".
+        const LINKS: &[&str] = &[
+            "is", "number", "no", "of", "es", "número", "numero", "de", "é", "será", "my", "mi",
+            "meu",
+        ];
+        let told: Vec<String> = text
+            .split('\n')
+            .map(|line| {
+                let line: Vec<char> = line.chars().collect();
+                let mut words: Vec<Range<usize>> = Vec::new();
+                for (at, c) in line.iter().enumerate() {
+                    match words.last_mut() {
+                        _ if c.is_whitespace() => {}
+                        Some(word) if word.end == at => word.end = at + 1,
+                        _ => words.push(at..at + 1),
                     }
-                    let start = start.max(at);
-                    told.extend(&line[at..start]);
-                    let datum: String = line[start..end].iter().collect();
-                    let value = datum.trim();
-                    let lead = datum.len() - datum.trim_start().len();
-                    told.push_str(&datum[..lead]);
-                    told.push_str(&self.name_of(value, &field));
-                    told.push_str(&datum[lead + value.len()..]);
-                    at = end;
                 }
-                told.extend(&line[at..]);
-                told
+                let said = |range: &Range<usize>| line[range.clone()].iter().collect::<String>();
+                let mut hidden: Vec<(Range<usize>, String)> = Vec::new();
+                for at in 0..words.len() {
+                    let sign = line[words[at].clone()]
+                        .iter()
+                        .position(|c| matches!(c, ':' | '='))
+                        .map(|sign| words[at].start + sign);
+                    let name_end = sign.unwrap_or(words[at].end);
+                    let Some((first, field)) = (at.saturating_sub(7)..=at).find_map(|first| {
+                        let name = said(&(words[first].start..name_end));
+                        let begins =
+                            first == 0 || line[words[first - 1].end - 1].is_ascii_punctuation();
+                        let plain = plain(&name);
+                        let known = FIELDS[0].contains(&plain)
+                            || (sign.is_some() && begins && FIELDS[1].contains(&plain));
+                        (!plain.is_empty() && known).then_some((first, name))
+                    }) else {
+                        continue;
+                    };
+                    let after = sign.map_or(name_end, |sign| sign + 1);
+                    let Some(mut start) = (after..line.len()).find(|n| !line[*n].is_whitespace())
+                    else {
+                        continue;
+                    };
+                    let closes = match line[start] {
+                        '"' => Some('"'),
+                        '\'' => Some('\''),
+                        '`' => Some('`'),
+                        '\u{201c}' => Some('\u{201d}'),
+                        '\u{ab}' => Some('\u{bb}'),
+                        _ => None,
+                    };
+                    if let Some(closes) = closes {
+                        let end = (start + 1..line.len())
+                            .find(|n| line[*n] == closes)
+                            .unwrap_or(line.len());
+                        hidden.push((start + 1..end, field));
+                        continue;
+                    }
+                    let whole_line = sign.is_some() && first == 0;
+                    let mut end = start;
+                    for word in words.iter().filter(|word| word.end > start) {
+                        let text = said(&(word.start.max(start)..word.end));
+                        let joins = JOINS.contains(&text.to_lowercase().as_str());
+                        if end > start && joins && !whole_line {
+                            break;
+                        }
+                        end = word.end;
+                        if !whole_line && text.ends_with([',', ';', '.']) {
+                            end -= 1;
+                            break;
+                        }
+                    }
+                    // "the password is horse" says which word is the datum.
+                    let mut told_is = false;
+                    if sign.is_none() {
+                        let mut datum = None;
+                        for word in words.iter().filter(|word| word.start >= start) {
+                            let text = said(word).to_lowercase();
+                            if !LINKS.contains(&text.as_str()) {
+                                datum = Some(word.start);
+                                told_is &= !JOINS.contains(&text.as_str());
+                                break;
+                            }
+                            told_is |= matches!(text.as_str(), "is" | "es" | "é");
+                        }
+                        let Some(datum) = datum.filter(|datum| *datum < end) else {
+                            continue;
+                        };
+                        start = datum;
+                    }
+                    // A number or an address by its shape ends where the shape ends.
+                    let shape = numbers(&line[start..end])
+                        .into_iter()
+                        .chain(emails(&line[start..end]))
+                        .find(|shape| sign.is_none() || shape.start == 0);
+                    if let Some(shape) = shape {
+                        hidden.push((start + shape.start..start + shape.end, field));
+                        continue;
+                    }
+                    let value = &line[start..end];
+                    let digits = value.iter().filter(|c| c.is_ascii_digit()).count();
+                    let first_word = value
+                        .split(|c| c.is_whitespace())
+                        .next()
+                        .unwrap_or_default();
+                    if sign.is_some() || told_is || digits >= 4 || by_lot(first_word) {
+                        hidden.push((start..end, field));
+                    }
+                }
+                for (found, kind) in [(emails(&line), "email"), (numbers(&line), "number")] {
+                    hidden.extend(found.into_iter().map(|range| (range, kind.to_owned())));
+                }
+                for word in &words {
+                    let text = said(word);
+                    // A value joined to its name was taken above.
+                    if holds_a_secret(&text) && !text.contains([':', '=']) {
+                        hidden.push((word.clone(), "secret".to_owned()));
+                    }
+                }
+                self.named(&line, hidden)
             })
             .collect();
         told.join("\n")
+    }
+
+    /// `line` with a name in each of the places `hidden`, each with the field it is of.
+    fn named(&mut self, line: &[char], mut hidden: Vec<(Range<usize>, String)>) -> String {
+        hidden.retain(|(range, _)| range.start < range.end);
+        // The name of a field comes first among those that begin together.
+        hidden.sort_by_key(|(range, _)| range.start);
+        let mut told = String::new();
+        let (mut at, mut n) = (0, 0);
+        while n < hidden.len() {
+            let (Range { start, mut end }, field) = hidden[n].clone();
+            n += 1;
+            while n < hidden.len() && hidden[n].0.start < end {
+                end = end.max(hidden[n].0.end);
+                n += 1;
+            }
+            told.extend(&line[at..start]);
+            let datum: String = line[start..end].iter().collect();
+            let value = datum.trim();
+            let lead = datum.len() - datum.trim_start().len();
+            told.push_str(&datum[..lead]);
+            told.push_str(&self.name_of(value, &field));
+            told.push_str(&datum[lead + value.len()..]);
+            at = end;
+        }
+        told.extend(&line[at..]);
+        told
     }
 
     /// The name of `datum`: the one it has already, or a new one after its field.
@@ -1448,6 +1584,61 @@ mod tests {
 
     #[cfg(feature = "server")]
     #[test]
+    fn a_request_is_told_by_names_and_its_instructions_stay() {
+        for (asked, told) in [
+            (
+                "Type the card 4111 1111 1111 1111 into the form and press Send",
+                "Type the card [CARD_1] into the form and press Send",
+            ),
+            (
+                "Sign in with user: ana, senha: \"abc def\" and press Enter",
+                "Sign in with user: ana, senha: \"[SENHA_1]\" and press Enter",
+            ),
+            (
+                "use the senha Hunter22 and go on",
+                "use the senha [SENHA_1] and go on",
+            ),
+            (
+                "the card number is 5500 0000 0000 0004, the city is Curitiba",
+                "the card number is [CARD_1], the city is Curitiba",
+            ),
+            ("the password is Hunter22", "the password is [PASSWORD_1]"),
+            ("the card number is", "the card number is"),
+            (
+                "the password is correcthorse, then press Enter",
+                "the password is [PASSWORD_1], then press Enter",
+            ),
+            (
+                "use the password Hunter22 and go on",
+                "use the password [PASSWORD_1] and go on",
+            ),
+            (
+                "the password is in the other window",
+                "the password is in the other window",
+            ),
+            (
+                "card: 4111 1111 1111 1111, send it",
+                "card: [CARD_1], send it",
+            ),
+            ("Name: Ana Example de la Cruz", "Name: [NAME_1]"),
+            (
+                "write to ana@example.com, then stop",
+                "write to [EMAIL_1], then stop",
+            ),
+            (
+                "Press the Card button and read the Phone label",
+                "Press the Card button and read the Phone label",
+            ),
+            ("", ""),
+            ("senha:", "senha:"),
+            ("senha: \"", "senha: \""),
+        ] {
+            assert_eq!(Names::default().hide_request(asked), told);
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
     fn a_covered_value_is_not_given_a_datum_name() {
         let mut names = Names::default();
         for text in [
@@ -1486,9 +1677,12 @@ mod tests {
         let told = &report["elements"][1]["selector"];
         assert_eq!(told, "[ELEMENT:list_item; NAME:[EMAIL_1]; N:2]");
         let mut call = serde_json::json!({ "window_id": 7, "selector": told, "text": "[EMAIL_1]" });
-        names.restore_selectors(&mut call);
+        names.restore(&mut call);
         assert_eq!(call["selector"], real);
-        assert_eq!(call["text"], "[EMAIL_1]");
+        assert_eq!(call["text"], "ana@example.com");
+        let mut asked = serde_json::json!({ "question": "is [EMAIL_1] there?" });
+        names.restore(&mut asked);
+        assert_eq!(asked["question"], "is [EMAIL_1] there?");
     }
 
     #[test]

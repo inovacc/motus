@@ -316,7 +316,7 @@ pub struct Indicator {
     /// The glow's colour for an act of Motus's agent working alone on an objective.
     #[serde(deserialize_with = "any_text")]
     pub colour_agent: String,
-    /// Whether the tray icon shows a notification, "<name> está usando Motus", when the
+    /// Whether the tray icon shows a notification, "<name> (on this computer) is using Motus", when the
     /// application using Motus changes, or comes back after 5 minutes without using it. Off by
     /// default: every notification of Motus is turned on here, one key each (operator,
     /// 2026-12-11). Needs the tray icon: there is none with `--no-tray`.

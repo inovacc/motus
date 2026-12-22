@@ -22,6 +22,10 @@ uploaded. `motus --version` prints the number.
 - A finish is accepted on a reading of the window (`screen_text`) where the control that was changed has no
   text or check state left to compare: a field its own send emptied, a button that only opens a part.
 - The agent is told to act only on what the objective names.
+- `mouse_click` takes `hold_ms` (1 to 10000): the button stays down that long before it is released, for a
+  control that answers a long press. A double click takes none (M-103).
+- The band names keys in English whatever the keyboard: `Enter`, `Shift + Tab`, `Delete`, where a Spanish keyboard
+  gave `Entrar`, `Mayús + Tab`, `Supr` (BUG-255).
 - Personal data and secrets are covered in every picture Motus takes to read or to send, by fixed rules on this
   computer, with no model and no setting that turns it off: what follows the name of a field that holds one
   (passport, card, address and the like, in English, Spanish and Portuguese), and what has the shape of an e-mail
@@ -29,7 +33,14 @@ uploaded. `motus --version` prints the number.
   cannot be read is refused (`mask_failed`). Recordings and the pictures kept as evidence are not covered yet (M-96).
 - The text Motus reads to its model (the controls of a window, the clipboard, a search) has names in place of personal data
   and secrets, as `[PASSWORD_1]`: by the same rules as the pictures, the same name for the same datum during an objective.
-  Motus acts on the real control. What an MCP client reads with the tools themselves is not changed yet (BUG-259).
+  Motus acts on the real control. The same for what the person writes in the objective: the model plans with
+  `[CARD_1]` and Motus types the number.
+- A word that says a value is covered ("[COVERED]", "oculto", "tapado") is not taken for the value (BUG-267).
+- After a click on a window that was behind, the next keys go to it: they were aimed at the window that was in front
+  before the click, and refused (BUG-266).
+- A key that only moves the caret is not counted as an act that changed nothing (BUG-260), and one answer of the
+  model may be twice as long, so a form with several fields is not cut (BUG-261). A text typed
+  over the whole field is told as `replaced`, not as a mismatch (BUG-263). What an MCP client reads with the tools themselves is not changed yet (BUG-259).
 - A picture question over the grid may answer four times longer: five things asked at once had no room left to answer (BUG-254).
 - A window that closed is counted as done, not as "not ok"; a picture saved with the grid says its columns and rows; and
   `program_start` is told to the agent as for a terminal only (the Calculator had a terminal opened before it).
