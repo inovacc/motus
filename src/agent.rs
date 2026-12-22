@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -125,6 +125,14 @@ struct Bounded<'a, W> {
     inner: &'a W,
     /// None when the time asked is too large to add to now: no bound.
     until: Option<Instant>,
+    /// The pictures taken through this world: every one, the ones no step names included (M-107).
+    pictures: AtomicU64,
+}
+
+/// Whether the engine's report on `tool` says a picture was taken: a `screen_capture` that
+/// completed, or one whose picture a model was asked about, whatever it answered.
+fn took_a_picture(tool: &str, report: &Value) -> bool {
+    tool == "screen_capture" && (report["status"] == "completed" || report["usage"].is_object())
 }
 
 impl<W: World> World for Bounded<'_, W> {
@@ -138,7 +146,7 @@ impl<W: World> World for Bounded<'_, W> {
             .map(|until| until.saturating_duration_since(Instant::now()));
         let answer = self.inner.call(tool, arguments);
         async move {
-            match left {
+            let report = match left {
                 None => answer.await,
                 Some(left) => tokio::time::timeout(left, answer)
                     .await
@@ -146,7 +154,11 @@ impl<W: World> World for Bounded<'_, W> {
                         json!({ "action": tool, "status": "failed", "code": "time_limit",
                         "detail": "the tool did not answer within the objective's time" })
                     }),
+            };
+            if took_a_picture(tool, &report) {
+                self.pictures.fetch_add(1, Ordering::Relaxed);
             }
+            report
         }
     }
 
@@ -5088,6 +5100,7 @@ pub async fn run_as<M: Model, W: World>(
     let bounded = Bounded {
         inner: world,
         until: started.checked_add(limits.max_time),
+        pictures: AtomicU64::new(0),
     };
     let world = &bounded;
     let mut state = Run {
@@ -6972,6 +6985,7 @@ pub async fn run_as<M: Model, W: World>(
         (bytes_out, bytes_in),
         (input_tokens, output_tokens),
         u64::from(calls),
+        bounded.pictures.load(Ordering::Relaxed),
     );
     let mut report = json!({
         "action": "motus_execute",
@@ -7135,18 +7149,6 @@ fn numbers(steps: &[Value], model_ms: u64, elapsed_ms: u64) -> Value {
     })
 }
 
-/// The tools of the loop that take a picture of the screen or of a window when they work: the
-/// two that ask a model about it, the three that read or compare it on this machine, and the one
-/// that saves it to a file.
-const PICTURE_TOOLS: [&str; 6] = [
-    "screen_ask",
-    "screen_find",
-    "screen_text",
-    "screen_read_back",
-    "screen_changed",
-    "screen_save",
-];
-
 /// The picture tools whose picture goes to a model with a question.
 const PICTURE_QUESTION_TOOLS: [&str; 2] = ["screen_ask", "screen_find"];
 
@@ -7154,9 +7156,8 @@ const PICTURE_QUESTION_TOOLS: [&str; 2] = ["screen_ask", "screen_find"];
 /// how many of them went to a model, the bytes and tokens that went out and came in, and the
 /// calls. Counts and sizes only, from the steps and the run's sums.
 ///
-/// A step of a picture tool is one picture taken when its code is `ok`, or when its picture went
-/// to a model whatever the model answered (`picture_to_model`); a refused or failed capture took
-/// none. Each such step counts once, however many views it read. `bytes` and `tokens` are
+/// `pictures_taken` is every picture of the run, counted where the engine answers
+/// ([`took_a_picture`]); a step can take several. `bytes` and `tokens` are
 /// (out, in) and (input, output). The end is the start plus the time elapsed, never past
 /// `u64::MAX`.
 fn receipt(
@@ -7166,20 +7167,15 @@ fn receipt(
     (bytes_out, bytes_in): (u64, u64),
     (input_tokens, output_tokens): (u64, u64),
     model_calls: u64,
+    pictures_taken: u64,
 ) -> Value {
     let tool = |step: &Value| step["tool"].as_str().unwrap_or_default().to_owned();
     let sent = |step: &Value| {
         PICTURE_QUESTION_TOOLS.contains(&tool(step).as_str()) && step["picture_to_model"] == true
     };
-    let taken = |step: &Value| {
-        PICTURE_TOOLS.contains(&tool(step).as_str())
-            && (step["code"].as_str().is_some_and(worked) || sent(step))
-    };
-    let count = |which: &dyn Fn(&Value) -> bool| {
-        steps.iter().fold(0u64, |total, step| {
-            total.saturating_add(u64::from(which(step)))
-        })
-    };
+    let pictures_sent = steps.iter().fold(0u64, |total, step| {
+        total.saturating_add(u64::from(sent(step)))
+    });
     let tool_calls = steps.iter().fold(0u64, |total, step| {
         let ends = ["finish", "give_up", "message_caller"].contains(&tool(step).as_str());
         total.saturating_add(u64::from(!ends))
@@ -7188,8 +7184,8 @@ fn receipt(
         "started_unix_ms": started_unix_ms,
         "ended_unix_ms": started_unix_ms.saturating_add(elapsed_ms),
         "elapsed_ms": elapsed_ms,
-        "pictures_taken": count(&taken),
-        "pictures_sent_to_model": count(&sent),
+        "pictures_taken": pictures_taken,
+        "pictures_sent_to_model": pictures_sent,
         "bytes_out": bytes_out,
         "bytes_in": bytes_in,
         "input_tokens": input_tokens,
@@ -7658,8 +7654,8 @@ mod tests {
         assert_eq!(numbers(&[], 0, 0)["model_percent"], 0);
     }
 
-    /// M-107: the receipt counts each picture once, says how many went to a model, and repeats
-    /// the run's sums; a capture that was refused or failed took no picture.
+    /// M-107: the receipt says how many pictures went to a model and repeats the run's sums; a
+    /// capture that was refused, failed or never answered took no picture.
     #[test]
     fn the_receipt_of_an_objective_counts_its_pictures_its_bytes_and_its_calls() {
         let steps = [
@@ -7692,22 +7688,38 @@ mod tests {
             (412_000, 9_000),
             (133_764, 7_001),
             11,
+            9,
         );
         assert_eq!(
             r,
             json!({
                 "started_unix_ms": 1_000, "ended_unix_ms": 34_500, "elapsed_ms": 33_500,
-                "pictures_taken": 8, "pictures_sent_to_model": 3,
+                "pictures_taken": 9, "pictures_sent_to_model": 3,
                 "bytes_out": 412_000, "bytes_in": 9_000,
                 "input_tokens": 133_764, "output_tokens": 7_001,
                 "model_calls": 11, "tool_calls": 13,
             })
         );
+        let capture = |report: Value| took_a_picture("screen_capture", &report);
+        assert!(capture(json!({ "status": "completed", "code": "ok" })));
+        assert!(capture(
+            json!({ "status": "failed", "code": "empty_answer", "usage": {} })
+        ));
+        assert!(!capture(
+            json!({ "status": "failed", "code": "time_limit" })
+        ));
+        assert!(!capture(
+            json!({ "status": "refused", "code": "window_not_found" })
+        ));
+        assert!(!took_a_picture(
+            "windows_inspect",
+            &json!({ "status": "completed" })
+        ));
         // The same count of tool calls as the numbers give.
         assert_eq!(r["tool_calls"], numbers(&steps, 0, 0)["tool_calls"]);
         // A run with no step.
         assert_eq!(
-            receipt(&[], 5, 0, (0, 0), (0, 0), 0),
+            receipt(&[], 5, 0, (0, 0), (0, 0), 0, 0),
             json!({
                 "started_unix_ms": 5, "ended_unix_ms": 5, "elapsed_ms": 0,
                 "pictures_taken": 0, "pictures_sent_to_model": 0,
@@ -7716,7 +7728,7 @@ mod tests {
             })
         );
         // The end never wraps past the largest time.
-        let late = receipt(&[], u64::MAX, 1, (u64::MAX, 0), (0, 0), 0);
+        let late = receipt(&[], u64::MAX, 1, (u64::MAX, 0), (0, 0), 0, 0);
         assert_eq!(late["ended_unix_ms"], u64::MAX);
         assert_eq!(late["started_unix_ms"], u64::MAX);
         assert_eq!(late["bytes_out"], u64::MAX);
@@ -12589,6 +12601,9 @@ mod tests {
         let step = &report["steps"][0];
         assert_eq!(step["code"], "ok", "{report}");
         assert_eq!(step["views_read"], 3, "{report}");
+        // One step, three pictures: the receipt counts the pictures (M-107).
+        assert_eq!(report["receipt"]["pictures_taken"], 3, "{report}");
+        assert_eq!(report["receipt"]["pictures_sent_to_model"], 0, "{report}");
         assert_eq!(step["lines_total"], 5, "{report}");
         assert_eq!(step["reached_top"], true, "{report}");
         assert_eq!(step["gaps"], 0, "{report}");
