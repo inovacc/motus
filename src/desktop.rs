@@ -2375,6 +2375,18 @@ mod aim_tests {
         assert_eq!(went_to::<i64>(None, None, None), None);
     }
 
+    /// M-103: a hold is 0 (a person's press) to `HOLD_MOST_MS`, and never with a double click.
+    #[test]
+    fn a_hold_is_bounded_and_only_for_one_click() {
+        assert!(matches!(held_for(0, 1), Ok(0)));
+        assert!(matches!(held_for(0, 2), Ok(0)));
+        assert!(matches!(held_for(1, 1), Ok(1)));
+        assert!(matches!(held_for(HOLD_MOST_MS, 1), Ok(HOLD_MOST_MS)));
+        assert!(matches!(held_for(HOLD_MOST_MS + 1, 1), Err(Stop::Os(_))));
+        assert!(matches!(held_for(u32::MAX, 1), Err(Stop::Os(_))));
+        assert!(matches!(held_for(1, 2), Err(Stop::Os(_))));
+    }
+
     #[test]
     fn only_click_has_a_clicked_point() {
         let click = Action::Click {

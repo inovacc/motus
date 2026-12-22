@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `mouse_click` takes `hold_ms` (1 to 10000): the button stays down that long before it is released, for a
+  control that answers a long press. A double click takes none (M-103).
 - Personal data and secrets are covered in every picture Motus takes to read or to send, by fixed rules on this
   computer, with no model and no setting that turns it off: what follows the name of a field that holds one
   (passport, card, address and the like, in English, Spanish and Portuguese), and what has the shape of an e-mail
