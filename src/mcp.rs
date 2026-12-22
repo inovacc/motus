@@ -227,6 +227,10 @@ pub struct ClickArgs {
     /// is `window_covered`.
     #[serde(default)]
     pub window: Option<i64>,
+    /// Optional: how long the button stays down, in milliseconds (1-10000), for a control that
+    /// answers a long press. Not for a double click.
+    #[serde(default)]
+    pub hold_ms: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -458,6 +462,8 @@ pub struct ExecuteArgs {
     pub clipboard_secret: Option<bool>,
     /// With allow_mutations false, still lets the agent open an http(s) address, go back and forward in a browser window (browser_go); not a file of this machine (file:/// needs allow_mutations); nothing else that changes the desktop. Default false.
     pub browse: Option<bool>,
+    /// With allow_mutations false, still lets the agent open a link, a tab, a list item or a tree item of a window to read what is behind it (windows_control_act with press on an element of that kind); no button, no typing, nothing else that changes the desktop. Each such click is marked in its step (navigation) and counted in the report (navigations). Default false.
+    pub navigate: Option<bool>,
     /// The most requests Motus makes to its model (1-40). Default 12.
     pub max_steps: Option<u32>,
     /// The most time, in milliseconds (1000-600000). Default 180000.

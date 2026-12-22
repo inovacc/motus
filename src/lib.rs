@@ -1173,6 +1173,10 @@ pub struct Budget {
     pub max_steps: Option<u32>,
     /// Ahead of the objectives waiting for the desktop; the one running is not cut (BUG-203).
     pub urgent: bool,
+    /// With read-only, the objective may still open a link, a tab, a list item or a tree item to
+    /// read what is behind it (`motus do --navigate`, BUG-272). Kept here with the other options
+    /// added after the objective functions took their arguments one by one.
+    pub navigate: bool,
 }
 
 #[cfg(feature = "server")]
@@ -1268,6 +1272,9 @@ fn with_budget(mut arguments: serde_json::Value, budget: Budget) -> serde_json::
     }
     if budget.urgent {
         arguments["urgent"] = serde_json::json!(true);
+    }
+    if budget.navigate {
+        arguments["navigate"] = serde_json::json!(true);
     }
     arguments
 }
@@ -2805,9 +2812,13 @@ mod tests {
                 timeout_ms: Some(600_000),
                 max_steps: Some(40),
                 urgent: true,
+                navigate: true,
             },
         );
         let args: crate::mcp::ExecuteArgs = serde_json::from_value(given).unwrap();
+        // Read-only stays read-only: navigate is sent beside it (BUG-272).
+        assert_eq!(args.navigate, Some(true));
+        assert_eq!(args.allow_mutations, Some(false));
         assert_eq!(
             (args.max_tokens, args.timeout_ms, args.max_steps),
             (Some(400_000), Some(600_000), Some(40))

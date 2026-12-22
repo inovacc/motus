@@ -13,7 +13,7 @@ windows and controls, moves the pointer, clicks and types. It runs on your machi
   saying who decided the act: blue when a harness called a tool, purple when Motus's own agent works on an objective,
   orange when the harness and that agent are talking (`indicator.colour_tools`, `colour_agent`, `colour_hybrid` in
   `config.toml`, as `#RRGGBB`). Motus shows no notification unless one is turned on in
-  `config.toml`: `indicator.announce_callers` (which application is using it, "Claude Code está usando Motus",
+  `config.toml`: `indicator.announce_callers` (which application is using it, "Claude Code (on this computer) is using Motus",
   again only after 5 minutes without it), `announce_acts` (the act and its mode, once per run of acts),
   `announce_notices` (what needs you; the tray menu counts it either way).
 - **Local by default.** The server listens on `127.0.0.1` behind a token. Nothing leaves the machine except the
