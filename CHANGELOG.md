@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A picture question asked again is answered from the one before only when the picture is the very same; a small mark that changed, like a status dot, is read anew (BUG-282).
 - `motus do --help` says which file a picture may be saved to (BUG-276).
 - An objective sends the model at most 8 pictures with a question; after that the window is read as text
   (`picture_limit`). Pictures with a grid, which a click by cell needs, have their own limit of 8.

@@ -5603,9 +5603,9 @@ pub async fn run_as<M: Model, W: World>(
                             let gridded = call.arguments["grid"] == true;
                             let fresh = call.arguments["fresh"] == true || gridded;
                             if let Some((hash, _)) = state.asked.get(&key).filter(|_| !fresh) {
+                                // Only the very same picture is answered again: a small mark that
+                                // changed (a status dot) is under any share of the window (BUG-282).
                                 look["unless_same_as"] = json!(hash);
-                                look["unchanged_up_to_per_thousand"] =
-                                    json!(SAME_SCREEN_PER_THOUSAND);
                             }
                             if gridded {
                                 look["grid"] = json!(true);
@@ -9894,6 +9894,59 @@ mod tests {
         }
         // The built-in desktop agent is offered it.
         assert!(crate::agents::DESKTOP_TOOLS.contains(&"clipboard_read"));
+    }
+
+    /// BUG-282: a question asked again is answered from the one before only for the very same
+    /// picture; no share of changed pixels is let through, so a small mark that changed is read.
+    #[tokio::test]
+    async fn a_repeated_question_asks_for_the_very_same_picture() {
+        struct Eyes(Mutex<Vec<Value>>);
+        impl World for Eyes {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "screen_capture" => {
+                        self.0.lock().unwrap().push(arguments);
+                        json!({ "status": "completed", "code": "ok", "hash": "h1", "answer": "a",
+                            "usage": { "input_tokens": 900, "output_tokens": 30 } })
+                    }
+                    "status" => json!({ "status": "completed", "code": "ok",
+                        "virtual_screen": { "x": 0, "y": 0, "width": 1000, "height": 800 } }),
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let ask = || {
+            (
+                "screen_ask",
+                json!({ "window": 7, "question": "what colour is the dot?" }),
+            )
+        };
+        let script = Script::of(vec![
+            Ok(vec![ask()]),
+            Ok(vec![ask()]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let eyes = Eyes(Mutex::new(Vec::new()));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["screen_ask".into()]),
+                ..Brief::default()
+            },
+            "see the dot",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &eyes,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let seen = eyes.0.lock().unwrap();
+        let again = seen
+            .iter()
+            .find(|a| a["unless_same_as"] == "h1")
+            .unwrap_or_else(|| panic!("{report}"));
+        assert!(again["unchanged_up_to_per_thousand"].is_null(), "{again}");
     }
 
     /// BUG-133: a pointer move between two equal questions sends the second to the model, even
