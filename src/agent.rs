@@ -10371,7 +10371,7 @@ mod tests {
             tools: Some(vec!["screen_ask".into()]),
             allow_clarification: false,
         };
-        let mut turns: Vec<Result<Vec<(&'static str, Value)>, String>> = (0..=PICTURES_MOST)
+        let mut turns: Vec<Result<Vec<(&'static str, Value)>, AiError>> = (0..=PICTURES_MOST)
             .map(|n| {
                 Ok(vec![(
                     "screen_ask",
