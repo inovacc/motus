@@ -1626,15 +1626,15 @@ impl Desktop {
                 "at most {MAX_NOTCHES} notches per call in each direction"
             )));
         }
-        // Which window Windows gives the wheel to is a setting of the person, read at each wheel
-        // act and never assumed; with no aim it is not read and nothing is compared.
-        let routing = aim.map(|_| input::wheel_routing());
+        // Which window Windows gives the wheel to is a setting of the person, read before every
+        // notch and never assumed or kept: a setting changed between two notches is followed. With
+        // no aim it is not read and nothing is compared.
         let may_turn = |at: (i32, i32), sent: i32| -> Result<(), Stop> {
-            let Some(routing) = routing else {
+            if aim.is_none() {
                 return Ok(());
-            };
+            }
             wheel_goes_to(
-                routing,
+                input::wheel_routing(),
                 || under_point(aim, at, || wheel_sent(sent)),
                 || in_front_for(aim, &WHEEL, &wheel_sent(sent)),
             )
