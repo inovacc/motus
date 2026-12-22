@@ -5880,9 +5880,18 @@ pub async fn run_as<M: Model, W: World>(
                         // A change, as a program run is, when the new window was seen: its id is
                         // read from the window list, not taken from the model.
                         files_moved |= report["status"] == "completed" && report["window"].is_i64();
-                        // The new window comes to the front: a text names none until this
-                        // objective reads or acts in a window again (BUG-284).
-                        state.front_left |= report["status"] == "completed";
+                        // The new window comes to the front. Seen in the window list, it is the
+                        // window keys and a text are for (BUG-284, Codex); not seen, a text names
+                        // none until this objective reads or acts in a window again.
+                        if report["status"] == "completed" {
+                            match report["window"].as_i64() {
+                                Some(window) => {
+                                    state.front = Some(window);
+                                    state.front_left = false;
+                                }
+                                None => state.front_left = true,
+                            }
+                        }
                         report
                     }
                     // Moving files is a change: only where the caller allowed changes.
@@ -13834,10 +13843,47 @@ a" })]
                 "keyboard_press_keys" => {
                     json!({ "status": "completed", "code": "ok", "window_id": 9 })
                 }
+                "program_start" => json!({ "status": "completed", "code": "ok", "window": 12 }),
                 "windows_list" => json!({ "foreground_window_id": 9, "windows": [] }),
                 _ => json!({ "status": "completed", "code": "ok", "hash": "h" }),
             }
         }
+    }
+
+    /// BUG-284 (Codex): a text typed right after a program was started, with no reading between,
+    /// names the window that program opened.
+    #[tokio::test]
+    async fn a_text_after_a_started_program_names_its_window() {
+        let script = Script::of(vec![
+            Ok(vec![("program_start", json!({ "name": "notepad" }))]),
+            Ok(vec![("keyboard_type_text", json!({ "text": "x" }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let world = Typed {
+            behind: false,
+            sent: Mutex::new(Vec::new()),
+        };
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "program_start".into(),
+                    "windows_inspect".into(),
+                    "keyboard_type_text".into(),
+                ]),
+                ..Brief::default()
+            },
+            "open notepad and write it down",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &world,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let sent = world.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{report}");
+        assert_eq!(sent[0]["window"], 12, "{report}");
     }
 
     /// BUG-284: a text names the window this objective is working in: the one it read, then the
