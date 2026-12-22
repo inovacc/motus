@@ -8426,7 +8426,9 @@ mod tests {
             report["marks"]["started_unix_ms"]
         );
         assert_eq!(receipt["elapsed_ms"], report["elapsed_ms"]);
-        assert_eq!(receipt["pictures_taken"], 0);
+        // The look at the window before the act, which no step names.
+        assert_eq!(receipt["pictures_taken"], 1, "{receipt}");
+        assert_eq!(receipt["pictures_sent_to_model"], 0, "{receipt}");
         // The value written is not kept in the steps, only its length.
         let step = &report["steps"][1];
         assert_eq!(step["arguments"]["value_chars"], 5);
@@ -12602,8 +12604,8 @@ mod tests {
         let step = &report["steps"][0];
         assert_eq!(step["code"], "ok", "{report}");
         assert_eq!(step["views_read"], 3, "{report}");
-        // One step, three pictures: the receipt counts the pictures (M-107).
-        assert_eq!(report["receipt"]["pictures_taken"], 3, "{report}");
+        // One step, four pictures: three views, and the last one again to know it is the top (M-107).
+        assert_eq!(report["receipt"]["pictures_taken"], 4, "{report}");
         assert_eq!(report["receipt"]["pictures_sent_to_model"], 0, "{report}");
         assert_eq!(step["lines_total"], 5, "{report}");
         assert_eq!(step["reached_top"], true, "{report}");
