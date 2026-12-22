@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `mouse_click` takes `hold_ms` (1 to 10000): the button stays down that long before it is released, for a
+  control that answers a long press. A double click takes none (M-103).
 - The band names keys in English whatever the keyboard: `Enter`, `Shift + Tab`, `Delete`, where a Spanish keyboard
   gave `Entrar`, `Mayús + Tab`, `Supr` (BUG-255).
 - Personal data and secrets are covered in every picture Motus takes to read or to send, by fixed rules on this
