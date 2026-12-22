@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus do --help` says which file a picture may be saved to (BUG-276).
 - Personal data and secrets are covered in every picture Motus takes to read or to send, by fixed rules on this
   computer, with no model and no setting that turns it off: what follows the name of a field that holds one
   (passport, card, address and the like, in English, Spanish and Portuguese), and what has the shape of an e-mail
