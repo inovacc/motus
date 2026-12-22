@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- `motus do --help` says which file a picture may be saved to (BUG-276).
 - An objective sends the model at most 8 pictures with a question; after that the window is read as text
   (`picture_limit`). Pictures with a grid, which a click by cell needs, have their own limit of 8.
 - A finish is accepted on a reading of the window (`screen_text`) where the control that was changed has no

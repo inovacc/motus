@@ -14,7 +14,7 @@ Give Motus an objective, here, without any other program. It answers when the ob
 
 | Option | What it does |
 |---|---|
-| `<objective>` | What you want done, in your words |
+| `<objective>` | What you want done, in your words. To keep a picture of a window, name its file in the objective: an absolute path on a fixed disk of this computer, ending in .png, of a file that does not exist yet |
 | `--read-only` | Motus may look and answer but changes nothing |
 | `--browse` | Only read, but may open web addresses and go back and forward in a browser window |
 | `--clipboard-secret` | The clipboard holds a secret you put there (a password): a paste goes only into a password field |
