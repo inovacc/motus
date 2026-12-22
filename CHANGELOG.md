@@ -17,6 +17,11 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- An objective sends the model at most 8 pictures with a question; after that the window is read as text
+  (`picture_limit`). A picture with a grid, which a click by cell needs, is still taken.
+- A finish is accepted on a reading of the window (`screen_text`) where the control that was changed has no
+  text or check state left to compare: a field its own send emptied, a button that only opens a part.
+- The agent is told to act only on what the objective names.
 - Personal data and secrets are covered in every picture Motus takes to read or to send, by fixed rules on this
   computer, with no model and no setting that turns it off: what follows the name of a field that holds one
   (passport, card, address and the like, in English, Spanish and Portuguese), and what has the shape of an e-mail
