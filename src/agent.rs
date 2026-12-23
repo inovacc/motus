@@ -6355,8 +6355,9 @@ pub async fn run_as<M: Model, W: World>(
                             ),
                         }
                     }
-                    // The field it was for never got the focus (BUG-328).
-                    "keyboard_type_text" if state.click_missed => refused(
+                    // The field it was for never got the focus (BUG-328). An acquisition has its own rule
+                    // for every key and text, below.
+                    "keyboard_type_text" if state.click_missed && !limits.acquisition => refused(
                         "click_first",
                         "the last click failed, so the field you mean does not have the keyboard: the \
                          text would go to another field, and nothing was typed. Click the field another \
@@ -6365,6 +6366,7 @@ pub async fn run_as<M: Model, W: World>(
                     ),
                     "keyboard_press_keys"
                         if state.click_missed
+                            && !limits.acquisition
                             && call.arguments["keys"]
                                 .as_str()
                                 .is_some_and(writes_a_character) =>
@@ -12138,7 +12140,7 @@ mod tests {
     /// a click lands or a key moves the focus; a reading or an editing key does not lift it.
     #[tokio::test]
     async fn nothing_is_typed_after_a_click_that_failed_until_the_focus_is_moved() {
-        let text = || ("keyboard_type_text", json!({ "text": "wxyz" }));
+        let text = |text: &str| ("keyboard_type_text", json!({ "text": text }));
         let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
         let click = |selector: &str| {
             (
@@ -12148,10 +12150,15 @@ mod tests {
         };
         let gone = "[CLASS:Edit; INSTANCE:9]";
         let script = Script::of(vec![
-            Ok(vec![click(gone), text()]),
-            Ok(vec![inspect(), key("7"), key("ctrl+a"), text()]),
-            Ok(vec![key("shift+tab"), text()]),
-            Ok(vec![click(gone), click("[CLASS:Edit; INSTANCE:1]"), text()]),
+            Ok(vec![click(gone), text("wxyz")]),
+            // The same text again would end the run: a refusal repeated is not a way on.
+            Ok(vec![inspect(), key("7"), key("ctrl+a"), text("wxy")]),
+            Ok(vec![key("shift+tab"), text("wxyz")]),
+            Ok(vec![
+                click("[CLASS:Edit; INSTANCE:8]"),
+                click("[CLASS:Edit; INSTANCE:1]"),
+                text("wxyz"),
+            ]),
             Ok(vec![("give_up", json!({ "reason": "enough" }))]),
         ]);
         struct Form(Mutex<usize>);
@@ -13446,10 +13453,10 @@ mod tests {
                         "status": "completed", "code": "ok", "hash": "p", "answer": "1: C3",
                         "area": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
                         "usage": { "input_tokens": 1, "output_tokens": 1 } }),
-                    // The clock ticked: no place looks as it did.
+                    // The clock ticked: the place beside it changed, the window as a whole did not.
                     _ => json!({ "status": "completed", "code": "ok", "hash": "p",
                         "area": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
-                        "unchanged": false }),
+                        "unchanged": arguments["region"].is_null() }),
                 }
             }
         }
@@ -17641,7 +17648,10 @@ a" })]
                 run_as(
                     brief,
                     "keys",
-                    limits(),
+                    Limits {
+                        max_model_calls: 20,
+                        ..limits()
+                    },
                     "motus-exec-test",
                     &script,
                     &desk,
@@ -17696,7 +17706,11 @@ a" })]
         ]);
         let mut desk = Desk::new();
         desk.act_code = "elevated_window";
-        let report = go(&script, &desk, limits()).await;
+        let many = Limits {
+            max_model_calls: 20,
+            ..limits()
+        };
+        let report = go(&script, &desk, many).await;
         assert_eq!(report["summary"], "elsewhere", "{report}");
         assert_eq!(report["usage"]["model_calls"], 5);
         let codes: Vec<&str> = report["steps"]
