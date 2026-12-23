@@ -337,6 +337,24 @@ fn moved_the_focus(keys: &str, before: Option<&Value>, now: &Value) -> bool {
     }
 }
 
+/// Whether a key puts the focus somewhere, as a click does: Tab, a function key, or a shortcut that
+/// is not one of editing (ctrl+l, alt+tab). After a click that failed only such a key, or a click
+/// that lands, lets a text go (BUG-328).
+fn aims_the_keyboard(keys: &str) -> bool {
+    crate::keys::parse(keys).is_ok_and(|combo| {
+        let shortcut = combo
+            .modifiers
+            .iter()
+            .any(|key| [crate::keys::VK_CONTROL, crate::keys::VK_MENU].contains(key));
+        // Backspace, Enter, Escape, Space, the caret keys, Insert, Delete; and a, c, v, x, y, z.
+        let edits = matches!(combo.key, 0x08 | 0x0D | 0x1B | 0x20..=0x28 | 0x2D | 0x2E)
+            || ['A', 'C', 'V', 'X', 'Y', 'Z']
+                .iter()
+                .any(|letter| u32::from(combo.key) == u32::from(*letter));
+        combo.key == VK_TAB || (0x70..=0x87).contains(&combo.key) || (shortcut && !edits)
+    }) || changes_front(keys)
+}
+
 /// The virtual key of Tab.
 const VK_TAB: u16 = 0x09;
 
@@ -1702,6 +1720,9 @@ struct Run<'a, W> {
     /// A control was pressed through accessibility: what it changed is not known by control, so
     /// the end needs a check, as after the keyboard or the pointer (BUG-139).
     pressed: bool,
+    /// The last click of this objective failed, and nothing has put the focus anywhere since: a
+    /// text would go to whatever has the keyboard (BUG-328).
+    click_missed: bool,
     /// The last typing was read back and the field did not hold it, and no Enter was refused for it
     /// yet. A reading does not clear it: on rc.13 the model read the field and still sent (BUG-129).
     not_held: bool,
@@ -3461,6 +3482,53 @@ impl<W: World> Run<'_, W> {
         }
     }
 
+    /// Whether the window, read now, has at the place of `found` a control the item names, and no
+    /// other of that kind and name: in a list that moved, the same "Delete" is another row's.
+    async fn names_the_found(&mut self, found: &Found) -> bool {
+        self.inspect(found.window).await;
+        let client = self.origins.get(&found.window).copied();
+        let Some(map) = self.maps.get(&found.window) else {
+            return false;
+        };
+        let name = |row: &Value| {
+            ["name", "text"]
+                .iter()
+                .filter_map(|field| row[*field].as_str())
+                .map(|name| name.trim().to_lowercase())
+                .find(|name| !name.is_empty())
+        };
+        // The smallest one that holds the point: a panel around the button holds it too.
+        let size = |row: &Value| {
+            let side = |name: &str| row["position"][name].as_i64();
+            let (x, y) = origin_of(row, client)?;
+            let (left, top) = (side("left")? + x, side("top")? + y);
+            let (right, bottom) = (side("right")? + x, side("bottom")? + y);
+            ((left..right).contains(&found.point.0) && (top..bottom).contains(&found.point.1))
+                .then(|| (right - left).saturating_mul(bottom - top))
+        };
+        let Some((_, at)) = map
+            .values()
+            .filter_map(|row| Some((size(row)?, row)))
+            .min_by_key(|(size, _)| *size)
+        else {
+            return false;
+        };
+        let Some(named) = name(at).filter(|_| at["enabled"] != false) else {
+            return false;
+        };
+        let alike = map
+            .values()
+            .filter(|row| row["kind"] == at["kind"] && name(row).as_ref() == Some(&named))
+            .count();
+        let item = found.name.to_lowercase();
+        alike == 1
+            && item.match_indices(&named).any(|(start, _)| {
+                let whole = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+                whole(item[..start].chars().next_back())
+                    && whole(item[start + named.len()..].chars().next())
+            })
+    }
+
     /// A click on something `screen_find` found, only while its place looks as it did (M-95).
     async fn click_found(&mut self, arguments: &Value) -> Value {
         if self.limits.acquisition {
@@ -3496,7 +3564,10 @@ impl<W: World> Run<'_, W> {
                     "unchanged_up_to_per_thousand": FOUND_CHANGED_MOST }),
             )
             .await;
-        if now["unchanged"] != true {
+        // A clock beside a button changes the picture every second: the window then says whether the
+        // control at that point is the one found (BUG-327).
+        let same = now["unchanged"] == true;
+        if !same && !self.names_the_found(&found).await {
             self.found.retain(|f| f.item != found.item);
             self.show_found();
             return refused(
@@ -3516,7 +3587,10 @@ impl<W: World> Run<'_, W> {
         let mut report = self.world.call(tool, point).await;
         if report["status"] == "completed" {
             report["clicked_at"] = json!({ "x": x, "y": y });
-            report["place_compared"] = json!(true);
+            report["place_compared"] = json!(same);
+            if !same {
+                report["place_named"] = json!(true);
+            }
             self.acted += 1;
             self.keyed = true;
             self.last_click = Some((found.window, x, y));
@@ -5453,6 +5527,7 @@ pub async fn run_as<M: Model, W: World>(
         last_click: None,
         keyed: false,
         pressed: false,
+        click_missed: false,
         not_held: false,
         not_held_in: None,
         not_in_front: false,
@@ -6254,6 +6329,14 @@ pub async fn run_as<M: Model, W: World>(
                             ),
                         }
                     }
+                    // The field it was for never got the focus (BUG-328).
+                    "keyboard_type_text" if state.click_missed => refused(
+                        "click_first",
+                        "the last click failed, so the field you mean does not have the keyboard: the \
+                         text would go to another field, and nothing was typed. Click the field another \
+                         way (a new reading, screen_click_label, screen_find), or reach it with tab, \
+                         then type",
+                    ),
                     // Enter right after a typing the field did not hold sends what is not there:
                     // refused once, read in between or not (BUG-129).
                     "keyboard_press_keys"
@@ -6701,6 +6784,32 @@ pub async fn run_as<M: Model, W: World>(
                     state.focus.as_ref(),
                     &report["focus"],
                 );
+            // A click that was not run because it changed nothing before did land then.
+            if ["control_click", "screen_click_label"].contains(&call.name.as_str())
+                && report["status"] != "completed"
+                && report["code"] != "repeats_unchanged"
+            {
+                state.click_missed = true;
+            } else if report["status"] == "completed"
+                && match call.name.as_str() {
+                    "keyboard_press_keys" => {
+                        focus_moved
+                            || call.arguments["keys"]
+                                .as_str()
+                                .is_some_and(aims_the_keyboard)
+                    }
+                    "control_click"
+                    | "screen_click_label"
+                    | "control_drag"
+                    | "windows_control_act"
+                    | "windows_activate"
+                    | "program_start"
+                    | "browser_go" => true,
+                    _ => false,
+                }
+            {
+                state.click_missed = false;
+            }
             if call.name == "keyboard_press_keys" {
                 state.focus = report["focus"].is_object().then(|| report["focus"].clone());
             } else if !READING_TOOLS.contains(&call.name.as_str()) {
@@ -6883,7 +6992,7 @@ pub async fn run_as<M: Model, W: World>(
                 }
             }
             // What one picture question found, by number, and whether a click was compared first (M-95).
-            for told in ["found", "not_found", "place_compared"] {
+            for told in ["found", "not_found", "place_compared", "place_named"] {
                 if !report[told].is_null() {
                     step[told] = report[told].clone();
                 }
@@ -11984,6 +12093,93 @@ mod tests {
         assert!(!alone.to_string().contains("\"at\""), "{alone}");
     }
 
+    /// BUG-328: a click on a password box failed and the letters were typed all the same, into the
+    /// message box that had the keyboard (c6e7f923). After a click that failed nothing is typed until
+    /// a click lands or a key moves the focus; a reading or an editing key does not lift it.
+    #[tokio::test]
+    async fn nothing_is_typed_after_a_click_that_failed_until_the_focus_is_moved() {
+        let text = || ("keyboard_type_text", json!({ "text": "wxyz" }));
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let click = |selector: &str| {
+            (
+                "control_click",
+                json!({ "window_id": 7, "selector": selector }),
+            )
+        };
+        let gone = "[CLASS:Edit; INSTANCE:9]";
+        let script = Script::of(vec![
+            Ok(vec![click(gone), text()]),
+            Ok(vec![inspect(), key("ctrl+a"), text()]),
+            Ok(vec![key("shift+tab"), text()]),
+            Ok(vec![click(gone), click("[CLASS:Edit; INSTANCE:1]"), text()]),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        struct Form(Mutex<usize>);
+        impl World for Form {
+            async fn call(&self, tool: &'static str, _: Value) -> Value {
+                match tool {
+                    "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                        "window": { "client_origin": { "x": 0, "y": 0 } },
+                        "controls": [{ "selector": "[CLASS:Edit; INSTANCE:1]", "kind": "edit",
+                            "position": { "left": 0, "top": 0, "right": 80, "bottom": 30 } }] }),
+                    "keyboard_type_text" => {
+                        *self.0.lock().unwrap() += 1;
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
+                }
+            }
+        }
+        let form = Form(Mutex::new(0));
+        let mut many = limits();
+        many.max_model_calls = 20;
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "windows_inspect".into(),
+                    "control_click".into(),
+                    "keyboard_press_keys".into(),
+                    "keyboard_type_text".into(),
+                ]),
+                ..Brief::default()
+            },
+            "type the letters",
+            many,
+            "motus-exec-test",
+            &script,
+            &form,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let typed: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| step["tool"] == "keyboard_type_text")
+            .map(|step| step["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            typed,
+            ["click_first", "click_first", "ok", "ok"],
+            "{report}"
+        );
+        assert_eq!(*form.0.lock().unwrap(), 2, "{report}");
+        for (keys, aims) in [
+            ("tab", true),
+            ("ctrl+l", true),
+            ("f6", true),
+            ("alt+tab", true),
+            ("ctrl+a", false),
+            ("ctrl+end", false),
+            ("enter", false),
+            ("escape", false),
+            ("x", false),
+        ] {
+            assert_eq!(aims_the_keyboard(keys), aims, "{keys}");
+        }
+    }
+
     /// BUG-319: an address ending in a line break was pasted, no Enter was pressed, and the step
     /// was told as done with the page not opened (5aa64bf0, 925eee99).
     #[tokio::test]
@@ -13164,6 +13360,83 @@ mod tests {
         assert_eq!(*screen.asked.lock().unwrap(), 1, "one picture question");
         assert_eq!(screen.clicked.lock().unwrap().len(), 2);
         assert_eq!(*screen.shown.lock().unwrap(), [3, 2, 1, 0]);
+    }
+
+    /// BUG-327: a clock beside the Stop button changed every second, and the click on the button was
+    /// refused each time (0217be6f). With the picture changed, the window says which control is at
+    /// that point: the only one of its name, named by the item, is clicked; one of two, or another
+    /// control, is not.
+    #[tokio::test]
+    async fn a_found_button_is_clicked_with_a_clock_beside_it_only_when_the_window_names_it() {
+        struct Clock {
+            controls: Value,
+            clicked: Mutex<usize>,
+        }
+        impl World for Clock {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                        "window": { "client_origin": { "x": 0, "y": 0 } },
+                        "controls": self.controls }),
+                    "mouse_click" => {
+                        assert_eq!(arguments["window"], 7);
+                        *self.clicked.lock().unwrap() += 1;
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                    "screen_capture" if arguments["ask"].is_string() => json!({
+                        "status": "completed", "code": "ok", "hash": "p", "answer": "1: C3",
+                        "area": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+                        "usage": { "input_tokens": 1, "output_tokens": 1 } }),
+                    // The clock ticked: no place looks as it did.
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "p",
+                        "area": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+                        "unchanged": false }),
+                }
+            }
+        }
+        // Large enough to hold the cell the answer names, wherever its middle is.
+        let button = |n: u8, text: &str, left: i64| {
+            json!({ "selector": format!("[CLASS:Button; INSTANCE:{n}]"), "kind": "button", "text": text,
+                "position": { "left": left, "top": 0, "right": left + 900, "bottom": 1000 } })
+        };
+        for (controls, clicks) in [
+            (json!([button(1, "Stop", 0)]), 1),
+            (json!([button(1, "Stop", 0), button(2, "Stop", 1000)]), 0),
+            (json!([button(1, "Delete", 0)]), 0),
+        ] {
+            let script = Script::of(vec![
+                Ok(vec![(
+                    "screen_find",
+                    json!({ "window_id": 7, "items": ["the Stop button"] }),
+                )]),
+                Ok(vec![(
+                    "control_click",
+                    json!({ "window_id": 7, "item": 1 }),
+                )]),
+                Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+            ]);
+            let clock = Clock {
+                controls,
+                clicked: Mutex::new(0),
+            };
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["screen_find".into(), "control_click".into()]),
+                    ..Brief::default()
+                },
+                "stop it",
+                limits(),
+                "motus-exec-test",
+                &script,
+                &clock,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(*clock.clicked.lock().unwrap(), clicks, "{report}");
+            let code = if clicks == 1 { "ok" } else { "place_changed" };
+            assert_eq!(report["steps"][1]["code"], code, "{report}");
+        }
     }
 
     #[test]
