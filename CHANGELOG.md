@@ -17,7 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
-- After a click that failed, an objective types nothing until another click lands or a key moves the focus: letters meant for a password box had gone to the box that held the keyboard (BUG-328).
+- After a click that failed, an objective types nothing, as a text or key by key, until another click lands or a key moves the focus: letters meant for a password box had gone to the box that held the keyboard (BUG-328).
 - A button found in a picture is clicked with a clock ticking beside it, when the window names that button at that point and has no other of its name (BUG-327).
 - A text the field holds counts as a change, however few pixels it moved: an objective that typed one letter at a time in a tall page was ended as if nothing took its input (BUG-325).
 - When a window holds controls of one kind and name, an objective is told where each one is, so it can take the one that was placed ("the right one"); before, they looked the same to it (BUG-321).

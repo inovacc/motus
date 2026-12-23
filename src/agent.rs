@@ -355,6 +355,37 @@ fn aims_the_keyboard(keys: &str) -> bool {
     }) || changes_front(keys)
 }
 
+/// Whether a key writes a character where the focus is: a letter, a digit, a sign or the space, with
+/// no ctrl or alt. A PIN pressed key by key is typed as a text is (BUG-328).
+fn writes_a_character(keys: &str) -> bool {
+    crate::keys::parse(keys).is_ok_and(|combo| {
+        combo
+            .modifiers
+            .iter()
+            .all(|key| *key == crate::keys::VK_SHIFT)
+            && matches!(combo.key, 0x20 | 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xE2)
+    })
+}
+
+/// Whether an item is this name and nothing more than what kind of thing it is: "the Stop button" for
+/// "stop". "The Delete button of the third row" is not: which row it is, the name does not say.
+fn says_only(item: &str, name: &str) -> bool {
+    const KIND: [&str; 18] = [
+        "the", "a", "an", "button", "link", "box", "field", "checkbox", "check", "text", "input",
+        "tab", "icon", "menu", "item", "option", "control", "label",
+    ];
+    item.match_indices(name).any(|(start, _)| {
+        let (before, after) = (&item[..start], &item[start + name.len()..]);
+        let whole = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+        whole(before.chars().next_back())
+            && whole(after.chars().next())
+            && [before, after]
+                .iter()
+                .flat_map(|rest| rest.split(|c: char| !c.is_alphanumeric()))
+                .all(|word| word.is_empty() || KIND.contains(&word))
+    })
+}
+
 /// The virtual key of Tab.
 const VK_TAB: u16 = 0x09;
 
@@ -3483,7 +3514,8 @@ impl<W: World> Run<'_, W> {
     }
 
     /// Whether the window, read now, has at the place of `found` a control the item names, and no
-    /// other of that kind and name: in a list that moved, the same "Delete" is another row's.
+    /// other of that kind and name. An item that says more than that name ("the Delete of the
+    /// third row") is not named by it: in a list that moved, the Delete left there is another row's.
     async fn names_the_found(&mut self, found: &Found) -> bool {
         self.inspect(found.window).await;
         let client = self.origins.get(&found.window).copied();
@@ -3520,13 +3552,7 @@ impl<W: World> Run<'_, W> {
             .values()
             .filter(|row| row["kind"] == at["kind"] && name(row).as_ref() == Some(&named))
             .count();
-        let item = found.name.to_lowercase();
-        alike == 1
-            && item.match_indices(&named).any(|(start, _)| {
-                let whole = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
-                whole(item[..start].chars().next_back())
-                    && whole(item[start + named.len()..].chars().next())
-            })
+        alike == 1 && says_only(&found.name.to_lowercase(), &named)
     }
 
     /// A click on something `screen_find` found, only while its place looks as it did (M-95).
@@ -6337,6 +6363,20 @@ pub async fn run_as<M: Model, W: World>(
                          way (a new reading, screen_click_label, screen_find), or reach it with tab, \
                          then type",
                     ),
+                    "keyboard_press_keys"
+                        if state.click_missed
+                            && call.arguments["keys"]
+                                .as_str()
+                                .is_some_and(writes_a_character) =>
+                    {
+                        refused(
+                            "click_first",
+                            "the last click failed, so the field you mean does not have the keyboard: the \
+                             key would write in another field, and nothing was pressed. Click the field \
+                             another way (a new reading, screen_click_label, screen_find), or reach it \
+                             with tab",
+                        )
+                    }
                     // Enter right after a typing the field did not hold sends what is not there:
                     // refused once, read in between or not (BUG-129).
                     "keyboard_press_keys"
@@ -12109,7 +12149,7 @@ mod tests {
         let gone = "[CLASS:Edit; INSTANCE:9]";
         let script = Script::of(vec![
             Ok(vec![click(gone), text()]),
-            Ok(vec![inspect(), key("ctrl+a"), text()]),
+            Ok(vec![inspect(), key("7"), key("ctrl+a"), text()]),
             Ok(vec![key("shift+tab"), text()]),
             Ok(vec![click(gone), click("[CLASS:Edit; INSTANCE:1]"), text()]),
             Ok(vec![("give_up", json!({ "reason": "enough" }))]),
@@ -12165,6 +12205,25 @@ mod tests {
             "{report}"
         );
         assert_eq!(*form.0.lock().unwrap(), 2, "{report}");
+        let pressed: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| step["tool"] == "keyboard_press_keys")
+            .map(|step| step["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(pressed, ["click_first", "ok", "ok"], "{report}");
+        for (keys, writes) in [
+            ("7", true),
+            ("shift+a", true),
+            ("space", true),
+            ("ctrl+a", false),
+            ("enter", false),
+            ("tab", false),
+            ("f5", false),
+        ] {
+            assert_eq!(writes_a_character(keys), writes, "{keys}");
+        }
         for (keys, aims) in [
             ("tab", true),
             ("ctrl+l", true),
@@ -13399,15 +13458,25 @@ mod tests {
             json!({ "selector": format!("[CLASS:Button; INSTANCE:{n}]"), "kind": "button", "text": text,
                 "position": { "left": left, "top": 0, "right": left + 900, "bottom": 1000 } })
         };
-        for (controls, clicks) in [
-            (json!([button(1, "Stop", 0)]), 1),
-            (json!([button(1, "Stop", 0), button(2, "Stop", 1000)]), 0),
-            (json!([button(1, "Delete", 0)]), 0),
+        for (item, controls, clicks) in [
+            ("the Stop button", json!([button(1, "Stop", 0)]), 1),
+            (
+                "the Stop button",
+                json!([button(1, "Stop", 0), button(2, "Stop", 1000)]),
+                0,
+            ),
+            ("the Stop button", json!([button(1, "Delete", 0)]), 0),
+            // The list moved and one row is left: whose Delete it is, the name does not say.
+            (
+                "the Delete button of the third row",
+                json!([button(1, "Delete", 0)]),
+                0,
+            ),
         ] {
             let script = Script::of(vec![
                 Ok(vec![(
                     "screen_find",
-                    json!({ "window_id": 7, "items": ["the Stop button"] }),
+                    json!({ "window_id": 7, "items": [item] }),
                 )]),
                 Ok(vec![(
                     "control_click",
