@@ -1471,6 +1471,51 @@ fn older_than(running: &str, ours: &str) -> bool {
     matches!((parts(running), parts(ours)), (Some(a), Some(b)) if a < b)
 }
 
+/// What a caller of [`engine_call`] is told when the engine ended by itself.
+#[cfg(feature = "server")]
+const ENGINE_ENDED: &str = "the engine ended before it answered";
+
+/// The place in the code where the engine last stopped (`src/agent.rs:12:5`), read from its errors to
+/// their end so that a full pipe never holds it. Only the place: the words of a panic can repeat what
+/// was on the screen (BUG-309).
+#[cfg(feature = "server")]
+fn last_stop(mut errors: impl std::io::BufRead) -> Option<String> {
+    let mut place = None;
+    let mut line = Vec::new();
+    while errors
+        .read_until(b'\n', &mut line)
+        .is_ok_and(|read| read > 0)
+    {
+        let said = String::from_utf8_lossy(&line);
+        if let Some((_, at)) = said.split_once("panicked at ") {
+            let at = at.trim().trim_end_matches(':');
+            if at.contains(".rs:") && !at.contains(char::is_whitespace) {
+                place = Some(at.to_owned());
+            }
+        }
+        line.clear();
+    }
+    place
+}
+
+/// [`ENGINE_ENDED`] with the exit code and the place of [`last_stop`], and what to do about the acts it
+/// may have made (BUG-309).
+#[cfg(feature = "server")]
+fn engine_ended(code: Option<i32>, place: Option<&str>) -> String {
+    let code = match code {
+        // A crash: Windows writes these codes in hexadecimal.
+        Some(code) if code < 0 => {
+            format!("exit code {:#x}", u32::from_ne_bytes(code.to_ne_bytes()))
+        }
+        Some(code) => format!("exit code {code}"),
+        None => "no exit code".to_owned(),
+    };
+    let place = place.map_or_else(String::new, |place| format!(", it stopped at {place}"));
+    format!(
+        "{ENGINE_ENDED} ({code}{place}): what it had done before stays done, so read the window before asking again"
+    )
+}
+
 #[cfg(feature = "server")]
 /// One call to Motus as the client `client`: starts `motus mcp stdio` (which joins the Motus that
 /// is running, or is its own engine), calls `tool` with `arguments`, and returns its report.
@@ -1484,8 +1529,12 @@ fn engine_call(
         .args(["mcp", "stdio"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()?;
+    let (stopped, stop) = std::sync::mpsc::channel();
+    if let Some(errors) = child.stderr.take() {
+        std::thread::spawn(move || stopped.send(last_stop(std::io::BufReader::new(errors))));
+    }
     let asked = (|| -> Result<serde_json::Value, Error> {
         let mut to = child.stdin.take().ok_or("no way in to the engine")?;
         let mut from =
@@ -1499,15 +1548,16 @@ fn engine_call(
             if let Some(id) = id {
                 message["id"] = id.into();
             }
-            writeln!(to, "{message}")?;
-            to.flush()?;
+            writeln!(to, "{message}")
+                .and_then(|()| to.flush())
+                .map_err(|_| ENGINE_ENDED)?;
             let Some(id) = id else {
                 return Ok(serde_json::Value::Null);
             };
             loop {
                 let mut line = String::new();
                 if from.read_line(&mut line)? == 0 {
-                    return Err("the engine ended before it answered".into());
+                    return Err(ENGINE_ENDED.into());
                 }
                 if let Ok(answer) = serde_json::from_str::<serde_json::Value>(&line)
                     && answer["id"] == id
@@ -1563,8 +1613,29 @@ fn engine_call(
             .ok_or_else(|| format!("the engine answered without a report: {answer}"))?;
         Ok(serde_json::from_str(body)?)
     })();
+    let ended = asked
+        .as_ref()
+        .is_err_and(|why| why.to_string() == ENGINE_ENDED);
+    // Its own exit code, before it is ended from here: it closes its answers a moment before it exits.
+    let mut code = None;
+    let since = std::time::Instant::now();
+    while ended && code.is_none() && since.elapsed() < std::time::Duration::from_secs(2) {
+        match child.try_wait() {
+            Ok(Some(status)) => code = status.code(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(_) => break,
+        }
+    }
     let _ = child.kill();
     let _ = child.wait();
+    if ended {
+        // Not waited for without end: a program the engine started may hold the same pipe.
+        let place = stop
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .ok()
+            .flatten();
+        return Err(engine_ended(code, place.as_deref()).into());
+    }
     asked
 }
 
@@ -2863,6 +2934,28 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         let refused = refused.unwrap_err().to_string();
         assert!(refused.contains("shorten the objective"), "{refused}");
+    }
+
+    /// BUG-309: an engine that ends by itself says with which code and where, and never what a panic says.
+    #[cfg(feature = "server")]
+    #[test]
+    fn an_engine_that_ended_says_its_code_and_place_and_no_content() {
+        let errors = "starting\nthread 'main' (42) panicked at src/tools.rs:10:9:\n\
+                      byte index 3 is not a char boundary in `hunter two`\n\
+                      thread 'tokio' panicked at 'hunter two', src/old.rs:1:2\n";
+        let place = last_stop(errors.as_bytes());
+        assert_eq!(place.as_deref(), Some("src/tools.rs:10:9"));
+        let said = engine_ended(Some(101), place.as_deref());
+        assert!(said.starts_with(ENGINE_ENDED), "{said}");
+        assert!(
+            said.contains("exit code 101, it stopped at src/tools.rs:10:9"),
+            "{said}"
+        );
+        assert!(!said.contains("hunter"), "{said}");
+        assert_eq!(last_stop(&b"\xff\xfe no place here"[..]), None);
+        assert_eq!(last_stop(&b""[..]), None);
+        assert!(engine_ended(Some(-1_073_741_819), None).contains("(exit code 0xc0000005)"));
+        assert!(engine_ended(None, None).contains("(no exit code)"));
     }
 
     #[cfg(feature = "server")]

@@ -175,6 +175,19 @@ fn modifier(name: &str) -> Option<(u16, &'static str)> {
     }
 }
 
+/// The name Motus knows a key by, for the other ways to write it (BUG-308).
+pub(crate) fn known_as(name: &str) -> &str {
+    match name {
+        "page_up" | "page-up" | "page up" => "pageup",
+        "page_down" | "page-down" | "page down" => "pagedown",
+        "arrow_up" | "arrowup" | "arrow up" | "up_arrow" | "up arrow" => "up",
+        "arrow_down" | "arrowdown" | "arrow down" | "down_arrow" | "down arrow" => "down",
+        "arrow_left" | "arrowleft" | "arrow left" | "left_arrow" | "left arrow" => "left",
+        "arrow_right" | "arrowright" | "arrow right" | "right_arrow" | "right arrow" => "right",
+        other => other,
+    }
+}
+
 fn key(name: &str) -> Option<u16> {
     let vk = match name {
         "enter" | "return" => 0x0D,
@@ -239,6 +252,7 @@ fn parse_with(text: &str, layout: &dyn Fn(char) -> Option<u16>) -> Result<Combo,
     let Some((last, mods)) = parts.split_last() else {
         return Err("no key given".into());
     };
+    let last = known_as(last);
     if matches!(parts.as_slice(), ["win" | "windows", "tab"]) {
         return Ok(Combo {
             modifiers: vec![VK_LWIN],
@@ -394,6 +408,29 @@ mod tests {
             parse_with("ctrl+s", &none).map(|c| c.key),
             Ok(u16::from(b'S'))
         );
+    }
+
+    /// BUG-308: `page_down` ended a run twice.
+    #[test]
+    fn a_page_or_arrow_key_is_read_however_it_is_written() {
+        for (written, name) in [
+            ("page_down", "pagedown"),
+            ("Page Down", "pagedown"),
+            ("page-up", "pageup"),
+            ("ArrowDown", "down"),
+            ("left_arrow", "left"),
+        ] {
+            let read = parse(written);
+            assert_eq!(read, parse(name), "{written}");
+            assert_eq!(
+                read.map(|combo| combo.label),
+                Ok(name.to_owned()),
+                "{written}"
+            );
+        }
+        let held = parse("ctrl+Page_Up").expect("ctrl+Page_Up");
+        assert_eq!((held.key, held.label.as_str()), (0x21, "ctrl+pageup"));
+        assert!(parse("page").is_err() && parse("page_").is_err());
     }
 
     #[test]
