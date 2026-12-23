@@ -1653,7 +1653,7 @@ struct Run<'a, W> {
     opened_any: bool,
     /// The windows `program_start` of this run opened, by id: the only windows with tabs it may
     /// close (BUG-305).
-    started: Vec<i64>,
+    own_windows: Vec<i64>,
     /// The program of each window a list gave, by id (never a title): an act names it (M-36).
     programs: BTreeMap<i64, String>,
     acted: u32,
@@ -3553,7 +3553,7 @@ impl<W: World> Run<'_, W> {
     /// or been on another virtual desktop. So a browser window is never closed. `Err` is the
     /// refusal when the windows cannot be listed: nothing is closed on a guess (BUG-305).
     async fn persons_tabs(&mut self, window: i64) -> Result<Option<String>, Value> {
-        if self.started.contains(&window) {
+        if self.own_windows.contains(&window) {
             return Ok(None);
         }
         if !self.programs.contains_key(&window) {
@@ -5238,7 +5238,7 @@ pub async fn run_as<M: Model, W: World>(
         wants_new_window: asks_for_a_new_window(objective),
         typed_into_open_before: BTreeMap::new(),
         opened_any: false,
-        started: Vec::new(),
+        own_windows: Vec::new(),
         programs: BTreeMap::new(),
         in_front_at_end: None,
         seen: Seen::default(),
@@ -6146,7 +6146,7 @@ pub async fn run_as<M: Model, W: World>(
                         if report["status"] == "completed" {
                             match report["window"].as_i64() {
                                 Some(window) => {
-                                    state.started.push(window);
+                                    state.own_windows.push(window);
                                     state.front = Some(window);
                                     state.front_left = false;
                                 }
