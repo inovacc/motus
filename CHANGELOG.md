@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A text the field holds counts as a change, however few pixels it moved: an objective that typed one letter at a time in a tall page was ended as if nothing took its input (BUG-325).
 - When a window holds controls of one kind and name, an objective is told where each one is, so it can take the one that was placed ("the right one"); before, they looked the same to it (BUG-321).
 - An objective that gives up because its requests or tokens are nearly over ends as `step_limit` or `token_limit` and names the option that raises the limit; it said a person was needed (BUG-323).
 - An objective's click on a control and its keys name the window they are for: with a window of another program over it or in front, nothing is clicked or pressed (BUG-324). Before, they went to whatever had just opened there.

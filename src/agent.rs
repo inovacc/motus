@@ -6728,8 +6728,15 @@ pub async fn run_as<M: Model, W: World>(
                         "unchanged_up_to_per_thousand": SAME_SCREEN_PER_THOUSAND }),
                     )
                     .await;
-                if after["unchanged"] == true && focus_moved {
-                    // The focus is elsewhere: a key that did nothing before may act now.
+                // The field holds the text, however few pixels it changed (BUG-325).
+                let text_held = call.name == "keyboard_type_text"
+                    && matches!(
+                        report["verification"].as_str(),
+                        Some("verified" | "replaced")
+                    );
+                if after["unchanged"] == true && (focus_moved || text_held) {
+                    // The focus is elsewhere, or a field took a text: what did nothing before may
+                    // act now.
                     unchanged_acts.clear();
                 } else if after["unchanged"] == true {
                     report["screen_unchanged"] = json!(true);
@@ -7101,7 +7108,9 @@ pub async fn run_as<M: Model, W: World>(
             state.note(step);
             // An act that changed nothing is remembered until the window changes (M-50).
             // A key that moves the caret shows nothing a picture can tell (BUG-260).
+            // A text whose field could not be read says nothing either way (BUG-325).
             if report["screen_unchanged"] == true
+                && !(call.name == "keyboard_type_text" && report["verification"] == "required")
                 && !(call.name == "keyboard_press_keys"
                     && call.arguments["keys"].as_str().is_some_and(moves_the_caret))
                 && !unchanged_acts.contains(&unchanged_key)
@@ -15471,6 +15480,57 @@ a" })]
         // The focus stays: the same keys are told as acts that changed nothing.
         let stuck = run(false).await;
         assert_eq!(stuck["steps"][2]["screen_unchanged"], true, "{stuck}");
+    }
+
+    /// BUG-325: a letter typed in a tall page changed too few pixels for the picture, and the run
+    /// ended with "4 different acts in a row changed nothing visible" although the field held every
+    /// text (762690b2). A text the field does not hold still counts as an act that changed nothing.
+    #[tokio::test]
+    async fn a_text_the_field_holds_changed_something() {
+        struct Letters(&'static str);
+        impl World for Letters {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "keyboard_type_text" => json!({ "status": "completed", "code": "ok",
+                        "window_id": 7, "verification": self.0 }),
+                    "screen_capture" => json!({ "status": "completed", "code": "ok",
+                        "hash": "h1", "unchanged": arguments["unless_same_as"] == "h1" }),
+                    _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
+                }
+            }
+        }
+        // Held; not readable, so it says nothing either way; not held.
+        for (verification, told, goes_on) in [
+            ("verified", false, true),
+            ("required", true, true),
+            ("mismatch", true, false),
+        ] {
+            let mut turns: Vec<_> = ["a", "b", "c", "d", "e", "f"]
+                .iter()
+                .map(|text| Ok(vec![("keyboard_type_text", json!({ "text": text }))]))
+                .collect();
+            turns.push(Ok(vec![("give_up", json!({ "reason": "enough" }))]));
+            let mut many = limits();
+            many.max_model_calls = 20;
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["keyboard_type_text".into()]),
+                    ..Brief::default()
+                },
+                "type the letters",
+                many,
+                "motus-exec-test",
+                &Script::of(turns),
+                &Letters(verification),
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let unchanged = report["steps"][2]["screen_unchanged"] == true;
+            assert_eq!(unchanged, told, "{report}");
+            let calls = report["usage"]["model_calls"].as_u64().unwrap();
+            assert_eq!(calls == 7, goes_on, "{report}");
+        }
     }
 
     /// BUG-119: acts that answer ok and change nothing visible end the run for the person after
