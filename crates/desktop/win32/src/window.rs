@@ -518,9 +518,11 @@ pub fn point_belongs_to(x: i32, y: i32, aim: WindowId) -> bool {
         GetWindowThreadProcessId(aim.hwnd(), Some(&mut aim_process));
         GetForegroundWindow() == aim.hwnd()
     };
+    // The list of a drop-down box is a window of its own as well, never in a menu.
+    let list = class == "ComboLBox";
     menu_of_the_app(
-        class == "#32768",
-        owned.is_some(),
+        class == "#32768" || list,
+        owned.is_some() || list,
         menu_process,
         aim_process,
         in_front,

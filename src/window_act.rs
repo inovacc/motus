@@ -170,7 +170,7 @@ const SHELL_PANELS: [&str; 3] = [
 ];
 
 /// Whether the program is one of Windows's own panels.
-fn is_shell_panel(process: Option<&str>) -> bool {
+pub(crate) fn is_shell_panel(process: Option<&str>) -> bool {
     process.is_some_and(|p| SHELL_PANELS.iter().any(|s| s.eq_ignore_ascii_case(p)))
 }
 

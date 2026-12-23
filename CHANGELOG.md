@@ -18,7 +18,7 @@ uploaded. `motus --version` prints the number.
 ## Unreleased
 
 - An objective's click on a control and its keys name the window they are for: with a window of another program over it or in front, nothing is clicked or pressed (BUG-324). Before, they went to whatever had just opened there.
-- An objective opens a program that is not a terminal from Start with ctrl+esc, also when it was asked for a new window; it was told to press a key that is not available (BUG-316).
+- An objective opens a program that is not a terminal from Start with ctrl+esc, also when it was asked for a new window; it was told to press a key that is not available. The name and the Enter go to Start, and nothing is typed when another window it knows is in front instead (BUG-316).
 - `windows_set_state` waits up to 2 s for the new state, and a minimised window that comes back maximised, as it was before, is told as restored (BUG-322).
 - After an address or a line is pasted, an objective is told that no Enter was pressed, so it does not call a page opened that is still in the address bar (BUG-319).
 - An objective may give the folder of its captures and their file names apart; and one whose named captures were not saved ends as `partly_done`, with their names, not as `done` (BUG-320).

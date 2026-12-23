@@ -468,6 +468,10 @@ fn names_folder_and_file(objective: &str, path: &str) -> bool {
     let (text, folder) = (objective.to_ascii_lowercase(), folder.to_ascii_lowercase());
     let another_place = |text: &str| {
         text.contains('\\')
+            || text.split_whitespace().any(|word| {
+                let mut letters = word.trim_start_matches(['"', '\'', '(']).chars();
+                letters.next() == Some('/') && letters.next().is_some_and(char::is_alphanumeric)
+            })
             || text.match_indices(":/").any(|(at, _)| {
                 let mut before = text[..at].chars().rev();
                 before.next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -612,6 +616,11 @@ fn opens_start(keys: &str) -> bool {
         keys.to_ascii_lowercase().replace(' ', "").as_str(),
         "ctrl+esc" | "ctrl+escape"
     )
+}
+
+/// Whether `keys` leaves Start: Enter opens what was found, Escape closes it.
+fn leaves_start(keys: &str) -> bool {
+    presses_enter(keys) || matches!(keys.trim().to_ascii_lowercase().as_str(), "esc" | "escape")
 }
 
 /// Whether a key combination itself brings another window to the front: after it, the next key
@@ -1730,6 +1739,9 @@ struct Run<'a, W> {
     /// program, and it has neither read a window nor put one in front since: a text then names no
     /// window, as a key press names none (BUG-284).
     front_left: bool,
+    /// This objective opened Start with ctrl+esc and has not left it: what it types is for Start,
+    /// whose window changes while a name is typed, so no window is named (BUG-316).
+    in_start: bool,
     /// The window ids of the last list this run read; an act compares against it (BUG-066).
     listed: Option<Vec<i64>>,
     /// BUG-198: the windows open before this run acted, from its first list read before any act;
@@ -3656,6 +3668,37 @@ impl<W: World> Run<'_, W> {
         self.last_window.or_else(|| self.acted_in.last().copied())
     }
 
+    /// Whether what is typed now is for Start: opened by this objective, and no window read or
+    /// acted in since.
+    fn start_is_open(&self) -> bool {
+        self.in_start && self.front.is_none() && self.front_left
+    }
+
+    /// The refusal when a window this run knows is in front instead of Start: a name typed for
+    /// Start would land there. A window it does not know may be a Start of another kind.
+    async fn start_not_in_front(&mut self) -> Option<Value> {
+        let listed = self.world.call("windows_list", json!({})).await;
+        let front = listed["foreground_window_id"].as_i64()?;
+        let known = self.programs.contains_key(&front)
+            || self.maps.contains_key(&front)
+            || self.acted_in.contains(&front)
+            || self
+                .at_start
+                .as_ref()
+                .is_some_and(|open| open.contains(&front));
+        if !known || crate::window_act::is_shell_panel(listed["foreground_process"].as_str()) {
+            return None;
+        }
+        self.in_start = false;
+        Some(refused(
+            crate::code::WINDOW_NOT_FOREGROUND,
+            format!(
+                "Start was opened with ctrl+esc, but window {front} is in front, not Start: nothing was sent. \
+                 Press ctrl+esc again and go on, or put the window you need in front with windows_activate"
+            ),
+        ))
+    }
+
     /// The program of `window` when it holds tabs and `program_start` of this run did not open it.
     /// Only that is proof: a window missing from an earlier list may have been filtered out of it,
     /// or been on another virtual desktop. So a browser window is never closed. `Err` is the
@@ -3755,8 +3798,17 @@ impl<W: World> Run<'_, W> {
         // Keys too: an Enter after a refused typing would still run in the person's window (Codex).
         // Where Motus cannot tell which window is in front, nothing is sent either.
         // The key of Start is how a new window is asked for: it goes to no window (BUG-316).
+        let opening_start = tool == "keyboard_press_keys" && opens_start(value);
+        let for_start = self.start_is_open();
+        if for_start
+            && !opening_start
+            && let Some(refusal) = self.start_not_in_front().await
+        {
+            return refusal;
+        }
         if self.wants_new_window
-            && !(tool == "keyboard_press_keys" && opens_start(value))
+            && !opening_start
+            && !for_start
             && let Some(open_before) = self.at_start.clone()
         {
             let target = match (tool, self.front) {
@@ -5366,6 +5418,7 @@ pub async fn run_as<M: Model, W: World>(
         acted_in: Vec::new(),
         front: None,
         front_left: false,
+        in_start: false,
         listed: None,
         at_start: None,
         wants_new_window: asks_for_a_new_window(objective),
@@ -6128,8 +6181,11 @@ pub async fn run_as<M: Model, W: World>(
                     // Keys after a refusal for a window not in front would land wherever the
                     // focus is (the desktop in planchet's run): refused until a window is put in
                     // front (BUG-130).
+                    // The key of Start goes to no window, so it is not held back (BUG-316).
                     "keyboard_press_keys" | "keyboard_type_text"
-                        if state.not_in_front && brief.offers("windows_activate") =>
+                        if state.not_in_front
+                            && brief.offers("windows_activate")
+                            && !call.arguments["keys"].as_str().is_some_and(opens_start) =>
                     {
                         let why = "the last act was refused because its window was not in front, and nothing \
                          has put a window in front since: keys now would go wherever the focus is.";
@@ -6667,11 +6723,17 @@ pub async fn run_as<M: Model, W: World>(
             // Which window an input act went to: the one the engine names in its report, or the one
             // the act named (BUG-085). An id only.
             if report["status"] == "completed" && INPUT_TOOLS.contains(&call.name.as_str()) {
+                let keys = call.arguments["keys"].as_str().unwrap_or_default();
+                // What goes to Start goes to no window of this objective, whichever window of Start
+                // takes it: the next key names none either (BUG-316).
+                let for_start = state.start_is_open() && KEY_TOOLS.contains(&call.name.as_str());
                 let went = report["window_id"]
                     .as_i64()
                     .or_else(|| call.arguments["window_id"].as_i64())
                     .or_else(|| call.arguments["window"].as_i64());
                 if let Some(window) = went
+                    && !for_start
+                    && !opens_start(keys)
                     && !state.acted_in.contains(&window)
                 {
                     state.acted_in.push(window);
@@ -6684,9 +6746,14 @@ pub async fn run_as<M: Model, W: World>(
                         state.front_left = false;
                     }
                 }
-                if call.name == "keyboard_press_keys"
-                    && call.arguments["keys"].as_str().is_some_and(changes_front)
-                {
+                let typed = call.arguments["text"].as_str().unwrap_or_default();
+                state.in_start = if opens_start(keys) {
+                    // Pressed again, it closes Start.
+                    !for_start
+                } else {
+                    for_start && !leaves_start(keys) && !typed.ends_with(['\n', '\r'])
+                };
+                if for_start || (call.name == "keyboard_press_keys" && changes_front(keys)) {
                     state.front = None;
                     state.front_left = true;
                 }
@@ -6705,6 +6772,7 @@ pub async fn run_as<M: Model, W: World>(
                     .flatten();
             } else if answered_ok(&report)
                 && (call.name == "windows_activate"
+                    || call.arguments["keys"].as_str().is_some_and(opens_start)
                     || (FRONTING_TOOLS.contains(&call.name.as_str())
                         && !KEY_TOOLS.contains(&call.name.as_str())))
             {
@@ -11690,6 +11758,93 @@ mod tests {
             ],
             "{report}"
         );
+    }
+
+    /// BUG-316 (Codex on #401): ctrl+esc opens Start, whose window changes while a name is typed;
+    /// the text and the Enter name no window, and the text is held back when a window this
+    /// objective knows is in front instead of Start. Escape ends it: the next key is for no window.
+    #[tokio::test]
+    async fn a_program_is_opened_from_start_and_nothing_is_typed_when_start_did_not_open() {
+        struct Shell {
+            opens: bool,
+            started: AtomicBool,
+            sent: Mutex<Vec<(String, Option<i64>)>>,
+        }
+        impl World for Shell {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "windows_list" => {
+                        let start = self.opens && self.started.load(Ordering::Relaxed);
+                        json!({ "status": "completed", "code": "ok",
+                            "foreground_window_id": if start { 90 } else { 57 },
+                            "foreground_process": if start { "SearchHost.exe" } else { "Casement.exe" },
+                            "windows": [{ "id": 57, "class": "Tauri", "process": "Casement.exe" }] })
+                    }
+                    "keyboard_press_keys" | "keyboard_type_text" => {
+                        let said = arguments["keys"].as_str().or(arguments["text"].as_str());
+                        let said = said.unwrap_or_default().to_owned();
+                        if opens_start(&said) {
+                            self.started.store(true, Ordering::Relaxed);
+                        }
+                        self.sent
+                            .lock()
+                            .unwrap()
+                            .push((said, arguments["window"].as_i64()));
+                        json!({ "status": "completed", "code": "ok", "window_id": 80 })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        for (opens, objective) in [
+            (true, "open a new window of Edge"),
+            (true, "open the calculator"),
+            (false, "open the calculator"),
+        ] {
+            let script = Script::of(vec![
+                Ok(vec![("windows_list", json!({}))]),
+                Ok(vec![("keyboard_press_keys", json!({ "keys": "ctrl+esc" }))]),
+                Ok(vec![("keyboard_type_text", json!({ "text": "edge" }))]),
+                Ok(vec![("keyboard_press_keys", json!({ "keys": "enter" }))]),
+                Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+            ]);
+            let shell = Shell {
+                opens,
+                started: AtomicBool::new(false),
+                sent: Mutex::new(Vec::new()),
+            };
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec![
+                        "windows_list".into(),
+                        "windows_activate".into(),
+                        "keyboard_press_keys".into(),
+                        "keyboard_type_text".into(),
+                    ]),
+                    ..Brief::default()
+                },
+                objective,
+                limits(),
+                "motus-exec-test",
+                &script,
+                &shell,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let sent = shell.sent.lock().unwrap().clone();
+            if opens {
+                let all = ["ctrl+esc", "edge", "enter"].map(|said| (said.to_owned(), None));
+                assert_eq!(sent, all, "{report}");
+            } else {
+                assert_eq!(sent, [("ctrl+esc".to_owned(), None)], "{report}");
+                assert_eq!(
+                    report["steps"][2]["code"], "window_not_foreground",
+                    "{report}"
+                );
+                assert_eq!(report["steps"][3]["code"], "activate_first", "{report}");
+            }
+        }
     }
 
     /// BUG-319: an address ending in a line break was pasted, no Enter was pressed, and the step
