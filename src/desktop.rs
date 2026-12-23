@@ -516,11 +516,13 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
     /// For an action that was carried out: the picture before, the picture after and the record
-    /// between them, each a `path` under the Motus data directory or an `error`.
+    /// between them, each a `path` under the Motus data directory or an `error`. The pictures are
+    /// covered and written after the act: until then the record says `pending` (BUG-318).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Value>,
     /// The video of the act, a path under the Motus data directory, when one was recorded: an
     /// operation names its recordings by it (BUG-167).
+    /// It is closed after the act; the evidence record says when it is, or why it was not kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recording: Option<String>,
     /// Why the act has no video when recording is on: the recorder did not start or its clip was
@@ -572,7 +574,7 @@ pub struct Desktop {
     /// The tick of each peer's last admitted capture.
     #[cfg(feature = "capture")]
     peer_captures: Mutex<std::collections::HashMap<String, u64>>,
-    recording_active: Arc<AtomicBool>,
+    recording_active: Arc<std::sync::atomic::AtomicUsize>,
     /// Serializes desktop-changing actions; held for an action's whole run.
     scheduler: Arc<tokio::sync::Mutex<()>>,
     journal: Mutex<Journal>,
@@ -673,7 +675,7 @@ impl Desktop {
             peer_capture_interval_ms: AtomicU64::new(capture::DEFAULT_PEER_INTERVAL_MS),
             #[cfg(feature = "capture")]
             peer_captures: Mutex::new(std::collections::HashMap::new()),
-            recording_active: Arc::new(AtomicBool::new(false)),
+            recording_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             scheduler: Arc::new(tokio::sync::Mutex::new(())),
             journal: Mutex::new(journal),
             steps,
@@ -938,7 +940,7 @@ impl Desktop {
         allow(dead_code, reason = "used by the tray while the MCP server runs")
     )]
     pub fn recording_active(&self) -> bool {
-        self.recording_active.load(Ordering::Acquire)
+        self.recording_active.load(Ordering::Acquire) > 0
     }
 
     #[cfg_attr(
@@ -1114,9 +1116,11 @@ impl Desktop {
         let started = Instant::now();
         let mut clip_path: Option<PathBuf> = None;
         let mut recording_error: Option<String> = None;
-        let mut recording_frames = 0u64;
+        // `None` while the clip is still being closed.
+        let mut recording_frames = Some(0u64);
+        let mut clip: Option<crate::evidence::Clip> = None;
         let mut person_before: Option<Value> = None;
-        let mut pictures: Option<(crate::evidence::Shots, Value, Option<Value>)> = None;
+        let mut pictures: Option<(Shots, Value, Option<Value>)> = None;
         // Only this task takes numbers, and only while it holds the scheduler turn.
         let next_generation = self.generation.load(Ordering::Acquire) + 1;
         // The person's input is counted from here, read before the desktop is found free: a key
@@ -1182,6 +1186,7 @@ impl Desktop {
                                 &path,
                                 self.recording_fps,
                                 Arc::clone(&self.recording_active),
+                                self.evidence.covers(),
                             ) {
                                 Ok(recorder) => Some(recorder),
                                 Err(e) => {
@@ -1231,10 +1236,10 @@ impl Desktop {
                         .evidence
                         .debug()
                         .then(|| crate::evidence::window_debug(target));
-                    let before = me.evidence.before(&stem, area, mark);
+                    let before = crate::evidence::Evidence::look(area, mark);
                     let report = me.execute(id, action, generation, epoch);
-                    let after = me.evidence.after(&stem, area, mark);
-                    let shots = crate::evidence::Shots {
+                    let after = crate::evidence::Evidence::look(area, mark);
+                    let shots = Shots {
                         stem,
                         before,
                         after,
@@ -1243,16 +1248,46 @@ impl Desktop {
                 })
                 .await;
                 if let Some(active) = recorder.take() {
-                    let (path, error, frames) = active.finish();
-                    clip_path = path;
-                    recording_error = error;
-                    recording_frames = frames;
-                    crate::recording::apply_retention(
-                        &self.recordings_dir,
+                    // The act does not wait for the frame being covered (BUG-318).
+                    active.stop(
+                        joined
+                            .as_ref()
+                            .ok()
+                            .and_then(|(_, shots, ..)| shots.after.as_ref().ok())
+                            .map(|look| Arc::clone(&look.frame)),
+                    );
+                    let path = active.path().to_path_buf();
+                    let failed = active.is_over();
+                    let (dir, days, mib) = (
+                        self.recordings_dir.clone(),
                         self.recording_max_age_days,
                         self.recording_max_total_mib,
-                        clip_path.as_deref(),
                     );
+                    let close = move || {
+                        let (path, error, frames) = active.finish();
+                        crate::recording::apply_retention(&dir, days, mib, path.as_deref());
+                        (path, error, frames)
+                    };
+                    if failed {
+                        let (path, error, frames) = close();
+                        clip_path = path;
+                        recording_error = error;
+                        recording_frames = Some(frames);
+                    } else {
+                        clip_path = Some(path);
+                        recording_frames = None;
+                        clip = Some(Box::new(move || {
+                            let (path, error, frames) = close();
+                            if let Some(why) = &error {
+                                tracing::warn!(error = %why, "the video of an act was not kept");
+                            }
+                            serde_json::json!({
+                                "path": path.map(|p| p.to_string_lossy().into_owned()),
+                                "error": error,
+                                "frames": frames,
+                            })
+                        }));
+                    }
                 }
                 drop(running);
                 #[cfg(feature = "server")]
@@ -1318,13 +1353,23 @@ impl Desktop {
                 });
             }
             let me = Arc::clone(self);
-            report.evidence =
-                tokio::task::spawn_blocking(move || me.evidence.record(&shots, record))
-                    .await
-                    .ok();
+            let kept = crate::evidence::Kept {
+                stem: shots.stem,
+                before: shots.before,
+                after: shots.after,
+                record,
+                clip: clip.take(),
+            };
+            report.evidence = tokio::task::spawn_blocking(move || me.evidence.keep(kept))
+                .await
+                .ok();
         }
-        let clip = clip_path.as_ref().map(|p| p.to_string_lossy().into_owned());
-        report.recording.clone_from(&clip);
+        if let Some(clip) = clip {
+            // The act left no pictures to write it with.
+            let _ = tokio::task::spawn_blocking(clip).await;
+        }
+        let recording = clip_path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        report.recording.clone_from(&recording);
         report.recording_error.clone_from(&recording_error);
         report.person_before.clone_from(&person_before);
         self.steps.append(&serde_json::json!({
@@ -1336,7 +1381,7 @@ impl Desktop {
             "status": format!("{:?}", report.status).to_ascii_lowercase(),
             "code": report.code,
             "elapsed_ms": report.elapsed_ms,
-            "recording_path": clip,
+            "recording_path": recording,
             "recording_frames": recording_frames,
             "start_gesture": report.start_gesture,
             "recording_error": recording_error,
@@ -2829,6 +2874,13 @@ struct Guard<'a> {
     epoch: u64,
     /// The number of the execution this guard watches.
     generation: u64,
+}
+
+/// The pictures taken around an act, not covered yet.
+struct Shots {
+    stem: String,
+    before: Result<crate::evidence::Look, String>,
+    after: Result<crate::evidence::Look, String>,
 }
 
 /// Marks the desktop as executing for as long as it lives.
