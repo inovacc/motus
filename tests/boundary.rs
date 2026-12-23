@@ -384,3 +384,38 @@ fn a_folder_is_itself_and_not_its_parent() {
     assert!(!same_folder(root, &root.join("src")));
     assert!(!same_folder(root, &root.join("no-such-folder")));
 }
+
+/// The most candidates one version has (operator, 2026-12-23: 0.3.6 had reached 58).
+const CANDIDATES_MOST: u32 = 10;
+
+/// Whether a version is a finished one, or a candidate from `-rc.1` to the last allowed.
+fn within_candidates(version: &str) -> bool {
+    match version.split_once('-') {
+        None => true,
+        Some((_, candidate)) => candidate
+            .strip_prefix("rc.")
+            .and_then(|number| number.parse::<u32>().ok())
+            .is_some_and(|number| (1..=CANDIDATES_MOST).contains(&number)),
+    }
+}
+
+#[test]
+fn a_version_has_at_most_ten_candidates() {
+    for (version, within) in [
+        ("0.4.0", true),
+        ("0.4.0-rc.1", true),
+        ("0.4.0-rc.10", true),
+        ("0.4.0-rc.11", false),
+        ("0.3.6-rc.58", false),
+        ("0.4.0-rc.0", false),
+        ("0.4.0-rc.", false),
+        ("0.4.0-", false),
+    ] {
+        assert_eq!(within_candidates(version), within, "{version}");
+    }
+    let now = env!("CARGO_PKG_VERSION");
+    assert!(
+        within_candidates(now),
+        "{now}: raise the number and start again at -rc.1 (CHANGELOG.md, how versions are counted)"
+    );
+}

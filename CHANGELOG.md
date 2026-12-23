@@ -8,6 +8,9 @@ repository carry one version, changed together in their `Cargo.toml` files. Whil
 - `z` goes up for fixes and for changes that break nothing;
 - `y` goes up for a new capability, or for any change that breaks a tool, a command, a configuration key or the
   stored data.
+- a version has at most ten candidates (`-rc.1` to `-rc.10`): the build after the tenth raises the number, by the two
+  rules above, and starts again at `-rc.1`. A test fails past the tenth. 0.3.6 reached 58 and is closed there; what it
+  gathered goes on as 0.4.0.
 
 A change that a user can notice goes under **Unreleased** in the pull request that makes it. A release moves
 those lines under its number and date, sets the version in the `Cargo.toml` files, and is tagged `vX.Y.Z` (an annotated tag whose message is
