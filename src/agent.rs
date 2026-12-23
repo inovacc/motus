@@ -315,22 +315,10 @@ fn reading_unsaid(code: &str, limits: &Limits, steps: &[Value]) -> bool {
 
 /// Whether a key only moves the caret or the selection. Tab moves the focus, which shows.
 fn moves_the_caret(keys: &str) -> bool {
-    let keys = keys.to_ascii_lowercase();
-    let mut parts = keys.split('+').map(str::trim).rev();
-    parts.next().is_some_and(|key| {
-        matches!(
-            key,
-            "up" | "down"
-                | "left"
-                | "right"
-                | "home"
-                | "end"
-                | "pageup"
-                | "pgup"
-                | "pagedown"
-                | "pgdn"
-        )
-    }) && parts.all(|held| matches!(held, "ctrl" | "shift"))
+    // The virtual keys from pageup to down: pageup, pagedown, end, home and the four arrows.
+    crate::keys::parse(keys).is_ok_and(|combo| {
+        (0x21..=0x28).contains(&combo.key) && !combo.modifiers.contains(&crate::keys::VK_MENU)
+    })
 }
 
 /// The most output tokens one model answer may take (src/tools.rs asks for it).
