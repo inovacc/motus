@@ -1031,6 +1031,137 @@ fn process_name(pid: u32) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// BUG-302: "after a period of Motus use I cannot click any element", Explorer above all. A folder
+    /// is clicked after each thing Motus does to put a window in front, and the test says after which
+    /// of them the click selects nothing, whether an Escape ends it, and what holds the mouse then.
+    #[test]
+    #[ignore = "desktop: opens a folder, clicks and types; run in the Windows test VM"]
+    fn a_folder_takes_a_click_after_each_way_motus_puts_a_window_in_front() {
+        use crate::input::{self, Button};
+        let pause = |ms: u64| std::thread::sleep(Duration::from_millis(ms));
+        let folder = std::env::temp_dir().join(format!("motus-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in ["one", "two", "three", "four"] {
+            std::fs::write(folder.join(format!("probe-{name}.txt")), name).unwrap();
+        }
+        let title = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let window_of = |matches: &dyn Fn(&WindowInfo) -> bool| {
+            for _ in 0..100 {
+                if let Some(found) = list_windows().unwrap().into_iter().find(|w| matches(w)) {
+                    return found.id;
+                }
+                pause(100);
+            }
+            panic!("the window did not open");
+        };
+        let mut explorer = std::process::Command::new("explorer.exe")
+            .arg(&folder)
+            .spawn()
+            .unwrap();
+        let shown = window_of(&|w| w.class == "CabinetWClass" && w.title.contains(&title));
+        let mut other = std::process::Command::new("charmap.exe").spawn().unwrap();
+        let other_pid = other.id();
+        let behind = window_of(&|w| w.pid == other_pid);
+        pause(1_500);
+
+        // Clicks a file as a person would and says whether it is the selected one after.
+        let click = |name: &str| -> bool {
+            let item = || {
+                crate::uia::elements_named(shown, &format!("probe-{name}"))
+                    .unwrap()
+                    .elements
+                    .into_iter()
+                    .find(|e| e.kind == "list_item" && e.position.is_some())
+            };
+            let Some([left, top, right, bottom]) = item().and_then(|e| e.position) else {
+                println!("  {name}: not on the screen");
+                return false;
+            };
+            input::move_to(left.midpoint(right), top.midpoint(bottom)).unwrap();
+            pause(60);
+            input::button(Button::Left, Press::Down).unwrap();
+            pause(60);
+            input::button(Button::Left, Press::Up).unwrap();
+            pause(500);
+            item().is_some_and(|e| e.selected == Some(true))
+        };
+        let tap = |vk: u16| {
+            input::key(vk, Press::Down).unwrap();
+            pause(20);
+            input::key(vk, Press::Up).unwrap();
+            pause(300);
+        };
+        let state = |when: &str| {
+            println!(
+                "  {when}: in front {:?}, folder's thread in a menu {:?}, capture {:?}",
+                foreground().map(|f| (f.id.0, f.process)),
+                read_menu(shown.hwnd()).map(|menu| menu.in_menu),
+                front_capture()
+            );
+        };
+
+        let mut deaf = Vec::new();
+        let mut check = |what: &str, act: &dyn Fn()| {
+            raise(shown).unwrap();
+            pause(300);
+            click("four");
+            act();
+            println!("{what}");
+            state("before the clicks");
+            let clicks = [click("one"), click("two"), click("three")];
+            state("after the clicks");
+            println!("  selected at each click: {clicks:?}");
+            if clicks != [true; 3] {
+                deaf.push(what.to_owned());
+                tap(0x1B);
+                println!("  after an Escape: {}", click("one"));
+            }
+        };
+        check("nothing", &|| {});
+        check("20 joined raises, one window and the other", &|| {
+            for _ in 0..20 {
+                raise_attached(behind.hwnd());
+                pause(60);
+                raise_attached(shown.hwnd());
+                pause(60);
+            }
+        });
+        check("a lone Alt with the folder in front", &|| tap(VK_MENU));
+        check("three lone Alts", &|| (0..3).for_each(|_| tap(VK_MENU)));
+        check("a lone Alt, then the other window and back", &|| {
+            tap(VK_MENU);
+            raise_attached(behind.hwnd());
+            pause(200);
+            tap(VK_MENU);
+            raise_attached(shown.hwnd());
+            pause(200);
+        });
+        check("a joined raise in the middle of an Alt", &|| {
+            input::key(VK_MENU, Press::Down).unwrap();
+            raise_attached(behind.hwnd());
+            input::key(VK_MENU, Press::Up).unwrap();
+            pause(200);
+            raise_attached(shown.hwnd());
+            pause(200);
+        });
+        check("a joined raise in the middle of a click", &|| {
+            input::button(Button::Left, Press::Down).unwrap();
+            raise_attached(behind.hwnd());
+            input::button(Button::Left, Press::Up).unwrap();
+            pause(200);
+            raise_attached(shown.hwnd());
+            pause(200);
+        });
+
+        let _ = other.kill();
+        let _ = other.wait();
+        let _ = explorer.wait();
+        let _ = post_close(shown);
+        pause(500);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(deaf.is_empty(), "no selection after: {deaf:?}");
+    }
+
     /// BUG-178: a popup menu whose owning window is the target, or owned with it, counts as the
     /// target's; a menu of another window (of the same program too), a window of another class,
     /// or a menu with no owner does not (Codex on #284).
