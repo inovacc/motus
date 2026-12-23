@@ -606,6 +606,14 @@ const FRONTING_TOOLS: [&str; 6] = [
     "control_drag",
 ];
 
+/// Whether `keys` opens Start, whatever window is in front (the Windows key itself is not available).
+fn opens_start(keys: &str) -> bool {
+    matches!(
+        keys.to_ascii_lowercase().replace(' ', "").as_str(),
+        "ctrl+esc" | "ctrl+escape"
+    )
+}
+
 /// Whether a key combination itself brings another window to the front: after it, the next key
 /// press names no window (BUG-045).
 fn changes_front(keys: &str) -> bool {
@@ -1367,7 +1375,7 @@ fn offered_by_definition() -> Vec<Value> {
              end: powershell (Windows PowerShell), pwsh (PowerShell 7), cmd (Command Prompt) or \
              terminal (Windows Terminal). The answer has the new window's id (window); with none, \
              list the windows. Then read that window and type into it. No command line is passed. Any other \
-             program (the calculator, a browser) is opened from Start: press win, type its name, \
+             program (the calculator, a browser) is opened from Start: press ctrl+esc, type its name, \
              press enter; never open a terminal on the way to it.",
             json!({
                 "name": { "type": "string", "enum": crate::program::KNOWN.iter().map(|(name, _)| *name).collect::<Vec<_>>() },
@@ -2702,7 +2710,10 @@ impl<W: World> Run<'_, W> {
                 ),
             });
         }
-        for (tool, call) in steps {
+        for (tool, mut call) in steps {
+            // Each names the window it is for: the click by what is under the point, the keys and
+            // the text by what is in front (BUG-324).
+            call["window"] = json!(window);
             let report = self.world.call(tool, call).await;
             if report["status"] != "completed" {
                 return report;
@@ -3196,7 +3207,9 @@ impl<W: World> Run<'_, W> {
         };
         let (at_x, at_y) = (x + (left + right) / 2, y + (top + bottom) / 2);
         let point =
-            json!({ "x": at_x, "y": at_y, "button": button, "idempotency_key": self.key() });
+            // Pressed only if this window is under the point at that moment: another program's
+            // window had opened over the page (BUG-324).
+            json!({ "x": at_x, "y": at_y, "button": button, "window": window, "idempotency_key": self.key() });
         let mut report = self.world.call(tool, point).await;
         if report["status"] == "completed" {
             // Where the click went, kept with the step, and the place a typing is compared with
@@ -3741,7 +3754,9 @@ impl<W: World> Run<'_, W> {
         // tab of the person's window, which is then in front (warden's 6e9b2a96).
         // Keys too: an Enter after a refused typing would still run in the person's window (Codex).
         // Where Motus cannot tell which window is in front, nothing is sent either.
+        // The key of Start is how a new window is asked for: it goes to no window (BUG-316).
         if self.wants_new_window
+            && !(tool == "keyboard_press_keys" && opens_start(value))
             && let Some(open_before) = self.at_start.clone()
         {
             let target = match (tool, self.front) {
@@ -3780,9 +3795,18 @@ impl<W: World> Run<'_, W> {
         if let Some(window) = closing {
             arguments["window"] = json!(window);
         }
-        // The window this objective put in front: another program there refuses the keys (BUG-045).
+        // The window this objective is working in: another program in front refuses the keys (BUG-045),
+        // also when it was reached by a reading or a click and never activated (BUG-324). A key that
+        // changes windows names only the one put in front, and the key of Start none (BUG-316).
+        let keys_for = if opens_start(value) {
+            None
+        } else if changes_front(value) {
+            self.front
+        } else {
+            self.typing_window()
+        };
         if tool == "keyboard_press_keys"
-            && let Some(window) = self.front
+            && let Some(window) = keys_for
         {
             arguments["window"] = json!(window);
         }
@@ -10602,6 +10626,29 @@ mod tests {
             report.get("typed_into_windows_open_before").is_none(),
             "{report}"
         );
+        // The key of Start is sent: it is the way to the new window (BUG-316).
+        let start = Script::of(vec![
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "ctrl+esc" }))]),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        let desk = Desk(Mutex::new(Vec::new()));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["windows_list".into(), "keyboard_press_keys".into()]),
+                ..Brief::default()
+            },
+            "open a new window of Edge",
+            limits(),
+            "motus-exec-test",
+            &start,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][1]["code"], "ok", "{report}");
+        assert!(desk.0.lock().unwrap().contains(&"keyboard_press_keys"));
         let (report, calls) = run("type cd in my terminal").await;
         assert_eq!(report["steps"][1]["code"], "ok", "{report}");
         assert!(calls.contains(&"keyboard_type_text"), "{calls:?}");
@@ -11571,6 +11618,78 @@ mod tests {
             .await;
             assert_eq!(report["code"], code, "{report}");
         }
+    }
+
+    /// BUG-324: the window of another program opened over the page while an objective worked; the
+    /// click by control fell on it, and the two ctrl+z after it went there too (0e75cd87). A click
+    /// on a control and a key name the window they are for, so the engine refuses them there.
+    /// ctrl+esc opens Start whatever is in front, so it names none (BUG-316).
+    #[tokio::test]
+    async fn a_click_on_a_control_and_the_keys_after_it_name_the_window_of_the_work() {
+        struct Page(Mutex<Vec<(&'static str, Value)>>);
+        impl World for Page {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                self.0.lock().unwrap().push((tool, arguments));
+                match tool {
+                    "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                        "window": { "client_origin": { "x": 100, "y": 200 } },
+                        "controls": [{ "selector": EDIT, "kind": "edit", "text": "seen",
+                            "position": { "left": 10, "top": 20, "right": 110, "bottom": 60 } }] }),
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![key("ctrl+z")]),
+            Ok(vec![(
+                "control_click",
+                json!({ "window_id": 7, "selector": EDIT }),
+            )]),
+            Ok(vec![key("ctrl+z")]),
+            Ok(vec![key("ctrl+esc")]),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        let desk = Page(Mutex::new(Vec::new()));
+        let mut many = limits();
+        many.max_model_calls = 10;
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "windows_inspect".into(),
+                    "control_click".into(),
+                    "keyboard_press_keys".into(),
+                ]),
+                ..Brief::default()
+            },
+            "undo it",
+            many,
+            "motus-exec-test",
+            &script,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let sent: Vec<(&str, Option<i64>)> = desk
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(tool, _)| matches!(*tool, "mouse_click" | "keyboard_press_keys"))
+            .map(|(tool, call)| (*tool, call["window"].as_i64()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("keyboard_press_keys", Some(7)),
+                ("mouse_click", Some(7)),
+                ("keyboard_press_keys", Some(7)),
+                ("keyboard_press_keys", None),
+            ],
+            "{report}"
+        );
     }
 
     /// BUG-319: an address ending in a line break was pasted, no Enter was pressed, and the step
@@ -12873,15 +12992,15 @@ mod tests {
                 // Step 0 found no map: Motus read the window itself and clicked (BUG-054).
                 (
                     "mouse_click",
-                    json!({ "x": 160, "y": 240, "button": "left", "idempotency_key": "motus-exec-test-s0" })
+                    json!({ "x": 160, "y": 240, "button": "left", "window": 7, "idempotency_key": "motus-exec-test-s0" })
                 ),
                 (
                     "mouse_click",
-                    json!({ "x": 160, "y": 240, "button": "left", "idempotency_key": "motus-exec-test-s2" })
+                    json!({ "x": 160, "y": 240, "button": "left", "window": 7, "idempotency_key": "motus-exec-test-s2" })
                 ),
                 (
                     "mouse_double_click",
-                    json!({ "x": 160, "y": 240, "button": "right", "idempotency_key": "motus-exec-test-s3" })
+                    json!({ "x": 160, "y": 240, "button": "right", "window": 7, "idempotency_key": "motus-exec-test-s3" })
                 ),
             ]
         );
