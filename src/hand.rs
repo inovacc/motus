@@ -98,7 +98,8 @@ impl Hand {
 
     /// Moves the pointer to (x, y) along a natural path.
     pub async fn move_to(&self, x: i32, y: i32, key: Option<String>) -> Value {
-        self.desktop.run(Action::Move { x, y }, key, caller()).await
+        let action = Action::Move { x, y, aim: None };
+        self.desktop.run(action, key, caller()).await
     }
 
     /// Moves to (x, y) and clicks once.
@@ -163,9 +164,14 @@ impl Hand {
 
     /// Wheel notches at (x, y): positive `dy` scrolls up, positive `dx` right.
     pub async fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32, key: Option<String>) -> Value {
-        self.desktop
-            .run(Action::Scroll { x, y, dx, dy }, key, caller())
-            .await
+        let action = Action::Scroll {
+            x,
+            y,
+            dx,
+            dy,
+            aim: None,
+        };
+        self.desktop.run(action, key, caller()).await
     }
 
     /// Presses `button` at `from`, moves to `to` and releases; the button is always released.
@@ -180,6 +186,7 @@ impl Hand {
             from,
             to,
             button: button.into(),
+            aim: None,
         };
         self.desktop.run(action, key, caller()).await
     }

@@ -122,6 +122,9 @@ pub enum Action {
     Move {
         x: i32,
         y: i32,
+        /// The top-level window the pointer is meant to go over: when another one is under the
+        /// destination, the pointer is not moved (`window_covered`, M-106).
+        aim: Option<i64>,
     },
     Click {
         x: i32,
@@ -147,11 +150,18 @@ pub enum Action {
         y: i32,
         dx: i32,
         dy: i32,
+        /// The top-level window the wheel is meant for: when the person's wheel routing would
+        /// give a notch to another one, it is not sent (`window_covered` for a window under the
+        /// point, `window_not_foreground` for a window in front; M-106, BUG-294).
+        aim: Option<i64>,
     },
     Drag {
         from: (i32, i32),
         to: (i32, i32),
         button: Button,
+        /// The top-level window the drag stays in: when another one is under the start or the
+        /// end, the button is not pressed (`window_covered`, M-106).
+        aim: Option<i64>,
     },
     Keys {
         combo: keys::Combo,
@@ -160,19 +170,12 @@ pub enum Action {
         window: Option<i64>,
     },
     /// Modifiers held across several taps, released in reverse order whatever happens.
-    HoldKeys {
-        sequence: keys::Sequence,
-    },
+    HoldKeys { sequence: keys::Sequence },
     /// Restore the window if minimized and put it in front (an id from `windows_list`). `by_name`
     /// says the id was found from a name, for the step history; neither is a title.
-    Activate {
-        window: i64,
-        by_name: bool,
-    },
+    Activate { window: i64, by_name: bool },
     /// Minimize the window (an id from `windows_list`).
-    Minimize {
-        window: i64,
-    },
+    Minimize { window: i64 },
     /// Maximize, restore or minimize the window and read the state back.
     SetState {
         window: i64,
@@ -184,14 +187,9 @@ pub enum Action {
         request: window_act::MoveRequest,
     },
     /// Ask the window to close (`WM_CLOSE` only) and wait up to 2 s for it to go.
-    Close {
-        window: i64,
-    },
+    Close { window: i64 },
     /// Put the window in or out of the always-on-top group.
-    SetTopmost {
-        window: i64,
-        topmost: bool,
-    },
+    SetTopmost { window: i64, topmost: bool },
     /// One act on a control of a window, by the selector the window's map gives, without the
     /// pointer.
     ControlAct {
@@ -272,7 +270,7 @@ impl Action {
     fn place(&self) -> Option<crate::sight::Place> {
         use crate::sight::Place;
         match self {
-            Self::Move { x, y } | Self::Click { x, y, .. } | Self::Scroll { x, y, .. } => {
+            Self::Move { x, y, .. } | Self::Click { x, y, .. } | Self::Scroll { x, y, .. } => {
                 Some(Place::Point(*x, *y))
             }
             Self::Drag { from, .. } => Some(Place::Point(from.0, from.1)),
@@ -295,7 +293,7 @@ impl Action {
     /// foreground window that receives them, and for a window act the monitor of that window.
     fn monitor(&self) -> Option<win32::Rect> {
         match self {
-            Self::Move { x, y } | Self::Click { x, y, .. } | Self::Scroll { x, y, .. } => {
+            Self::Move { x, y, .. } | Self::Click { x, y, .. } | Self::Scroll { x, y, .. } => {
                 win32::border::monitor_at(*x, *y)
             }
             Self::Drag { from, .. } => win32::border::monitor_at(from.0, from.1),
@@ -379,7 +377,7 @@ impl Action {
     /// Parameters useful for later review, deliberately excluding typed text and replay keys.
     fn audit_parameters(&self) -> Value {
         match self {
-            Self::Move { x, y } => serde_json::json!({"x": x, "y": y}),
+            Self::Move { x, y, aim } => serde_json::json!({"x": x, "y": y, "aim": aim}),
             Self::Click {
                 x,
                 y,
@@ -393,11 +391,16 @@ impl Action {
             Self::Type { text, .. } => {
                 serde_json::json!({"characters": text.chars().count(), "content_recorded": false})
             }
-            Self::Scroll { x, y, dx, dy } => {
-                serde_json::json!({"x": x, "y": y, "dx": dx, "dy": dy})
+            Self::Scroll { x, y, dx, dy, aim } => {
+                serde_json::json!({"x": x, "y": y, "dx": dx, "dy": dy, "aim": aim})
             }
-            Self::Drag { from, to, button } => {
-                serde_json::json!({"from": from, "to": to, "button": format!("{button:?}")})
+            Self::Drag {
+                from,
+                to,
+                button,
+                aim,
+            } => {
+                serde_json::json!({"from": from, "to": to, "button": format!("{button:?}"), "aim": aim})
             }
             Self::Keys { combo, .. } => serde_json::json!({"keys": combo.label}),
             Self::HoldKeys { sequence } => {
@@ -1416,7 +1419,7 @@ impl Desktop {
     fn execute_under(&self, operation_id: String, action: Action, guard: Guard<'_>) -> Report {
         let kind = action.kind();
         let result = match action {
-            Action::Move { x, y } => self.do_move(&guard, x, y).map(|at| (at, None)),
+            Action::Move { x, y, aim } => self.move_aimed(&guard, x, y, aim).map(|at| (at, None)),
             Action::Click {
                 x,
                 y,
@@ -1431,8 +1434,13 @@ impl Desktop {
                 Ok(()) => return self.do_type(&guard, &operation_id, &text),
                 Err(stop) => Err(stop),
             },
-            Action::Scroll { x, y, dx, dy } => self.do_scroll(&guard, x, y, dx, dy),
-            Action::Drag { from, to, button } => self.do_drag(&guard, from, to, button),
+            Action::Scroll { x, y, dx, dy, aim } => self.do_scroll(&guard, x, y, dx, dy, aim),
+            Action::Drag {
+                from,
+                to,
+                button,
+                aim,
+            } => self.do_drag(&guard, from, to, button, aim),
             Action::Keys { combo, window } => self.do_keys(&guard, &combo, window),
             Action::HoldKeys { sequence } => {
                 return self.do_hold_keys(&guard, &operation_id, &sequence);
@@ -1504,6 +1512,22 @@ impl Desktop {
                 ..blank(&operation_id, kind, Status::Refused, Some(detail))
             },
         }
+    }
+
+    /// A pointer move meant for window `aim`: with another window under the destination the
+    /// pointer stays where it is (M-106). With no aim, [`Self::do_move`] as it is.
+    fn move_aimed(
+        &self,
+        guard: &Guard<'_>,
+        x: i32,
+        y: i32,
+        aim: Option<i64>,
+    ) -> Result<(i32, i32), Stop> {
+        if aim.is_some() {
+            on_screen(x, y)?;
+            under_point(aim, (x, y), || "the pointer was not moved".to_owned())?;
+        }
+        self.do_move(guard, x, y)
     }
 
     fn do_move(&self, guard: &Guard<'_>, x: i32, y: i32) -> Result<(i32, i32), Stop> {
@@ -1586,7 +1610,8 @@ impl Desktop {
     }
 
     /// Moves to the point, then turns the wheel one notch at a time, in short bursts that
-    /// speed up the way a finger does, pausing between bursts.
+    /// speed up the way a finger does, pausing between bursts. With `aim`, each notch goes only
+    /// while the person's wheel routing gives it to that window (M-106, BUG-294).
     fn do_scroll(
         &self,
         guard: &Guard<'_>,
@@ -1594,11 +1619,30 @@ impl Desktop {
         y: i32,
         dx: i32,
         dy: i32,
+        aim: Option<i64>,
     ) -> Result<((i32, i32), Option<String>), Stop> {
         if dx.abs() > MAX_NOTCHES || dy.abs() > MAX_NOTCHES {
             return Err(Stop::Os(format!(
                 "at most {MAX_NOTCHES} notches per call in each direction"
             )));
+        }
+        // Which window Windows gives the wheel to is a setting of the person, read before every
+        // notch and never assumed or kept: a setting changed between two notches is followed. With
+        // no aim it is not read and nothing is compared.
+        let may_turn = |at: (i32, i32), sent: i32| -> Result<(), Stop> {
+            if aim.is_none() {
+                return Ok(());
+            }
+            wheel_goes_to(
+                input::wheel_routing(),
+                || under_point(aim, at, || wheel_sent(sent)),
+                || in_front_for(aim, &WHEEL, &wheel_sent(sent)),
+            )
+        };
+        if aim.is_some() {
+            // Before the pointer leaves: a refusal here moves nothing.
+            on_screen(x, y)?;
+            may_turn((x, y), 0)?;
         }
         let at = self.do_move(guard, x, y)?;
         let mut rng = Rng::from_entropy();
@@ -1615,6 +1659,9 @@ impl Desktop {
                     });
                 }
                 guard.check(Some(at), sent > 0)?;
+                // Read again just before each notch: a window that came over the point, or took
+                // the front, between two notches receives none (BUG-294).
+                may_turn(at, sent)?;
                 input::wheel(120 * count.signum(), horizontal).map_err(Stop::os)?;
                 sent += 1;
                 burst += 1;
@@ -1633,12 +1680,15 @@ impl Desktop {
 
     /// Presses at `from`, moves with the same human motion as a pointer move, releases at
     /// `to`. The button is always released, whatever stops the drag, because Motus pressed it.
+    /// With `aim`, nothing is pressed while another window is under the start or the end, and
+    /// the end is read again before the release (M-106).
     fn do_drag(
         &self,
         guard: &Guard<'_>,
         from: (i32, i32),
         to: (i32, i32),
         button: Button,
+        aim: Option<i64>,
     ) -> Result<((i32, i32), Option<String>), Stop> {
         let screen = win32::virtual_screen();
         if !screen.contains(to.0, to.1) {
@@ -1654,11 +1704,24 @@ impl Desktop {
             });
         }
         guard.check(Some(start), false)?;
+        // What is under the start and under the end, read just before the press: a drag meant
+        // for one window neither picks up from nor drops on another (M-106).
+        for point in [start, to] {
+            under_point(aim, point, || "nothing was pressed".to_owned())?;
+        }
         input::button(button, Press::Down).map_err(Stop::os)?;
         let carried = (|| {
             guard.wait(rng.range(90.0, 180.0) as u64, Some(start), true)?;
             let end = self.do_move(guard, to.0, to.1)?;
             guard.wait(rng.range(70.0, 150.0) as u64, Some(end), true)?;
+            // The end again, before the release. The button Motus pressed is let go either way;
+            // the refusal says where.
+            under_point(aim, end, || {
+                format!(
+                    "the button was pressed at ({}, {}) and let go at ({}, {})",
+                    start.0, start.1, end.0, end.1
+                )
+            })?;
             Ok(end)
         })();
         let up = input::button(button, Press::Up);
@@ -2098,6 +2161,33 @@ fn front_moved(target: Option<(i64, u32)>, now: Option<(i64, u32)>) -> bool {
 /// window that has closed refuses as closed (BUG-045 for keys, BUG-284 for a text). `None`: no
 /// comparison.
 fn expected_in_front(window: Option<i64>) -> Result<(), Stop> {
+    in_front_for(window, &KEYS, "nothing was sent")
+}
+
+/// How a refusal names the input that was held back: keys, or the wheel (M-106).
+struct Held {
+    /// "the keys were", before "for window N".
+    were: &'static str,
+    /// The act to do again, at the start of a sentence and inside one.
+    again_first: &'static str,
+    again: &'static str,
+}
+
+const KEYS: Held = Held {
+    were: "the keys were",
+    again_first: "Press",
+    again: "press",
+};
+
+const WHEEL: Held = Held {
+    were: "the wheel was",
+    again_first: "Scroll",
+    again: "scroll",
+};
+
+/// The front-window test of [`expected_in_front`] for the input `held` names; `sent` says what
+/// already went ("nothing was sent").
+fn in_front_for(window: Option<i64>, held: &Held, sent: &str) -> Result<(), Stop> {
     let Some(expected) = window else {
         return Ok(());
     };
@@ -2112,7 +2202,7 @@ fn expected_in_front(window: Option<i64>) -> Result<(), Stop> {
             } else {
                 crate::code::WINDOW_NOT_FOREGROUND
             },
-            detail: not_in_front_detail(expected, closed, now.as_ref()),
+            detail: front_detail(held, sent, expected, closed, now.as_ref()),
         });
     }
     Ok(())
@@ -2120,37 +2210,51 @@ fn expected_in_front(window: Option<i64>) -> Result<(), Stop> {
 
 /// Why a key press was refused: the window it was for and the one in front, by id, and the
 /// process name of the one in front; never a title.
+#[cfg(test)]
 fn not_in_front_detail(
     expected: i64,
     closed: bool,
     now: Option<&win32::window::Foreground>,
 ) -> String {
+    front_detail(&KEYS, "nothing was sent", expected, closed, now)
+}
+
+/// [`not_in_front_detail`] for the input `held` names, with what already went in `sent`.
+fn front_detail(
+    held: &Held,
+    sent: &str,
+    expected: i64,
+    closed: bool,
+    now: Option<&win32::window::Foreground>,
+) -> String {
+    let Held {
+        were,
+        again_first,
+        again,
+    } = held;
     // BUG-149: a window that has closed reads pid 0, so the rule compared ids and the detail said
     // "another program" for a dialog of the same program that Enter had just closed.
     if closed {
         return match now {
             Some(f) => format!(
-                "the keys were for window {expected}, which has closed; window {} ({}) is in front: \
-                 nothing was sent. Press again aimed at the window you mean (windows_activate it first)",
+                "{were} for window {expected}, which has closed; window {} ({}) is in front: \
+                 {sent}. {again_first} again aimed at the window you mean (windows_activate it first)",
                 f.id.0,
                 f.process.as_deref().unwrap_or("unknown program")
             ),
             None => format!(
-                "the keys were for window {expected}, which has closed, and no window is in front: \
-                 nothing was sent"
+                "{were} for window {expected}, which has closed, and no window is in front: {sent}"
             ),
         };
     }
     match now {
         Some(f) => format!(
-            "the keys were for window {expected}, and window {} ({}) of another program is in front: \
-             nothing was sent. Bring window {expected} to the front (windows_activate), then press again",
+            "{were} for window {expected}, and window {} ({}) of another program is in front: \
+             {sent}. Bring window {expected} to the front (windows_activate), then {again} again",
             f.id.0,
             f.process.as_deref().unwrap_or("unknown program")
         ),
-        None => format!(
-            "the keys were for window {expected}, and no window is in front: nothing was sent"
-        ),
+        None => format!("{were} for window {expected}, and no window is in front: {sent}"),
     }
 }
 
@@ -2365,6 +2469,24 @@ fn aimed(
     under: impl FnOnce() -> Option<String>,
     pressed: u8,
 ) -> Result<(), Stop> {
+    covered(aim, belongs, under, |window| {
+        if pressed == 0 {
+            "nothing was clicked".to_owned()
+        } else {
+            format!("{pressed} press went to window {window}, the next was not sent")
+        }
+    })
+}
+
+/// The test of [`aimed`] for any pointer act (a click, a wheel notch, a drag, a pointer move):
+/// with an aim, refused as `window_covered` when what is under the point does not belong to that
+/// window. `sent` says, given the window, what of the act already went ("nothing was clicked").
+fn covered(
+    aim: Option<i64>,
+    belongs: impl FnOnce(i64) -> bool,
+    under: impl FnOnce() -> Option<String>,
+    sent: impl FnOnce(i64) -> String,
+) -> Result<(), Stop> {
     match aim {
         Some(window) if !belongs(window) => Err(Stop::Refused {
             code: crate::code::WINDOW_COVERED,
@@ -2373,14 +2495,62 @@ fn aimed(
                  {window} in front, or close what covers it, and read it again",
                 // What covers it, so the model can act on it (BUG-164); never its title.
                 under().unwrap_or_else(|| "another window".to_owned()),
-                if pressed == 0 {
-                    "nothing was clicked".to_owned()
-                } else {
-                    format!("{pressed} press went to window {window}, the next was not sent")
-                }
+                sent(window)
             ),
         }),
         _ => Ok(()),
+    }
+}
+
+/// [`covered`] read from the desktop at `at`, now.
+fn under_point(
+    aim: Option<i64>,
+    at: (i32, i32),
+    sent: impl FnOnce() -> String,
+) -> Result<(), Stop> {
+    covered(
+        aim,
+        |w| win32::window::point_belongs_to(at.0, at.1, win32::window::WindowId(w)),
+        || win32::window::root_at(at.0, at.1).and_then(covering_brief),
+        |_| sent(),
+    )
+}
+
+/// The point is on the virtual desktop, or the failure a pointer move gives for one that is not.
+fn on_screen(x: i32, y: i32) -> Result<(), Stop> {
+    let screen = win32::virtual_screen();
+    if screen.contains(x, y) {
+        Ok(())
+    } else {
+        Err(Stop::Os(out_of_screen(x, y, &screen)))
+    }
+}
+
+/// What a refused wheel turn says already went: `sent` notches of this call.
+fn wheel_sent(sent: i32) -> String {
+    match sent {
+        0 => "nothing was sent".to_owned(),
+        1 => "1 notch was sent, the next was not".to_owned(),
+        n => format!("{n} notches were sent, the next was not"),
+    }
+}
+
+/// Whether a wheel notch meant for a window may go, by the person's wheel routing (M-106): with
+/// the wheel given to the window under the pointer, the test under the point; given to the window
+/// with the focus, the test of the front window; with the hybrid or a value not known here, both.
+fn wheel_goes_to(
+    routing: input::WheelRouting,
+    under: impl FnOnce() -> Result<(), Stop>,
+    front: impl FnOnce() -> Result<(), Stop>,
+) -> Result<(), Stop> {
+    use win32::input::WheelRouting;
+    match routing {
+        WheelRouting::MousePosition => under(),
+        WheelRouting::Focus => front(),
+        WheelRouting::Hybrid | WheelRouting::Unknown(_) => {
+            under()?;
+            front()
+        }
     }
 }
 
@@ -2423,7 +2593,12 @@ mod aim_tests {
             hold_ms: 0,
         };
         assert_eq!(click.clicked_at(), Some((4, 5)));
-        assert_eq!(Action::Move { x: 4, y: 5 }.clicked_at(), None);
+        let moved = Action::Move {
+            x: 4,
+            y: 5,
+            aim: None,
+        };
+        assert_eq!(moved.clicked_at(), None);
     }
 
     /// BUG-164: a covering window is named by id, class, program and title length, never by its
@@ -2513,6 +2688,138 @@ mod aim_tests {
             }
             _ => panic!("the second press must be refused"),
         }
+    }
+
+    /// M-106: a wheel notch, a drag and a pointer move meant for a window are refused like a
+    /// click when another window is under the point, in their own words and never a click's.
+    #[test]
+    fn a_wheel_a_drag_and_a_move_meant_for_a_window_go_only_on_it() {
+        let on = |w: i64| move |aim: i64| aim == w;
+        let cover = || Some("window 9 (class Chrome_WidgetWin_1, chrome.exe)".to_owned());
+        for said in [
+            wheel_sent(0),
+            "nothing was pressed".to_owned(),
+            "the pointer was not moved".to_owned(),
+        ] {
+            // No aim: no comparison, whatever is under the point. The aim under it: sent.
+            assert!(covered(None, |_| false, || None, |_| said.clone()).is_ok());
+            assert!(covered(Some(7), on(7), || None, |_| said.clone()).is_ok());
+            match covered(Some(7), on(9), cover, |_| said.clone()) {
+                Err(Stop::Refused { code, detail }) => {
+                    assert_eq!(code, "window_covered");
+                    assert_eq!(
+                        detail,
+                        format!(
+                            "window 9 (class Chrome_WidgetWin_1, chrome.exe) is under the point \
+                             meant for window 7: {said}; bring window 7 in front, or close what \
+                             covers it, and read it again"
+                        )
+                    );
+                    assert!(!detail.contains("click"), "{detail}");
+                }
+                _ => panic!("another window under the point must refuse: {said}"),
+            }
+        }
+        // A window that came over the point between two notches: what went is counted.
+        assert_eq!(wheel_sent(0), "nothing was sent");
+        assert_eq!(wheel_sent(1), "1 notch was sent, the next was not");
+        assert_eq!(wheel_sent(4), "4 notches were sent, the next was not");
+    }
+
+    /// M-106: which test a wheel notch gets follows the person's wheel routing: under the pointer
+    /// (2), the front window (0), and both for the hybrid (1) or a value not known.
+    #[test]
+    fn a_wheel_notch_is_tested_by_the_wheel_routing_of_the_person() {
+        use std::cell::Cell;
+        use win32::input::WheelRouting;
+        let stop = |code: &'static str| Stop::Refused {
+            code,
+            detail: String::new(),
+        };
+        // What each routing answers for (under passes, front passes), and which tests it ran.
+        let ask = |routing: WheelRouting, under_ok: bool, front_ok: bool| {
+            let (ran_under, ran_front) = (Cell::new(false), Cell::new(false));
+            let answer = wheel_goes_to(
+                routing,
+                || {
+                    ran_under.set(true);
+                    if under_ok {
+                        Ok(())
+                    } else {
+                        Err(stop("window_covered"))
+                    }
+                },
+                || {
+                    ran_front.set(true);
+                    if front_ok {
+                        Ok(())
+                    } else {
+                        Err(stop("window_not_foreground"))
+                    }
+                },
+            );
+            let code = match answer {
+                Ok(()) => "ok",
+                Err(Stop::Refused { code, .. }) => code,
+                Err(_) => "other",
+            };
+            (code, ran_under.get(), ran_front.get())
+        };
+        // Under the pointer: only that test, whatever is in front.
+        let at = WheelRouting::MousePosition;
+        assert_eq!(ask(at, true, true), ("ok", true, false));
+        assert_eq!(ask(at, true, false), ("ok", true, false));
+        assert_eq!(ask(at, false, true), ("window_covered", true, false));
+        assert_eq!(ask(at, false, false), ("window_covered", true, false));
+        // The focus: only the front window, whatever is under the pointer.
+        let focus = WheelRouting::Focus;
+        assert_eq!(ask(focus, true, true), ("ok", false, true));
+        assert_eq!(ask(focus, false, true), ("ok", false, true));
+        assert_eq!(
+            ask(focus, true, false),
+            ("window_not_foreground", false, true)
+        );
+        assert_eq!(
+            ask(focus, false, false),
+            ("window_not_foreground", false, true)
+        );
+        // The hybrid, a value not known, and a setting Windows did not give: both must pass.
+        for both in [
+            WheelRouting::Hybrid,
+            WheelRouting::Unknown(3),
+            WheelRouting::Unknown(u32::MAX),
+        ] {
+            assert_eq!(ask(both, true, true), ("ok", true, true));
+            assert_eq!(
+                ask(both, true, false),
+                ("window_not_foreground", true, true)
+            );
+            assert_eq!(ask(both, false, true), ("window_covered", true, false));
+            assert_eq!(ask(both, false, false), ("window_covered", true, false));
+        }
+    }
+
+    /// M-106: a wheel refused by the front window says "the wheel", never "the keys", with ids
+    /// and the process only.
+    #[test]
+    fn a_wheel_refused_by_the_front_window_is_told_as_a_wheel() {
+        let to = win32::window::Foreground {
+            id: win32::window::WindowId(9),
+            pid: 4,
+            process: Some("chrome.exe".into()),
+            menu_owner: None,
+        };
+        let told = front_detail(&WHEEL, &wheel_sent(2), 7, false, Some(&to));
+        assert_eq!(
+            told,
+            "the wheel was for window 7, and window 9 (chrome.exe) of another program is in \
+             front: 2 notches were sent, the next was not. Bring window 7 to the front \
+             (windows_activate), then scroll again"
+        );
+        assert!(!told.contains("keys"), "{told}");
+        let closed = front_detail(&WHEEL, &wheel_sent(0), 7, true, Some(&to));
+        assert!(closed.starts_with("the wheel was for window 7, which has closed"));
+        assert!(closed.contains("Scroll again aimed"), "{closed}");
     }
 }
 

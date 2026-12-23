@@ -7086,7 +7086,11 @@ fn text_report(read: Result<(Vec<win32::ocr::Line>, bool), win32::ocr::OcrError>
 pub(crate) async fn mouse_move(d: &Arc<Desktop>, caller: &Caller, p: PointArgs) -> ToolOutcome {
     let report = d
         .run(
-            Action::Move { x: p.x, y: p.y },
+            Action::Move {
+                x: p.x,
+                y: p.y,
+                aim: p.window,
+            },
             p.idempotency_key,
             caller.clone(),
         )
@@ -7198,6 +7202,7 @@ pub(crate) async fn mouse_scroll(d: &Arc<Desktop>, caller: &Caller, s: ScrollArg
         y: s.y,
         dx,
         dy,
+        aim: s.window,
     };
     ToolOutcome::of(d.run(action, s.idempotency_key, caller.clone()).await)
 }
@@ -7207,6 +7212,7 @@ pub(crate) async fn mouse_drag(d: &Arc<Desktop>, caller: &Caller, drag: DragArgs
         from: (drag.from_x, drag.from_y),
         to: (drag.to_x, drag.to_y),
         button: button(drag.button),
+        aim: drag.window,
     };
     ToolOutcome::of(d.run(action, drag.idempotency_key, caller.clone()).await)
 }
