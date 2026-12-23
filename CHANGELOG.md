@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- When an objective saves a picture that is the very same as one it saved before, it is told so, and its step names that file (BUG-315).
 - Tab, or any key that puts the focus on another control, counts as an act that changed something: the focus outline is too small for the picture, and four of them ended the run (BUG-311).
 - The report after each objective names every file a picture was saved to, whatever the summary says (BUG-312).
 - An ordinary word after "token:" in an answer is kept; before, it came back as withheld. A password that is an ordinary word is withheld as before (BUG-310).

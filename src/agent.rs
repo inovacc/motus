@@ -1683,6 +1683,8 @@ struct Run<'a, W> {
     /// The focus after the last key, as its report gave it; none once anything else acted
     /// (BUG-311). Kept for the run only: a control's name is screen content.
     focus: Option<Value>,
+    /// Each picture this run saved: its file and its fingerprint (BUG-315).
+    saved: Vec<(String, String)>,
     /// The hash of the picture and the answer of each `screen_ask` (window, question) in this run.
     asked: BTreeMap<(i64, String), (String, String)>,
     /// The window and question of the last `screen_ask` of this run: `fresh` alone asks it again
@@ -5279,6 +5281,7 @@ pub async fn run_as<M: Model, W: World>(
         looks: BTreeMap::new(),
         before_acts: BTreeMap::new(),
         focus: None,
+        saved: Vec::new(),
         asked: BTreeMap::new(),
         last_ask: None,
         pending_ask: None,
@@ -5795,13 +5798,32 @@ pub async fn run_as<M: Model, W: World>(
                                 }
                                 let report = world.call("screen_capture", look).await;
                                 let saved = report["code"] == "ok";
+                                // Two pictures of a moment that did not change are told as such:
+                                // the summary called one "still working" and the other "after"
+                                // (BUG-315).
+                                let same_as =
+                                    report["hash"].as_str().filter(|_| saved).and_then(|hash| {
+                                        let same = state
+                                            .saved
+                                            .iter()
+                                            .rev()
+                                            .find(|(_, before)| before == hash)
+                                            .map(|(file, _)| file.clone());
+                                        state.saved.push((path.to_owned(), hash.to_owned()));
+                                        same
+                                    });
                                 // Only the path and the outcome: the picture is not returned.
                                 json!({
                                     "status": if saved { "completed" } else { "failed" },
                                     "code": report["code"].as_str().unwrap_or("failed"),
                                     "path": if saved { json!(path) } else { Value::Null },
                                     "grid": report["grid"],
-                                    "detail": if saved {
+                                    "same_picture_as": same_as,
+                                    "detail": if let Some(before) = &same_as {
+                                        format!(
+                                            "saved, and it is the very same picture as {before}: what it shows had not changed, so do not describe the two as different"
+                                        )
+                                    } else if saved {
                                         "saved; the picture went to no model".to_owned()
                                     } else {
                                         report["detail"].as_str().unwrap_or("not saved").to_owned()
@@ -6696,6 +6718,9 @@ pub async fn run_as<M: Model, W: World>(
             // the disk whatever the summary says (BUG-312).
             if call.name == "screen_save" && report["path"].is_string() {
                 step["saved_to"] = report["path"].clone();
+                if report["same_picture_as"].is_string() {
+                    step["same_picture_as"] = report["same_picture_as"].clone();
+                }
             }
             // Which windows the list gave, by id only (a title is screen content): a later step that
             // names a window can be checked against it (BUG-105).
@@ -11319,6 +11344,67 @@ mod tests {
             "{report}"
         );
         assert!(!told.contains("PNGBYTES"), "{told}");
+    }
+
+    /// BUG-315: a summary called one saved picture "still working" and the next "after the answers",
+    /// and both files were the same picture (87e17035). The objective is told so as it saves.
+    #[tokio::test]
+    async fn a_saved_picture_equal_to_an_earlier_one_is_told_as_the_same() {
+        /// The window changes only before the third picture.
+        struct Camera(Mutex<usize>);
+        impl World for Camera {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                let mut taken = self.0.lock().unwrap();
+                *taken += 1;
+                let hash = if *taken == 3 { "h2" } else { "h1" };
+                json!({ "status": "completed", "code": "ok", "hash": hash })
+            }
+        }
+        let save = |file: &str| {
+            Ok(vec![(
+                "screen_save",
+                json!({ "window": 7, "path": format!(r"C:\shots\{file}.png") }),
+            )])
+        };
+        let script = Script::of(vec![
+            save("a"),
+            save("b"),
+            save("c"),
+            save("d"),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["screen_save".into()]),
+                ..Brief::default()
+            },
+            r"save C:\shots\a.png, C:\shots\b.png, C:\shots\c.png and C:\shots\d.png",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Camera(Mutex::new(0)),
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let same: Vec<&Value> = (0..4)
+            .map(|n| &report["steps"][n]["same_picture_as"])
+            .collect();
+        assert_eq!(
+            same,
+            [
+                &Value::Null,
+                &json!(r"C:\shots\a.png"),
+                &Value::Null,
+                &json!(r"C:\shots\b.png"),
+            ],
+            "{report}"
+        );
+        let told = script.seen.lock().unwrap()[2].last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(told.contains("the very same picture as"), "{told}");
     }
 
     /// BUG-175: screen true asks about the whole desktop: the capture names no window, and an
