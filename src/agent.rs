@@ -3566,11 +3566,17 @@ impl<W: World> Run<'_, W> {
             }
             remember_programs(&mut self.programs, &listed);
         }
-        Ok(self
-            .programs
-            .get(&window)
-            .filter(|program| holds_tabs(program))
-            .cloned())
+        // A window the list leaves out (hidden, on another virtual desktop, closed) or whose program
+        // Windows does not name can be a browser all the same (Codex).
+        match self.programs.get(&window) {
+            None => Err(refused(
+                "not_own_window",
+                format!(
+                    "window {window} is not in the list of open windows now, or its program is not known, so Motus cannot tell whether it holds the person's tabs: nothing was closed"
+                ),
+            )),
+            Some(program) => Ok(holds_tabs(program).then(|| program.clone())),
+        }
     }
 
     /// The refusal when `keys` would close the person's tabs in the window in front; else the window
@@ -7925,6 +7931,8 @@ mod tests {
         inspect_code: &'static str,
         /// The inspected window is gone once an act has been made (a dialog OK closed).
         closes: bool,
+        /// The windows a list answers with.
+        windows: Value,
     }
 
     impl Desk {
@@ -7936,6 +7944,7 @@ mod tests {
                 act_code: "ok",
                 inspect_code: "ok",
                 closes: false,
+                windows: json!([]),
             }
         }
         fn acts(&self) -> usize {
@@ -7988,7 +7997,7 @@ mod tests {
                         "start_gesture": "zigzag", "recording_error": "no recorder",
                         "person_before": { "began_ms_ago": 60_000, "last_ms_ago": 9_000, "mouse": true, "keyboard": false } })
                 }
-                _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
+                _ => json!({ "status": "completed", "code": "ok", "windows": self.windows }),
             }
         }
     }
@@ -9279,7 +9288,10 @@ mod tests {
                 Ok(vec![("give_up", json!({ "reason": "done looking" }))]),
             ]);
             async move {
-                let desk = Desk::new();
+                let desk = Desk {
+                    windows: json!([{ "id": 8, "process": "notepad.exe" }]),
+                    ..Desk::new()
+                };
                 let report = run_as(
                     brief,
                     "minimize and close",
@@ -9375,8 +9387,8 @@ mod tests {
     /// tool or by keys, only when `program_start` of the same run opened it.
     #[tokio::test]
     async fn a_window_with_the_persons_tabs_is_not_closed_by_any_tool() {
-        /// Windows 1 to 3 and 5 are open; 4, a browser, appears with the second list. A program
-        /// that is started answers window 5.
+        /// Windows 1 to 3, 5 and 6 are open, 6 of a program Windows does not name; 4, a browser,
+        /// appears with the second list. A program that is started answers window 5.
         struct Screen {
             front: i64,
             lists: Mutex<usize>,
@@ -9404,6 +9416,7 @@ mod tests {
                     json!({ "id": 2, "process": "WindowsTerminal.exe" }),
                     json!({ "id": 3, "process": "notepad.exe" }),
                     json!({ "id": 5, "process": "WindowsTerminal.exe" }),
+                    json!({ "id": 6, "process": null }),
                 ];
                 if *lists > 1 {
                     windows.push(json!({ "id": 4, "process": "chrome.exe" }));
@@ -9481,6 +9494,10 @@ mod tests {
         assert_eq!(run(1, LISTED, false, close(4)).await, kept, "seen later");
         assert_eq!(run(1, &[], false, close(1)).await, kept, "never listed");
         assert_eq!(run(1, &[], true, close(1)).await, kept, "the list failed");
+        // Not knowing is no permission: a program without a name, a window the list leaves out.
+        assert_eq!(run(6, LISTED, false, close(6)).await, kept, "no name");
+        assert_eq!(run(6, LISTED, false, keys("ctrl+w")).await, kept, "no name");
+        assert_eq!(run(1, LISTED, false, close(9)).await, kept, "not listed");
         // The same terminal window, not started by the run and started by it.
         assert_eq!(run(5, LISTED, false, close(5)).await, kept, "not its own");
         assert_eq!(run(5, STARTED, false, close(5)).await, went, "its own");
