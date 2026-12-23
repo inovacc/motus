@@ -1054,12 +1054,20 @@ mod tests {
             }
             panic!("the window did not open");
         };
+        use std::process::Stdio;
+        // No output: a child that keeps the test's own output open keeps its log open too.
         let mut explorer = std::process::Command::new("explorer.exe")
             .arg(&folder)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let shown = window_of(&|w| w.class == "CabinetWClass" && w.title.contains(&title));
-        let mut other = std::process::Command::new("charmap.exe").spawn().unwrap();
+        let mut other = std::process::Command::new("charmap.exe")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         let other_pid = other.id();
         let behind = window_of(&|w| w.pid == other_pid);
         pause(1_500);
@@ -1155,9 +1163,11 @@ mod tests {
 
         let _ = other.kill();
         let _ = other.wait();
-        let _ = explorer.wait();
+        // The folder first: its process may live as long as its window.
         let _ = post_close(shown);
-        pause(500);
+        pause(3_000);
+        let _ = explorer.kill();
+        let _ = explorer.wait();
         let _ = std::fs::remove_dir_all(&folder);
         assert!(deaf.is_empty(), "no selection after: {deaf:?}");
     }

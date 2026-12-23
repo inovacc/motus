@@ -17,6 +17,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- After an address or a line is pasted, an objective is told that no Enter was pressed, so it does not call a page opened that is still in the address bar (BUG-319).
+- An objective may give the folder of its captures and their file names apart; and one whose named captures were not saved ends as `partly_done`, with their names, not as `done` (BUG-320).
 - When an objective saves a picture that is the very same as one it saved before, it is told so, and its step names that file (BUG-315).
 - Tab, or any key that puts the focus on another control, counts as an act that changed something: the focus outline is too small for the picture, and four of them ended the run (BUG-311).
 - The report after each objective names every file a picture was saved to, whatever the summary says (BUG-312).

@@ -448,6 +448,32 @@ fn names_path(objective: &str, path: &str) -> bool {
     })
 }
 
+/// Whether the objective names the folder of `path` and its file name, each as a whole, in
+/// different places ("save them in C:\shots\ as a.png and b.png", BUG-320). Both were written by
+/// the person, so the model still chooses no place of its own. A drive alone is no folder.
+fn names_folder_and_file(objective: &str, path: &str) -> bool {
+    let Some((folder, file)) = path.rsplit_once(['\\', '/']) else {
+        return false;
+    };
+    folder.contains(['\\', '/'])
+        && names_path(objective, file)
+        && [
+            folder.to_owned(),
+            format!("{folder}\\"),
+            format!("{folder}/"),
+        ]
+        .iter()
+        .any(|written| names_path(objective, written))
+}
+
+/// The file name of a path, in lower case.
+fn file_name_of(path: &str) -> String {
+    path.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
 /// The longest address `browser_go` types.
 const BROWSER_ADDRESS_CHARS: usize = 2048;
 /// The programs `browser_go` drives: the file name `windows_list` gives as `process`.
@@ -1431,7 +1457,8 @@ fn offered_by_definition() -> Vec<Value> {
              any field. An address bar, a search box or a field that only names something gets \
              its text pasted (by=paste, one ctrl+v, the clipboard put back after); type key by key \
              (by=keys) only a chat message, an email or password at sign-in, and the text of a \
-             document, a spreadsheet or the like.",
+             document, a spreadsheet or the like. A pasted text presses no Enter, even one that ends in a line \
+             break: press enter after it. To open an address in a browser use browser_go when you have it.",
             json!({ "text": { "type": "string", "description": format!("What the caller should know. {ONLY_THE_OBJECTIVE}") },
                     "by": { "type": "string", "enum": ["paste", "keys"], "description": "paste: one ctrl+v (addresses, searches, names). keys: key by key (chat, sign-in, documents). Absent: an address or a long or several-line text is pasted, the rest typed." } }),
             &["text"],
@@ -1685,6 +1712,9 @@ struct Run<'a, W> {
     focus: Option<Value>,
     /// Each picture this run saved: its file and its fingerprint (BUG-315).
     saved: Vec<(String, String)>,
+    /// Each picture file the objective names that this run tried to save, and whether it ever was
+    /// (BUG-320).
+    asked_pictures: BTreeMap<String, bool>,
     /// The hash of the picture and the answer of each `screen_ask` (window, question) in this run.
     asked: BTreeMap<(i64, String), (String, String)>,
     /// The window and question of the last `screen_ask` of this run: `fresh` alone asks it again
@@ -3729,6 +3759,7 @@ impl<W: World> Run<'_, W> {
         if tool == "keyboard_type_text" && send_by(value, outer["by"].as_str()) == "paste" {
             arguments["by"] = json!("paste");
         }
+        let by_paste = arguments["by"] == "paste";
         let mut report = self.world.call(tool, arguments.clone()).await;
         // BUG-149, planchet's c8c641b4: Enter closed the Open dialog the keys were aimed at, while
         // the Notepad this objective had read was in front. Nothing was sent; the keys go once to
@@ -3755,6 +3786,13 @@ impl<W: World> Run<'_, W> {
         if report["status"] == "completed" {
             if tool == "keyboard_type_text" {
                 report["went_to"] = json!(went_to(&report));
+                // A pasted line break is not a pressed Enter: two addresses stayed in the bar and
+                // the step was told as done (BUG-319).
+                if by_paste && (value.ends_with(['\n', '\r']) || an_address(value)) {
+                    report["enter"] = json!(
+                        "a pasted text presses no Enter: nothing was opened or sent yet; press enter with keyboard_press_keys, then look at the window"
+                    );
+                }
                 // Where the keys went, as two answers and no name, against the page area and the
                 // click of before the keys: inside the page or in the browser's frame, and on the
                 // control the last click hit or not (BUG-137). Read before the maps go (Codex).
@@ -5282,6 +5320,7 @@ pub async fn run_as<M: Model, W: World>(
         before_acts: BTreeMap::new(),
         focus: None,
         saved: Vec::new(),
+        asked_pictures: BTreeMap::new(),
         asked: BTreeMap::new(),
         last_ask: None,
         pending_ask: None,
@@ -5784,10 +5823,15 @@ pub async fn run_as<M: Model, W: World>(
                             }
                             // Only the file the person named: the model does not choose where a
                             // picture of the desktop is written (Codex on #339).
-                            (Some(path), _, _) if !names_path(objective, path) => refused(
-                                "invalid",
-                                "path is the file name the objective gives, written as it gives it",
-                            ),
+                            (Some(path), _, _)
+                                if !names_path(objective, path)
+                                    && !names_folder_and_file(objective, path) =>
+                            {
+                                refused(
+                                    "invalid",
+                                    "path is a file the objective gives: the whole path as it writes it, or a folder it writes followed by a file name it writes",
+                                )
+                            }
                             (Some(path), window, _) => {
                                 let mut look = json!({ "save_to": path });
                                 if let Some(window) = window {
@@ -6306,7 +6350,10 @@ pub async fn run_as<M: Model, W: World>(
                         } else if let Some(why) = brief.output_broken(&summary) {
                             lacks.add("output_contract", why);
                         }
-                        let missing = left_out(&call.arguments);
+                        let mut missing: Vec<String> = left_out(&call.arguments)
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect();
                         if limits.acquisition && !missing.is_empty() {
                             lacks.add(
                                 "not_done",
@@ -6314,6 +6361,15 @@ pub async fn run_as<M: Model, W: World>(
                                  not in not_done",
                             );
                         }
+                        // The summary may say done; a picture that was asked for and is not on the
+                        // disk was not done (BUG-320).
+                        missing.extend(
+                            state
+                                .asked_pictures
+                                .iter()
+                                .filter(|(_, saved)| !**saved)
+                                .map(|(file, _)| format!("the picture {file} was not saved")),
+                        );
                         match state.verify(&call.arguments).await {
                             Ok(held) if lacks.is_empty() => {
                                 // Nothing was changed and nothing was asked to be checked: an answer.
@@ -6713,6 +6769,17 @@ pub async fn run_as<M: Model, W: World>(
             // (M-107). A flag, never what the picture showed.
             if PICTURE_QUESTION_TOOLS.contains(&call.name.as_str()) && report["usage"].is_object() {
                 step["picture_to_model"] = json!(true);
+            }
+            if call.name == "screen_save"
+                && !limits.acquisition
+                && let Some(path) = call.arguments["path"].as_str()
+            {
+                let file = file_name_of(path);
+                if report["path"].is_string() {
+                    state.asked_pictures.insert(file, true);
+                } else if names_path(objective, &file) || names_path(objective, path) {
+                    state.asked_pictures.entry(file).or_insert(false);
+                }
             }
             // The file a picture was saved to, a name the objective gave: the caller is told what is on
             // the disk whatever the summary says (BUG-312).
@@ -11344,6 +11411,112 @@ mod tests {
             "{report}"
         );
         assert!(!told.contains("PNGBYTES"), "{told}");
+    }
+
+    /// BUG-320: seven captures were refused because the objective gave the folder in one sentence
+    /// and the names in others (df008fcd). A name or a folder it does not give stays refused.
+    #[test]
+    fn a_folder_and_a_file_the_objective_gives_apart_name_the_path() {
+        let objective = r"Take two captures, a.png and b.png, saved in C:\walks\day 1\ with the names given. Leave D:\other alone.";
+        assert!(names_folder_and_file(objective, r"C:\walks\day 1\a.png"));
+        assert!(names_folder_and_file(objective, r"c:\walks\DAY 1\b.png"));
+        for not_named in [
+            r"C:\walks\day 1\c.png",
+            r"C:\walks\a.png",
+            r"C:\walks\day 1\more\a.png",
+            r"C:\a.png",
+            "a.png",
+            "",
+        ] {
+            assert!(
+                !names_folder_and_file(objective, not_named),
+                "{not_named:?}"
+            );
+        }
+    }
+
+    /// BUG-320: a run whose asked captures were not saved ended as done.
+    #[tokio::test]
+    async fn a_picture_asked_for_and_not_saved_ends_partly_done() {
+        /// Refuses the first picture and takes the rest.
+        struct Camera(Mutex<usize>);
+        impl World for Camera {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                let mut taken = self.0.lock().unwrap();
+                *taken += 1;
+                if *taken == 1 {
+                    refused("capture_not_saved", "the file was not written")
+                } else {
+                    json!({ "status": "completed", "code": "ok", "hash": "h" })
+                }
+            }
+        }
+        let save = || {
+            Ok(vec![(
+                "screen_save",
+                json!({ "window": 7, "path": r"C:\shots\a.png" }),
+            )])
+        };
+        for (script, code) in [
+            (vec![save(), Ok(vec![finish(json!([]))])], "partly_done"),
+            (
+                vec![save(), save(), Ok(vec![finish(json!([]))])],
+                "answered",
+            ),
+        ] {
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["screen_save".into()]),
+                    ..Brief::default()
+                },
+                r"save C:\shots\a.png",
+                limits(),
+                "motus-exec-test",
+                &Script::of(script),
+                &Camera(Mutex::new(0)),
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(report["code"], code, "{report}");
+        }
+    }
+
+    /// BUG-319: an address ending in a line break was pasted, no Enter was pressed, and the step
+    /// was told as done with the page not opened (5aa64bf0, 925eee99).
+    #[tokio::test]
+    async fn a_pasted_address_or_line_is_told_that_no_enter_was_pressed() {
+        let write = |text: &str| Ok(vec![("keyboard_type_text", json!({ "text": text }))]);
+        let script = Script::of(vec![
+            write("http://localhost:1436/?theme=dark\n"),
+            write("https://example.com/a"),
+            write("short"),
+            Ok(vec![("give_up", json!({ "reason": "typed" }))]),
+        ]);
+        run_as(
+            &Brief {
+                tools: Some(vec!["keyboard_type_text".into()]),
+                ..Brief::default()
+            },
+            "type",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Desk::new(),
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let seen = script.seen.lock().unwrap();
+        let told: Vec<bool> = (1..4)
+            .map(|turn| {
+                seen[turn].last().unwrap()["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("presses no Enter")
+            })
+            .collect();
+        assert_eq!(told, [true, true, false]);
     }
 
     /// BUG-315: a summary called one saved picture "still working" and the next "after the answers",
