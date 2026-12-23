@@ -5485,7 +5485,8 @@ pub async fn run_as<M: Model, W: World>(
     let (mut bytes_out, mut bytes_in) = (0u64, 0u64);
     // The tokens of the last request to the model: the next one is judged by it (BUG-125).
     let mut last_request_tokens = 0u64;
-    let mut told_to_end = false;
+    // The limit the model was told is near, by the code a run ends with there.
+    let mut near_limit: Option<&'static str> = None;
     // Whether the last answer was a finish cut at the output limit (BUG-190 b).
     let mut finish_cut = false;
     let mut served_by: Option<String> = None;
@@ -5581,7 +5582,8 @@ pub async fn run_as<M: Model, W: World>(
                 "token_limit".into(),
                 format!(
                     "not finished after {used} tokens: the next request, about {last_request_tokens} \
-                     like the last, would pass the budget of {}{}{}",
+                     like the last, would pass the budget of {} (max_tokens, --max-tokens in motus do, raises it to at most \
+                     2000000){}{}",
                     limits.max_tokens,
                     not_checked(&offered),
                     finish_was_cut(finish_cut)
@@ -5597,7 +5599,7 @@ pub async fn run_as<M: Model, W: World>(
         }
         // Once, while there is still room to look and to say it: runs had their work on disk and ended
         // `token_limit` without a word of it (BUG-238, the Teams download of 2026-12-18).
-        if !told_to_end
+        if near_limit.is_none()
             && near_the_end(
                 (
                     used.saturating_add(room),
@@ -5607,7 +5609,11 @@ pub async fn run_as<M: Model, W: World>(
                 (calls, limits.max_model_calls),
             )
         {
-            told_to_end = true;
+            near_limit = Some(if calls.saturating_add(3) > limits.max_model_calls {
+                "step_limit"
+            } else {
+                "token_limit"
+            });
             messages.push(json!({ "role": "user", "content": NEAR_THE_END }));
         }
         calls += 1;
@@ -6568,8 +6574,27 @@ pub async fn run_as<M: Model, W: World>(
                             reason.to_owned()
                         };
                         state.note(json!({ "tool": "give_up", "status": "completed",
-                        "code": "needs_operator" }));
-                        break 'run ("failed", "needs_operator".into(), reason, Vec::new());
+                        "code": near_limit.unwrap_or("needs_operator") }));
+                        // Told that its room was nearly over, it gave up for lack of it: no person
+                        // is needed, the caller raises the limit (BUG-323).
+                        let (code, reason) = match near_limit {
+                            None => ("needs_operator", reason),
+                            Some("step_limit") => (
+                                "step_limit",
+                                format!(
+                                    "{reason}; it was close to its cap of {} requests to the model (max_steps, --max-steps in motus do, raises it to at most 40)",
+                                    limits.max_model_calls
+                                ),
+                            ),
+                            Some(limit) => (
+                                limit,
+                                format!(
+                                    "{reason}; it was close to its budget of {} tokens (max_tokens, --max-tokens in motus do, raises it to at most 2000000)",
+                                    limits.max_tokens
+                                ),
+                            ),
+                        };
+                        break 'run ("failed", code.into(), reason, Vec::new());
                     }
                     _ => refused("unknown_tool", "that tool is not offered"),
                 }
@@ -7278,7 +7303,9 @@ pub async fn run_as<M: Model, W: World>(
     // the objective and its last readings, no desktop tool, its answer marked incomplete.
     let mut partial: Option<String> = None;
     if status == "failed"
-        && (["step_limit", "time_limit", "token_limit"].contains(&code.as_str())
+        && ((["step_limit", "time_limit", "token_limit"].contains(&code.as_str())
+            // One that gave up near its limit said it in its own words (BUG-323).
+            && state.steps.last().is_none_or(|step| step["tool"] != "give_up"))
             || reading_unsaid(&code, &limits, &state.steps))
         && offered.is_none()
         && !cancel.load(Ordering::Relaxed)
@@ -11844,6 +11871,40 @@ mod tests {
                 );
                 assert_eq!(report["steps"][3]["code"], "activate_first", "{report}");
             }
+        }
+    }
+
+    /// BUG-323: told that about two requests are left, the model gave up, and the run ended as if a
+    /// person were needed. It ends at the limit, which names the option that raises it; a run that
+    /// gives up with room left still ends for the person.
+    #[tokio::test]
+    async fn a_run_that_gives_up_for_lack_of_requests_ends_at_its_limit() {
+        for (looks, code) in [(0, "needs_operator"), (2, "step_limit")] {
+            let mut script: Vec<_> = (0..looks).map(|_| Ok(vec![inspect()])).collect();
+            script.push(Ok(vec![(
+                "give_up",
+                json!({ "reason": "stopped before the test began" }),
+            )]));
+            let mut few = limits();
+            few.max_model_calls = 4;
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["windows_inspect".into()]),
+                    ..Brief::default()
+                },
+                "test it",
+                few,
+                "motus-exec-test",
+                &Script::of(script),
+                &Desk::new(),
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(report["code"], code, "{report}");
+            let said = report["summary"].as_str().unwrap();
+            assert!(said.contains("stopped before the test began"), "{said}");
+            assert_eq!(said.contains("--max-steps"), looks > 0, "{said}");
         }
     }
 

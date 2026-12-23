@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- An objective that gives up because its requests or tokens are nearly over ends as `step_limit` or `token_limit` and names the option that raises the limit; it said a person was needed (BUG-323).
 - An objective's click on a control and its keys name the window they are for: with a window of another program over it or in front, nothing is clicked or pressed (BUG-324). Before, they went to whatever had just opened there.
 - An objective opens a program that is not a terminal from Start with ctrl+esc, also when it was asked for a new window; it was told to press a key that is not available. The name and the Enter go to Start, and nothing is typed when another window it knows is in front instead (BUG-316).
 - `windows_set_state` waits up to 2 s for the new state, and a minimised window that comes back maximised, as it was before, is told as restored (BUG-322).
