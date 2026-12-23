@@ -898,7 +898,8 @@ pub struct ReleaseArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct WaitArgs {
-    /// Milliseconds to wait, at most 120000.
+    /// Milliseconds to wait, at most 120000. Many clients end a call after about a minute: ask for
+    /// 45000 at the most there, and call again for longer.
     pub ms: u64,
 }
 
@@ -909,7 +910,8 @@ pub struct WaitChangeArgs {
     pub window: Option<i64>,
     /// Watch this rectangle, in screen coordinates. With neither, the whole desktop.
     pub region: Option<Region>,
-    /// Milliseconds to wait for a change at most, up to 120000.
+    /// Milliseconds to wait for a change at most, up to 120000. Many clients end a call after about
+    /// a minute: ask for 45000 at the most there, and call again for longer.
     pub timeout_ms: u64,
 }
 

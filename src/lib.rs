@@ -1491,9 +1491,10 @@ fn utc_day_and_time(ms: u64) -> (String, String) {
 }
 
 #[cfg(feature = "server")]
-/// The receipt of an objective as four lines (M-107): when it started and ended, the pictures
+/// The receipt of an objective as lines (M-107): when it started and ended, the pictures
 /// taken and how many went to a model, the data out and in, and the calls. A report without a
-/// receipt (one stored before M-107) gives no line. Counts and sizes only.
+/// receipt (one stored before M-107) gives no line. Counts and sizes, then a line for each file the
+/// objective had saved (BUG-312).
 fn receipt_lines(receipt: &serde_json::Value) -> Vec<String> {
     if !receipt.is_object() {
         return Vec::new();
@@ -1501,7 +1502,7 @@ fn receipt_lines(receipt: &serde_json::Value) -> Vec<String> {
     let number = |key: &str| receipt[key].as_u64().unwrap_or(0);
     let (day, started) = utc_day_and_time(number("started_unix_ms"));
     let (_, ended) = utc_day_and_time(number("ended_unix_ms"));
-    vec![
+    let mut lines = vec![
         format!(
             "started {day} {started} · ended {ended} ({})",
             elapsed_text(number("elapsed_ms"))
@@ -1523,7 +1524,10 @@ fn receipt_lines(receipt: &serde_json::Value) -> Vec<String> {
             number("model_calls"),
             number("tool_calls")
         ),
-    ]
+    ];
+    let files = receipt["files_saved"].as_array().into_iter().flatten();
+    lines.extend(files.filter_map(|file| Some(format!("saved {}", file.as_str()?))));
+    lines
 }
 
 #[cfg(feature = "server")]
@@ -2748,6 +2752,10 @@ mod operation_tests {
                 "model calls 11 · tool calls 11",
             ]
         );
+        answer["receipt"]["files_saved"] = serde_json::json!([r"C:\shots\a.png"]);
+        let with = super::objective_lines(&answer);
+        assert_eq!(with.len(), 9, "{with:?}");
+        assert_eq!(with[8], r"saved C:\shots\a.png");
         // Bytes: B below 1000, then kB to the nearest.
         for (bytes, text) in [
             (0, "0 B"),

@@ -6654,6 +6654,11 @@ pub async fn run_as<M: Model, W: World>(
             if PICTURE_QUESTION_TOOLS.contains(&call.name.as_str()) && report["usage"].is_object() {
                 step["picture_to_model"] = json!(true);
             }
+            // The file a picture was saved to, a name the objective gave: the caller is told what is on
+            // the disk whatever the summary says (BUG-312).
+            if call.name == "screen_save" && report["path"].is_string() {
+                step["saved_to"] = report["path"].clone();
+            }
             // Which windows the list gave, by id only (a title is screen content): a later step that
             // names a window can be checked against it (BUG-105).
             let ids = listed_ids(
@@ -7281,7 +7286,8 @@ const PICTURE_QUESTION_TOOLS: [&str; 2] = ["screen_ask", "screen_find"];
 
 /// The receipt of an objective (M-107): when it started and ended, how many pictures it took and
 /// how many of them went to a model, the bytes and tokens that went out and came in, and the
-/// calls. Counts and sizes only, from the steps and the run's sums.
+/// calls. Counts and sizes, from the steps and the run's sums, and the files the objective named that
+/// a picture was saved to (BUG-312), when there are any.
 ///
 /// `pictures_taken` is every picture of the run, counted where the engine answers
 /// ([`took_a_picture`]); a step can take several. `bytes` and `tokens` are
@@ -7307,7 +7313,12 @@ fn receipt(
         let ends = ["finish", "give_up", "message_caller"].contains(&tool(step).as_str());
         total.saturating_add(u64::from(!ends))
     });
-    json!({
+    let files_saved: Vec<&Value> = steps
+        .iter()
+        .map(|step| &step["saved_to"])
+        .filter(|path| path.is_string())
+        .collect();
+    let mut receipt = json!({
         "started_unix_ms": started_unix_ms,
         "ended_unix_ms": started_unix_ms.saturating_add(elapsed_ms),
         "elapsed_ms": elapsed_ms,
@@ -7319,7 +7330,11 @@ fn receipt(
         "output_tokens": output_tokens,
         "model_calls": model_calls,
         "tool_calls": tool_calls,
-    })
+    });
+    if !files_saved.is_empty() {
+        receipt["files_saved"] = json!(files_saved);
+    }
+    receipt
 }
 
 #[cfg(test)]
@@ -11259,6 +11274,12 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(told.contains(r"a.png"), "{told}");
+        // BUG-312: the receipt says which files were written, and none that was refused.
+        assert_eq!(
+            report["receipt"]["files_saved"],
+            json!([r"C:\evidence\a.png"]),
+            "{report}"
+        );
         assert!(!told.contains("PNGBYTES"), "{told}");
     }
 

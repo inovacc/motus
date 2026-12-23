@@ -5389,14 +5389,16 @@ pub(crate) fn withhold_secrets_given(text: &str, given: &str) -> (String, usize)
     };
     // Whether what comes before `at` ends with a credential's name and `:` or `=` (spaces and
     // one quote allowed around them): the run at `at` is then its value.
-    let named = |before: &str| {
+    let named = |before: &str, run: &str| {
         let lower = before.to_lowercase();
         let rest = lower.trim_end().trim_end_matches(['"', '\'']).trim_end();
         let Some(rest) = rest.strip_suffix([':', '=']) else {
             return false;
         };
         let rest = rest.trim_end().trim_end_matches(['"', '\'']).trim_end();
-        SECRET_WORDS.iter().any(|word| rest.ends_with(word))
+        SECRET_WORDS
+            .iter()
+            .any(|word| rest.ends_with(word) && (*word != "token" || !plain_word(run)))
     };
     let mut out = String::with_capacity(text.len());
     let mut count = 0usize;
@@ -5433,7 +5435,7 @@ pub(crate) fn withhold_secrets_given(text: &str, given: &str) -> (String, usize)
             .rev()
             .nth(40)
             .map_or(out.as_str(), |(at, _)| &out[at..]);
-        if shaped(run) || named(tail) {
+        if shaped(run) || named(tail, run) {
             out.push_str(WITHHELD);
             count += 1;
         } else {
@@ -5443,6 +5445,16 @@ pub(crate) fn withhold_secrets_given(text: &str, given: &str) -> (String, usize)
     }
     out.push_str(rest);
     (out, count)
+}
+
+/// Whether `run` is a word of ordinary text: letters, a capital only at its start, under 16 of them.
+/// "Token" is also a word of prose, and what follows its colon was withheld (BUG-310); a token made by
+/// a machine has digits, mixed capitals or length. A password can be a plain word, so its names never
+/// ask this.
+fn plain_word(run: &str) -> bool {
+    run.len() < 16
+        && run.chars().all(|c| c.is_ascii_alphabetic())
+        && run.chars().skip(1).all(|c| c.is_ascii_lowercase())
 }
 
 /// A text that names a credential: knowledge about an application never holds one.
@@ -11376,8 +11388,27 @@ mod tests {
             withhold_secrets_given(&format!("key {key}"), &format!("find {key}")),
             (format!("key {w}"), 1)
         );
+        // A token is withheld by its shape; a password also when it is a plain word (BUG-310).
+        let letters = "q".repeat(16);
+        for token in ["a1", "aBc", "ABC", letters.as_str()] {
+            let (text, n) = withhold_secrets(&format!("token: {token}, next"));
+            assert_eq!((text, n), (format!("token: {w}, next"), 1), "{token}");
+        }
+        for name in [
+            "password",
+            "pwd",
+            "senha",
+            "contraseña",
+            "secret",
+            "api key",
+        ] {
+            let (text, n) = withhold_secrets(&format!("{name}: {value}, next"));
+            assert_eq!((text, n), (format!("{name}: {w}, next"), 1), "{name}");
+        }
         // What is not a credential's value is kept as written.
         for plain in [
+            "The search \"token\": the list opened.",
+            "Token: Expired",
             "The budget is counted in tokens per day.",
             "The person types the password by hand; Motus never reads it.",
             "password:",
