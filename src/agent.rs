@@ -313,13 +313,32 @@ fn reading_unsaid(code: &str, limits: &Limits, steps: &[Value]) -> bool {
         }
 }
 
-/// Whether a key only moves the caret or the selection. Tab moves the focus, which shows.
+/// Whether a key only moves the caret or the selection. Tab moves the focus: [`moved_the_focus`].
 fn moves_the_caret(keys: &str) -> bool {
     // The virtual keys from pageup to down: pageup, pagedown, end, home and the four arrows.
     crate::keys::parse(keys).is_ok_and(|combo| {
         (0x21..=0x28).contains(&combo.key) && !combo.modifiers.contains(&crate::keys::VK_MENU)
     })
 }
+
+/// Whether a key moved the keyboard focus to another control (BUG-311): a focus outline changes fewer
+/// pixels than a picture is compared by. `before` is the focus after the last key, `None` when
+/// something else acted since; only Tab is then taken to have moved it. A focus nobody could read
+/// says nothing.
+fn moved_the_focus(keys: &str, before: Option<&Value>, now: &Value) -> bool {
+    if !now.is_object() {
+        return false;
+    }
+    match before {
+        Some(before) => before["role"] != now["role"] || before["place"] != now["place"],
+        None => crate::keys::parse(keys).is_ok_and(|combo| {
+            combo.key == VK_TAB && !combo.modifiers.contains(&crate::keys::VK_MENU)
+        }),
+    }
+}
+
+/// The virtual key of Tab.
+const VK_TAB: u16 = 0x09;
 
 /// The most output tokens one model answer may take (src/tools.rs asks for it).
 pub const ANSWER_TOKENS: u32 = 2048;
@@ -1661,6 +1680,9 @@ struct Run<'a, W> {
     looks: BTreeMap<i64, String>,
     /// The hash of each window before the next act on it, apart from `screen_changed`'s (M-50, Codex).
     before_acts: BTreeMap<i64, String>,
+    /// The focus after the last key, as its report gave it; none once anything else acted
+    /// (BUG-311). Kept for the run only: a control's name is screen content.
+    focus: Option<Value>,
     /// The hash of the picture and the answer of each `screen_ask` (window, question) in this run.
     asked: BTreeMap<(i64, String), (String, String)>,
     /// The window and question of the last `screen_ask` of this run: `fresh` alone asks it again
@@ -5256,6 +5278,7 @@ pub async fn run_as<M: Model, W: World>(
         acted: 0,
         looks: BTreeMap::new(),
         before_acts: BTreeMap::new(),
+        focus: None,
         asked: BTreeMap::new(),
         last_ask: None,
         pending_ask: None,
@@ -6405,6 +6428,18 @@ pub async fn run_as<M: Model, W: World>(
                 .then(|| report["window_id"].as_i64())
                 .flatten()
             });
+            let focus_moved = call.name == "keyboard_press_keys"
+                && report["code"] == "ok"
+                && moved_the_focus(
+                    call.arguments["keys"].as_str().unwrap_or_default(),
+                    state.focus.as_ref(),
+                    &report["focus"],
+                );
+            if call.name == "keyboard_press_keys" {
+                state.focus = report["focus"].is_object().then(|| report["focus"].clone());
+            } else if !READING_TOOLS.contains(&call.name.as_str()) {
+                state.focus = None;
+            }
             // Keys to a window with no look yet: its look now, so the next key is compared (Codex).
             if let (Some(window), true, true) =
                 (compared, report["code"] == "ok", acted_on.is_none())
@@ -6427,7 +6462,10 @@ pub async fn run_as<M: Model, W: World>(
                         "unchanged_up_to_per_thousand": SAME_SCREEN_PER_THOUSAND }),
                     )
                     .await;
-                if after["unchanged"] == true {
+                if after["unchanged"] == true && focus_moved {
+                    // The focus is elsewhere: a key that did nothing before may act now.
+                    unchanged_acts.clear();
+                } else if after["unchanged"] == true {
                     report["screen_unchanged"] = json!(true);
                     report["screen_note"] = json!(if call.name == "control_scroll" {
                         "the window looks as before this scroll: the list or page is at its end in \
@@ -14490,6 +14528,85 @@ a" })]
                 _ => self.0.call(tool, arguments).await,
             }
         }
+    }
+
+    /// BUG-311: Tab moved the focus outline, too few pixels for the picture, and the run ended with
+    /// "4 different acts in a row changed nothing visible" (6aab283f).
+    #[tokio::test]
+    async fn a_key_that_moves_the_focus_changed_something() {
+        let on = |left: i64| json!({ "role": "button", "name": "Go", "place": [left, 0, 9, 9] });
+        assert!(moved_the_focus("tab", Some(&on(1)), &on(2)));
+        assert!(!moved_the_focus("tab", Some(&on(1)), &on(1)), "a trap");
+        assert!(moved_the_focus("shift+tab", None, &on(1)));
+        assert!(!moved_the_focus("enter", None, &on(1)), "not known before");
+        assert!(!moved_the_focus("alt+tab", None, &on(1)), "a window");
+        assert!(!moved_the_focus("tab", None, &Value::Null), "not read");
+
+        /// A window whose picture never changes; each key puts the focus on the next control, or
+        /// leaves it where it is.
+        struct Ring {
+            moves: bool,
+            keys: Mutex<i64>,
+        }
+        impl World for Ring {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "keyboard_press_keys" => {
+                        let mut keys = self.keys.lock().unwrap();
+                        *keys += i64::from(self.moves);
+                        json!({ "status": "completed", "code": "ok", "window_id": 7,
+                            "focus": { "role": "link", "name": "x", "place": [*keys, 0, 9, 9] } })
+                    }
+                    "screen_capture" => json!({ "status": "completed", "code": "ok",
+                        "hash": "h1", "unchanged": arguments["unless_same_as"] == "h1" }),
+                    _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
+                }
+            }
+        }
+        let run = |moves: bool| async move {
+            let keys = [
+                "tab",
+                "shift+tab",
+                "f6",
+                "tab",
+                "shift+tab",
+                "f6",
+                "ctrl+f6",
+            ];
+            let mut turns: Vec<_> = keys
+                .iter()
+                .map(|keys| Ok(vec![("keyboard_press_keys", json!({ "keys": keys }))]))
+                .collect();
+            turns.push(Ok(vec![("give_up", json!({ "reason": "enough" }))]));
+            let mut many = limits();
+            many.max_model_calls = 20;
+            run_as(
+                &Brief {
+                    tools: Some(vec!["keyboard_press_keys".into()]),
+                    ..Brief::default()
+                },
+                "walk the focus",
+                many,
+                "motus-exec-test",
+                &Script::of(turns),
+                &Ring {
+                    moves,
+                    keys: Mutex::new(0),
+                },
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await
+        };
+        let walked = run(true).await;
+        assert_eq!(walked["usage"]["model_calls"], 8, "{walked}");
+        for step in &walked["steps"].as_array().unwrap()[..7] {
+            assert_eq!(step["code"], "ok", "{walked}");
+            assert!(step["screen_unchanged"].is_null(), "{walked}");
+        }
+        // The focus stays: the same keys are told as acts that changed nothing.
+        let stuck = run(false).await;
+        assert_eq!(stuck["steps"][2]["screen_unchanged"], true, "{stuck}");
     }
 
     /// BUG-119: acts that answer ok and change nothing visible end the run for the person after

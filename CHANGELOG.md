@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- Tab, or any key that puts the focus on another control, counts as an act that changed something: the focus outline is too small for the picture, and four of them ended the run (BUG-311).
 - The report after each objective names every file a picture was saved to, whatever the summary says (BUG-312).
 - An ordinary word after "token:" in an answer is kept; before, it came back as withheld. A password that is an ordinary word is withheld as before (BUG-310).
 - `wait` and `wait_change` say that many clients end a call after about a minute, and to ask for 45 s at the most there (BUG-314).
