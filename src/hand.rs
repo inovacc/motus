@@ -1680,6 +1680,8 @@ navigate: None,
                 finish_reason: "tool_calls".into(),
                 input_tokens: 0,
                 output_tokens: 0,
+                bytes_out: 0,
+                bytes_in: 0,
                 model: Some("stand-in (no model)".into()),
                 route: None,
             }
@@ -1996,6 +1998,8 @@ border_linger_ms = 1500
                 finish_reason: "tool_calls".into(),
                 input_tokens: 0,
                 output_tokens: 0,
+                bytes_out: 0,
+                bytes_in: 0,
                 model: Some("stand-in (no model)".into()),
                 route: None,
             })
@@ -2585,6 +2589,8 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
                 finish_reason: "tool_calls".into(),
                 input_tokens: 0,
                 output_tokens: 0,
+                bytes_out: 0,
+                bytes_in: 0,
                 model: Some("stand-in (no model)".into()),
                 route: None,
             })
