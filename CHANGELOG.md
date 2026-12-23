@@ -27,6 +27,7 @@ uploaded. `motus --version` prints the number.
 - A password shown in clear is covered in a picture when its name stands alone above or beside it, however it is worded ("Contraseña actual", "Confirm your new password"), and a control with such a name gives a placeholder and not its value (BUG-313).
 - `motus do` says the exit code and the place in the code when the engine ends before it answers, and that what was done before stays done; the words of the stop are not shown, they can repeat the screen (BUG-309).
 - `page_down`, `page-up`, `Page Down` and `arrow_down` are read as the keys they name (BUG-308).
+- A click sent to a control by messages never leaves a button-down without its button-up, and `motus doctor` says whether a window holds the mouse capture and of which program (BUG-302).
 - The text of `keyboard_type_text` says a line break presses Enter only with `type` and is pasted as it is with `paste`; the server instructions say a desktop turn needs a stdio session (BUG-286, BUG-288)
 - An id the caller wrote in the objective is no longer replaced by `[withheld]` in the answer; a value with a key's prefix or after a credential's name still is (BUG-285).
 - A text an objective types goes only to the window it is working in: `keyboard_type_text` takes `window`, as

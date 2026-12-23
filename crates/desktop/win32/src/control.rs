@@ -760,8 +760,11 @@ pub fn click(control: HWND, button: &str, clicks: i32, x: i32, y: i32) -> Result
         // reaches it as a move outside, and a button let go there clicks nothing (BUG-225). Back
         // on the point, with the release queued right behind it. The same point as the press, so
         // it starts no drag. AutoItX sends no such move.
-        post(WM_MOUSEMOVE, flag)?;
+        // The button-up is queued whatever became of the move: a down is never left without its
+        // up (BUG-302).
+        let moved = post(WM_MOUSEMOVE, flag);
         post(up, 0)?;
+        moved?;
     }
     Ok(())
 }

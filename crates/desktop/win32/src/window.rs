@@ -354,6 +354,35 @@ pub fn foreground() -> Option<Foreground> {
     })
 }
 
+/// The window that holds the mouse capture in a thread, `None` when none does or the thread
+/// cannot be asked; 0 asks the thread that is in front. A held capture takes every click of the
+/// pointer while that thread is in front (BUG-302).
+fn capture_of_thread(thread: u32) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo};
+    let mut info = GUITHREADINFO {
+        cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(u32::MAX),
+        ..Default::default()
+    };
+    // SAFETY: an out-pointer to a local that outlives the call, with its size set.
+    if unsafe { GetGUIThreadInfo(thread, &mut info) }.is_err() {
+        return None;
+    }
+    (!info.hwndCapture.is_invalid()).then_some(info.hwndCapture)
+}
+
+/// The window that holds the mouse capture in the thread that is in front now, with its program:
+/// what `motus doctor` prints when the person's clicks go nowhere (BUG-302). No title is read.
+pub fn front_capture() -> Option<(WindowId, Option<String>)> {
+    let holder = capture_of_thread(0)?;
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a valid u32; a stale handle leaves it 0.
+    unsafe { GetWindowThreadProcessId(holder, Some(&mut pid)) };
+    Some((
+        WindowId(holder.0 as isize as i64),
+        if pid == 0 { None } else { process_name(pid) },
+    ))
+}
+
 /// Whether `id` is a window that exists (listed or not).
 pub fn exists(id: WindowId) -> bool {
     // SAFETY: IsWindow accepts any value and only reports validity.
