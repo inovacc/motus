@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- After a text typed into a terminal, Motus waits for as long as the terminal goes on drawing it (10 s at the most) before it says the text did not arrive: on a busy machine the Enter that followed was refused with `text_not_held` (BUG-192).
 - An objective closes a browser or Windows Terminal window, or a browser tab, only in a window `program_start` of the same objective opened: `windows_close`, Alt+F4, Ctrl+W, Ctrl+F4, Ctrl+Shift+W and Ctrl+Shift+Q answer `not_own_window` for any other, and a tab the objective opened itself is left open and told (BUG-305).
 - Every objective ends with a receipt: when it started and ended, the pictures taken and how many went to a model, the bytes and tokens out and in, the model calls and the tool calls. `motus do` prints it in four lines; the report of `motus_execute` carries it as `receipt`. Counts and sizes only (M-107).
 - A password shown in clear is covered in a picture when its name stands alone above or beside it, however it is worded ("Contraseña actual", "Confirm your new password"), and a control with such a name gives a placeholder and not its value (BUG-313).

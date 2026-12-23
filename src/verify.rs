@@ -195,9 +195,80 @@ pub fn console_counts(before: &str, after: &str, typed: &str, waited_ms: u64) ->
     }
 }
 
+/// How long a console's text has to stay the same before a line it does not hold is given up, and the
+/// longest it is waited for while it changes, in milliseconds.
+const CONSOLE_STILL_MS: u64 = 1_200;
+const CONSOLE_MOST_MS: u64 = 10_000;
+
+/// Reads a console again until it holds the line typed, for as long as its text goes on changing: on a
+/// busy machine the shell draws a line seconds after its keys (BUG-192). `read` gives the text of before
+/// the typing, the text now and the milliseconds since the first reading; its error ends the wait. A line
+/// that is not held comes with its counts.
+pub fn await_console<'a, E>(
+    typed: &str,
+    mut read: impl FnMut() -> Result<(&'a str, String, u64), E>,
+) -> Result<(Verdict, Option<ConsoleCounts>), E> {
+    let mut last: Option<String> = None;
+    let mut changed_at = 0;
+    loop {
+        let (before, now, at) = read()?;
+        if check_console(before, &now, typed) == Verdict::Verified {
+            return Ok((Verdict::Verified, None));
+        }
+        if last.as_ref() != Some(&now) {
+            changed_at = at;
+        }
+        if at.saturating_sub(changed_at) >= CONSOLE_STILL_MS || at >= CONSOLE_MOST_MS {
+            let counts = console_counts(before, &now, typed, at);
+            return Ok((Verdict::Mismatch, Some(counts)));
+        }
+        last = Some(now);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-192: on 2026-12-23 a terminal showed 12 of 14 characters 1.2 s after the keys, and the Enter
+    /// that followed was refused. A line still being drawn is waited for; one that stays cut is not.
+    #[test]
+    fn a_console_that_is_still_drawing_the_line_is_waited_for() {
+        const PROMPT: &str = "PS C:\\w> ";
+        const LINE: &str = "echo BRAVO-9032";
+        // `shown` says how many characters of the line are drawn at a time, in milliseconds.
+        let wait = |shown: &dyn Fn(u64) -> String| {
+            let mut at = 0;
+            let mut readings = 0;
+            let read = || {
+                let now = at;
+                at += 100;
+                readings += 1;
+                Ok::<_, &'static str>((PROMPT, format!("{PROMPT}{}", shown(now)), now))
+            };
+            let (verdict, counts) = await_console(LINE, read).unwrap();
+            (verdict, counts, readings)
+        };
+        let of_line =
+            |chars: u64| -> String { LINE.chars().take(usize::try_from(chars).unwrap()).collect() };
+        // One character every 400 ms: whole after 6 s, and never still for as long as 1.2 s.
+        let (verdict, counts, _) = wait(&|at| of_line(at / 400));
+        assert_eq!((verdict, counts), (Verdict::Verified, None));
+        // Cut at 12 characters for good: given up 1.2 s after the last one, with its counts.
+        let (verdict, counts, _) = wait(&|at| of_line((at / 100).min(12)));
+        assert_eq!(verdict, Verdict::Mismatch);
+        assert_eq!(counts.unwrap().waited_ms, 1_200 + CONSOLE_STILL_MS);
+        // A program that never stops writing ends the wait too.
+        let (verdict, counts, readings) = wait(&|at| format!("line {at}"));
+        assert_eq!(verdict, Verdict::Mismatch);
+        assert_eq!(counts.unwrap().waited_ms, CONSOLE_MOST_MS);
+        assert_eq!(readings, 101);
+        // The focus moved, or there is no text: told as such, at once.
+        assert_eq!(
+            await_console(LINE, || Err("focus_moved")),
+            Err("focus_moved")
+        );
+    }
 
     /// BUG-229: warden's 83-character cd line into Windows Terminal read back as not held. The
     /// buffer wraps it, pads its rows and may draw a suggestion after it; it is held all the same.

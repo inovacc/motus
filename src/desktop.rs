@@ -2181,8 +2181,7 @@ fn focus_moved_detail(
 
 /// Reads the focused field back and compares it with what it held plus what was typed. A
 /// control may update its text model a moment after the last key, so a mismatch is re-read a
-/// few times before it is reported; a console, whose shell draws the line itself, is given longer
-/// and a mismatch there comes with its counts (BUG-229).
+/// few times before it is reported; a console is waited for while it draws ([`verify::await_console`]).
 fn read_back(
     before: Option<&uia::Focused>,
     typed: &str,
@@ -2194,41 +2193,43 @@ fn read_back(
     if before.text.is_none() && before.value.is_none() {
         return NOT_AVAILABLE;
     }
-    let console = verify::CONSOLE_CLASSES.contains(&before.class.as_str());
-    let (attempts, pause) = if console { (12, 100) } else { (5, 60) };
-    let started = Instant::now();
+    // A console's reading is its whole buffer, and its shell draws the line itself (BUG-229).
+    if verify::CONSOLE_CLASSES.contains(&before.class.as_str()) {
+        let started = Instant::now();
+        let mut first = true;
+        let waited = verify::await_console(typed, || {
+            if !std::mem::take(&mut first) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let now = uia::focused().map_err(|_| "not_available")?;
+            if now.pid != before.pid || now.class != before.class {
+                return Err("focus_moved");
+            }
+            let at = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            // The text range, or the value where the console gives only that (Codex).
+            before
+                .text
+                .as_deref()
+                .zip(now.text)
+                .or_else(|| before.value.as_deref().zip(now.value))
+                .map(|(was, is)| (was, is, at))
+                .ok_or("not_available")
+        });
+        return match waited {
+            Ok((verdict, counts)) => (verdict.label(), counts),
+            Err(why) => (why, None),
+        };
+    }
     let mut verdict = verify::Verdict::Mismatch;
-    let mut counts = None;
-    for attempt in 0..attempts {
+    for attempt in 0..5 {
         if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(pause));
+            std::thread::sleep(Duration::from_millis(60));
         }
         let Ok(now) = uia::focused() else {
             return NOT_AVAILABLE;
         };
         if now.pid != before.pid || now.class != before.class {
             return ("focus_moved", None);
-        }
-        // A console's reading is its whole buffer (BUG-229).
-        if console {
-            // The text range, or the value where the console gives only that (Codex).
-            let reading = before
-                .text
-                .as_deref()
-                .zip(now.text.as_deref())
-                .or_else(|| before.value.as_deref().zip(now.value.as_deref()));
-            let Some((was, is)) = reading else {
-                return NOT_AVAILABLE;
-            };
-            verdict = verify::check_console(was, is, typed);
-            if verdict == verify::Verdict::Verified {
-                break;
-            }
-            if attempt + 1 == attempts {
-                let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                counts = Some(verify::console_counts(was, is, typed, waited));
-            }
-            continue;
         }
         // Both readings: the text range, and the value a map counts (BUG-140).
         let Some(v) = verify::check_readings(
@@ -2243,7 +2244,7 @@ fn read_back(
             break;
         }
     }
-    (verdict.label(), counts)
+    (verdict.label(), None)
 }
 
 /// What Motus knows about the field text went to; never its content.
