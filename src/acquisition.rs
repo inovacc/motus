@@ -1611,7 +1611,8 @@ pub fn set_text_allowed(row: &Value) -> Result<(), Refusal> {
 /// to archive and `#` to delete.
 pub fn key_allowed(keys: &str, after_search: bool) -> Result<(), Refusal> {
     let keys = keys.trim().to_ascii_lowercase();
-    if !KEYS.contains(&keys.as_str()) {
+    let keys = crate::keys::known_as(&keys);
+    if !KEYS.contains(&keys) {
         return Err((
             "key_not_allowed",
             format!("an acquisition presses only {}", KEYS.join(", ")),
@@ -2017,6 +2018,8 @@ mod tests {
                 finish_reason: "tool_calls".into(),
                 input_tokens: 10,
                 output_tokens: 1,
+                bytes_out: 0,
+                bytes_in: 0,
                 model: None,
                 route: None,
                 message: json!({ "role": "assistant", "content": null }),

@@ -21,7 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -125,6 +125,14 @@ struct Bounded<'a, W> {
     inner: &'a W,
     /// None when the time asked is too large to add to now: no bound.
     until: Option<Instant>,
+    /// The pictures taken through this world: every one, the ones no step names included (M-107).
+    pictures: AtomicU64,
+}
+
+/// Whether the engine's report on `tool` says a picture was taken: a `screen_capture` that
+/// completed, or one whose picture a model was asked about, whatever it answered.
+fn took_a_picture(tool: &str, report: &Value) -> bool {
+    tool == "screen_capture" && (report["status"] == "completed" || report["usage"].is_object())
 }
 
 impl<W: World> World for Bounded<'_, W> {
@@ -137,8 +145,9 @@ impl<W: World> World for Bounded<'_, W> {
             .flatten()
             .map(|until| until.saturating_duration_since(Instant::now()));
         let answer = self.inner.call(tool, arguments);
+        let pictures = &self.pictures;
         async move {
-            match left {
+            let report = match left {
                 None => answer.await,
                 Some(left) => tokio::time::timeout(left, answer)
                     .await
@@ -146,7 +155,11 @@ impl<W: World> World for Bounded<'_, W> {
                         json!({ "action": tool, "status": "failed", "code": "time_limit",
                         "detail": "the tool did not answer within the objective's time" })
                     }),
+            };
+            if took_a_picture(tool, &report) {
+                pictures.fetch_add(1, Ordering::Relaxed);
             }
+            report
         }
     }
 
@@ -300,25 +313,81 @@ fn reading_unsaid(code: &str, limits: &Limits, steps: &[Value]) -> bool {
         }
 }
 
-/// Whether a key only moves the caret or the selection. Tab moves the focus, which shows.
+/// Whether a key only moves the caret or the selection. Tab moves the focus: [`moved_the_focus`].
 fn moves_the_caret(keys: &str) -> bool {
-    let keys = keys.to_ascii_lowercase();
-    let mut parts = keys.split('+').map(str::trim).rev();
-    parts.next().is_some_and(|key| {
-        matches!(
-            key,
-            "up" | "down"
-                | "left"
-                | "right"
-                | "home"
-                | "end"
-                | "pageup"
-                | "pgup"
-                | "pagedown"
-                | "pgdn"
-        )
-    }) && parts.all(|held| matches!(held, "ctrl" | "shift"))
+    // The virtual keys from pageup to down: pageup, pagedown, end, home and the four arrows.
+    crate::keys::parse(keys).is_ok_and(|combo| {
+        (0x21..=0x28).contains(&combo.key) && !combo.modifiers.contains(&crate::keys::VK_MENU)
+    })
 }
+
+/// Whether a key moved the keyboard focus to another control (BUG-311): a focus outline changes fewer
+/// pixels than a picture is compared by. `before` is the focus after the last key, `None` when
+/// something else acted since; only Tab is then taken to have moved it. A focus nobody could read
+/// says nothing.
+fn moved_the_focus(keys: &str, before: Option<&Value>, now: &Value) -> bool {
+    if !now.is_object() {
+        return false;
+    }
+    match before {
+        Some(before) => before["role"] != now["role"] || before["place"] != now["place"],
+        None => crate::keys::parse(keys).is_ok_and(|combo| {
+            combo.key == VK_TAB && !combo.modifiers.contains(&crate::keys::VK_MENU)
+        }),
+    }
+}
+
+/// Whether a key puts the focus somewhere, as a click does: Tab, a function key, or a shortcut that
+/// is not one of editing (ctrl+l, alt+tab). After a click that failed only such a key, or a click
+/// that lands, lets a text go (BUG-328).
+fn aims_the_keyboard(keys: &str) -> bool {
+    crate::keys::parse(keys).is_ok_and(|combo| {
+        let shortcut = combo
+            .modifiers
+            .iter()
+            .any(|key| [crate::keys::VK_CONTROL, crate::keys::VK_MENU].contains(key));
+        // Backspace, Enter, Escape, Space, the caret keys, Insert, Delete; and a, c, v, x, y, z.
+        let edits = matches!(combo.key, 0x08 | 0x0D | 0x1B | 0x20..=0x28 | 0x2D | 0x2E)
+            || ['A', 'C', 'V', 'X', 'Y', 'Z']
+                .iter()
+                .any(|letter| u32::from(combo.key) == u32::from(*letter));
+        combo.key == VK_TAB || (0x70..=0x87).contains(&combo.key) || (shortcut && !edits)
+    }) || changes_front(keys)
+}
+
+/// Whether a key writes a character where the focus is: a letter, a digit, a sign or the space, with
+/// no ctrl or alt. A PIN pressed key by key is typed as a text is (BUG-328).
+fn writes_a_character(keys: &str) -> bool {
+    crate::keys::parse(keys).is_ok_and(|combo| {
+        combo
+            .modifiers
+            .iter()
+            .all(|key| *key == crate::keys::VK_SHIFT)
+            && matches!(combo.key, 0x20 | 0x30..=0x5A | 0x60..=0x6F | 0xBA..=0xE2)
+    })
+}
+
+/// Whether an item is this name and nothing more than what kind of thing it is: "the Stop button" for
+/// "stop". "The Delete button of the third row" is not: which row it is, the name does not say.
+fn says_only(item: &str, name: &str) -> bool {
+    const KIND: [&str; 18] = [
+        "the", "a", "an", "button", "link", "box", "field", "checkbox", "check", "text", "input",
+        "tab", "icon", "menu", "item", "option", "control", "label",
+    ];
+    item.match_indices(name).any(|(start, _)| {
+        let (before, after) = (&item[..start], &item[start + name.len()..]);
+        let whole = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+        whole(before.chars().next_back())
+            && whole(after.chars().next())
+            && [before, after]
+                .iter()
+                .flat_map(|rest| rest.split(|c: char| !c.is_alphanumeric()))
+                .all(|word| word.is_empty() || KIND.contains(&word))
+    })
+}
+
+/// The virtual key of Tab.
+const VK_TAB: u16 = 0x09;
 
 /// The most output tokens one model answer may take (src/tools.rs asks for it).
 pub const ANSWER_TOKENS: u32 = 2048;
@@ -411,6 +480,12 @@ fn save_drive(path: &str) -> Option<char> {
 /// character right before it, and right after it the end, a character that is not part of a path,
 /// or a period that ends the sentence. `a.png` is not named by `a.png.bak` (Codex on #339).
 fn names_path(objective: &str, path: &str) -> bool {
+    written_whole(objective, path, false)
+}
+
+/// Whether `path` is written in the objective as a whole; with `last_part`, also as the last part
+/// of a longer path.
+fn written_whole(objective: &str, path: &str, last_part: bool) -> bool {
     let in_path = |c: char| c.is_alphanumeric() || matches!(c, '\\' | '/' | '_' | '-' | '.' | ':');
     let (text, wanted) = (objective.to_ascii_lowercase(), path.to_ascii_lowercase());
     if wanted.is_empty() {
@@ -424,8 +499,68 @@ fn names_path(objective: &str, path: &str) -> bool {
             Some('.') => after.next().is_none_or(|c| !in_path(c)),
             Some(c) => !in_path(c),
         };
-        before.is_none_or(|c| !in_path(c)) && clear_after
+        before.is_none_or(|c| !in_path(c) || (last_part && matches!(c, '\\' | '/'))) && clear_after
     })
+}
+
+/// Whether the objective names the folder of `path` and its file name apart ("save them in
+/// C:\shots\ as a.png and b.png", BUG-320), and that folder is the only place of a disk it names.
+/// With a second one ("save nothing in D:\other") the model would be the one that pairs a name
+/// with a folder, and it never chooses where a picture goes (Codex on #401).
+fn names_folder_and_file(objective: &str, path: &str) -> bool {
+    let Some((folder, file)) = path.rsplit_once(['\\', '/']) else {
+        return false;
+    };
+    if !folder.contains(['\\', '/']) || !names_path(objective, file) {
+        return false;
+    }
+    let (text, folder) = (objective.to_ascii_lowercase(), folder.to_ascii_lowercase());
+    let another_place = |text: &str| {
+        text.contains('\\')
+            || text.split_whitespace().any(|word| {
+                let mut letters = word.trim_start_matches(['"', '\'', '(']).chars();
+                letters.next() == Some('/') && letters.next().is_some_and(char::is_alphanumeric)
+            })
+            || text.match_indices(":/").any(|(at, _)| {
+                let mut before = text[..at].chars().rev();
+                before.next().is_some_and(|c| c.is_ascii_alphabetic())
+                    && before.next().is_none_or(|c| !c.is_alphanumeric())
+            })
+    };
+    let written = [folder.clone(), format!("{folder}\\"), format!("{folder}/")];
+    written.iter().any(|written| names_path(&text, written))
+        && text.split_once(&folder).is_some_and(|(before, after)| {
+            !another_place(before)
+                && !another_place(after.strip_prefix(['\\', '/']).unwrap_or(after))
+        })
+}
+
+/// Marks whether a picture the objective asks for was saved. A path the objective gives counts as
+/// itself; a name it gives, tried in a folder it does not, counts by its name until it is saved
+/// somewhere it does (BUG-320).
+fn mark_picture(asked: &mut BTreeMap<String, bool>, objective: &str, path: &str, saved: bool) {
+    let (whole, file) = (path.to_ascii_lowercase(), file_name_of(path));
+    if saved {
+        asked.insert(whole, true);
+        if let Some(by_name) = asked.get_mut(&file) {
+            *by_name = true;
+        }
+    } else if names_path(objective, path) || names_folder_and_file(objective, path) {
+        asked.entry(whole).or_insert(false);
+    } else if written_whole(objective, &file, true) {
+        let already = asked
+            .iter()
+            .any(|(at, saved)| *saved && file_name_of(at) == file);
+        asked.entry(file).or_insert(already);
+    }
+}
+
+/// The file name of a path, in lower case.
+fn file_name_of(path: &str) -> String {
+    path.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
 }
 
 /// The longest address `browser_go` types.
@@ -439,6 +574,55 @@ const BROWSERS: [&str; 6] = [
     "opera.exe",
     "vivaldi.exe",
 ];
+/// Whether a window of this program holds several of the person's things in tabs, so closing the
+/// window loses all of them at once: a browser, or Windows Terminal with what runs in it (BUG-305).
+fn holds_tabs(program: &str) -> bool {
+    is_browser(program) || program.eq_ignore_ascii_case("WindowsTerminal.exe")
+}
+
+/// Whether the program is one of [`BROWSERS`], in any case.
+fn is_browser(program: &str) -> bool {
+    BROWSERS.iter().any(|b| program.eq_ignore_ascii_case(b))
+}
+
+/// What a key chord closes in a program with tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closes {
+    /// The whole window: alt+f4, ctrl+shift+w, ctrl+shift+q.
+    Window,
+    /// The tab in front, in a browser: ctrl+w, ctrl+f4.
+    Tab,
+}
+
+/// What `keys` closes, however the chord is spelled; `None` when it closes nothing (BUG-305).
+fn closing_chord(keys: &str) -> Option<Closes> {
+    const W: u16 = 0x57;
+    const Q: u16 = 0x51;
+    const F4: u16 = 0x73;
+    let combo = crate::keys::parse(keys).ok()?;
+    let held = |vk: u16| combo.modifiers.contains(&vk);
+    let ctrl = held(crate::keys::VK_CONTROL);
+    let shift = held(crate::keys::VK_SHIFT);
+    let alt = held(crate::keys::VK_MENU);
+    match combo.key {
+        F4 if alt => Some(Closes::Window),
+        F4 if ctrl => Some(Closes::Tab),
+        W | Q if ctrl && shift => Some(Closes::Window),
+        W if ctrl => Some(Closes::Tab),
+        _ => None,
+    }
+}
+
+/// The refusal to close a window, or a tab of it, that may hold the person's tabs (BUG-305).
+fn kept_open(window: i64, program: &str) -> Value {
+    refused(
+        "not_own_window",
+        format!(
+            "window {window} ({program}) was not opened by program_start in this run and may hold the person's tabs: it is not closed, nor a tab of it, by this or any other way. Leave it as it is, the tab this run opened included, go on, and say in the summary what was left open"
+        ),
+    )
+}
+
 /// The characters above which the agent pastes a text instead of typing it key by key (operator,
 /// 2026-12-11: a script for a developer console is pasted with one Ctrl+V, not typed).
 const PASTE_ABOVE_CHARS: usize = 80;
@@ -474,6 +658,19 @@ const FRONTING_TOOLS: [&str; 6] = [
     "control_click",
     "control_drag",
 ];
+
+/// Whether `keys` opens Start, whatever window is in front (the Windows key itself is not available).
+fn opens_start(keys: &str) -> bool {
+    matches!(
+        keys.to_ascii_lowercase().replace(' ', "").as_str(),
+        "ctrl+esc" | "ctrl+escape"
+    )
+}
+
+/// Whether `keys` leaves Start: Enter opens what was found, Escape closes it.
+fn leaves_start(keys: &str) -> bool {
+    presses_enter(keys) || matches!(keys.trim().to_ascii_lowercase().as_str(), "esc" | "escape")
+}
 
 /// Whether a key combination itself brings another window to the front: after it, the next key
 /// press names no window (BUG-045).
@@ -1133,7 +1330,8 @@ fn offered_by_definition() -> Vec<Value> {
         tool(
             "windows_close",
             "Close a window as its close button would, without the pointer. The program may still \
-             ask to save; read the window again afterwards.",
+             ask to save; read the window again afterwards. A browser window, and a \
+             Windows Terminal window program_start did not open, are refused: they hold the person's tabs.",
             json!({ "window_id": { "type": "integer" } }),
             &["window_id"],
         ),
@@ -1235,7 +1433,7 @@ fn offered_by_definition() -> Vec<Value> {
              end: powershell (Windows PowerShell), pwsh (PowerShell 7), cmd (Command Prompt) or \
              terminal (Windows Terminal). The answer has the new window's id (window); with none, \
              list the windows. Then read that window and type into it. No command line is passed. Any other \
-             program (the calculator, a browser) is opened from Start: press win, type its name, \
+             program (the calculator, a browser) is opened from Start: press ctrl+esc, type its name, \
              press enter; never open a terminal on the way to it.",
             json!({
                 "name": { "type": "string", "enum": crate::program::KNOWN.iter().map(|(name, _)| *name).collect::<Vec<_>>() },
@@ -1361,7 +1559,8 @@ fn offered_by_definition() -> Vec<Value> {
              any field. An address bar, a search box or a field that only names something gets \
              its text pasted (by=paste, one ctrl+v, the clipboard put back after); type key by key \
              (by=keys) only a chat message, an email or password at sign-in, and the text of a \
-             document, a spreadsheet or the like.",
+             document, a spreadsheet or the like. A pasted text presses no Enter, even one that ends in a line \
+             break: press enter after it. To open an address in a browser use browser_go when you have it.",
             json!({ "text": { "type": "string", "description": format!("What the caller should know. {ONLY_THE_OBJECTIVE}") },
                     "by": { "type": "string", "enum": ["paste", "keys"], "description": "paste: one ctrl+v (addresses, searches, names). keys: key by key (chat, sign-in, documents). Absent: an address or a long or several-line text is pasted, the rest typed." } }),
             &["text"],
@@ -1552,6 +1751,9 @@ struct Run<'a, W> {
     /// A control was pressed through accessibility: what it changed is not known by control, so
     /// the end needs a check, as after the keyboard or the pointer (BUG-139).
     pressed: bool,
+    /// The last click of this objective failed, and nothing has put the focus anywhere since: a
+    /// text would go to whatever has the keyboard (BUG-328).
+    click_missed: bool,
     /// The last typing was read back and the field did not hold it, and no Enter was refused for it
     /// yet. A reading does not clear it: on rc.13 the model read the field and still sent (BUG-129).
     not_held: bool,
@@ -1589,6 +1791,9 @@ struct Run<'a, W> {
     /// program, and it has neither read a window nor put one in front since: a text then names no
     /// window, as a key press names none (BUG-284).
     front_left: bool,
+    /// This objective opened Start with ctrl+esc and has not left it: what it types is for Start,
+    /// whose window changes while a name is typed, so no window is named (BUG-316).
+    in_start: bool,
     /// The window ids of the last list this run read; an act compares against it (BUG-066).
     listed: Option<Vec<i64>>,
     /// BUG-198: the windows open before this run acted, from its first list read before any act;
@@ -1600,6 +1805,9 @@ struct Run<'a, W> {
     typed_into_open_before: BTreeMap<i64, usize>,
     /// An act that may open a window ran: a list read after it no longer shows what was open before.
     opened_any: bool,
+    /// The windows `program_start` of this run opened, by id: the only windows with tabs it may
+    /// close (BUG-305).
+    own_windows: Vec<i64>,
     /// The program of each window a list gave, by id (never a title): an act names it (M-36).
     programs: BTreeMap<i64, String>,
     acted: u32,
@@ -1607,6 +1815,14 @@ struct Run<'a, W> {
     looks: BTreeMap<i64, String>,
     /// The hash of each window before the next act on it, apart from `screen_changed`'s (M-50, Codex).
     before_acts: BTreeMap<i64, String>,
+    /// The focus after the last key, as its report gave it; none once anything else acted
+    /// (BUG-311). Kept for the run only: a control's name is screen content.
+    focus: Option<Value>,
+    /// Each picture this run saved: its file and its fingerprint (BUG-315).
+    saved: Vec<(String, String)>,
+    /// Each picture file the objective names that this run tried to save, and whether it ever was
+    /// (BUG-320).
+    asked_pictures: BTreeMap<String, bool>,
     /// The hash of the picture and the answer of each `screen_ask` (window, question) in this run.
     asked: BTreeMap<(i64, String), (String, String)>,
     /// The window and question of the last `screen_ask` of this run: `fresh` alone asks it again
@@ -2097,6 +2313,43 @@ fn ends_a_selector(rest: &str) -> bool {
     })
 }
 
+/// What the model is told when a map holds controls of one kind and name.
+const SAME_NAME_NOTE: &str = "some controls have the same kind and name: at gives the middle of each, \
+     x then y in pixels, so the left one has the smaller x and the upper one the smaller y. Take the \
+     one the objective places, and say which one you used";
+
+/// Gives each row that shares its kind and its name with another the place of its middle, `at`: with
+/// no place, two panels side by side were the same to the model and it asked in the wrong one
+/// (BUG-321). Whether any row does. The place is counted as the row's own `position` is.
+fn place_the_alike(rows: &mut [Value]) -> bool {
+    let key = |row: &Value| {
+        row["selector"].as_str()?;
+        // A menu item's accelerator follows a tab and is no part of its name.
+        let name = ["name", "text"]
+            .iter()
+            .filter_map(|field| row[*field].as_str()?.split('\t').next())
+            .map(str::trim)
+            .find(|name| !name.is_empty())?;
+        Some((row["kind"].to_string(), name.to_owned()))
+    };
+    let mut count: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for of in rows.iter().filter_map(key) {
+        *count.entry(of).or_default() += 1;
+    }
+    let mut any = false;
+    for row in rows.iter_mut() {
+        let side = |name: &str| row["position"][name].as_i64();
+        if key(row).is_some_and(|of| count[&of] > 1)
+            && let (Some(left), Some(top), Some(right), Some(bottom)) =
+                (side("left"), side("top"), side("right"), side("bottom"))
+        {
+            row["at"] = json!([left.midpoint(right), top.midpoint(bottom)]);
+            any = true;
+        }
+    }
+    any
+}
+
 /// The map of a window as the model is told it: every row through [`row_told`]. Any other report
 /// is told whole.
 fn told(report: &Value) -> Value {
@@ -2105,10 +2358,15 @@ fn told(report: &Value) -> Value {
     if let Some(fields) = told.as_object_mut() {
         fields.remove("recording");
     }
+    let mut alike = false;
     for list in ["controls", "elements"] {
         if let Some(rows) = told.get_mut(list).and_then(Value::as_array_mut) {
+            alike |= place_the_alike(rows);
             *rows = rows.iter().filter_map(row_told).collect();
         }
+    }
+    if alike {
+        told["same_name_note"] = json!(SAME_NAME_NOTE);
     }
     say_once(&mut told);
     told
@@ -2558,7 +2816,10 @@ impl<W: World> Run<'_, W> {
                 ),
             });
         }
-        for (tool, call) in steps {
+        for (tool, mut call) in steps {
+            // Each names the window it is for: the click by what is under the point, the keys and
+            // the text by what is in front (BUG-324).
+            call["window"] = json!(window);
             let report = self.world.call(tool, call).await;
             if report["status"] != "completed" {
                 return report;
@@ -2664,10 +2925,12 @@ impl<W: World> Run<'_, W> {
             arguments["window_id"].as_i64(),
             arguments["selector"].as_str(),
         );
-        let (x, y) = match (control, place) {
+        // The point, and the window it is in when the place was given inside one: the engine
+        // then moves only while that window is under the point (M-106).
+        let (x, y, aim) = match (control, place) {
             ((window, None), (None, None)) if arguments["cell"].is_string() => {
                 match self.cell_point(window, arguments["cell"].as_str().unwrap_or_default()) {
-                    Ok(point) => point,
+                    Ok((x, y)) => (x, y, window),
                     Err(why) => return why,
                 }
             }
@@ -2708,12 +2971,12 @@ impl<W: World> Run<'_, W> {
                         "the map gives this control no usable place",
                     );
                 };
-                (x, y)
+                (x, y, Some(window))
             }
             ((Some(window), None), (Some(px), Some(py))) => {
                 self.ensure_map(window).await;
                 match self.place_in(window, px, py) {
-                    Ok(point) => point,
+                    Ok((x, y)) => (x, y, Some(window)),
                     Err(why) => return why,
                 }
             }
@@ -2735,7 +2998,7 @@ impl<W: World> Run<'_, W> {
                 let (Some(x), Some(y)) = (along(left, width, px), along(top, height, py)) else {
                     return refused("position_unknown", "the desktop has no area");
                 };
-                (x, y)
+                (x, y, None)
             }
             _ => {
                 return refused(
@@ -2748,13 +3011,11 @@ impl<W: World> Run<'_, W> {
         if i32::try_from(x).is_err() || i32::try_from(y).is_err() {
             return refused("position_unknown", "that place is outside the desktop");
         }
-        let report = self
-            .world
-            .call(
-                "mouse_move",
-                json!({ "x": x, "y": y, "idempotency_key": self.key() }),
-            )
-            .await;
+        let mut call = json!({ "x": x, "y": y, "idempotency_key": self.key() });
+        if let Some(window) = aim {
+            call["window"] = json!(window);
+        }
+        let report = self.world.call("mouse_move", call).await;
         if report["status"] == "completed" {
             self.acted += 1;
         }
@@ -2822,7 +3083,8 @@ impl<W: World> Run<'_, W> {
             }
             (
                 "mouse_scroll",
-                json!({ "x": x, "y": y, "dy": dy, "dx": dx, "idempotency_key": self.key() }),
+                // The window the wheel is for: the engine sends no notch to another (BUG-294).
+                json!({ "x": x, "y": y, "dy": dy, "dx": dx, "window": window, "idempotency_key": self.key() }),
                 window,
             )
         } else {
@@ -2838,11 +3100,13 @@ impl<W: World> Run<'_, W> {
             if (to_x, to_y) == (x, y) {
                 return refused("invalid", "the drag ends where it starts");
             }
-            (
-                "mouse_drag",
-                json!({ "from_x": x, "from_y": y, "to_x": to_x, "to_y": to_y, "idempotency_key": self.key() }),
-                to_window,
-            )
+            let mut call = json!({ "from_x": x, "from_y": y, "to_x": to_x, "to_y": to_y, "idempotency_key": self.key() });
+            // The engine's test takes one window for both ends: a drag from one window to another
+            // names none.
+            if to_window == window {
+                call["window"] = json!(window);
+            }
+            ("mouse_drag", call, to_window)
         };
         let report = self.world.call(name, call).await;
         if report["status"] == "completed" {
@@ -2901,9 +3165,11 @@ impl<W: World> Run<'_, W> {
                 .world
                 .call(
                     "mouse_scroll",
-                    json!({ "x": x, "y": y, "dy": notches, "dx": 0, "idempotency_key": key }),
+                    json!({ "x": x, "y": y, "dy": notches, "dx": 0, "window": window, "idempotency_key": key }),
                 )
                 .await;
+            // A turn the engine refused (another window would have received the wheel) ends the
+            // reading there, with the views read so far.
             if report["status"] != "completed" {
                 stopped = Some(report["code"].as_str().unwrap_or("failed").to_owned());
                 break;
@@ -3047,7 +3313,9 @@ impl<W: World> Run<'_, W> {
         };
         let (at_x, at_y) = (x + (left + right) / 2, y + (top + bottom) / 2);
         let point =
-            json!({ "x": at_x, "y": at_y, "button": button, "idempotency_key": self.key() });
+            // Pressed only if this window is under the point at that moment: another program's
+            // window had opened over the page (BUG-324).
+            json!({ "x": at_x, "y": at_y, "button": button, "window": window, "idempotency_key": self.key() });
         let mut report = self.world.call(tool, point).await;
         if report["status"] == "completed" {
             // Where the click went, kept with the step, and the place a typing is compared with
@@ -3245,6 +3513,48 @@ impl<W: World> Run<'_, W> {
         }
     }
 
+    /// Whether the window, read now, has at the place of `found` a control the item names, and no
+    /// other of that kind and name. An item that says more than that name ("the Delete of the
+    /// third row") is not named by it: in a list that moved, the Delete left there is another row's.
+    async fn names_the_found(&mut self, found: &Found) -> bool {
+        self.inspect(found.window).await;
+        let client = self.origins.get(&found.window).copied();
+        let Some(map) = self.maps.get(&found.window) else {
+            return false;
+        };
+        let name = |row: &Value| {
+            ["name", "text"]
+                .iter()
+                .filter_map(|field| row[*field].as_str())
+                .map(|name| name.trim().to_lowercase())
+                .find(|name| !name.is_empty())
+        };
+        // The smallest one that holds the point: a panel around the button holds it too.
+        let size = |row: &Value| {
+            let side = |name: &str| row["position"][name].as_i64();
+            let (x, y) = origin_of(row, client)?;
+            let (left, top) = (side("left")? + x, side("top")? + y);
+            let (right, bottom) = (side("right")? + x, side("bottom")? + y);
+            ((left..right).contains(&found.point.0) && (top..bottom).contains(&found.point.1))
+                .then(|| (right - left).saturating_mul(bottom - top))
+        };
+        let Some((_, at)) = map
+            .values()
+            .filter_map(|row| Some((size(row)?, row)))
+            .min_by_key(|(size, _)| *size)
+        else {
+            return false;
+        };
+        let Some(named) = name(at).filter(|_| at["enabled"] != false) else {
+            return false;
+        };
+        let alike = map
+            .values()
+            .filter(|row| row["kind"] == at["kind"] && name(row).as_ref() == Some(&named))
+            .count();
+        alike == 1 && says_only(&found.name.to_lowercase(), &named)
+    }
+
     /// A click on something `screen_find` found, only while its place looks as it did (M-95).
     async fn click_found(&mut self, arguments: &Value) -> Value {
         if self.limits.acquisition {
@@ -3280,7 +3590,10 @@ impl<W: World> Run<'_, W> {
                     "unchanged_up_to_per_thousand": FOUND_CHANGED_MOST }),
             )
             .await;
-        if now["unchanged"] != true {
+        // A clock beside a button changes the picture every second: the window then says whether the
+        // control at that point is the one found (BUG-327).
+        let same = now["unchanged"] == true;
+        if !same && !self.names_the_found(&found).await {
             self.found.retain(|f| f.item != found.item);
             self.show_found();
             return refused(
@@ -3300,7 +3613,10 @@ impl<W: World> Run<'_, W> {
         let mut report = self.world.call(tool, point).await;
         if report["status"] == "completed" {
             report["clicked_at"] = json!({ "x": x, "y": y });
-            report["place_compared"] = json!(true);
+            report["place_compared"] = json!(same);
+            if !same {
+                report["place_named"] = json!(true);
+            }
             self.acted += 1;
             self.keyed = true;
             self.last_click = Some((found.window, x, y));
@@ -3494,6 +3810,94 @@ impl<W: World> Run<'_, W> {
         self.last_window.or_else(|| self.acted_in.last().copied())
     }
 
+    /// Whether what is typed now is for Start: opened by this objective, and no window read or
+    /// acted in since.
+    fn start_is_open(&self) -> bool {
+        self.in_start && self.front.is_none() && self.front_left
+    }
+
+    /// The refusal when a window this run knows is in front instead of Start: a name typed for
+    /// Start would land there. A window it does not know may be a Start of another kind.
+    async fn start_not_in_front(&mut self) -> Option<Value> {
+        let listed = self.world.call("windows_list", json!({})).await;
+        let front = listed["foreground_window_id"].as_i64()?;
+        let known = self.programs.contains_key(&front)
+            || self.maps.contains_key(&front)
+            || self.acted_in.contains(&front)
+            || self
+                .at_start
+                .as_ref()
+                .is_some_and(|open| open.contains(&front));
+        if !known || crate::window_act::is_shell_panel(listed["foreground_process"].as_str()) {
+            return None;
+        }
+        self.in_start = false;
+        Some(refused(
+            crate::code::WINDOW_NOT_FOREGROUND,
+            format!(
+                "Start was opened with ctrl+esc, but window {front} is in front, not Start: nothing was sent. \
+                 Press ctrl+esc again and go on, or put the window you need in front with windows_activate"
+            ),
+        ))
+    }
+
+    /// The program of `window` when it holds tabs and `program_start` of this run did not open it.
+    /// Only that is proof: a window missing from an earlier list may have been filtered out of it,
+    /// or been on another virtual desktop. So a browser window is never closed. `Err` is the
+    /// refusal when the windows cannot be listed: nothing is closed on a guess (BUG-305).
+    async fn persons_tabs(&mut self, window: i64) -> Result<Option<String>, Value> {
+        if self.own_windows.contains(&window) {
+            return Ok(None);
+        }
+        if !self.programs.contains_key(&window) {
+            let listed = self.world.call("windows_list", json!({})).await;
+            if all_listed(&listed).is_none() {
+                return Err(refused(
+                    "not_own_window",
+                    "Motus could not list the windows, so it cannot tell whether this one holds the person's tabs: nothing was closed",
+                ));
+            }
+            remember_programs(&mut self.programs, &listed);
+        }
+        // A window the list leaves out (hidden, on another virtual desktop, closed) or whose program
+        // Windows does not name can be a browser all the same (Codex).
+        match self.programs.get(&window) {
+            None => Err(refused(
+                "not_own_window",
+                format!(
+                    "window {window} is not in the list of open windows now, or its program is not known, so Motus cannot tell whether it holds the person's tabs: nothing was closed"
+                ),
+            )),
+            Some(program) => Ok(holds_tabs(program).then(|| program.clone())),
+        }
+    }
+
+    /// The refusal when `keys` would close the person's tabs in the window in front; else the window
+    /// a closing key is for, or `None` for any other key. The window in front is read now: the one
+    /// this run last acted in may be behind another window of the same program (BUG-305).
+    async fn closes_persons_tabs(&mut self, keys: &str) -> Result<Option<i64>, Value> {
+        let Some(closes) = closing_chord(keys) else {
+            return Ok(None);
+        };
+        let listed = self.world.call("windows_list", json!({})).await;
+        remember_programs(&mut self.programs, &listed);
+        let Some(front) = listed["foreground_window_id"]
+            .as_i64()
+            .filter(|_| all_listed(&listed).is_some())
+        else {
+            return Err(refused(
+                "not_own_window",
+                "Motus could not tell which window is in front, so a key that closes it was not sent",
+            ));
+        };
+        match self.persons_tabs(front).await? {
+            Some(program) if closes == Closes::Window || is_browser(&program) => {
+                Err(kept_open(front, &program))
+            }
+            _ => Ok(Some(front)),
+        }
+    }
+
     async fn keyboard(&mut self, tool: &'static str, field: &str, arguments: &Value) -> Value {
         if !self.limits.allow_mutations && !self.limits.acquisition {
             // Keys stay refused with browse too; without it, the caller can give browse (BUG-122).
@@ -3535,7 +3939,18 @@ impl<W: World> Run<'_, W> {
         // tab of the person's window, which is then in front (warden's 6e9b2a96).
         // Keys too: an Enter after a refused typing would still run in the person's window (Codex).
         // Where Motus cannot tell which window is in front, nothing is sent either.
+        // The key of Start is how a new window is asked for: it goes to no window (BUG-316).
+        let opening_start = tool == "keyboard_press_keys" && opens_start(value);
+        let for_start = self.start_is_open();
+        if for_start
+            && !opening_start
+            && let Some(refusal) = self.start_not_in_front().await
+        {
+            return refusal;
+        }
         if self.wants_new_window
+            && !opening_start
+            && !for_start
             && let Some(open_before) = self.at_start.clone()
         {
             let target = match (tool, self.front) {
@@ -3560,11 +3975,32 @@ impl<W: World> Run<'_, W> {
                 );
             }
         }
+        // BUG-305: Alt+F4 or Ctrl+W in the person's browser takes their tabs with it.
+        let mut closing = None;
+        if tool == "keyboard_press_keys" {
+            closing = match self.closes_persons_tabs(value).await {
+                Ok(window) => window,
+                Err(refusal) => return refusal,
+            };
+        }
         let outer = arguments;
         let mut arguments = json!({ field: value, "idempotency_key": self.key() });
-        // The window this objective put in front: another program there refuses the keys (BUG-045).
+        // The window checked is named, so a program that comes in front meanwhile refuses the key.
+        if let Some(window) = closing {
+            arguments["window"] = json!(window);
+        }
+        // The window this objective is working in: another program in front refuses the keys (BUG-045),
+        // also when it was reached by a reading or a click and never activated (BUG-324). A key that
+        // changes windows names only the one put in front, and the key of Start none (BUG-316).
+        let keys_for = if opens_start(value) {
+            None
+        } else if changes_front(value) {
+            self.front
+        } else {
+            self.typing_window()
+        };
         if tool == "keyboard_press_keys"
-            && let Some(window) = self.front
+            && let Some(window) = keys_for
         {
             arguments["window"] = json!(window);
         }
@@ -3582,11 +4018,16 @@ impl<W: World> Run<'_, W> {
         if tool == "keyboard_type_text" && send_by(value, outer["by"].as_str()) == "paste" {
             arguments["by"] = json!("paste");
         }
+        let by_paste = arguments["by"] == "paste";
         let mut report = self.world.call(tool, arguments.clone()).await;
         // BUG-149, planchet's c8c641b4: Enter closed the Open dialog the keys were aimed at, while
         // the Notepad this objective had read was in front. Nothing was sent; the keys go once to
         // the window in front when this objective read or acted in it, and are refused otherwise.
-        if tool == "keyboard_press_keys" && report["code"] == crate::code::WINDOW_CLOSED {
+        // A key that closes a window is not sent on to the next one (BUG-305).
+        if tool == "keyboard_press_keys"
+            && report["code"] == crate::code::WINDOW_CLOSED
+            && closing_chord(value).is_none()
+        {
             self.front = None;
             let listed = self.world.call("windows_list", json!({})).await;
             if answered_ok(&listed)
@@ -3604,6 +4045,13 @@ impl<W: World> Run<'_, W> {
         if report["status"] == "completed" {
             if tool == "keyboard_type_text" {
                 report["went_to"] = json!(went_to(&report));
+                // A pasted line break is not a pressed Enter: two addresses stayed in the bar and
+                // the step was told as done (BUG-319).
+                if by_paste && (value.ends_with(['\n', '\r']) || an_address(value)) {
+                    report["enter"] = json!(
+                        "a pasted text presses no Enter: nothing was opened or sent yet; press enter with keyboard_press_keys, then look at the window"
+                    );
+                }
                 // Where the keys went, as two answers and no name, against the page area and the
                 // click of before the keys: inside the page or in the browser's frame, and on the
                 // control the last click hit or not (BUG-137). Read before the maps go (Codex).
@@ -5088,6 +5536,7 @@ pub async fn run_as<M: Model, W: World>(
     let bounded = Bounded {
         inner: world,
         until: started.checked_add(limits.max_time),
+        pictures: AtomicU64::new(0),
     };
     let world = &bounded;
     let mut state = Run {
@@ -5104,6 +5553,7 @@ pub async fn run_as<M: Model, W: World>(
         last_click: None,
         keyed: false,
         pressed: false,
+        click_missed: false,
         not_held: false,
         not_held_in: None,
         not_in_front: false,
@@ -5111,11 +5561,13 @@ pub async fn run_as<M: Model, W: World>(
         acted_in: Vec::new(),
         front: None,
         front_left: false,
+        in_start: false,
         listed: None,
         at_start: None,
         wants_new_window: asks_for_a_new_window(objective),
         typed_into_open_before: BTreeMap::new(),
         opened_any: false,
+        own_windows: Vec::new(),
         programs: BTreeMap::new(),
         in_front_at_end: None,
         seen: Seen::default(),
@@ -5127,6 +5579,9 @@ pub async fn run_as<M: Model, W: World>(
         acted: 0,
         looks: BTreeMap::new(),
         before_acts: BTreeMap::new(),
+        focus: None,
+        saved: Vec::new(),
+        asked_pictures: BTreeMap::new(),
         asked: BTreeMap::new(),
         last_ask: None,
         pending_ask: None,
@@ -5168,9 +5623,13 @@ pub async fn run_as<M: Model, W: World>(
         json!({ "role": "user", "content": told_objective }),
     ];
     let (mut calls, mut input_tokens, mut output_tokens) = (0u32, 0u64, 0u64);
+    // The bytes of the request and reply bodies of every model call of this run, the ones a
+    // picture question made included (M-107).
+    let (mut bytes_out, mut bytes_in) = (0u64, 0u64);
     // The tokens of the last request to the model: the next one is judged by it (BUG-125).
     let mut last_request_tokens = 0u64;
-    let mut told_to_end = false;
+    // The limit the model was told is near, by the code a run ends with there.
+    let mut near_limit: Option<&'static str> = None;
     // Whether the last answer was a finish cut at the output limit (BUG-190 b).
     let mut finish_cut = false;
     let mut served_by: Option<String> = None;
@@ -5266,7 +5725,8 @@ pub async fn run_as<M: Model, W: World>(
                 "token_limit".into(),
                 format!(
                     "not finished after {used} tokens: the next request, about {last_request_tokens} \
-                     like the last, would pass the budget of {}{}{}",
+                     like the last, would pass the budget of {} (max_tokens, --max-tokens in motus do, raises it to at most \
+                     2000000){}{}",
                     limits.max_tokens,
                     not_checked(&offered),
                     finish_was_cut(finish_cut)
@@ -5282,7 +5742,7 @@ pub async fn run_as<M: Model, W: World>(
         }
         // Once, while there is still room to look and to say it: runs had their work on disk and ended
         // `token_limit` without a word of it (BUG-238, the Teams download of 2026-12-18).
-        if !told_to_end
+        if near_limit.is_none()
             && near_the_end(
                 (
                     used.saturating_add(room),
@@ -5292,7 +5752,11 @@ pub async fn run_as<M: Model, W: World>(
                 (calls, limits.max_model_calls),
             )
         {
-            told_to_end = true;
+            near_limit = Some(if calls.saturating_add(3) > limits.max_model_calls {
+                "step_limit"
+            } else {
+                "token_limit"
+            });
             messages.push(json!({ "role": "user", "content": NEAR_THE_END }));
         }
         calls += 1;
@@ -5325,6 +5789,8 @@ pub async fn run_as<M: Model, W: World>(
         }));
         input_tokens += answer.input_tokens;
         output_tokens += answer.output_tokens;
+        bytes_out = bytes_out.saturating_add(answer.bytes_out);
+        bytes_in = bytes_in.saturating_add(answer.bytes_in);
         last_request_tokens = answer.input_tokens + answer.output_tokens;
         if answer.model.is_some() {
             served_by.clone_from(&answer.model);
@@ -5542,7 +6008,17 @@ pub async fn run_as<M: Model, W: World>(
                                         }
                                     }
                                 }
-                                world.call(tool, arguments).await
+                                // BUG-305: the person's browser window goes with every tab in it.
+                                let theirs = if tool == "windows_close" {
+                                    state.persons_tabs(window).await
+                                } else {
+                                    Ok(None)
+                                };
+                                match theirs {
+                                    Err(refusal) => refusal,
+                                    Ok(Some(program)) => kept_open(window, &program),
+                                    Ok(None) => world.call(tool, arguments).await,
+                                }
                             }
                             Some(_) => refused(
                                 "mutation_not_allowed",
@@ -5614,10 +6090,15 @@ pub async fn run_as<M: Model, W: World>(
                             }
                             // Only the file the person named: the model does not choose where a
                             // picture of the desktop is written (Codex on #339).
-                            (Some(path), _, _) if !names_path(objective, path) => refused(
-                                "invalid",
-                                "path is the file name the objective gives, written as it gives it",
-                            ),
+                            (Some(path), _, _)
+                                if !names_path(objective, path)
+                                    && !names_folder_and_file(objective, path) =>
+                            {
+                                refused(
+                                    "invalid",
+                                    "path is a file the objective gives: the whole path as it writes it, or a folder it writes followed by a file name it writes",
+                                )
+                            }
                             (Some(path), window, _) => {
                                 let mut look = json!({ "save_to": path });
                                 if let Some(window) = window {
@@ -5628,13 +6109,32 @@ pub async fn run_as<M: Model, W: World>(
                                 }
                                 let report = world.call("screen_capture", look).await;
                                 let saved = report["code"] == "ok";
+                                // Two pictures of a moment that did not change are told as such:
+                                // the summary called one "still working" and the other "after"
+                                // (BUG-315).
+                                let same_as =
+                                    report["hash"].as_str().filter(|_| saved).and_then(|hash| {
+                                        let same = state
+                                            .saved
+                                            .iter()
+                                            .rev()
+                                            .find(|(_, before)| before == hash)
+                                            .map(|(file, _)| file.clone());
+                                        state.saved.push((path.to_owned(), hash.to_owned()));
+                                        same
+                                    });
                                 // Only the path and the outcome: the picture is not returned.
                                 json!({
                                     "status": if saved { "completed" } else { "failed" },
                                     "code": report["code"].as_str().unwrap_or("failed"),
                                     "path": if saved { json!(path) } else { Value::Null },
                                     "grid": report["grid"],
-                                    "detail": if saved {
+                                    "same_picture_as": same_as,
+                                    "detail": if let Some(before) = &same_as {
+                                        format!(
+                                            "saved, and it is the very same picture as {before}: what it shows had not changed, so do not describe the two as different"
+                                        )
+                                    } else if saved {
                                         "saved; the picture went to no model".to_owned()
                                     } else {
                                         report["detail"].as_str().unwrap_or("not saved").to_owned()
@@ -5647,6 +6147,10 @@ pub async fn run_as<M: Model, W: World>(
                         let report = state.find_in_picture(&call.arguments).await;
                         input_tokens += report["usage"]["input_tokens"].as_u64().unwrap_or(0);
                         output_tokens += report["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                        bytes_out = bytes_out
+                            .saturating_add(report["usage"]["bytes_out"].as_u64().unwrap_or(0));
+                        bytes_in = bytes_in
+                            .saturating_add(report["usage"]["bytes_in"].as_u64().unwrap_or(0));
                         report
                     }
                     "screen_ask" => match ask_target(&call.arguments, state.last_ask.as_ref()) {
@@ -5719,6 +6223,12 @@ pub async fn run_as<M: Model, W: World>(
                                         report["usage"]["input_tokens"].as_u64().unwrap_or(0);
                                     output_tokens +=
                                         report["usage"]["output_tokens"].as_u64().unwrap_or(0);
+                                    bytes_out = bytes_out.saturating_add(
+                                        report["usage"]["bytes_out"].as_u64().unwrap_or(0),
+                                    );
+                                    bytes_in = bytes_in.saturating_add(
+                                        report["usage"]["bytes_in"].as_u64().unwrap_or(0),
+                                    );
                                     // Asked fresh, the answer says it was read anew, and whether
                                     // it is what this question got last time: an equal answer
                                     // was taken for a cached one (BUG-133, rc.13).
@@ -5820,8 +6330,11 @@ pub async fn run_as<M: Model, W: World>(
                     // Keys after a refusal for a window not in front would land wherever the
                     // focus is (the desktop in planchet's run): refused until a window is put in
                     // front (BUG-130).
+                    // The key of Start goes to no window, so it is not held back (BUG-316).
                     "keyboard_press_keys" | "keyboard_type_text"
-                        if state.not_in_front && brief.offers("windows_activate") =>
+                        if state.not_in_front
+                            && brief.offers("windows_activate")
+                            && !call.arguments["keys"].as_str().is_some_and(opens_start) =>
                     {
                         let why = "the last act was refused because its window was not in front, and nothing \
                          has put a window in front since: keys now would go wherever the focus is.";
@@ -5841,6 +6354,30 @@ pub async fn run_as<M: Model, W: World>(
                                 format!("{why} Use windows_activate on the window you mean first"),
                             ),
                         }
+                    }
+                    // The field it was for never got the focus (BUG-328). An acquisition has its own rule
+                    // for every key and text, below.
+                    "keyboard_type_text" if state.click_missed && !limits.acquisition => refused(
+                        "click_first",
+                        "the last click failed, so the field you mean does not have the keyboard: the \
+                         text would go to another field, and nothing was typed. Click the field another \
+                         way (a new reading, screen_click_label, screen_find), or reach it with tab, \
+                         then type",
+                    ),
+                    "keyboard_press_keys"
+                        if state.click_missed
+                            && !limits.acquisition
+                            && call.arguments["keys"]
+                                .as_str()
+                                .is_some_and(writes_a_character) =>
+                    {
+                        refused(
+                            "click_first",
+                            "the last click failed, so the field you mean does not have the keyboard: the \
+                             key would write in another field, and nothing was pressed. Click the field \
+                             another way (a new reading, screen_click_label, screen_find), or reach it \
+                             with tab",
+                        )
                     }
                     // Enter right after a typing the field did not hold sends what is not there:
                     // refused once, read in between or not (BUG-129).
@@ -5998,6 +6535,7 @@ pub async fn run_as<M: Model, W: World>(
                         if report["status"] == "completed" {
                             match report["window"].as_i64() {
                                 Some(window) => {
+                                    state.own_windows.push(window);
                                     state.front = Some(window);
                                     state.front_left = false;
                                 }
@@ -6106,7 +6644,10 @@ pub async fn run_as<M: Model, W: World>(
                         } else if let Some(why) = brief.output_broken(&summary) {
                             lacks.add("output_contract", why);
                         }
-                        let missing = left_out(&call.arguments);
+                        let mut missing: Vec<String> = left_out(&call.arguments)
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect();
                         if limits.acquisition && !missing.is_empty() {
                             lacks.add(
                                 "not_done",
@@ -6114,6 +6655,15 @@ pub async fn run_as<M: Model, W: World>(
                                  not in not_done",
                             );
                         }
+                        // The summary may say done; a picture that was asked for and is not on the
+                        // disk was not done (BUG-320).
+                        missing.extend(
+                            state
+                                .asked_pictures
+                                .iter()
+                                .filter(|(_, saved)| !**saved)
+                                .map(|(file, _)| format!("the picture {file} was not saved")),
+                        );
                         match state.verify(&call.arguments).await {
                             Ok(held) if lacks.is_empty() => {
                                 // Nothing was changed and nothing was asked to be checked: an answer.
@@ -6191,8 +6741,27 @@ pub async fn run_as<M: Model, W: World>(
                             reason.to_owned()
                         };
                         state.note(json!({ "tool": "give_up", "status": "completed",
-                        "code": "needs_operator" }));
-                        break 'run ("failed", "needs_operator".into(), reason, Vec::new());
+                        "code": near_limit.unwrap_or("needs_operator") }));
+                        // Told that its room was nearly over, it gave up for lack of it: no person
+                        // is needed, the caller raises the limit (BUG-323).
+                        let (code, reason) = match near_limit {
+                            None => ("needs_operator", reason),
+                            Some("step_limit") => (
+                                "step_limit",
+                                format!(
+                                    "{reason}; it was close to its cap of {} requests to the model (max_steps, --max-steps in motus do, raises it to at most 40)",
+                                    limits.max_model_calls
+                                ),
+                            ),
+                            Some(limit) => (
+                                limit,
+                                format!(
+                                    "{reason}; it was close to its budget of {} tokens (max_tokens, --max-tokens in motus do, raises it to at most 2000000)",
+                                    limits.max_tokens
+                                ),
+                            ),
+                        };
+                        break 'run ("failed", code.into(), reason, Vec::new());
                     }
                     _ => refused("unknown_tool", "that tool is not offered"),
                 }
@@ -6250,6 +6819,44 @@ pub async fn run_as<M: Model, W: World>(
                 .then(|| report["window_id"].as_i64())
                 .flatten()
             });
+            let focus_moved = call.name == "keyboard_press_keys"
+                && report["code"] == "ok"
+                && moved_the_focus(
+                    call.arguments["keys"].as_str().unwrap_or_default(),
+                    state.focus.as_ref(),
+                    &report["focus"],
+                );
+            // A click that was not run because it changed nothing before did land then.
+            if ["control_click", "screen_click_label"].contains(&call.name.as_str())
+                && report["status"] != "completed"
+                && report["code"] != "repeats_unchanged"
+            {
+                state.click_missed = true;
+            } else if report["status"] == "completed"
+                && match call.name.as_str() {
+                    "keyboard_press_keys" => {
+                        focus_moved
+                            || call.arguments["keys"]
+                                .as_str()
+                                .is_some_and(aims_the_keyboard)
+                    }
+                    "control_click"
+                    | "screen_click_label"
+                    | "control_drag"
+                    | "windows_control_act"
+                    | "windows_activate"
+                    | "program_start"
+                    | "browser_go" => true,
+                    _ => false,
+                }
+            {
+                state.click_missed = false;
+            }
+            if call.name == "keyboard_press_keys" {
+                state.focus = report["focus"].is_object().then(|| report["focus"].clone());
+            } else if !READING_TOOLS.contains(&call.name.as_str()) {
+                state.focus = None;
+            }
             // Keys to a window with no look yet: its look now, so the next key is compared (Codex).
             if let (Some(window), true, true) =
                 (compared, report["code"] == "ok", acted_on.is_none())
@@ -6272,7 +6879,17 @@ pub async fn run_as<M: Model, W: World>(
                         "unchanged_up_to_per_thousand": SAME_SCREEN_PER_THOUSAND }),
                     )
                     .await;
-                if after["unchanged"] == true {
+                // The field holds the text, however few pixels it changed (BUG-325).
+                let text_held = call.name == "keyboard_type_text"
+                    && matches!(
+                        report["verification"].as_str(),
+                        Some("verified" | "replaced")
+                    );
+                if after["unchanged"] == true && (focus_moved || text_held) {
+                    // The focus is elsewhere, or a field took a text: what did nothing before may
+                    // act now.
+                    unchanged_acts.clear();
+                } else if after["unchanged"] == true {
                     report["screen_unchanged"] = json!(true);
                     report["screen_note"] = json!(if call.name == "control_scroll" {
                         "the window looks as before this scroll: the list or page is at its end in \
@@ -6331,11 +6948,17 @@ pub async fn run_as<M: Model, W: World>(
             // Which window an input act went to: the one the engine names in its report, or the one
             // the act named (BUG-085). An id only.
             if report["status"] == "completed" && INPUT_TOOLS.contains(&call.name.as_str()) {
+                let keys = call.arguments["keys"].as_str().unwrap_or_default();
+                // What goes to Start goes to no window of this objective, whichever window of Start
+                // takes it: the next key names none either (BUG-316).
+                let for_start = state.start_is_open() && KEY_TOOLS.contains(&call.name.as_str());
                 let went = report["window_id"]
                     .as_i64()
                     .or_else(|| call.arguments["window_id"].as_i64())
                     .or_else(|| call.arguments["window"].as_i64());
                 if let Some(window) = went
+                    && !for_start
+                    && !opens_start(keys)
                     && !state.acted_in.contains(&window)
                 {
                     state.acted_in.push(window);
@@ -6348,9 +6971,14 @@ pub async fn run_as<M: Model, W: World>(
                         state.front_left = false;
                     }
                 }
-                if call.name == "keyboard_press_keys"
-                    && call.arguments["keys"].as_str().is_some_and(changes_front)
-                {
+                let typed = call.arguments["text"].as_str().unwrap_or_default();
+                state.in_start = if opens_start(keys) {
+                    // Pressed again, it closes Start.
+                    !for_start
+                } else {
+                    for_start && !leaves_start(keys) && !typed.ends_with(['\n', '\r'])
+                };
+                if for_start || (call.name == "keyboard_press_keys" && changes_front(keys)) {
                     state.front = None;
                     state.front_left = true;
                 }
@@ -6369,6 +6997,7 @@ pub async fn run_as<M: Model, W: World>(
                     .flatten();
             } else if answered_ok(&report)
                 && (call.name == "windows_activate"
+                    || call.arguments["keys"].as_str().is_some_and(opens_start)
                     || (FRONTING_TOOLS.contains(&call.name.as_str())
                         && !KEY_TOOLS.contains(&call.name.as_str())))
             {
@@ -6405,7 +7034,7 @@ pub async fn run_as<M: Model, W: World>(
                 }
             }
             // What one picture question found, by number, and whether a click was compared first (M-95).
-            for told in ["found", "not_found", "place_compared"] {
+            for told in ["found", "not_found", "place_compared", "place_named"] {
                 if !report[told].is_null() {
                     step[told] = report[told].clone();
                 }
@@ -6493,6 +7122,26 @@ pub async fn run_as<M: Model, W: World>(
             if report["model_call_skipped"] == true {
                 step["model_call_skipped"] = json!(true);
                 step["changed_per_thousand"] = report["changed_per_thousand"].clone();
+            }
+            // A picture a model answered about: only its usage says so, and the receipt counts it
+            // (M-107). A flag, never what the picture showed.
+            if PICTURE_QUESTION_TOOLS.contains(&call.name.as_str()) && report["usage"].is_object() {
+                step["picture_to_model"] = json!(true);
+            }
+            if call.name == "screen_save"
+                && !limits.acquisition
+                && let Some(path) = call.arguments["path"].as_str()
+            {
+                let saved = report["path"].is_string();
+                mark_picture(&mut state.asked_pictures, objective, path, saved);
+            }
+            // The file a picture was saved to, a name the objective gave: the caller is told what is on
+            // the disk whatever the summary says (BUG-312).
+            if call.name == "screen_save" && report["path"].is_string() {
+                step["saved_to"] = report["path"].clone();
+                if report["same_picture_as"].is_string() {
+                    step["same_picture_as"] = report["same_picture_as"].clone();
+                }
             }
             // Which windows the list gave, by id only (a title is screen content): a later step that
             // names a window can be checked against it (BUG-105).
@@ -6610,7 +7259,9 @@ pub async fn run_as<M: Model, W: World>(
             state.note(step);
             // An act that changed nothing is remembered until the window changes (M-50).
             // A key that moves the caret shows nothing a picture can tell (BUG-260).
+            // A text whose field could not be read says nothing either way (BUG-325).
             if report["screen_unchanged"] == true
+                && !(call.name == "keyboard_type_text" && report["verification"] == "required")
                 && !(call.name == "keyboard_press_keys"
                     && call.arguments["keys"].as_str().is_some_and(moves_the_caret))
                 && !unchanged_acts.contains(&unchanged_key)
@@ -6854,7 +7505,9 @@ pub async fn run_as<M: Model, W: World>(
     // the objective and its last readings, no desktop tool, its answer marked incomplete.
     let mut partial: Option<String> = None;
     if status == "failed"
-        && (["step_limit", "time_limit", "token_limit"].contains(&code.as_str())
+        && ((["step_limit", "time_limit", "token_limit"].contains(&code.as_str())
+            // One that gave up near its limit said it in its own words (BUG-323).
+            && state.steps.last().is_none_or(|step| step["tool"] != "give_up"))
             || reading_unsaid(&code, &limits, &state.steps))
         && offered.is_none()
         && !cancel.load(Ordering::Relaxed)
@@ -6903,6 +7556,8 @@ pub async fn run_as<M: Model, W: World>(
                 }));
                 input_tokens += answer.input_tokens;
                 output_tokens += answer.output_tokens;
+                bytes_out = bytes_out.saturating_add(answer.bytes_out);
+                bytes_in = bytes_in.saturating_add(answer.bytes_in);
                 partial = answer
                     .tool_calls
                     .first()
@@ -6943,12 +7598,22 @@ pub async fn run_as<M: Model, W: World>(
     let (summary, withheld) = crate::tools::withhold_secrets_given(&summary, objective);
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let model_ms = u64::try_from(model_ms).unwrap_or(u64::MAX);
+    let run_receipt = receipt(
+        &state.steps,
+        started_unix_ms,
+        elapsed_ms,
+        (bytes_out, bytes_in),
+        (input_tokens, output_tokens),
+        u64::from(calls),
+        bounded.pictures.load(Ordering::Relaxed),
+    );
     let mut report = json!({
         "action": "motus_execute",
         "status": status,
         "code": code,
         "summary": summary,
         "objective": objective,
+        "receipt": run_receipt,
         "verification": { "checks_held": checks, "controls_acted_on": state.acted },
         "steps": state.steps,
         "usage": {
@@ -7104,6 +7769,62 @@ fn numbers(steps: &[Value], model_ms: u64, elapsed_ms: u64) -> Value {
     })
 }
 
+/// The picture tools whose picture goes to a model with a question.
+const PICTURE_QUESTION_TOOLS: [&str; 2] = ["screen_ask", "screen_find"];
+
+/// The receipt of an objective (M-107): when it started and ended, how many pictures it took and
+/// how many of them went to a model, the bytes and tokens that went out and came in, and the
+/// calls. Counts and sizes, from the steps and the run's sums, and the files the objective named that
+/// a picture was saved to (BUG-312), when there are any.
+///
+/// `pictures_taken` is every picture of the run, counted where the engine answers
+/// ([`took_a_picture`]); a step can take several. `bytes` and `tokens` are
+/// (out, in) and (input, output). The end is the start plus the time elapsed, never past
+/// `u64::MAX`.
+fn receipt(
+    steps: &[Value],
+    started_unix_ms: u64,
+    elapsed_ms: u64,
+    (bytes_out, bytes_in): (u64, u64),
+    (input_tokens, output_tokens): (u64, u64),
+    model_calls: u64,
+    pictures_taken: u64,
+) -> Value {
+    let tool = |step: &Value| step["tool"].as_str().unwrap_or_default().to_owned();
+    let sent = |step: &Value| {
+        PICTURE_QUESTION_TOOLS.contains(&tool(step).as_str()) && step["picture_to_model"] == true
+    };
+    let pictures_sent = steps.iter().fold(0u64, |total, step| {
+        total.saturating_add(u64::from(sent(step)))
+    });
+    let tool_calls = steps.iter().fold(0u64, |total, step| {
+        let ends = ["finish", "give_up", "message_caller"].contains(&tool(step).as_str());
+        total.saturating_add(u64::from(!ends))
+    });
+    let files_saved: Vec<&Value> = steps
+        .iter()
+        .map(|step| &step["saved_to"])
+        .filter(|path| path.is_string())
+        .collect();
+    let mut receipt = json!({
+        "started_unix_ms": started_unix_ms,
+        "ended_unix_ms": started_unix_ms.saturating_add(elapsed_ms),
+        "elapsed_ms": elapsed_ms,
+        "pictures_taken": pictures_taken,
+        "pictures_sent_to_model": pictures_sent,
+        "bytes_out": bytes_out,
+        "bytes_in": bytes_in,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "model_calls": model_calls,
+        "tool_calls": tool_calls,
+    });
+    if !files_saved.is_empty() {
+        receipt["files_saved"] = json!(files_saved);
+    }
+    receipt
+}
+
 #[cfg(test)]
 mod tests {
     /// BUG-077: the model is told a window's map without what only Motus uses, and nothing it
@@ -7185,8 +7906,8 @@ mod tests {
         assert_eq!(
             told["elements"],
             json!([
-                { "selector": "[ELEMENT:button; NAME:Save]" },
-                { "selector": "[ELEMENT:button; NAME:Save; N:2]" },
+                { "selector": "[ELEMENT:button; NAME:Save]", "at": [2, 3] },
+                { "selector": "[ELEMENT:button; NAME:Save; N:2]", "at": [2, 3] },
                 { "selector": "[ELEMENT:button; NAME:Back]", "in_page": false },
                 { "selector": "[ELEMENT:menu_item; NAME:New]", "name": "New\tCtrl+N" },
                 { "kind": "text", "name": "Below", "offscreen": true, "in_page": false },
@@ -7563,6 +8284,86 @@ mod tests {
         assert_eq!(numbers(&[], 0, 0)["model_percent"], 0);
     }
 
+    /// M-107: the receipt says how many pictures went to a model and repeats the run's sums; a
+    /// capture that was refused, failed or never answered took no picture.
+    #[test]
+    fn the_receipt_of_an_objective_counts_its_pictures_its_bytes_and_its_calls() {
+        let steps = [
+            json!({ "tool": "windows_list", "code": "ok" }),
+            // Read on this machine: taken, sent to no model.
+            json!({ "tool": "screen_text", "code": "ok" }),
+            json!({ "tool": "screen_read_back", "code": "ok", "views_read": 4 }),
+            json!({ "tool": "screen_changed", "code": "ok" }),
+            json!({ "tool": "screen_save", "code": "ok" }),
+            // Asked of a model and answered.
+            json!({ "tool": "screen_ask", "code": "ok", "picture_to_model": true }),
+            json!({ "tool": "screen_find", "code": "ok", "picture_to_model": true }),
+            // Sent, and the model answered nothing: the picture was taken and sent all the same.
+            json!({ "tool": "screen_ask", "code": "empty_answer", "picture_to_model": true }),
+            // The same picture as before: taken, compared, not sent.
+            json!({ "tool": "screen_ask", "code": "ok", "model_call_skipped": true }),
+            // Refused or failed before a picture: none taken.
+            json!({ "tool": "screen_ask", "code": "picture_limit", "model_call_skipped": true }),
+            json!({ "tool": "screen_text", "code": "window_not_found" }),
+            json!({ "tool": "screen_save", "code": "invalid" }),
+            // Not a picture tool, whatever flag it carries.
+            json!({ "tool": "windows_inspect", "code": "ok", "picture_to_model": true }),
+            json!({ "tool": "message_caller", "code": "ok" }),
+            json!({ "tool": "finish", "status": "completed" }),
+        ];
+        let r = receipt(
+            &steps,
+            1_000,
+            33_500,
+            (412_000, 9_000),
+            (133_764, 7_001),
+            11,
+            9,
+        );
+        assert_eq!(
+            r,
+            json!({
+                "started_unix_ms": 1_000, "ended_unix_ms": 34_500, "elapsed_ms": 33_500,
+                "pictures_taken": 9, "pictures_sent_to_model": 3,
+                "bytes_out": 412_000, "bytes_in": 9_000,
+                "input_tokens": 133_764, "output_tokens": 7_001,
+                "model_calls": 11, "tool_calls": 13,
+            })
+        );
+        let capture = |report: Value| took_a_picture("screen_capture", &report);
+        assert!(capture(json!({ "status": "completed", "code": "ok" })));
+        assert!(capture(
+            json!({ "status": "failed", "code": "empty_answer", "usage": {} })
+        ));
+        assert!(!capture(
+            json!({ "status": "failed", "code": "time_limit" })
+        ));
+        assert!(!capture(
+            json!({ "status": "refused", "code": "window_not_found" })
+        ));
+        assert!(!took_a_picture(
+            "windows_inspect",
+            &json!({ "status": "completed" })
+        ));
+        // The same count of tool calls as the numbers give.
+        assert_eq!(r["tool_calls"], numbers(&steps, 0, 0)["tool_calls"]);
+        // A run with no step.
+        assert_eq!(
+            receipt(&[], 5, 0, (0, 0), (0, 0), 0, 0),
+            json!({
+                "started_unix_ms": 5, "ended_unix_ms": 5, "elapsed_ms": 0,
+                "pictures_taken": 0, "pictures_sent_to_model": 0,
+                "bytes_out": 0, "bytes_in": 0, "input_tokens": 0, "output_tokens": 0,
+                "model_calls": 0, "tool_calls": 0,
+            })
+        );
+        // The end never wraps past the largest time.
+        let late = receipt(&[], u64::MAX, 1, (u64::MAX, 0), (0, 0), 0, 0);
+        assert_eq!(late["ended_unix_ms"], u64::MAX);
+        assert_eq!(late["started_unix_ms"], u64::MAX);
+        assert_eq!(late["bytes_out"], u64::MAX);
+    }
+
     /// What the scripted model answers to one call: tool calls, or a failure.
     type Turn = Result<Vec<(&'static str, Value)>, AiError>;
 
@@ -7616,6 +8417,8 @@ mod tests {
                 finish_reason: if cut { "length" } else { "tool_calls" }.into(),
                 input_tokens: 100,
                 output_tokens: 10,
+                bytes_out: 1000,
+                bytes_in: 200,
                 model: Some("anthropic/fast".into()),
                 route: None,
             })
@@ -7631,6 +8434,8 @@ mod tests {
         inspect_code: &'static str,
         /// The inspected window is gone once an act has been made (a dialog OK closed).
         closes: bool,
+        /// The windows a list answers with.
+        windows: Value,
     }
 
     impl Desk {
@@ -7642,6 +8447,7 @@ mod tests {
                 act_code: "ok",
                 inspect_code: "ok",
                 closes: false,
+                windows: json!([]),
             }
         }
         fn acts(&self) -> usize {
@@ -7694,7 +8500,7 @@ mod tests {
                         "start_gesture": "zigzag", "recording_error": "no recorder",
                         "person_before": { "began_ms_ago": 60_000, "last_ms_ago": 9_000, "mouse": true, "keyboard": false } })
                 }
-                _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
+                _ => json!({ "status": "completed", "code": "ok", "windows": self.windows }),
             }
         }
     }
@@ -8239,6 +9045,22 @@ mod tests {
         assert_eq!(report["verification"]["controls_acted_on"], 1);
         assert_eq!(report["usage"]["model_calls"], 3);
         assert_eq!(report["usage"]["input_tokens"], 300);
+        // M-107: the receipt sums the bytes of the three model calls and repeats the counts.
+        let receipt = &report["receipt"];
+        assert_eq!(receipt["bytes_out"], 3000, "{receipt}");
+        assert_eq!(receipt["bytes_in"], 600, "{receipt}");
+        assert_eq!(receipt["model_calls"], 3);
+        assert_eq!(receipt["input_tokens"], 300);
+        assert_eq!(receipt["output_tokens"], 30);
+        assert_eq!(receipt["tool_calls"], report["numbers"]["tool_calls"]);
+        assert_eq!(
+            receipt["started_unix_ms"],
+            report["marks"]["started_unix_ms"]
+        );
+        assert_eq!(receipt["elapsed_ms"], report["elapsed_ms"]);
+        // The look at the window before the act, which no step names.
+        assert_eq!(receipt["pictures_taken"], 1, "{receipt}");
+        assert_eq!(receipt["pictures_sent_to_model"], 0, "{receipt}");
         // The value written is not kept in the steps, only its length.
         let step = &report["steps"][1];
         assert_eq!(step["arguments"]["value_chars"], 5);
@@ -8969,7 +9791,10 @@ mod tests {
                 Ok(vec![("give_up", json!({ "reason": "done looking" }))]),
             ]);
             async move {
-                let desk = Desk::new();
+                let desk = Desk {
+                    windows: json!([{ "id": 8, "process": "notepad.exe" }]),
+                    ..Desk::new()
+                };
                 let report = run_as(
                     brief,
                     "minimize and close",
@@ -8989,11 +9814,20 @@ mod tests {
         // Each goes to its own window tool, never to the pointer.
         let (report, calls) = run_with(limits()).await;
         let tools: Vec<&str> = calls.iter().map(|(tool, _)| *tool).collect();
-        assert_eq!(tools, ["windows_set_state", "windows_close"], "{report}");
+        assert_eq!(
+            tools,
+            ["windows_set_state", "windows_list", "windows_close"],
+            "{report}"
+        );
         assert_eq!(calls[0].1["window_id"], 7);
         assert_eq!(calls[0].1["state"], "minimized");
-        assert_eq!(calls[1].1["window_id"], 8);
-        assert!(calls.iter().all(|(_, a)| a["idempotency_key"].is_string()));
+        assert_eq!(calls[2].1["window_id"], 8);
+        assert!(
+            calls
+                .iter()
+                .filter(|(tool, _)| *tool != "windows_list")
+                .all(|(_, a)| a["idempotency_key"].is_string())
+        );
 
         // An objective that may only read, or an acquisition, changes no window.
         for limits in [
@@ -9020,6 +9854,169 @@ mod tests {
                 "{report}"
             );
         }
+    }
+
+    #[test]
+    fn a_chord_that_closes_is_known_however_it_is_spelled() {
+        for keys in [
+            "alt+f4",
+            "Shift+Alt+F4",
+            "ctrl+shift+w",
+            "SHIFT+CTRL+W",
+            "ctrl+shift+q",
+        ] {
+            assert_eq!(closing_chord(keys), Some(Closes::Window), "{keys}");
+        }
+        for keys in ["ctrl+w", " Ctrl + W ", "ctrl+f4"] {
+            assert_eq!(closing_chord(keys), Some(Closes::Tab), "{keys}");
+        }
+        for keys in [
+            "w",
+            "f4",
+            "shift+w",
+            "ctrl+t",
+            "ctrl+q",
+            "ctrl+shift+t",
+            "alt+w",
+            "",
+            "+",
+        ] {
+            assert_eq!(closing_chord(keys), None, "{keys}");
+        }
+    }
+
+    /// BUG-305: asked to close the one tab it opened, an objective closed the person's Chrome window
+    /// with about eight tabs (4b0a0d5b). A window of a program with tabs is closed, by the window
+    /// tool or by keys, only when `program_start` of the same run opened it.
+    #[tokio::test]
+    async fn a_window_with_the_persons_tabs_is_not_closed_by_any_tool() {
+        /// Windows 1 to 3, 5 and 6 are open, 6 of a program Windows does not name; 4, a browser,
+        /// appears with the second list. A program that is started answers window 5.
+        struct Screen {
+            front: i64,
+            lists: Mutex<usize>,
+            sent: Mutex<Vec<(&'static str, Value)>>,
+            blind: bool,
+        }
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool == "program_start" {
+                    return json!({ "status": "completed", "code": "ok", "window": 5 });
+                }
+                if tool != "windows_list" {
+                    if matches!(tool, "windows_close" | "keyboard_press_keys") {
+                        self.sent.lock().unwrap().push((tool, arguments));
+                    }
+                    return json!({ "status": "completed", "code": "ok" });
+                }
+                if self.blind {
+                    return json!({ "status": "failed", "code": "windows_failed" });
+                }
+                let mut lists = self.lists.lock().unwrap();
+                *lists += 1;
+                let mut windows = vec![
+                    json!({ "id": 1, "process": "Chrome.exe" }),
+                    json!({ "id": 2, "process": "WindowsTerminal.exe" }),
+                    json!({ "id": 3, "process": "notepad.exe" }),
+                    json!({ "id": 5, "process": "WindowsTerminal.exe" }),
+                    json!({ "id": 6, "process": null }),
+                ];
+                if *lists > 1 {
+                    windows.push(json!({ "id": 4, "process": "chrome.exe" }));
+                }
+                json!({ "status": "completed", "code": "ok",
+                    "foreground_window_id": self.front, "windows": windows })
+            }
+        }
+        const LISTED: &[&str] = &["windows_list", "windows_list"];
+        const STARTED: &[&str] = &["program_start"];
+        let run = |front: i64,
+                   first: &'static [&'static str],
+                   blind: bool,
+                   act: (&'static str, Value)| async move {
+            let mut turns: Vec<_> = first
+                .iter()
+                .map(|tool| {
+                    let arguments = if *tool == "program_start" {
+                        json!({ "name": "powershell" })
+                    } else {
+                        json!({})
+                    };
+                    Ok(vec![(*tool, arguments)])
+                })
+                .collect();
+            turns.push(Ok(vec![act]));
+            turns.push(Ok(vec![("give_up", json!({ "reason": "enough" }))]));
+            let screen = Screen {
+                front,
+                lists: Mutex::new(0),
+                sent: Mutex::new(Vec::new()),
+                blind,
+            };
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec![
+                        "windows_list".into(),
+                        "windows_close".into(),
+                        "keyboard_press_keys".into(),
+                        "program_start".into(),
+                    ]),
+                    ..Brief::default()
+                },
+                "close only the tab you opened",
+                limits(),
+                "motus-exec-test",
+                &Script::of(turns),
+                &screen,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let step = &report["steps"][first.len()];
+            let sent = screen.sent.lock().unwrap().clone();
+            // A closing key names the window it was checked against.
+            for (tool, arguments) in &sent {
+                if *tool == "keyboard_press_keys" && arguments["keys"] != "ctrl+t" {
+                    assert_eq!(arguments["window"], front, "{arguments}");
+                }
+            }
+            (
+                step["code"].as_str().unwrap_or_default().to_owned(),
+                sent.len(),
+            )
+        };
+        let close = |window: i64| ("windows_close", json!({ "window_id": window }));
+        let keys = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let kept = ("not_own_window".to_owned(), 0);
+        let went = ("ok".to_owned(), 1);
+
+        assert_eq!(run(1, LISTED, false, close(1)).await, kept, "a browser");
+        assert_eq!(run(1, LISTED, false, close(2)).await, kept, "a terminal");
+        assert_eq!(run(1, LISTED, false, close(3)).await, went, "no tabs");
+        // Missing from the first list is no proof that the run opened it (Codex).
+        assert_eq!(run(1, LISTED, false, close(4)).await, kept, "seen later");
+        assert_eq!(run(1, &[], false, close(1)).await, kept, "never listed");
+        assert_eq!(run(1, &[], true, close(1)).await, kept, "the list failed");
+        // Not knowing is no permission: a program without a name, a window the list leaves out.
+        assert_eq!(run(6, LISTED, false, close(6)).await, kept, "no name");
+        assert_eq!(run(6, LISTED, false, keys("ctrl+w")).await, kept, "no name");
+        assert_eq!(run(1, LISTED, false, close(9)).await, kept, "not listed");
+        // The same terminal window, not started by the run and started by it.
+        assert_eq!(run(5, LISTED, false, close(5)).await, kept, "not its own");
+        assert_eq!(run(5, STARTED, false, close(5)).await, went, "its own");
+
+        for chord in ["ctrl+w", "ctrl+f4", "alt+f4", "ctrl+shift+w"] {
+            assert_eq!(run(1, LISTED, false, keys(chord)).await, kept, "{chord}");
+            assert_eq!(run(4, LISTED, false, keys(chord)).await, kept, "{chord}");
+        }
+        // Ctrl+W erases a word in a terminal; Alt+F4 closes it with everything in it.
+        assert_eq!(run(2, LISTED, false, keys("ctrl+w")).await, went);
+        assert_eq!(run(2, LISTED, false, keys("alt+f4")).await, kept);
+        assert_eq!(run(5, STARTED, false, keys("alt+f4")).await, went);
+        assert_eq!(run(3, LISTED, false, keys("alt+f4")).await, went);
+        // A key that closes nothing goes to the person's browser as before.
+        assert_eq!(run(1, LISTED, false, keys("ctrl+t")).await, went);
+        assert_eq!(run(1, &[], true, keys("alt+f4")).await, kept);
     }
 
     /// A browser (or not) as window 7; it records what is asked of it (BACKLOG M-51).
@@ -9926,6 +10923,29 @@ mod tests {
             report.get("typed_into_windows_open_before").is_none(),
             "{report}"
         );
+        // The key of Start is sent: it is the way to the new window (BUG-316).
+        let start = Script::of(vec![
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "ctrl+esc" }))]),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        let desk = Desk(Mutex::new(Vec::new()));
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["windows_list".into(), "keyboard_press_keys".into()]),
+                ..Brief::default()
+            },
+            "open a new window of Edge",
+            limits(),
+            "motus-exec-test",
+            &start,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][1]["code"], "ok", "{report}");
+        assert!(desk.0.lock().unwrap().contains(&"keyboard_press_keys"));
         let (report, calls) = run("type cd in my terminal").await;
         assert_eq!(report["steps"][1]["code"], "ok", "{report}");
         assert!(calls.contains(&"keyboard_type_text"), "{calls:?}");
@@ -10765,7 +11785,563 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(told.contains(r"a.png"), "{told}");
+        // BUG-312: the receipt says which files were written, and none that was refused.
+        assert_eq!(
+            report["receipt"]["files_saved"],
+            json!([r"C:\evidence\a.png"]),
+            "{report}"
+        );
         assert!(!told.contains("PNGBYTES"), "{told}");
+    }
+
+    /// BUG-320: seven captures were refused because the objective gave the folder in one sentence
+    /// and the names in others (df008fcd). A name or a folder it does not give stays refused, and
+    /// so does any pair once the objective names a second place (Codex on #401).
+    #[test]
+    fn a_folder_and_a_file_the_objective_gives_apart_name_the_path() {
+        let objective = r"The page is http://localhost:1436/a. Take a.png and b.png, saved in C:\walks\day 1\ with the names given.";
+        assert!(names_folder_and_file(objective, r"C:\walks\day 1\a.png"));
+        assert!(names_folder_and_file(objective, r"c:\walks\DAY 1\b.png"));
+        assert!(names_folder_and_file(
+            "a.png goes in C:/shots, please",
+            "C:/shots/a.png"
+        ));
+        for not_named in [
+            r"C:\walks\day 1\c.png",
+            r"C:\walks\day\a.png",
+            r"C:\walks\a.png",
+            r"C:\walks\day 1\more\a.png",
+            r"C:\a.png",
+            "a.png",
+            "",
+        ] {
+            assert!(
+                !names_folder_and_file(objective, not_named),
+                "{not_named:?}"
+            );
+        }
+        for two_places in [
+            r"Save a.png in C:\shots\; save nothing in D:\other.",
+            r"Leave D:\other alone and save a.png in C:\shots\ now",
+            r"Save a.png in C:\shots\, not in D:/other",
+        ] {
+            for path in [r"C:\shots\a.png", r"D:\other\a.png", "D:/other/a.png"] {
+                assert!(
+                    !names_folder_and_file(two_places, path),
+                    "{two_places:?} {path:?}"
+                );
+            }
+        }
+    }
+
+    /// BUG-320: which asked pictures are still missing, whatever the order of the tries.
+    #[test]
+    fn a_picture_counts_as_saved_only_in_a_place_the_objective_gives() {
+        let missing = |objective: &str, tries: &[(&str, bool)]| {
+            let mut asked = BTreeMap::new();
+            for (path, saved) in tries {
+                mark_picture(&mut asked, objective, path, *saved);
+            }
+            asked.values().filter(|saved| !**saved).count()
+        };
+        let one = r"save C:\a\x.png";
+        assert_eq!(missing(one, &[(r"C:\a\x.png", false)]), 1);
+        assert_eq!(
+            missing(one, &[(r"C:\a\x.png", false), (r"C:\a\x.png", true)]),
+            0
+        );
+        assert_eq!(missing(one, &[(r"C:\b\x.png", false)]), 1);
+        assert_eq!(
+            missing(one, &[(r"C:\b\x.png", false), (r"C:\a\x.png", true)]),
+            0
+        );
+        assert_eq!(
+            missing(one, &[(r"C:\a\x.png", true), (r"C:\b\x.png", false)]),
+            0
+        );
+        assert_eq!(missing(one, &[(r"C:\a\y.png", false)]), 0);
+        let two = r"save C:\a\x.png and C:\b\x.png";
+        assert_eq!(
+            missing(two, &[(r"C:\a\x.png", false), (r"C:\b\x.png", true)]),
+            1
+        );
+        let apart = r"save x.png in C:\a\ now";
+        assert_eq!(missing(apart, &[(r"C:\a\x.png", true)]), 0);
+        assert_eq!(missing(apart, &[(r"C:\a\x.png", false)]), 1);
+    }
+
+    /// BUG-320: a run whose asked captures were not saved ended as done.
+    #[tokio::test]
+    async fn a_picture_asked_for_and_not_saved_ends_partly_done() {
+        /// Refuses the first picture and takes the rest.
+        struct Camera(Mutex<usize>);
+        impl World for Camera {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                let mut taken = self.0.lock().unwrap();
+                *taken += 1;
+                if *taken == 1 {
+                    refused("capture_not_saved", "the file was not written")
+                } else {
+                    json!({ "status": "completed", "code": "ok", "hash": "h" })
+                }
+            }
+        }
+        let save = || {
+            Ok(vec![(
+                "screen_save",
+                json!({ "window": 7, "path": r"C:\shots\a.png" }),
+            )])
+        };
+        for (script, code) in [
+            (vec![save(), Ok(vec![finish(json!([]))])], "partly_done"),
+            (
+                vec![save(), save(), Ok(vec![finish(json!([]))])],
+                "answered",
+            ),
+        ] {
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["screen_save".into()]),
+                    ..Brief::default()
+                },
+                r"save C:\shots\a.png",
+                limits(),
+                "motus-exec-test",
+                &Script::of(script),
+                &Camera(Mutex::new(0)),
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(report["code"], code, "{report}");
+        }
+    }
+
+    /// BUG-324: the window of another program opened over the page while an objective worked; the
+    /// click by control fell on it, and the two ctrl+z after it went there too (0e75cd87). A click
+    /// on a control and a key name the window they are for, so the engine refuses them there.
+    /// ctrl+esc opens Start whatever is in front, so it names none (BUG-316).
+    #[tokio::test]
+    async fn a_click_on_a_control_and_the_keys_after_it_name_the_window_of_the_work() {
+        struct Page(Mutex<Vec<(&'static str, Value)>>);
+        impl World for Page {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                self.0.lock().unwrap().push((tool, arguments));
+                match tool {
+                    "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                        "window": { "client_origin": { "x": 100, "y": 200 } },
+                        "controls": [{ "selector": EDIT, "kind": "edit", "text": "seen",
+                            "position": { "left": 10, "top": 20, "right": 110, "bottom": 60 } }] }),
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let script = Script::of(vec![
+            Ok(vec![inspect()]),
+            Ok(vec![key("ctrl+z")]),
+            Ok(vec![(
+                "control_click",
+                json!({ "window_id": 7, "selector": EDIT }),
+            )]),
+            Ok(vec![key("ctrl+z")]),
+            Ok(vec![key("ctrl+esc")]),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        let desk = Page(Mutex::new(Vec::new()));
+        let mut many = limits();
+        many.max_model_calls = 10;
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "windows_inspect".into(),
+                    "control_click".into(),
+                    "keyboard_press_keys".into(),
+                ]),
+                ..Brief::default()
+            },
+            "undo it",
+            many,
+            "motus-exec-test",
+            &script,
+            &desk,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let sent: Vec<(&str, Option<i64>)> = desk
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(tool, _)| matches!(*tool, "mouse_click" | "keyboard_press_keys"))
+            .map(|(tool, call)| (*tool, call["window"].as_i64()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("keyboard_press_keys", Some(7)),
+                ("mouse_click", Some(7)),
+                ("keyboard_press_keys", Some(7)),
+                ("keyboard_press_keys", None),
+            ],
+            "{report}"
+        );
+    }
+
+    /// BUG-316 (Codex on #401): ctrl+esc opens Start, whose window changes while a name is typed;
+    /// the text and the Enter name no window, and the text is held back when a window this
+    /// objective knows is in front instead of Start. Escape ends it: the next key is for no window.
+    #[tokio::test]
+    async fn a_program_is_opened_from_start_and_nothing_is_typed_when_start_did_not_open() {
+        struct Shell {
+            opens: bool,
+            started: AtomicBool,
+            sent: Mutex<Vec<(String, Option<i64>)>>,
+        }
+        impl World for Shell {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "windows_list" => {
+                        let start = self.opens && self.started.load(Ordering::Relaxed);
+                        json!({ "status": "completed", "code": "ok",
+                            "foreground_window_id": if start { 90 } else { 57 },
+                            "foreground_process": if start { "SearchHost.exe" } else { "Casement.exe" },
+                            "windows": [{ "id": 57, "class": "Tauri", "process": "Casement.exe" }] })
+                    }
+                    "keyboard_press_keys" | "keyboard_type_text" => {
+                        let said = arguments["keys"].as_str().or(arguments["text"].as_str());
+                        let said = said.unwrap_or_default().to_owned();
+                        if opens_start(&said) {
+                            self.started.store(true, Ordering::Relaxed);
+                        }
+                        self.sent
+                            .lock()
+                            .unwrap()
+                            .push((said, arguments["window"].as_i64()));
+                        json!({ "status": "completed", "code": "ok", "window_id": 80 })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        for (opens, objective) in [
+            (true, "open a new window of Edge"),
+            (true, "open the calculator"),
+            (false, "open the calculator"),
+        ] {
+            let script = Script::of(vec![
+                Ok(vec![("windows_list", json!({}))]),
+                Ok(vec![("keyboard_press_keys", json!({ "keys": "ctrl+esc" }))]),
+                Ok(vec![("keyboard_type_text", json!({ "text": "edge" }))]),
+                Ok(vec![("keyboard_press_keys", json!({ "keys": "enter" }))]),
+                Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+            ]);
+            let shell = Shell {
+                opens,
+                started: AtomicBool::new(false),
+                sent: Mutex::new(Vec::new()),
+            };
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec![
+                        "windows_list".into(),
+                        "windows_activate".into(),
+                        "keyboard_press_keys".into(),
+                        "keyboard_type_text".into(),
+                    ]),
+                    ..Brief::default()
+                },
+                objective,
+                limits(),
+                "motus-exec-test",
+                &script,
+                &shell,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let sent = shell.sent.lock().unwrap().clone();
+            if opens {
+                let all = ["ctrl+esc", "edge", "enter"].map(|said| (said.to_owned(), None));
+                assert_eq!(sent, all, "{report}");
+            } else {
+                assert_eq!(sent, [("ctrl+esc".to_owned(), None)], "{report}");
+                assert_eq!(
+                    report["steps"][2]["code"], "window_not_foreground",
+                    "{report}"
+                );
+                assert_eq!(report["steps"][3]["code"], "activate_first", "{report}");
+            }
+        }
+    }
+
+    /// BUG-323: told that about two requests are left, the model gave up, and the run ended as if a
+    /// person were needed. It ends at the limit, which names the option that raises it; a run that
+    /// gives up with room left still ends for the person.
+    #[tokio::test]
+    async fn a_run_that_gives_up_for_lack_of_requests_ends_at_its_limit() {
+        for (looks, code) in [(0, "needs_operator"), (2, "step_limit")] {
+            let mut script: Vec<_> = (0..looks).map(|_| Ok(vec![inspect()])).collect();
+            script.push(Ok(vec![(
+                "give_up",
+                json!({ "reason": "stopped before the test began" }),
+            )]));
+            let mut few = limits();
+            few.max_model_calls = 4;
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["windows_inspect".into()]),
+                    ..Brief::default()
+                },
+                "test it",
+                few,
+                "motus-exec-test",
+                &Script::of(script),
+                &Desk::new(),
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(report["code"], code, "{report}");
+            let said = report["summary"].as_str().unwrap();
+            assert!(said.contains("stopped before the test began"), "{said}");
+            assert_eq!(said.contains("--max-steps"), looks > 0, "{said}");
+        }
+    }
+
+    /// BUG-321: two panels side by side, each with its own Ask button: the model is told where each
+    /// is, and nothing is added to a map with no two alike.
+    #[test]
+    fn controls_of_one_name_are_told_with_their_places() {
+        let row = |name: &str, selector: &str, left: i64| {
+            json!({ "kind": "button", "name": name, "selector": selector,
+                "position": { "left": left, "top": 100, "right": left + 80, "bottom": 140 } })
+        };
+        let told = super::told(&json!({ "elements": [
+            row("Ask", "[ELEMENT:button; NAME:Ask]", 100),
+            row("Ask", "[ELEMENT:button; NAME:Ask; N:2]", 900),
+            row("Back", "[ELEMENT:button; NAME:Back]", 0),
+        ] }));
+        assert_eq!(told["elements"][0]["at"], json!([140, 120]), "{told}");
+        assert_eq!(told["elements"][1]["at"], json!([940, 120]), "{told}");
+        assert!(told["elements"][2].get("at").is_none(), "{told}");
+        assert!(told["same_name_note"].is_string(), "{told}");
+        let alone = super::told(&json!({ "elements": [
+            row("Ask", "[ELEMENT:button; NAME:Ask]", 100),
+            row("Back", "[ELEMENT:button; NAME:Back]", 0),
+        ] }));
+        assert!(alone.get("same_name_note").is_none(), "{alone}");
+        assert!(!alone.to_string().contains("\"at\""), "{alone}");
+    }
+
+    /// BUG-328: a click on a password box failed and the letters were typed all the same, into the
+    /// message box that had the keyboard (c6e7f923). After a click that failed nothing is typed until
+    /// a click lands or a key moves the focus; a reading or an editing key does not lift it.
+    #[tokio::test]
+    async fn nothing_is_typed_after_a_click_that_failed_until_the_focus_is_moved() {
+        let text = |text: &str| ("keyboard_type_text", json!({ "text": text }));
+        let key = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let click = |selector: &str| {
+            (
+                "control_click",
+                json!({ "window_id": 7, "selector": selector }),
+            )
+        };
+        let gone = "[CLASS:Edit; INSTANCE:9]";
+        let script = Script::of(vec![
+            Ok(vec![click(gone), text("wxyz")]),
+            // The same text again would end the run: a refusal repeated is not a way on.
+            Ok(vec![inspect(), key("7"), key("ctrl+a"), text("wxy")]),
+            Ok(vec![key("shift+tab"), text("wxyz")]),
+            Ok(vec![
+                click("[CLASS:Edit; INSTANCE:8]"),
+                click("[CLASS:Edit; INSTANCE:1]"),
+                text("wxyz"),
+            ]),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        struct Form(Mutex<usize>);
+        impl World for Form {
+            async fn call(&self, tool: &'static str, _: Value) -> Value {
+                match tool {
+                    "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                        "window": { "client_origin": { "x": 0, "y": 0 } },
+                        "controls": [{ "selector": "[CLASS:Edit; INSTANCE:1]", "kind": "edit",
+                            "position": { "left": 0, "top": 0, "right": 80, "bottom": 30 } }] }),
+                    "keyboard_type_text" => {
+                        *self.0.lock().unwrap() += 1;
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
+                }
+            }
+        }
+        let form = Form(Mutex::new(0));
+        let mut many = limits();
+        many.max_model_calls = 20;
+        let report = run_as(
+            &Brief {
+                tools: Some(vec![
+                    "windows_inspect".into(),
+                    "control_click".into(),
+                    "keyboard_press_keys".into(),
+                    "keyboard_type_text".into(),
+                ]),
+                ..Brief::default()
+            },
+            "type the letters",
+            many,
+            "motus-exec-test",
+            &script,
+            &form,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let typed: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| step["tool"] == "keyboard_type_text")
+            .map(|step| step["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            typed,
+            ["click_first", "click_first", "ok", "ok"],
+            "{report}"
+        );
+        assert_eq!(*form.0.lock().unwrap(), 2, "{report}");
+        let pressed: Vec<&str> = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|step| step["tool"] == "keyboard_press_keys")
+            .map(|step| step["code"].as_str().unwrap())
+            .collect();
+        assert_eq!(pressed, ["click_first", "ok", "ok"], "{report}");
+        for (keys, writes) in [
+            ("7", true),
+            ("shift+a", true),
+            ("space", true),
+            ("ctrl+a", false),
+            ("enter", false),
+            ("tab", false),
+            ("f5", false),
+        ] {
+            assert_eq!(writes_a_character(keys), writes, "{keys}");
+        }
+        for (keys, aims) in [
+            ("tab", true),
+            ("ctrl+l", true),
+            ("f6", true),
+            ("alt+tab", true),
+            ("ctrl+a", false),
+            ("ctrl+end", false),
+            ("enter", false),
+            ("escape", false),
+            ("x", false),
+        ] {
+            assert_eq!(aims_the_keyboard(keys), aims, "{keys}");
+        }
+    }
+
+    /// BUG-319: an address ending in a line break was pasted, no Enter was pressed, and the step
+    /// was told as done with the page not opened (5aa64bf0, 925eee99).
+    #[tokio::test]
+    async fn a_pasted_address_or_line_is_told_that_no_enter_was_pressed() {
+        let write = |text: &str| Ok(vec![("keyboard_type_text", json!({ "text": text }))]);
+        let script = Script::of(vec![
+            write("http://localhost:1436/?theme=dark\n"),
+            write("https://example.com/a"),
+            write("short"),
+            Ok(vec![("give_up", json!({ "reason": "typed" }))]),
+        ]);
+        run_as(
+            &Brief {
+                tools: Some(vec!["keyboard_type_text".into()]),
+                ..Brief::default()
+            },
+            "type",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Desk::new(),
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let seen = script.seen.lock().unwrap();
+        let told: Vec<bool> = (1..4)
+            .map(|turn| {
+                seen[turn].last().unwrap()["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("presses no Enter")
+            })
+            .collect();
+        assert_eq!(told, [true, true, false]);
+    }
+
+    /// BUG-315: a summary called one saved picture "still working" and the next "after the answers",
+    /// and both files were the same picture (87e17035). The objective is told so as it saves.
+    #[tokio::test]
+    async fn a_saved_picture_equal_to_an_earlier_one_is_told_as_the_same() {
+        /// The window changes only before the third picture.
+        struct Camera(Mutex<usize>);
+        impl World for Camera {
+            async fn call(&self, _tool: &'static str, _arguments: Value) -> Value {
+                let mut taken = self.0.lock().unwrap();
+                *taken += 1;
+                let hash = if *taken == 3 { "h2" } else { "h1" };
+                json!({ "status": "completed", "code": "ok", "hash": hash })
+            }
+        }
+        let save = |file: &str| {
+            Ok(vec![(
+                "screen_save",
+                json!({ "window": 7, "path": format!(r"C:\shots\{file}.png") }),
+            )])
+        };
+        let script = Script::of(vec![
+            save("a"),
+            save("b"),
+            save("c"),
+            save("d"),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        let report = run_as(
+            &Brief {
+                tools: Some(vec!["screen_save".into()]),
+                ..Brief::default()
+            },
+            r"save C:\shots\a.png, C:\shots\b.png, C:\shots\c.png and C:\shots\d.png",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Camera(Mutex::new(0)),
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let same: Vec<&Value> = (0..4)
+            .map(|n| &report["steps"][n]["same_picture_as"])
+            .collect();
+        assert_eq!(
+            same,
+            [
+                &Value::Null,
+                &json!(r"C:\shots\a.png"),
+                &Value::Null,
+                &json!(r"C:\shots\b.png"),
+            ],
+            "{report}"
+        );
+        let told = script.seen.lock().unwrap()[2].last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(told.contains("the very same picture as"), "{told}");
     }
 
     /// BUG-175: screen true asks about the whole desktop: the capture names no window, and an
@@ -11852,6 +13428,93 @@ mod tests {
         assert_eq!(*screen.shown.lock().unwrap(), [3, 2, 1, 0]);
     }
 
+    /// BUG-327: a clock beside the Stop button changed every second, and the click on the button was
+    /// refused each time (0217be6f). With the picture changed, the window says which control is at
+    /// that point: the only one of its name, named by the item, is clicked; one of two, or another
+    /// control, is not.
+    #[tokio::test]
+    async fn a_found_button_is_clicked_with_a_clock_beside_it_only_when_the_window_names_it() {
+        struct Clock {
+            controls: Value,
+            clicked: Mutex<usize>,
+        }
+        impl World for Clock {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "windows_inspect" => json!({ "status": "completed", "code": "ok",
+                        "window": { "client_origin": { "x": 0, "y": 0 } },
+                        "controls": self.controls }),
+                    "mouse_click" => {
+                        assert_eq!(arguments["window"], 7);
+                        *self.clicked.lock().unwrap() += 1;
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                    "screen_capture" if arguments["ask"].is_string() => json!({
+                        "status": "completed", "code": "ok", "hash": "p", "answer": "1: C3",
+                        "area": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+                        "usage": { "input_tokens": 1, "output_tokens": 1 } }),
+                    // The clock ticked: the place beside it changed, the window as a whole did not.
+                    _ => json!({ "status": "completed", "code": "ok", "hash": "p",
+                        "area": { "x": 0, "y": 0, "width": 1920, "height": 1080 },
+                        "unchanged": arguments["region"].is_null() }),
+                }
+            }
+        }
+        // Large enough to hold the cell the answer names, wherever its middle is.
+        let button = |n: u8, text: &str, left: i64| {
+            json!({ "selector": format!("[CLASS:Button; INSTANCE:{n}]"), "kind": "button", "text": text,
+                "position": { "left": left, "top": 0, "right": left + 900, "bottom": 1000 } })
+        };
+        for (item, controls, clicks) in [
+            ("the Stop button", json!([button(1, "Stop", 0)]), 1),
+            (
+                "the Stop button",
+                json!([button(1, "Stop", 0), button(2, "Stop", 1000)]),
+                0,
+            ),
+            ("the Stop button", json!([button(1, "Delete", 0)]), 0),
+            // The list moved and one row is left: whose Delete it is, the name does not say.
+            (
+                "the Delete button of the third row",
+                json!([button(1, "Delete", 0)]),
+                0,
+            ),
+        ] {
+            let script = Script::of(vec![
+                Ok(vec![(
+                    "screen_find",
+                    json!({ "window_id": 7, "items": [item] }),
+                )]),
+                Ok(vec![(
+                    "control_click",
+                    json!({ "window_id": 7, "item": 1 }),
+                )]),
+                Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+            ]);
+            let clock = Clock {
+                controls,
+                clicked: Mutex::new(0),
+            };
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["screen_find".into(), "control_click".into()]),
+                    ..Brief::default()
+                },
+                "stop it",
+                limits(),
+                "motus-exec-test",
+                &script,
+                &clock,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            assert_eq!(*clock.clicked.lock().unwrap(), clicks, "{report}");
+            let code = if clicks == 1 { "ok" } else { "place_changed" };
+            assert_eq!(report["steps"][1]["code"], code, "{report}");
+        }
+    }
+
     #[test]
     fn an_answer_places_each_item_once_or_not_at_all() {
         let area = [100, 200, 1920, 1080];
@@ -11970,15 +13633,15 @@ mod tests {
                 // Step 0 found no map: Motus read the window itself and clicked (BUG-054).
                 (
                     "mouse_click",
-                    json!({ "x": 160, "y": 240, "button": "left", "idempotency_key": "motus-exec-test-s0" })
+                    json!({ "x": 160, "y": 240, "button": "left", "window": 7, "idempotency_key": "motus-exec-test-s0" })
                 ),
                 (
                     "mouse_click",
-                    json!({ "x": 160, "y": 240, "button": "left", "idempotency_key": "motus-exec-test-s2" })
+                    json!({ "x": 160, "y": 240, "button": "left", "window": 7, "idempotency_key": "motus-exec-test-s2" })
                 ),
                 (
                     "mouse_double_click",
-                    json!({ "x": 160, "y": 240, "button": "right", "idempotency_key": "motus-exec-test-s3" })
+                    json!({ "x": 160, "y": 240, "button": "right", "window": 7, "idempotency_key": "motus-exec-test-s3" })
                 ),
             ]
         );
@@ -12111,6 +13774,9 @@ mod tests {
             (&last["button"], &last["window"]),
             (&json!("right"), &json!(7))
         );
+        // M-106: the pointer move to a cell of window 7 names that window to the engine.
+        let (_, moved) = pressed.iter().find(|(t, _)| *t == "mouse_move").unwrap();
+        assert_eq!(moved["window"], 7, "{moved}");
     }
 
     #[tokio::test]
@@ -12414,6 +14080,9 @@ mod tests {
         let step = &report["steps"][0];
         assert_eq!(step["code"], "ok", "{report}");
         assert_eq!(step["views_read"], 3, "{report}");
+        // One step, four pictures: three views, and the last one again to know it is the top (M-107).
+        assert_eq!(report["receipt"]["pictures_taken"], 4, "{report}");
+        assert_eq!(report["receipt"]["pictures_sent_to_model"], 0, "{report}");
         assert_eq!(step["lines_total"], 5, "{report}");
         assert_eq!(step["reached_top"], true, "{report}");
         assert_eq!(step["gaps"], 0, "{report}");
@@ -12446,6 +14115,114 @@ mod tests {
             ])
         );
         assert_eq!(answer["reached_top"], true);
+    }
+
+    /// M-106, BUG-294: each wheel turn of a read back names the window it is for, and a turn the
+    /// engine refuses because another window would receive it ends the reading there: two views
+    /// read, the refusal's code as the reason, no third turn.
+    #[tokio::test]
+    async fn read_back_names_its_window_on_each_turn_and_stops_at_a_refused_one() {
+        struct Chat {
+            views: Mutex<Vec<Vec<&'static str>>>,
+            scrolls: Mutex<Vec<Value>>,
+        }
+        impl World for Chat {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "screen_capture" => {
+                        let mut views = self.views.lock().unwrap();
+                        let lines = if views.len() > 1 {
+                            views.remove(0)
+                        } else {
+                            views[0].clone()
+                        };
+                        let lines: Vec<Value> =
+                            lines.iter().map(|t| json!({ "text": t })).collect();
+                        json!({ "status": "completed", "code": "ok", "text": { "lines": lines } })
+                    }
+                    "mouse_scroll" => {
+                        let mut scrolls = self.scrolls.lock().unwrap();
+                        scrolls.push(arguments);
+                        // A browser came over the list before the second turn.
+                        if scrolls.len() == 2 {
+                            return json!({ "status": "refused", "code": "window_covered",
+                                "detail": "window 9 is under the point meant for window 7: nothing was sent" });
+                        }
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let chat = Chat {
+            views: Mutex::new(vec![
+                vec!["wednesday 10:00", "words five", "words six"],
+                vec![
+                    "tuesday 10:00",
+                    "words four",
+                    "wednesday 10:00",
+                    "words five",
+                ],
+                // Never read: the turn before it is refused.
+                vec!["monday 09:00", "words three", "tuesday 10:00", "words four"],
+            ]),
+            scrolls: Mutex::new(Vec::new()),
+        };
+        let brief = Brief {
+            tools: Some(vec!["screen_read_back".into()]),
+            ..Brief::default()
+        };
+        let script = Script::of(vec![
+            Ok(vec![(
+                "screen_read_back",
+                json!({ "window": 7, "x": 300, "y": 400, "max_views": 3 }),
+            )]),
+            Ok(vec![("give_up", json!({ "reason": "read" }))]),
+        ]);
+        let report = run_as(
+            &brief,
+            "read the chat back",
+            Limits {
+                allow_mutations: false,
+                ..limits()
+            },
+            "motus-exec-test",
+            &script,
+            &chat,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let scrolls = chat.scrolls.lock().unwrap().clone();
+        assert_eq!(scrolls.len(), 2, "{scrolls:?}");
+        assert!(scrolls.iter().all(|s| s["window"] == 7), "{scrolls:?}");
+        // The third view was never asked for.
+        assert_eq!(chat.views.lock().unwrap().len(), 1, "{report}");
+        let seen = script.seen.lock().unwrap();
+        let answer = seen
+            .iter()
+            .flatten()
+            .filter_map(|m| m["content"].as_str())
+            .find(|c| c.contains("views_read"))
+            .expect("the answer reached the model");
+        let answer: Value = serde_json::from_str(answer).unwrap();
+        assert_eq!(answer["views_read"], 2, "{answer}");
+        assert_eq!(answer["stopped"], "window_covered", "{answer}");
+        assert_eq!(answer["reached_top"], false, "{answer}");
+        assert_eq!(
+            answer["detail"], "reading stopped at view 2: window_covered",
+            "{answer}"
+        );
+        assert_eq!(
+            answer["lines"],
+            json!([
+                "tuesday 10:00",
+                "words four",
+                "wednesday 10:00",
+                "words five",
+                "words six"
+            ])
+        );
     }
 
     #[tokio::test]
@@ -12545,7 +14322,8 @@ mod tests {
                 "done"
             ]
         );
-        // The middle of the list (100 + 50, 200 + 50) and of the bin (100 + 250, 200 + 50), each act with its step's key.
+        // The middle of the list (100 + 50, 200 + 50) and of the bin (100 + 250, 200 + 50), each act with its step's key
+        // and the window it is for (M-106: the engine refuses a wheel or a drag that would go to another).
         assert_eq!(
             screen
                 .0
@@ -12559,15 +14337,15 @@ mod tests {
                 // Step 0 found no map: Motus read the window itself and scrolled (BUG-054).
                 (
                     "mouse_scroll",
-                    json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "idempotency_key": "motus-exec-test-s0" })
+                    json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "window": 7, "idempotency_key": "motus-exec-test-s0" })
                 ),
                 (
                     "mouse_scroll",
-                    json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "idempotency_key": "motus-exec-test-s2" })
+                    json!({ "x": 150, "y": 250, "dy": -3, "dx": 0, "window": 7, "idempotency_key": "motus-exec-test-s2" })
                 ),
                 (
                     "mouse_drag",
-                    json!({ "from_x": 150, "from_y": 250, "to_x": 350, "to_y": 250, "idempotency_key": "motus-exec-test-s3" })
+                    json!({ "from_x": 150, "from_y": 250, "to_x": 350, "to_y": 250, "window": 7, "idempotency_key": "motus-exec-test-s3" })
                 ),
             ]
         );
@@ -13971,6 +15749,136 @@ a" })]
                 }
                 _ => self.0.call(tool, arguments).await,
             }
+        }
+    }
+
+    /// BUG-311: Tab moved the focus outline, too few pixels for the picture, and the run ended with
+    /// "4 different acts in a row changed nothing visible" (6aab283f).
+    #[tokio::test]
+    async fn a_key_that_moves_the_focus_changed_something() {
+        let on = |left: i64| json!({ "role": "button", "name": "Go", "place": [left, 0, 9, 9] });
+        assert!(moved_the_focus("tab", Some(&on(1)), &on(2)));
+        assert!(!moved_the_focus("tab", Some(&on(1)), &on(1)), "a trap");
+        assert!(moved_the_focus("shift+tab", None, &on(1)));
+        assert!(!moved_the_focus("enter", None, &on(1)), "not known before");
+        assert!(!moved_the_focus("alt+tab", None, &on(1)), "a window");
+        assert!(!moved_the_focus("tab", None, &Value::Null), "not read");
+
+        /// A window whose picture never changes; each key puts the focus on the next control, or
+        /// leaves it where it is.
+        struct Ring {
+            moves: bool,
+            keys: Mutex<i64>,
+        }
+        impl World for Ring {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "keyboard_press_keys" => {
+                        let mut keys = self.keys.lock().unwrap();
+                        *keys += i64::from(self.moves);
+                        json!({ "status": "completed", "code": "ok", "window_id": 7,
+                            "focus": { "role": "link", "name": "x", "place": [*keys, 0, 9, 9] } })
+                    }
+                    "screen_capture" => json!({ "status": "completed", "code": "ok",
+                        "hash": "h1", "unchanged": arguments["unless_same_as"] == "h1" }),
+                    _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
+                }
+            }
+        }
+        let run = |moves: bool| async move {
+            let keys = [
+                "tab",
+                "shift+tab",
+                "f6",
+                "tab",
+                "shift+tab",
+                "f6",
+                "ctrl+f6",
+            ];
+            let mut turns: Vec<_> = keys
+                .iter()
+                .map(|keys| Ok(vec![("keyboard_press_keys", json!({ "keys": keys }))]))
+                .collect();
+            turns.push(Ok(vec![("give_up", json!({ "reason": "enough" }))]));
+            let mut many = limits();
+            many.max_model_calls = 20;
+            run_as(
+                &Brief {
+                    tools: Some(vec!["keyboard_press_keys".into()]),
+                    ..Brief::default()
+                },
+                "walk the focus",
+                many,
+                "motus-exec-test",
+                &Script::of(turns),
+                &Ring {
+                    moves,
+                    keys: Mutex::new(0),
+                },
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await
+        };
+        let walked = run(true).await;
+        assert_eq!(walked["usage"]["model_calls"], 8, "{walked}");
+        for step in &walked["steps"].as_array().unwrap()[..7] {
+            assert_eq!(step["code"], "ok", "{walked}");
+            assert!(step["screen_unchanged"].is_null(), "{walked}");
+        }
+        // The focus stays: the same keys are told as acts that changed nothing.
+        let stuck = run(false).await;
+        assert_eq!(stuck["steps"][2]["screen_unchanged"], true, "{stuck}");
+    }
+
+    /// BUG-325: a letter typed in a tall page changed too few pixels for the picture, and the run
+    /// ended with "4 different acts in a row changed nothing visible" although the field held every
+    /// text (762690b2). A text the field does not hold still counts as an act that changed nothing.
+    #[tokio::test]
+    async fn a_text_the_field_holds_changed_something() {
+        struct Letters(&'static str);
+        impl World for Letters {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "keyboard_type_text" => json!({ "status": "completed", "code": "ok",
+                        "window_id": 7, "verification": self.0 }),
+                    "screen_capture" => json!({ "status": "completed", "code": "ok",
+                        "hash": "h1", "unchanged": arguments["unless_same_as"] == "h1" }),
+                    _ => json!({ "status": "completed", "code": "ok", "windows": [] }),
+                }
+            }
+        }
+        // Held; not readable, so it says nothing either way; not held.
+        for (verification, told, goes_on) in [
+            ("verified", false, true),
+            ("required", true, true),
+            ("mismatch", true, false),
+        ] {
+            let mut turns: Vec<_> = ["a", "b", "c", "d", "e", "f"]
+                .iter()
+                .map(|text| Ok(vec![("keyboard_type_text", json!({ "text": text }))]))
+                .collect();
+            turns.push(Ok(vec![("give_up", json!({ "reason": "enough" }))]));
+            let mut many = limits();
+            many.max_model_calls = 20;
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec!["keyboard_type_text".into()]),
+                    ..Brief::default()
+                },
+                "type the letters",
+                many,
+                "motus-exec-test",
+                &Script::of(turns),
+                &Letters(verification),
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let unchanged = report["steps"][2]["screen_unchanged"] == true;
+            assert_eq!(unchanged, told, "{report}");
+            let calls = report["usage"]["model_calls"].as_u64().unwrap();
+            assert_eq!(calls == 7, goes_on, "{report}");
         }
     }
 
@@ -15740,7 +17648,10 @@ a" })]
                 run_as(
                     brief,
                     "keys",
-                    limits(),
+                    Limits {
+                        max_model_calls: 20,
+                        ..limits()
+                    },
                     "motus-exec-test",
                     &script,
                     &desk,
@@ -15795,7 +17706,11 @@ a" })]
         ]);
         let mut desk = Desk::new();
         desk.act_code = "elevated_window";
-        let report = go(&script, &desk, limits()).await;
+        let many = Limits {
+            max_model_calls: 20,
+            ..limits()
+        };
+        let report = go(&script, &desk, many).await;
         assert_eq!(report["summary"], "elsewhere", "{report}");
         assert_eq!(report["usage"]["model_calls"], 5);
         let codes: Vec<&str> = report["steps"]

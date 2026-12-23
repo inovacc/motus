@@ -8,6 +8,10 @@ repository carry one version, changed together in their `Cargo.toml` files. Whil
 - `z` goes up for fixes and for changes that break nothing;
 - `y` goes up for a new capability, or for any change that breaks a tool, a command, a configuration key or the
   stored data.
+- `x` goes up to 1 when the operator calls Motus finished, and from then on for any change that breaks something.
+
+A version is these three numbers and nothing else: no `-rc` or other suffix, from 0.4.0 on. Every build that is installed
+has its own number, raised by the rules above. A test fails on a version with a suffix.
 
 A change that a user can notice goes under **Unreleased** in the pull request that makes it. A release moves
 those lines under its number and date, sets the version in the `Cargo.toml` files, and is tagged `vX.Y.Z` (an annotated tag whose message is
@@ -17,6 +21,33 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-23
+
+Built and installed on the operator's machines; not published on GitHub. It holds everything since 0.3.5.
+
+- After a click that failed, an objective types nothing, as a text or key by key, until another click lands or a key moves the focus: letters meant for a password box had gone to the box that held the keyboard (BUG-328).
+- A button found in a picture is clicked with a clock ticking beside it, when the window names that button at that point and has no other of its name (BUG-327).
+- A text the field holds counts as a change, however few pixels it moved: an objective that typed one letter at a time in a tall page was ended as if nothing took its input (BUG-325).
+- When a window holds controls of one kind and name, an objective is told where each one is, so it can take the one that was placed ("the right one"); before, they looked the same to it (BUG-321).
+- An objective that gives up because its requests or tokens are nearly over ends as `step_limit` or `token_limit` and names the option that raises the limit; it said a person was needed (BUG-323).
+- An objective's click on a control and its keys name the window they are for: with a window of another program over it or in front, nothing is clicked or pressed (BUG-324). Before, they went to whatever had just opened there.
+- An objective opens a program that is not a terminal from Start with ctrl+esc, also when it was asked for a new window; it was told to press a key that is not available. The name and the Enter go to Start, and nothing is typed when another window it knows is in front instead (BUG-316).
+- `windows_set_state` waits up to 2 s for the new state, and a minimised window that comes back maximised, as it was before, is told as restored (BUG-322).
+- After an address or a line is pasted, an objective is told that no Enter was pressed, so it does not call a page opened that is still in the address bar (BUG-319).
+- An objective may give the folder of its captures and their file names apart; and one whose named captures were not saved ends as `partly_done`, with their names, not as `done` (BUG-320).
+- When an objective saves a picture that is the very same as one it saved before, it is told so, and its step names that file (BUG-315).
+- Tab, or any key that puts the focus on another control, counts as an act that changed something: the focus outline is too small for the picture, and four of them ended the run (BUG-311).
+- The report after each objective names every file a picture was saved to, whatever the summary says (BUG-312).
+- An ordinary word after "token:" in an answer is kept; before, it came back as withheld. A password that is an ordinary word is withheld as before (BUG-310).
+- `wait` and `wait_change` say that many clients end a call after about a minute, and to ask for 45 s at the most there (BUG-314).
+- After a text typed into a terminal, Motus waits for as long as the terminal goes on drawing it (10 s at the most) before it says the text did not arrive: on a busy machine the Enter that followed was refused with `text_not_held` (BUG-192).
+- An objective closes a browser or Windows Terminal window, or a browser tab, only in a window `program_start` of the same objective opened: `windows_close`, Alt+F4, Ctrl+W, Ctrl+F4, Ctrl+Shift+W and Ctrl+Shift+Q answer `not_own_window` for any other, and a tab the objective opened itself is left open and told (BUG-305).
+- Every objective ends with a receipt: when it started and ended, the pictures taken and how many went to a model, the bytes and tokens out and in, the model calls and the tool calls. `motus do` prints it in four lines; the report of `motus_execute` carries it as `receipt`. Counts and sizes only (M-107).
+- A password shown in clear is covered in a picture when its name stands alone above or beside it, however it is worded ("Contraseña actual", "Confirm your new password"), and a control with such a name gives a placeholder and not its value (BUG-313).
+- `motus do` says the exit code and the place in the code when the engine ends before it answers, and that what was done before stays done; the words of the stop are not shown, they can repeat the screen (BUG-309).
+- `page_down`, `page-up`, `Page Down` and `arrow_down` are read as the keys they name (BUG-308).
+- A click sent to a control by messages never leaves a button-down without its button-up, and `motus doctor` says whether a window holds the mouse capture and of which program (BUG-302).
+- A wheel turn, a drag and a pointer move go only to the window they are for: `mouse_scroll`, `mouse_drag` and `mouse_move` take `window`, as `mouse_click` does, and with another window under the point nothing is sent (`window_covered`); the wheel follows the person's Windows wheel routing, read at each call (under the pointer, or the window in front: `window_not_foreground`). An objective names its window on every wheel turn, drag and pointer move, and a read back stops at a refused turn with the views read so far (M-106, BUG-294).
 - The text of `keyboard_type_text` says a line break presses Enter only with `type` and is pasted as it is with `paste`; the server instructions say a desktop turn needs a stdio session (BUG-286, BUG-288)
 - An id the caller wrote in the objective is no longer replaced by `[withheld]` in the answer; a value with a key's prefix or after a credential's name still is (BUG-285).
 - A text an objective types goes only to the window it is working in: `keyboard_type_text` takes `window`, as
@@ -41,7 +72,7 @@ uploaded. `motus --version` prints the number.
   computer, with no model and no setting that turns it off: what follows the name of a field that holds one
   (passport, card, address and the like, in English, Spanish and Portuguese), and what has the shape of an e-mail
   address, card, CPF, CNPJ, telephone or key. The answer says how many places (`masked`); a picture whose text
-  cannot be read is refused (`mask_failed`). Recordings and the pictures kept as evidence are not covered yet (M-96).
+  cannot be read is refused (`mask_failed`). Recordings and the pictures kept as evidence are covered by the same rules (M-96).
 - The text Motus reads to its model (the controls of a window, the clipboard, a search) has names in place of personal data
   and secrets, as `[PASSWORD_1]`: by the same rules as the pictures, the same name for the same datum during an objective.
   Motus acts on the real control. The same for what the person writes in the objective: the model plans with

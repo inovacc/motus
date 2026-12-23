@@ -1434,7 +1434,100 @@ fn objective_lines(report: &serde_json::Value) -> Vec<String> {
             }
         ));
     }
+    out.extend(receipt_lines(&report["receipt"]));
     out
+}
+
+#[cfg(feature = "server")]
+/// A count of bytes for a person: `B` below 1000, else kB (1000 bytes) rounded to the nearest.
+fn bytes_text(bytes: u64) -> String {
+    if bytes < 1000 {
+        format!("{bytes} B")
+    } else {
+        format!("{} kB", bytes.saturating_add(500) / 1000)
+    }
+}
+
+#[cfg(feature = "server")]
+/// A time elapsed for a person: `ms` below one second, else whole seconds, rounded down.
+fn elapsed_text(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        format!("{} s", ms / 1000)
+    }
+}
+
+#[cfg(feature = "server")]
+/// A time kept as milliseconds since 1970-01-01 as a UTC date and a UTC time of day to the
+/// second: (`2026-12-22`, `18:03:11Z`).
+fn utc_day_and_time(ms: u64) -> (String, String) {
+    let days = i64::try_from(ms / 86_400_000).unwrap_or(i64::MAX);
+    let of_day = ms % 86_400_000;
+    // The civil date of a day count, for days from 1970-01-01 on (Howard Hinnant's algorithm).
+    let shifted = days.saturating_add(719_468);
+    let era = shifted / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_part = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_part + 2) / 5 + 1;
+    let month = if month_part < 10 {
+        month_part + 3
+    } else {
+        month_part - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (
+        format!("{year:04}-{month:02}-{day:02}"),
+        format!(
+            "{:02}:{:02}:{:02}Z",
+            of_day / 3_600_000,
+            of_day / 60_000 % 60,
+            of_day / 1000 % 60
+        ),
+    )
+}
+
+#[cfg(feature = "server")]
+/// The receipt of an objective as lines (M-107): when it started and ended, the pictures
+/// taken and how many went to a model, the data out and in, and the calls. A report without a
+/// receipt (one stored before M-107) gives no line. Counts and sizes, then a line for each file the
+/// objective had saved (BUG-312).
+fn receipt_lines(receipt: &serde_json::Value) -> Vec<String> {
+    if !receipt.is_object() {
+        return Vec::new();
+    }
+    let number = |key: &str| receipt[key].as_u64().unwrap_or(0);
+    let (day, started) = utc_day_and_time(number("started_unix_ms"));
+    let (_, ended) = utc_day_and_time(number("ended_unix_ms"));
+    let mut lines = vec![
+        format!(
+            "started {day} {started} · ended {ended} ({})",
+            elapsed_text(number("elapsed_ms"))
+        ),
+        format!(
+            "pictures {} taken, {} sent to a model",
+            number("pictures_taken"),
+            number("pictures_sent_to_model")
+        ),
+        format!(
+            "out {} ({} tokens) · in {} ({} tokens)",
+            bytes_text(number("bytes_out")),
+            number("input_tokens"),
+            bytes_text(number("bytes_in")),
+            number("output_tokens")
+        ),
+        format!(
+            "model calls {} · tool calls {}",
+            number("model_calls"),
+            number("tool_calls")
+        ),
+    ];
+    let files = receipt["files_saved"].as_array().into_iter().flatten();
+    lines.extend(files.filter_map(|file| Some(format!("saved {}", file.as_str()?))));
+    lines
 }
 
 #[cfg(feature = "server")]
@@ -1471,6 +1564,51 @@ fn older_than(running: &str, ours: &str) -> bool {
     matches!((parts(running), parts(ours)), (Some(a), Some(b)) if a < b)
 }
 
+/// What a caller of [`engine_call`] is told when the engine ended by itself.
+#[cfg(feature = "server")]
+const ENGINE_ENDED: &str = "the engine ended before it answered";
+
+/// The place in the code where the engine last stopped (`src/agent.rs:12:5`), read from its errors to
+/// their end so that a full pipe never holds it. Only the place: the words of a panic can repeat what
+/// was on the screen (BUG-309).
+#[cfg(feature = "server")]
+fn last_stop(mut errors: impl std::io::BufRead) -> Option<String> {
+    let mut place = None;
+    let mut line = Vec::new();
+    while errors
+        .read_until(b'\n', &mut line)
+        .is_ok_and(|read| read > 0)
+    {
+        let said = String::from_utf8_lossy(&line);
+        if let Some((_, at)) = said.split_once("panicked at ") {
+            let at = at.trim().trim_end_matches(':');
+            if at.contains(".rs:") && !at.contains(char::is_whitespace) {
+                place = Some(at.to_owned());
+            }
+        }
+        line.clear();
+    }
+    place
+}
+
+/// [`ENGINE_ENDED`] with the exit code and the place of [`last_stop`], and what to do about the acts it
+/// may have made (BUG-309).
+#[cfg(feature = "server")]
+fn engine_ended(code: Option<i32>, place: Option<&str>) -> String {
+    let code = match code {
+        // A crash: Windows writes these codes in hexadecimal.
+        Some(code) if code < 0 => {
+            format!("exit code {:#x}", u32::from_ne_bytes(code.to_ne_bytes()))
+        }
+        Some(code) => format!("exit code {code}"),
+        None => "no exit code".to_owned(),
+    };
+    let place = place.map_or_else(String::new, |place| format!(", it stopped at {place}"));
+    format!(
+        "{ENGINE_ENDED} ({code}{place}): what it had done before stays done, so read the window before asking again"
+    )
+}
+
 #[cfg(feature = "server")]
 /// One call to Motus as the client `client`: starts `motus mcp stdio` (which joins the Motus that
 /// is running, or is its own engine), calls `tool` with `arguments`, and returns its report.
@@ -1484,8 +1622,12 @@ fn engine_call(
         .args(["mcp", "stdio"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()?;
+    let (stopped, stop) = std::sync::mpsc::channel();
+    if let Some(errors) = child.stderr.take() {
+        std::thread::spawn(move || stopped.send(last_stop(std::io::BufReader::new(errors))));
+    }
     let asked = (|| -> Result<serde_json::Value, Error> {
         let mut to = child.stdin.take().ok_or("no way in to the engine")?;
         let mut from =
@@ -1499,15 +1641,16 @@ fn engine_call(
             if let Some(id) = id {
                 message["id"] = id.into();
             }
-            writeln!(to, "{message}")?;
-            to.flush()?;
+            writeln!(to, "{message}")
+                .and_then(|()| to.flush())
+                .map_err(|_| ENGINE_ENDED)?;
             let Some(id) = id else {
                 return Ok(serde_json::Value::Null);
             };
             loop {
                 let mut line = String::new();
                 if from.read_line(&mut line)? == 0 {
-                    return Err("the engine ended before it answered".into());
+                    return Err(ENGINE_ENDED.into());
                 }
                 if let Ok(answer) = serde_json::from_str::<serde_json::Value>(&line)
                     && answer["id"] == id
@@ -1563,8 +1706,29 @@ fn engine_call(
             .ok_or_else(|| format!("the engine answered without a report: {answer}"))?;
         Ok(serde_json::from_str(body)?)
     })();
+    let ended = asked
+        .as_ref()
+        .is_err_and(|why| why.to_string() == ENGINE_ENDED);
+    // Its own exit code, before it is ended from here: it closes its answers a moment before it exits.
+    let mut code = None;
+    let since = std::time::Instant::now();
+    while ended && code.is_none() && since.elapsed() < std::time::Duration::from_secs(2) {
+        match child.try_wait() {
+            Ok(Some(status)) => code = status.code(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(_) => break,
+        }
+    }
     let _ = child.kill();
     let _ = child.wait();
+    if ended {
+        // Not waited for without end: a program the engine started may hold the same pipe.
+        let place = stop
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .ok()
+            .flatten();
+        return Err(engine_ended(code, place.as_deref()).into());
+    }
     asked
 }
 
@@ -2558,6 +2722,77 @@ mod operation_tests {
         );
     }
 
+    /// M-107: `motus do` ends with the receipt of the run in four lines, counts and sizes only;
+    /// a report without a receipt (one stored before M-107) prints nothing more.
+    #[test]
+    fn an_objective_prints_its_receipt_in_four_lines() {
+        let mut answer = serde_json::json!({ "status": "completed", "code": "done",
+            "summary": "typed", "operation_id": "op3", "agent": { "name": "desk" },
+            "numbers": { "tool_calls": 2, "model_ms": 10 }, "elapsed_ms": 20,
+            "in_front_at_end": { "window_id": 9, "acted_in": false } });
+        let without = super::objective_lines(&answer);
+        assert_eq!(without.len(), 4, "{without:?}");
+        assert!(super::receipt_lines(&answer["receipt"]).is_empty());
+        assert!(super::receipt_lines(&serde_json::json!("x")).is_empty());
+        // 2026-12-22 18:03:11.250 UTC, and 33.5 seconds later.
+        answer["receipt"] = serde_json::json!({
+            "started_unix_ms": 1_797_962_591_250_u64, "ended_unix_ms": 1_797_962_624_750_u64,
+            "elapsed_ms": 33_500, "pictures_taken": 6, "pictures_sent_to_model": 4,
+            "bytes_out": 411_600, "bytes_in": 9_499, "input_tokens": 133_764,
+            "output_tokens": 7_001, "model_calls": 11, "tool_calls": 11 });
+        let with = super::objective_lines(&answer);
+        assert_eq!(with.len(), 8, "{with:?}");
+        assert_eq!(with[..4], without[..]);
+        assert_eq!(
+            with[4..],
+            [
+                "started 2026-12-22 18:03:11Z · ended 18:03:44Z (33 s)",
+                "pictures 6 taken, 4 sent to a model",
+                "out 412 kB (133764 tokens) · in 9 kB (7001 tokens)",
+                "model calls 11 · tool calls 11",
+            ]
+        );
+        answer["receipt"]["files_saved"] = serde_json::json!([r"C:\shots\a.png"]);
+        let with = super::objective_lines(&answer);
+        assert_eq!(with.len(), 9, "{with:?}");
+        assert_eq!(with[8], r"saved C:\shots\a.png");
+        // Bytes: B below 1000, then kB to the nearest.
+        for (bytes, text) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1000, "1 kB"),
+            (1499, "1 kB"),
+            (1500, "2 kB"),
+            (u64::MAX, "18446744073709551 kB"),
+        ] {
+            assert_eq!(super::bytes_text(bytes), text);
+        }
+        // Time: ms below one second, then whole seconds, rounded down.
+        for (ms, text) in [(0, "0 ms"), (999, "999 ms"), (1000, "1 s"), (1999, "1 s")] {
+            assert_eq!(super::elapsed_text(ms), text);
+        }
+        assert_eq!(
+            super::utc_day_and_time(0),
+            ("1970-01-01".to_owned(), "00:00:00Z".to_owned())
+        );
+        assert_eq!(
+            super::utc_day_and_time(951_868_799_999),
+            ("2000-02-29".to_owned(), "23:59:59Z".to_owned())
+        );
+        // The largest time is written, not a panic.
+        assert!(super::utc_day_and_time(u64::MAX).1.ends_with('Z'));
+        // A receipt with nothing in it prints zeros.
+        assert_eq!(
+            super::receipt_lines(&serde_json::json!({})),
+            [
+                "started 1970-01-01 00:00:00Z · ended 00:00:00Z (0 ms)",
+                "pictures 0 taken, 0 sent to a model",
+                "out 0 B (0 tokens) · in 0 B (0 tokens)",
+                "model calls 0 · tool calls 0",
+            ]
+        );
+    }
+
     /// BUG-223 (2): `motus operations show` says when the operation started and ended, in UTC
     /// with milliseconds; a live one says it has not ended.
     #[test]
@@ -2863,6 +3098,28 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         let refused = refused.unwrap_err().to_string();
         assert!(refused.contains("shorten the objective"), "{refused}");
+    }
+
+    /// BUG-309: an engine that ends by itself says with which code and where, and never what a panic says.
+    #[cfg(feature = "server")]
+    #[test]
+    fn an_engine_that_ended_says_its_code_and_place_and_no_content() {
+        let errors = "starting\nthread 'main' (42) panicked at src/tools.rs:10:9:\n\
+                      byte index 3 is not a char boundary in `hunter two`\n\
+                      thread 'tokio' panicked at 'hunter two', src/old.rs:1:2\n";
+        let place = last_stop(errors.as_bytes());
+        assert_eq!(place.as_deref(), Some("src/tools.rs:10:9"));
+        let said = engine_ended(Some(101), place.as_deref());
+        assert!(said.starts_with(ENGINE_ENDED), "{said}");
+        assert!(
+            said.contains("exit code 101, it stopped at src/tools.rs:10:9"),
+            "{said}"
+        );
+        assert!(!said.contains("hunter"), "{said}");
+        assert_eq!(last_stop(&b"\xff\xfe no place here"[..]), None);
+        assert_eq!(last_stop(&b""[..]), None);
+        assert!(engine_ended(Some(-1_073_741_819), None).contains("(exit code 0xc0000005)"));
+        assert!(engine_ended(None, None).contains("(no exit code)"));
     }
 
     #[cfg(feature = "server")]

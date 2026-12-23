@@ -170,7 +170,7 @@ const SHELL_PANELS: [&str; 3] = [
 ];
 
 /// Whether the program is one of Windows's own panels.
-fn is_shell_panel(process: Option<&str>) -> bool {
+pub(crate) fn is_shell_panel(process: Option<&str>) -> bool {
     process.is_some_and(|p| SHELL_PANELS.iter().any(|s| s.eq_ignore_ascii_case(p)))
 }
 
@@ -526,16 +526,20 @@ fn invalid(detail: String) -> ActOutcome {
 /// `SWP_ASYNCWINDOWPOS`) return before the window changes, and a hung window never answers.
 const READBACK_STEP_MS: u64 = 100;
 const READBACK_TRIES: u32 = 5;
+/// A change of state is waited for longer, as a close is: a window that minimised after 500 ms was
+/// told as not minimised (BUG-322).
+const STATE_TRIES: u32 = 20;
 
-/// Reads once, then up to five more times 100 ms apart (about 500 ms) until `done` accepts the
+/// Reads once, then up to `tries` more times 100 ms apart until `done` accepts the
 /// value; returns the last read. A read-back that never matches ends with what was last seen.
 fn read_back<T>(
     sys: &dyn WindowSystem,
+    tries: u32,
     read: impl Fn() -> Option<T>,
     done: impl Fn(&T) -> bool,
 ) -> Option<T> {
     let mut seen = read();
-    for _ in 0..READBACK_TRIES {
+    for _ in 0..tries {
         if seen.as_ref().is_some_and(&done) {
             break;
         }
@@ -560,10 +564,28 @@ pub fn set_state(sys: &dyn WindowSystem, id: i64, requested: WindowState) -> Act
     if let Some(refused) = guard_target(sys, id) {
         return refused;
     }
+    // Windows brings a minimised window back as it was before, maximised too: it is back on the
+    // screen, which is what was asked (BUG-322).
+    let was_minimized =
+        requested == WindowState::Restored && sys.state(id) == Some(WindowState::Minimized);
+    let back_maximized = |now: WindowState| was_minimized && now == WindowState::Maximized;
     let asked = sys.set_state(id, requested);
-    let read = read_back(sys, || sys.state(id), |s| *s == requested);
-    let (status, code) = state_verdict(requested, read);
+    let read = read_back(
+        sys,
+        STATE_TRIES,
+        || sys.state(id),
+        |s| *s == requested || back_maximized(*s),
+    );
+    let came_back = read.is_some_and(back_maximized);
+    let (status, code) = if came_back {
+        (Status::Completed, code::OK)
+    } else {
+        state_verdict(requested, read)
+    };
     let detail = match (status, asked) {
+        (Status::Completed, _) if came_back => Some(format!(
+            "window {id} is back on the screen, maximized as it was before; ask for restored again for the smaller window"
+        )),
         (Status::Completed, _) => Some(format!("window {id} is {}", requested.name())),
         (_, Err(e)) => Some(format!(
             "window {id} did not become {} ({e})",
@@ -677,7 +699,12 @@ pub fn move_window(sys: &dyn WindowSystem, id: i64, request: MoveRequest) -> Act
     if sys.state(id).is_some_and(|s| s != WindowState::Restored) {
         restored_first = true;
         let _ = sys.set_state(id, WindowState::Restored);
-        read_back(sys, || sys.state(id), |s| *s == WindowState::Restored);
+        read_back(
+            sys,
+            READBACK_TRIES,
+            || sys.state(id),
+            |s| *s == WindowState::Restored,
+        );
     }
     let Some(now) = sys.frame(id) else {
         return ActOutcome {
@@ -691,7 +718,7 @@ pub fn move_window(sys: &dyn WindowSystem, id: i64, request: MoveRequest) -> Act
     };
     let wanted = request.over(now);
     let asked = sys.move_to(id, wanted);
-    let read = read_back(sys, || sys.frame(id), |f| *f == wanted);
+    let read = read_back(sys, READBACK_TRIES, || sys.frame(id), |f| *f == wanted);
     let requested = Frame::from(wanted);
     let bounds = read.map(Frame::from);
     let (status, code, detail) = match (bounds, asked) {
@@ -780,7 +807,12 @@ pub fn set_topmost(sys: &dyn WindowSystem, id: i64, topmost: bool) -> ActOutcome
         return refused;
     }
     let asked = sys.set_topmost(id, topmost);
-    let read = read_back(sys, || sys.is_topmost(id), |t| *t == topmost);
+    let read = read_back(
+        sys,
+        READBACK_TRIES,
+        || sys.is_topmost(id),
+        |t| *t == topmost,
+    );
     let (status, code) = if read == Some(topmost) {
         (Status::Completed, code::OK)
     } else {
@@ -1082,6 +1114,8 @@ mod tests {
         /// The state the window is in now; `set_state` changes it unless `refuses_state`.
         shown: RefCell<WindowState>,
         refuses_state: bool,
+        /// A minimised window that was maximised before: restored, it comes back maximised.
+        was_maximized: bool,
         /// The frame now; `move_to` sets it to the request unless `frame_instead` is given.
         at: RefCell<Rect>,
         frame_instead: Option<Rect>,
@@ -1130,6 +1164,7 @@ mod tests {
                 calls: RefCell::new(Vec::new()),
                 shown: RefCell::new(WindowState::Restored),
                 refuses_state: false,
+                was_maximized: false,
                 at: RefCell::new(rect(100, 200, 640, 480)),
                 frame_instead: None,
                 moved_to: RefCell::new(Vec::new()),
@@ -1197,7 +1232,12 @@ mod tests {
             self.calls.borrow_mut().push("set_state");
             if !self.refuses_state {
                 *self.reads.borrow_mut() = 0;
-                *self.pending_state.borrow_mut() = Some(state);
+                *self.pending_state.borrow_mut() =
+                    Some(if self.was_maximized && state == WindowState::Restored {
+                        WindowState::Maximized
+                    } else {
+                        state
+                    });
             }
             Ok(())
         }
@@ -1661,8 +1701,8 @@ mod tests {
             ["exists", "target_level", "own_level", "set_state", "state"]
         );
         assert_eq!(sys.acts(), ["set_state"]);
-        // It looked again for 500 ms (the asynchronous call returns before the window moves).
-        assert_eq!(sys.pauses.borrow().as_slice(), [100; 5]);
+        // It looked again for 2 s (the asynchronous call returns before the window changes).
+        assert_eq!(sys.pauses.borrow().as_slice(), [100; 20]);
     }
 
     #[test]
@@ -1696,6 +1736,36 @@ mod tests {
             state_verdict(WindowState::Restored, None),
             (Status::Failed, "state_not_reached")
         );
+    }
+
+    /// BUG-322: a minimise that took more than 500 ms was told as not reached, and a minimised window
+    /// that came back maximised, as it was before, was told as not restored.
+    #[test]
+    fn a_slow_minimise_is_waited_for_and_a_window_back_maximised_is_restored() {
+        let slow = Fake {
+            settles_after_reads: 12,
+            ..Fake::new()
+        };
+        let out = set_state(&slow, 5, WindowState::Minimized);
+        assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+        let minimized = |was_maximized| Fake {
+            was_maximized,
+            shown: RefCell::new(WindowState::Minimized),
+            ..Fake::new()
+        };
+        let out = set_state(&minimized(true), 5, WindowState::Restored);
+        assert_eq!((out.status, out.code), (Status::Completed, "ok"));
+        assert!(out.detail.unwrap().contains("maximized as it was before"));
+        assert_eq!(
+            out.window,
+            Some(WindowOutcome::State {
+                window_id: 5,
+                requested_state: "restored",
+                state: Some("maximized"),
+            })
+        );
+        let out = set_state(&minimized(false), 5, WindowState::Restored);
+        assert_eq!(out.detail.as_deref(), Some("window 5 is restored"));
     }
 
     #[test]
@@ -2028,7 +2098,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_back_that_never_matches_ends_after_about_500_ms_as_before() {
+    fn a_read_back_that_never_matches_ends_after_2_s_for_a_state_and_500_ms_for_a_move() {
         let sys = Fake {
             refuses_state: true,
             ..Fake::new()
@@ -2038,7 +2108,7 @@ mod tests {
             (out.status, out.code),
             (Status::Failed, "state_not_reached")
         );
-        assert_eq!(sys.pauses.borrow().iter().sum::<u64>(), 500);
+        assert_eq!(sys.pauses.borrow().iter().sum::<u64>(), 2_000);
         let sys = Fake {
             frame_instead: Some(rect(0, 0, 10, 10)),
             ..Fake::new()

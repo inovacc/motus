@@ -1,13 +1,12 @@
 # The only way a release of Motus is made (operator, 2026-12-11): a tag v<major>.<minor>.<patch> pushed to the
 # repository builds motus.exe here, on GitHub's Windows runner, checks it, and publishes the release with it.
 # Nothing built on a person's machine is uploaded. The release notes are the tag's message.
-# A tag with a suffix (v0.3.5-rc.1) is a prerelease: a candidate a tester installs by hand before
-# the release; the updater, which reads the latest release, never offers it.
+# A version is three numbers (operator, 2026-12-23): a tag with a suffix (v0.3.6-rc.1) starts nothing here.
 name: release
 
 on:
   push:
-    tags: ['v*.*.*']
+    tags: ['v*.*.*', '!v*-*']
   # A run by hand builds and checks the program and publishes nothing: the rehearsal before a tag.
   workflow_dispatch:
 
@@ -101,6 +100,5 @@ jobs:
           --title "Motus $GITHUB_REF_NAME"
           --notes-from-tag
           --verify-tag
-          $( [[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease )
           dist/motus.exe dist/motus.exe.sha256 dist/motus.pdb dist/motus.pdb.sha256 dist/THIRD-PARTY-NOTICES.md
           "dist/motus-tests-$GITHUB_REF_NAME.zip" "dist/motus-tests-$GITHUB_REF_NAME.zip.sha256"

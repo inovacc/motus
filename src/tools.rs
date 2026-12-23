@@ -3308,6 +3308,7 @@ fn at_level(operation: &Value, level: &str) -> Value {
         "resumes",
         "agent",
         "partial",
+        "receipt",
     ] {
         if !report[key].is_null() {
             out[key] = report[key].clone();
@@ -3592,6 +3593,10 @@ fn compact_execute_report(report: &Value) -> Value {
     // What a run cut at a limit had read (BUG-161) is its answer: never left out.
     if !report["partial"].is_null() {
         compact["partial"] = report["partial"].clone();
+    }
+    // The receipt of the run (M-107): counts and sizes, shown to the caller after every objective.
+    if report["receipt"].is_object() {
+        compact["receipt"] = report["receipt"].clone();
     }
     if report["record"]["stored"] == false {
         compact["record"] = report["record"].clone();
@@ -5384,14 +5389,16 @@ pub(crate) fn withhold_secrets_given(text: &str, given: &str) -> (String, usize)
     };
     // Whether what comes before `at` ends with a credential's name and `:` or `=` (spaces and
     // one quote allowed around them): the run at `at` is then its value.
-    let named = |before: &str| {
+    let named = |before: &str, run: &str| {
         let lower = before.to_lowercase();
         let rest = lower.trim_end().trim_end_matches(['"', '\'']).trim_end();
         let Some(rest) = rest.strip_suffix([':', '=']) else {
             return false;
         };
         let rest = rest.trim_end().trim_end_matches(['"', '\'']).trim_end();
-        SECRET_WORDS.iter().any(|word| rest.ends_with(word))
+        SECRET_WORDS
+            .iter()
+            .any(|word| rest.ends_with(word) && (*word != "token" || !plain_word(run)))
     };
     let mut out = String::with_capacity(text.len());
     let mut count = 0usize;
@@ -5428,7 +5435,7 @@ pub(crate) fn withhold_secrets_given(text: &str, given: &str) -> (String, usize)
             .rev()
             .nth(40)
             .map_or(out.as_str(), |(at, _)| &out[at..]);
-        if shaped(run) || named(tail) {
+        if shaped(run) || named(tail, run) {
             out.push_str(WITHHELD);
             count += 1;
         } else {
@@ -5438,6 +5445,16 @@ pub(crate) fn withhold_secrets_given(text: &str, given: &str) -> (String, usize)
     }
     out.push_str(rest);
     (out, count)
+}
+
+/// Whether `run` is a word of ordinary text: letters, a capital only at its start, under 16 of them.
+/// "Token" is also a word of prose, and what follows its colon was withheld (BUG-310); a token made by
+/// a machine has digits, mixed capitals or length. A password can be a plain word, so its names never
+/// ask this.
+fn plain_word(run: &str) -> bool {
+    run.len() < 16
+        && run.chars().all(|c| c.is_ascii_alphabetic())
+        && run.chars().skip(1).all(|c| c.is_ascii_lowercase())
 }
 
 /// A text that names a credential: knowledge about an application never holds one.
@@ -7003,6 +7020,8 @@ fn asked(meta: &mut Value, answer: crate::ai::Answer) {
     meta["usage"] = json!({
         "input_tokens": answer.input_tokens,
         "output_tokens": answer.output_tokens,
+        "bytes_out": answer.bytes_out,
+        "bytes_in": answer.bytes_in,
         "served_by": answer.model,
     });
     match answer.text.filter(|t| !t.trim().is_empty()) {
@@ -7067,7 +7086,11 @@ fn text_report(read: Result<(Vec<win32::ocr::Line>, bool), win32::ocr::OcrError>
 pub(crate) async fn mouse_move(d: &Arc<Desktop>, caller: &Caller, p: PointArgs) -> ToolOutcome {
     let report = d
         .run(
-            Action::Move { x: p.x, y: p.y },
+            Action::Move {
+                x: p.x,
+                y: p.y,
+                aim: p.window,
+            },
             p.idempotency_key,
             caller.clone(),
         )
@@ -7179,6 +7202,7 @@ pub(crate) async fn mouse_scroll(d: &Arc<Desktop>, caller: &Caller, s: ScrollArg
         y: s.y,
         dx,
         dy,
+        aim: s.window,
     };
     ToolOutcome::of(d.run(action, s.idempotency_key, caller.clone()).await)
 }
@@ -7188,6 +7212,7 @@ pub(crate) async fn mouse_drag(d: &Arc<Desktop>, caller: &Caller, drag: DragArgs
         from: (drag.from_x, drag.from_y),
         to: (drag.to_x, drag.to_y),
         button: button(drag.button),
+        aim: drag.window,
     };
     ToolOutcome::of(d.run(action, drag.idempotency_key, caller.clone()).await)
 }
@@ -8470,6 +8495,19 @@ input_micros_per_million = 7
         println!("synthetic compact synchronous-result bytes for 1/10/100 observations: {sizes:?}");
         assert!(sizes[2] - sizes[0] <= 4, "result sizes by scale: {sizes:?}");
 
+        // M-107: the receipt reaches the caller whole; a report without one gets none.
+        assert!(
+            super::compact_execute_report(&report_with_steps(1))
+                .get("receipt")
+                .is_none()
+        );
+        let mut with_receipt = report_with_steps(1);
+        with_receipt["receipt"] = json!({ "pictures_taken": 1, "bytes_out": 2048 });
+        assert_eq!(
+            super::compact_execute_report(&with_receipt)["receipt"],
+            json!({ "pictures_taken": 1, "bytes_out": 2048 })
+        );
+
         let mut unrecorded = report_with_steps(1);
         unrecorded["record"] = json!({ "stored": false, "code": "operations_store_failed" });
         assert_eq!(
@@ -9091,6 +9129,8 @@ mod tests {
             finish_reason: "stop".into(),
             input_tokens: 7,
             output_tokens: 3,
+            bytes_out: 0,
+            bytes_in: 0,
             model: None,
             route: None,
             message: Value::Null,
@@ -9144,6 +9184,8 @@ mod tests {
             finish_reason: "stop".into(),
             input_tokens: 7,
             output_tokens: 3,
+            bytes_out: 0,
+            bytes_in: 0,
             model: None,
             route: None,
             message: Value::Null,
@@ -9183,6 +9225,8 @@ mod tests {
             finish_reason: "stop".into(),
             input_tokens: 90,
             output_tokens: 0,
+            bytes_out: 0,
+            bytes_in: 0,
             model: None,
             route: None,
             message: Value::Null,
@@ -9456,6 +9500,8 @@ mod tests {
             finish_reason: "stop".to_owned(),
             input_tokens: 1200,
             output_tokens: 0,
+            bytes_out: 5000,
+            bytes_in: 300,
             model: Some("vision-x".to_owned()),
             route: None,
             message: json!({}),
@@ -9472,6 +9518,9 @@ mod tests {
                 "{detail}"
             );
             assert_eq!(meta["usage"]["input_tokens"], 1200);
+            // M-107: the bytes sent and received for the picture, for the run's receipt.
+            assert_eq!(meta["usage"]["bytes_out"], 5000);
+            assert_eq!(meta["usage"]["bytes_in"], 300);
             assert!(meta.get("answer").is_none());
         }
         let mut meta = json!({ "action": "screen_capture", "status": "completed", "code": "ok" });
@@ -11345,8 +11394,27 @@ mod tests {
             withhold_secrets_given(&format!("key {key}"), &format!("find {key}")),
             (format!("key {w}"), 1)
         );
+        // A token is withheld by its shape; a password also when it is a plain word (BUG-310).
+        let letters = "q".repeat(16);
+        for token in ["a1", "aBc", "ABC", letters.as_str()] {
+            let (text, n) = withhold_secrets(&format!("token: {token}, next"));
+            assert_eq!((text, n), (format!("token: {w}, next"), 1), "{token}");
+        }
+        for name in [
+            "password",
+            "pwd",
+            "senha",
+            "contraseña",
+            "secret",
+            "api key",
+        ] {
+            let (text, n) = withhold_secrets(&format!("{name}: {value}, next"));
+            assert_eq!((text, n), (format!("{name}: {w}, next"), 1), "{name}");
+        }
         // What is not a credential's value is kept as written.
         for plain in [
+            "The search \"token\": the list opened.",
+            "Token: Expired",
             "The budget is counted in tokens per day.",
             "The person types the password by hand; Motus never reads it.",
             "password:",

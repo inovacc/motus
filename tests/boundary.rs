@@ -384,3 +384,39 @@ fn a_folder_is_itself_and_not_its_parent() {
     assert!(!same_folder(root, &root.join("src")));
     assert!(!same_folder(root, &root.join("no-such-folder")));
 }
+
+/// Whether a version is `x.y.z`, three numbers with no zero in front and no suffix.
+fn three_numbers(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_digit())
+                && (*part == "0" || !part.starts_with('0'))
+        })
+}
+
+/// The operator, 2026-12-23: no release candidates, semantic versions only.
+#[test]
+fn the_version_is_three_numbers_with_no_suffix() {
+    for (version, right) in [
+        ("0.4.0", true),
+        ("0.4.10", true),
+        ("1.0.0", true),
+        ("0.4.0-rc.1", false),
+        ("0.4.0-", false),
+        ("0.4.0+local", false),
+        ("0.4", false),
+        ("0.4.", false),
+        ("0.4.0.1", false),
+        ("0.04.0", false),
+        ("", false),
+    ] {
+        assert_eq!(three_numbers(version), right, "{version:?}");
+    }
+    let now = env!("CARGO_PKG_VERSION");
+    assert!(
+        three_numbers(now),
+        "{now}: a version has no suffix (CHANGELOG.md, how versions are counted)"
+    );
+}
