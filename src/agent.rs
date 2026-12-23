@@ -2261,6 +2261,43 @@ fn ends_a_selector(rest: &str) -> bool {
     })
 }
 
+/// What the model is told when a map holds controls of one kind and name.
+const SAME_NAME_NOTE: &str = "some controls have the same kind and name: at gives the middle of each, \
+     x then y in pixels, so the left one has the smaller x and the upper one the smaller y. Take the \
+     one the objective places, and say which one you used";
+
+/// Gives each row that shares its kind and its name with another the place of its middle, `at`: with
+/// no place, two panels side by side were the same to the model and it asked in the wrong one
+/// (BUG-321). Whether any row does. The place is counted as the row's own `position` is.
+fn place_the_alike(rows: &mut [Value]) -> bool {
+    let key = |row: &Value| {
+        row["selector"].as_str()?;
+        // A menu item's accelerator follows a tab and is no part of its name.
+        let name = ["name", "text"]
+            .iter()
+            .filter_map(|field| row[*field].as_str()?.split('\t').next())
+            .map(str::trim)
+            .find(|name| !name.is_empty())?;
+        Some((row["kind"].to_string(), name.to_owned()))
+    };
+    let mut count: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for of in rows.iter().filter_map(key) {
+        *count.entry(of).or_default() += 1;
+    }
+    let mut any = false;
+    for row in rows.iter_mut() {
+        let side = |name: &str| row["position"][name].as_i64();
+        if key(row).is_some_and(|of| count[&of] > 1)
+            && let (Some(left), Some(top), Some(right), Some(bottom)) =
+                (side("left"), side("top"), side("right"), side("bottom"))
+        {
+            row["at"] = json!([left.midpoint(right), top.midpoint(bottom)]);
+            any = true;
+        }
+    }
+    any
+}
+
 /// The map of a window as the model is told it: every row through [`row_told`]. Any other report
 /// is told whole.
 fn told(report: &Value) -> Value {
@@ -2269,10 +2306,15 @@ fn told(report: &Value) -> Value {
     if let Some(fields) = told.as_object_mut() {
         fields.remove("recording");
     }
+    let mut alike = false;
     for list in ["controls", "elements"] {
         if let Some(rows) = told.get_mut(list).and_then(Value::as_array_mut) {
+            alike |= place_the_alike(rows);
             *rows = rows.iter().filter_map(row_told).collect();
         }
+    }
+    if alike {
+        told["same_name_note"] = json!(SAME_NAME_NOTE);
     }
     say_once(&mut told);
     told
@@ -7704,8 +7746,8 @@ mod tests {
         assert_eq!(
             told["elements"],
             json!([
-                { "selector": "[ELEMENT:button; NAME:Save]" },
-                { "selector": "[ELEMENT:button; NAME:Save; N:2]" },
+                { "selector": "[ELEMENT:button; NAME:Save]", "at": [2, 3] },
+                { "selector": "[ELEMENT:button; NAME:Save; N:2]", "at": [2, 3] },
                 { "selector": "[ELEMENT:button; NAME:Back]", "in_page": false },
                 { "selector": "[ELEMENT:menu_item; NAME:New]", "name": "New\tCtrl+N" },
                 { "kind": "text", "name": "Below", "offscreen": true, "in_page": false },
@@ -11906,6 +11948,31 @@ mod tests {
             assert!(said.contains("stopped before the test began"), "{said}");
             assert_eq!(said.contains("--max-steps"), looks > 0, "{said}");
         }
+    }
+
+    /// BUG-321: two panels side by side, each with its own Ask button: the model is told where each
+    /// is, and nothing is added to a map with no two alike.
+    #[test]
+    fn controls_of_one_name_are_told_with_their_places() {
+        let row = |name: &str, selector: &str, left: i64| {
+            json!({ "kind": "button", "name": name, "selector": selector,
+                "position": { "left": left, "top": 100, "right": left + 80, "bottom": 140 } })
+        };
+        let told = super::told(&json!({ "elements": [
+            row("Ask", "[ELEMENT:button; NAME:Ask]", 100),
+            row("Ask", "[ELEMENT:button; NAME:Ask; N:2]", 900),
+            row("Back", "[ELEMENT:button; NAME:Back]", 0),
+        ] }));
+        assert_eq!(told["elements"][0]["at"], json!([140, 120]), "{told}");
+        assert_eq!(told["elements"][1]["at"], json!([940, 120]), "{told}");
+        assert!(told["elements"][2].get("at").is_none(), "{told}");
+        assert!(told["same_name_note"].is_string(), "{told}");
+        let alone = super::told(&json!({ "elements": [
+            row("Ask", "[ELEMENT:button; NAME:Ask]", 100),
+            row("Back", "[ELEMENT:button; NAME:Back]", 0),
+        ] }));
+        assert!(alone.get("same_name_note").is_none(), "{alone}");
+        assert!(!alone.to_string().contains("\"at\""), "{alone}");
     }
 
     /// BUG-319: an address ending in a line break was pasted, no Enter was pressed, and the step

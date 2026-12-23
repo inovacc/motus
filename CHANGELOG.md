@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- When a window holds controls of one kind and name, an objective is told where each one is, so it can take the one that was placed ("the right one"); before, they looked the same to it (BUG-321).
 - An objective that gives up because its requests or tokens are nearly over ends as `step_limit` or `token_limit` and names the option that raises the limit; it said a person was needed (BUG-323).
 - An objective's click on a control and its keys name the window they are for: with a window of another program over it or in front, nothing is clicked or pressed (BUG-324). Before, they went to whatever had just opened there.
 - An objective opens a program that is not a terminal from Start with ctrl+esc, also when it was asked for a new window; it was told to press a key that is not available. The name and the Enter go to Start, and nothing is typed when another window it knows is in front instead (BUG-316).
