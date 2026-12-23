@@ -385,37 +385,38 @@ fn a_folder_is_itself_and_not_its_parent() {
     assert!(!same_folder(root, &root.join("no-such-folder")));
 }
 
-/// The most candidates one version has (operator, 2026-12-23: 0.3.6 had reached 58).
-const CANDIDATES_MOST: u32 = 10;
-
-/// Whether a version is a finished one, or a candidate from `-rc.1` to the last allowed.
-fn within_candidates(version: &str) -> bool {
-    match version.split_once('-') {
-        None => true,
-        Some((_, candidate)) => candidate
-            .strip_prefix("rc.")
-            .and_then(|number| number.parse::<u32>().ok())
-            .is_some_and(|number| (1..=CANDIDATES_MOST).contains(&number)),
-    }
+/// Whether a version is `x.y.z`, three numbers with no zero in front and no suffix.
+fn three_numbers(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|b| b.is_ascii_digit())
+                && (*part == "0" || !part.starts_with('0'))
+        })
 }
 
+/// The operator, 2026-12-23: no release candidates, semantic versions only.
 #[test]
-fn a_version_has_at_most_ten_candidates() {
-    for (version, within) in [
+fn the_version_is_three_numbers_with_no_suffix() {
+    for (version, right) in [
         ("0.4.0", true),
-        ("0.4.0-rc.1", true),
-        ("0.4.0-rc.10", true),
-        ("0.4.0-rc.11", false),
-        ("0.3.6-rc.58", false),
-        ("0.4.0-rc.0", false),
-        ("0.4.0-rc.", false),
+        ("0.4.10", true),
+        ("1.0.0", true),
+        ("0.4.0-rc.1", false),
         ("0.4.0-", false),
+        ("0.4.0+local", false),
+        ("0.4", false),
+        ("0.4.", false),
+        ("0.4.0.1", false),
+        ("0.04.0", false),
+        ("", false),
     ] {
-        assert_eq!(within_candidates(version), within, "{version}");
+        assert_eq!(three_numbers(version), right, "{version:?}");
     }
     let now = env!("CARGO_PKG_VERSION");
     assert!(
-        within_candidates(now),
-        "{now}: raise the number and start again at -rc.1 (CHANGELOG.md, how versions are counted)"
+        three_numbers(now),
+        "{now}: a version has no suffix (CHANGELOG.md, how versions are counted)"
     );
 }

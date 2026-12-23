@@ -8,9 +8,10 @@ repository carry one version, changed together in their `Cargo.toml` files. Whil
 - `z` goes up for fixes and for changes that break nothing;
 - `y` goes up for a new capability, or for any change that breaks a tool, a command, a configuration key or the
   stored data.
-- a version has at most ten candidates (`-rc.1` to `-rc.10`): the build after the tenth raises the number, by the two
-  rules above, and starts again at `-rc.1`. A test fails past the tenth. 0.3.6 reached 58 and is closed there; what it
-  gathered goes on as 0.4.0.
+- `x` goes up to 1 when the operator calls Motus finished, and from then on for any change that breaks something.
+
+A version is these three numbers and nothing else: no `-rc` or other suffix, from 0.4.0 on. Every build that is installed
+has its own number, raised by the rules above. A test fails on a version with a suffix.
 
 A change that a user can notice goes under **Unreleased** in the pull request that makes it. A release moves
 those lines under its number and date, sets the version in the `Cargo.toml` files, and is tagged `vX.Y.Z` (an annotated tag whose message is
@@ -19,6 +20,10 @@ Windows runner, runs `task check`, and publishes the release with it: a program 
 uploaded. `motus --version` prints the number.
 
 ## Unreleased
+
+## 0.4.0 - 2026-12-23
+
+Built and installed on the operator's machines; not published on GitHub. It holds everything since 0.3.5.
 
 - After a click that failed, an objective types nothing, as a text or key by key, until another click lands or a key moves the focus: letters meant for a password box had gone to the box that held the keyboard (BUG-328).
 - A button found in a picture is clicked with a clock ticking beside it, when the window names that button at that point and has no other of its name (BUG-327).
@@ -67,7 +72,7 @@ uploaded. `motus --version` prints the number.
   computer, with no model and no setting that turns it off: what follows the name of a field that holds one
   (passport, card, address and the like, in English, Spanish and Portuguese), and what has the shape of an e-mail
   address, card, CPF, CNPJ, telephone or key. The answer says how many places (`masked`); a picture whose text
-  cannot be read is refused (`mask_failed`). Recordings and the pictures kept as evidence are not covered yet (M-96).
+  cannot be read is refused (`mask_failed`). Recordings and the pictures kept as evidence are covered by the same rules (M-96).
 - The text Motus reads to its model (the controls of a window, the clipboard, a search) has names in place of personal data
   and secrets, as `[PASSWORD_1]`: by the same rules as the pictures, the same name for the same datum during an objective.
   Motus acts on the real control. The same for what the person writes in the objective: the model plans with
