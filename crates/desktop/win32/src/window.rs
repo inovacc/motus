@@ -1038,6 +1038,30 @@ mod tests {
     #[ignore = "desktop: opens a folder, clicks and types; run in the Windows test VM"]
     fn a_folder_takes_a_click_after_each_way_motus_puts_a_window_in_front() {
         use crate::input::{self, Button};
+        use std::process::Stdio;
+
+        /// What the test opened or may be holding, let go also when it panics.
+        struct Tidy {
+            children: Vec<std::process::Child>,
+            shown: Option<WindowId>,
+            folder: std::path::PathBuf,
+        }
+        impl Drop for Tidy {
+            fn drop(&mut self) {
+                let _ = input::button(Button::Left, Press::Up);
+                let _ = input::key(VK_MENU, Press::Up);
+                // The folder first: its process may live as long as its window.
+                if let Some(shown) = self.shown {
+                    let _ = post_close(shown);
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                for child in &mut self.children {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                let _ = std::fs::remove_dir_all(&self.folder);
+            }
+        }
         let pause = |ms: u64| std::thread::sleep(Duration::from_millis(ms));
         let folder = std::env::temp_dir().join(format!("motus-probe-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -1054,21 +1078,28 @@ mod tests {
             }
             panic!("the window did not open");
         };
-        use std::process::Stdio;
         // No output: a child that keeps the test's own output open keeps its log open too.
-        let mut explorer = std::process::Command::new("explorer.exe")
+        let mut tidy = Tidy {
+            children: Vec::new(),
+            shown: None,
+            folder: folder.clone(),
+        };
+        let explorer = std::process::Command::new("explorer.exe")
             .arg(&folder)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        tidy.children.push(explorer);
         let shown = window_of(&|w| w.class == "CabinetWClass" && w.title.contains(&title));
-        let mut other = std::process::Command::new("charmap.exe")
+        tidy.shown = Some(shown);
+        let other = std::process::Command::new("charmap.exe")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let other_pid = other.id();
+        tidy.children.push(other);
         let behind = window_of(&|w| w.pid == other_pid);
         pause(1_500);
 
@@ -1161,14 +1192,7 @@ mod tests {
             pause(200);
         });
 
-        let _ = other.kill();
-        let _ = other.wait();
-        // The folder first: its process may live as long as its window.
-        let _ = post_close(shown);
-        pause(3_000);
-        let _ = explorer.kill();
-        let _ = explorer.wait();
-        let _ = std::fs::remove_dir_all(&folder);
+        drop(tidy);
         assert!(deaf.is_empty(), "no selection after: {deaf:?}");
     }
 

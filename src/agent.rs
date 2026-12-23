@@ -431,6 +431,12 @@ fn save_drive(path: &str) -> Option<char> {
 /// character right before it, and right after it the end, a character that is not part of a path,
 /// or a period that ends the sentence. `a.png` is not named by `a.png.bak` (Codex on #339).
 fn names_path(objective: &str, path: &str) -> bool {
+    written_whole(objective, path, false)
+}
+
+/// Whether `path` is written in the objective as a whole; with `last_part`, also as the last part
+/// of a longer path.
+fn written_whole(objective: &str, path: &str, last_part: bool) -> bool {
     let in_path = |c: char| c.is_alphanumeric() || matches!(c, '\\' | '/' | '_' | '-' | '.' | ':');
     let (text, wanted) = (objective.to_ascii_lowercase(), path.to_ascii_lowercase());
     if wanted.is_empty() {
@@ -444,26 +450,56 @@ fn names_path(objective: &str, path: &str) -> bool {
             Some('.') => after.next().is_none_or(|c| !in_path(c)),
             Some(c) => !in_path(c),
         };
-        before.is_none_or(|c| !in_path(c)) && clear_after
+        before.is_none_or(|c| !in_path(c) || (last_part && matches!(c, '\\' | '/'))) && clear_after
     })
 }
 
-/// Whether the objective names the folder of `path` and its file name, each as a whole, in
-/// different places ("save them in C:\shots\ as a.png and b.png", BUG-320). Both were written by
-/// the person, so the model still chooses no place of its own. A drive alone is no folder.
+/// Whether the objective names the folder of `path` and its file name apart ("save them in
+/// C:\shots\ as a.png and b.png", BUG-320), and that folder is the only place of a disk it names.
+/// With a second one ("save nothing in D:\other") the model would be the one that pairs a name
+/// with a folder, and it never chooses where a picture goes (Codex on #401).
 fn names_folder_and_file(objective: &str, path: &str) -> bool {
     let Some((folder, file)) = path.rsplit_once(['\\', '/']) else {
         return false;
     };
-    folder.contains(['\\', '/'])
-        && names_path(objective, file)
-        && [
-            folder.to_owned(),
-            format!("{folder}\\"),
-            format!("{folder}/"),
-        ]
-        .iter()
-        .any(|written| names_path(objective, written))
+    if !folder.contains(['\\', '/']) || !names_path(objective, file) {
+        return false;
+    }
+    let (text, folder) = (objective.to_ascii_lowercase(), folder.to_ascii_lowercase());
+    let another_place = |text: &str| {
+        text.contains('\\')
+            || text.match_indices(":/").any(|(at, _)| {
+                let mut before = text[..at].chars().rev();
+                before.next().is_some_and(|c| c.is_ascii_alphabetic())
+                    && before.next().is_none_or(|c| !c.is_alphanumeric())
+            })
+    };
+    let written = [folder.clone(), format!("{folder}\\"), format!("{folder}/")];
+    written.iter().any(|written| names_path(&text, written))
+        && text.split_once(&folder).is_some_and(|(before, after)| {
+            !another_place(before)
+                && !another_place(after.strip_prefix(['\\', '/']).unwrap_or(after))
+        })
+}
+
+/// Marks whether a picture the objective asks for was saved. A path the objective gives counts as
+/// itself; a name it gives, tried in a folder it does not, counts by its name until it is saved
+/// somewhere it does (BUG-320).
+fn mark_picture(asked: &mut BTreeMap<String, bool>, objective: &str, path: &str, saved: bool) {
+    let (whole, file) = (path.to_ascii_lowercase(), file_name_of(path));
+    if saved {
+        asked.insert(whole, true);
+        if let Some(by_name) = asked.get_mut(&file) {
+            *by_name = true;
+        }
+    } else if names_path(objective, path) || names_folder_and_file(objective, path) {
+        asked.entry(whole).or_insert(false);
+    } else if written_whole(objective, &file, true) {
+        let already = asked
+            .iter()
+            .any(|(at, saved)| *saved && file_name_of(at) == file);
+        asked.entry(file).or_insert(already);
+    }
 }
 
 /// The file name of a path, in lower case.
@@ -6774,12 +6810,8 @@ pub async fn run_as<M: Model, W: World>(
                 && !limits.acquisition
                 && let Some(path) = call.arguments["path"].as_str()
             {
-                let file = file_name_of(path);
-                if report["path"].is_string() {
-                    state.asked_pictures.insert(file, true);
-                } else if names_path(objective, &file) || names_path(objective, path) {
-                    state.asked_pictures.entry(file).or_insert(false);
-                }
+                let saved = report["path"].is_string();
+                mark_picture(&mut state.asked_pictures, objective, path, saved);
             }
             // The file a picture was saved to, a name the objective gave: the caller is told what is on
             // the disk whatever the summary says (BUG-312).
@@ -11414,14 +11446,20 @@ mod tests {
     }
 
     /// BUG-320: seven captures were refused because the objective gave the folder in one sentence
-    /// and the names in others (df008fcd). A name or a folder it does not give stays refused.
+    /// and the names in others (df008fcd). A name or a folder it does not give stays refused, and
+    /// so does any pair once the objective names a second place (Codex on #401).
     #[test]
     fn a_folder_and_a_file_the_objective_gives_apart_name_the_path() {
-        let objective = r"Take two captures, a.png and b.png, saved in C:\walks\day 1\ with the names given. Leave D:\other alone.";
+        let objective = r"The page is http://localhost:1436/a. Take a.png and b.png, saved in C:\walks\day 1\ with the names given.";
         assert!(names_folder_and_file(objective, r"C:\walks\day 1\a.png"));
         assert!(names_folder_and_file(objective, r"c:\walks\DAY 1\b.png"));
+        assert!(names_folder_and_file(
+            "a.png goes in C:/shots, please",
+            "C:/shots/a.png"
+        ));
         for not_named in [
             r"C:\walks\day 1\c.png",
+            r"C:\walks\day\a.png",
             r"C:\walks\a.png",
             r"C:\walks\day 1\more\a.png",
             r"C:\a.png",
@@ -11433,6 +11471,54 @@ mod tests {
                 "{not_named:?}"
             );
         }
+        for two_places in [
+            r"Save a.png in C:\shots\; save nothing in D:\other.",
+            r"Leave D:\other alone and save a.png in C:\shots\ now",
+            r"Save a.png in C:\shots\, not in D:/other",
+        ] {
+            for path in [r"C:\shots\a.png", r"D:\other\a.png", "D:/other/a.png"] {
+                assert!(
+                    !names_folder_and_file(two_places, path),
+                    "{two_places:?} {path:?}"
+                );
+            }
+        }
+    }
+
+    /// BUG-320: which asked pictures are still missing, whatever the order of the tries.
+    #[test]
+    fn a_picture_counts_as_saved_only_in_a_place_the_objective_gives() {
+        let missing = |objective: &str, tries: &[(&str, bool)]| {
+            let mut asked = BTreeMap::new();
+            for (path, saved) in tries {
+                mark_picture(&mut asked, objective, path, *saved);
+            }
+            asked.values().filter(|saved| !**saved).count()
+        };
+        let one = r"save C:\a\x.png";
+        assert_eq!(missing(one, &[(r"C:\a\x.png", false)]), 1);
+        assert_eq!(
+            missing(one, &[(r"C:\a\x.png", false), (r"C:\a\x.png", true)]),
+            0
+        );
+        assert_eq!(missing(one, &[(r"C:\b\x.png", false)]), 1);
+        assert_eq!(
+            missing(one, &[(r"C:\b\x.png", false), (r"C:\a\x.png", true)]),
+            0
+        );
+        assert_eq!(
+            missing(one, &[(r"C:\a\x.png", true), (r"C:\b\x.png", false)]),
+            0
+        );
+        assert_eq!(missing(one, &[(r"C:\a\y.png", false)]), 0);
+        let two = r"save C:\a\x.png and C:\b\x.png";
+        assert_eq!(
+            missing(two, &[(r"C:\a\x.png", false), (r"C:\b\x.png", true)]),
+            1
+        );
+        let apart = r"save x.png in C:\a\ now";
+        assert_eq!(missing(apart, &[(r"C:\a\x.png", true)]), 0);
+        assert_eq!(missing(apart, &[(r"C:\a\x.png", false)]), 1);
     }
 
     /// BUG-320: a run whose asked captures were not saved ended as done.
