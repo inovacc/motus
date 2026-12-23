@@ -229,6 +229,87 @@ const WHOLE: &[&str] = &[
     "city of birth",
 ];
 
+/// The names of a secret the person types. A page shows it in clear when its eye is pressed, and then
+/// Windows no longer says that its field is a password's (BUG-313).
+const PASSWORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "passphrase",
+    "pwd",
+    "contrasena",
+    "clave",
+    "senha",
+    "pin",
+];
+
+/// What follows one of [`PASSWORDS`] and is a part of the name: "Contraseña actual", "Senha atual".
+const AFTER: &[&str] = &[
+    "again",
+    "confirmation",
+    "actual",
+    "nueva",
+    "nuevo",
+    "anterior",
+    "antigua",
+    "de nuevo",
+    "otra vez",
+    "de acceso",
+    "atual",
+    "nova",
+    "novo",
+    "antiga",
+    "novamente",
+    "de acesso",
+];
+
+/// Words before the name of a field in its label that leave it the name of that field: "Confirm your
+/// new password". "Show password" and "Forgot your password?" are not labels of a field.
+const BEFORE: &[&str] = &[
+    "your",
+    "the",
+    "current",
+    "new",
+    "old",
+    "previous",
+    "enter",
+    "re-enter",
+    "type",
+    "retype",
+    "repeat",
+    "confirm",
+    "tu",
+    "su",
+    "la",
+    "el",
+    "actual",
+    "nueva",
+    "nuevo",
+    "anterior",
+    "antigua",
+    "ingresa",
+    "ingrese",
+    "introduce",
+    "introduzca",
+    "escribe",
+    "escriba",
+    "repite",
+    "repita",
+    "repetir",
+    "confirma",
+    "confirme",
+    "confirmar",
+    "sua",
+    "seu",
+    "a",
+    "o",
+    "atual",
+    "nova",
+    "novo",
+    "antiga",
+    "digite",
+    "insira",
+];
+
 /// The widest piece read at once, and how much of it the next one repeats, so that a datum on the
 /// edge is whole in one of them.
 const PIECE: u32 = 3_000;
@@ -447,6 +528,7 @@ fn places(lines: &[Line], width: u32) -> Vec<[i32; 4]> {
             height,
             width,
         ));
+        found.extend(after_labels(row, &rows[n + 1..], height));
     }
     found
 }
@@ -532,7 +614,7 @@ fn after_names(row: &[Word], below: Option<&[Word]>, height: i32, width: u32) ->
             _ => {
                 let next = row.get(at + 1).map_or(width, |w| w.place[0]);
                 let start = row[at].place[2] + height / 2;
-                found.extend(below.and_then(|below| under_name(row, first, at, below, height)));
+                found.extend(below.and_then(|below| under_name(row, first, at, below, height, 2)));
                 [
                     start,
                     top,
@@ -553,20 +635,100 @@ fn after_names(row: &[Word], below: Option<&[Word]>, height: i32, width: u32) ->
     found
 }
 
-/// The text right under the name of a field, when it is close, starts where the name does and is not the
-/// name of another field.
+/// What stands under the label of a field, and for a password beside it too. A form writes the name
+/// alone in its place, with no sign after it (BUG-313). Another label is not taken for the value.
+fn after_labels(row: &[Word], below: &[Vec<Word>], height: i32) -> Vec<[i32; 4]> {
+    let own = parts(row, height);
+    let mut found = Vec::new();
+    for (n, part) in own.iter().enumerate() {
+        let Some(password) = label_of(&row[part.clone()]) else {
+            continue;
+        };
+        // A page leaves more space between the name of a password and its value than a dialog does.
+        let lines = if password { 4 } else { 2 };
+        // The first text under it: a row between them may be of another column of the page.
+        let under = below.iter().find_map(|below| {
+            under_name(row, part.start, part.end - 1, below, height, lines)
+                .map(|place| (below, place))
+        });
+        if let Some((below, place)) = under {
+            let is_label = parts(below, height).into_iter().any(|part| {
+                let words = &below[part];
+                words.iter().any(|word| word.place[0] == place[0]) && label_of(words).is_some()
+            });
+            if !is_label {
+                found.push(place);
+            }
+        }
+        if password
+            && let Some(next) = own.get(n + 1)
+            && row[next.start].place[0] - row[part.end - 1].place[2] <= height * 40
+            && label_of(&row[next.clone()]).is_none()
+        {
+            let value = &row[next.clone()];
+            found.push([
+                value[0].place[0],
+                value.iter().map(|w| w.place[1]).min().unwrap_or(0),
+                value[value.len() - 1].place[2],
+                value.iter().map(|w| w.place[3]).max().unwrap_or(0),
+            ]);
+        }
+    }
+    found
+}
+
+/// The words of a row that stand together, as ranges of it.
+fn parts(row: &[Word], height: i32) -> Vec<Range<usize>> {
+    let mut parts: Vec<Range<usize>> = Vec::new();
+    for at in 0..row.len() {
+        match parts.last_mut() {
+            Some(part) if row[at].place[0] - row[at - 1].place[2] <= height => part.end = at + 1,
+            _ => parts.push(at..at + 1),
+        }
+    }
+    parts
+}
+
+/// [`label`] of the words of a picture.
+fn label_of(words: &[Word]) -> Option<bool> {
+    let words: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    label(&words)
+}
+
+/// Whether the words are the name of a field of the list and nothing else but words of [`BEFORE`]:
+/// `Some(true)` for a password's, `None` when they are not such a name.
+fn label(words: &[&str]) -> Option<bool> {
+    // "Forgot your password?" asks; it names no field.
+    if words.last().is_some_and(|word| word.ends_with('?')) {
+        return None;
+    }
+    for first in 0..words.len() {
+        let name = plain(&words[first..].concat());
+        if FIELDS[0].contains(&name) {
+            return Some(FIELDS[2].contains(&name));
+        }
+        if !FIELDS[3].contains(&plain(words[first])) {
+            return None;
+        }
+    }
+    None
+}
+
+/// The text right under the name of a field, when it is close (at most `lines` heights under it),
+/// starts where the name does and is not the name of another field.
 fn under_name(
     row: &[Word],
     first: usize,
     at: usize,
     below: &[Word],
     height: i32,
+    lines: i32,
 ) -> Option<[i32; 4]> {
     let (left, right) = (row[first].place[0] - height, row[at].place[2]);
     let from = below
         .iter()
         .position(|word| word.place[2] > left && word.place[0] < right)?;
-    if below[from].place[1] - row[at].place[3] > height * 2 {
+    if below[from].place[1] - row[at].place[3] > height * lines {
         return None;
     }
     let mut end = from + 1;
@@ -1525,14 +1687,26 @@ fn says_it_is_covered(text: &str) -> bool {
 /// Whether a control's whole name is the name of a field that holds personal data or a secret.
 #[cfg(feature = "server")]
 fn is_a_field(name: &str) -> bool {
-    let name = plain(name);
-    !name.is_empty() && (FIELDS[0].contains(&name) || FIELDS[1].contains(&name))
+    let words: Vec<&str> = name.split_whitespace().collect();
+    label(&words).is_some() || FIELDS[1].contains(&plain(name))
 }
 
-/// The names of [`ANYWHERE`] and of [`WHOLE`] as [`plain`] writes them.
-static FIELDS: std::sync::LazyLock<[std::collections::HashSet<String>; 2]> =
+/// The lists as [`plain`] writes them: [`ANYWHERE`] with every name of a password, [`WHOLE`], the names
+/// of a password alone ([`PASSWORDS`], each also with [`AFTER`]), and [`BEFORE`].
+static FIELDS: std::sync::LazyLock<[std::collections::HashSet<String>; 4]> =
     std::sync::LazyLock::new(|| {
-        [ANYWHERE, WHOLE].map(|list| list.iter().map(|name| plain(name)).collect())
+        let [mut anywhere, whole, before] = [ANYWHERE, WHOLE, BEFORE].map(|list| {
+            list.iter()
+                .map(|name| plain(name))
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let mut passwords = std::collections::HashSet::new();
+        for name in PASSWORDS {
+            passwords.insert(plain(name));
+            passwords.extend(AFTER.iter().map(|after| plain(&format!("{name} {after}"))));
+        }
+        anywhere.extend(passwords.iter().cloned());
+        [anywhere, whole, passwords, before]
     });
 
 #[cfg(test)]
@@ -1871,6 +2045,121 @@ mod tests {
             "{found:?}"
         );
         assert!(!under(&found, &words[2]), "{found:?}");
+    }
+
+    /// BUG-313: a web form writes "Contraseña actual" alone, with the value under it or beside it. The
+    /// value is made of plain words, so only its label says what it is.
+    #[test]
+    fn a_password_in_clear_is_covered_under_its_label_however_it_is_worded() {
+        for name in [
+            "Password",
+            "Current password",
+            "Confirm your new password",
+            "Password again",
+            "Contraseña actual",
+            "Nueva contraseña *",
+            "Confirma tu nueva contraseña",
+            "Senha atual",
+            "Repita a nova senha",
+            "PIN actual",
+        ] {
+            // Under it, close and as far as a page puts it, and in a column beside it.
+            for (left, top) in [(10, 124), (10, 160), (300, 101)] {
+                let read = lines(&[(name, 10, 100), ("hunter two", left, top)]);
+                let found = places(&read, 800);
+                assert!(
+                    read[1].words.iter().all(|w| under(&found, w)),
+                    "{name} at {left},{top}: {found:?}"
+                );
+                assert!(
+                    !read[0].words.iter().any(|w| under(&found, w)),
+                    "{name} itself: {found:?}"
+                );
+            }
+            let signed = format!("{name}:");
+            let read = lines(&[(signed.as_str(), 10, 100), ("hunter two", 300, 101)]);
+            let found = places(&read, 800);
+            assert!(
+                read[1].words.iter().all(|w| under(&found, w)),
+                "{signed} {found:?}"
+            );
+        }
+        // A row of another column of the page comes between the name and the value.
+        let read = lines(&[
+            ("Contraseña actual", 10, 100),
+            ("Inicio", 500, 116),
+            ("hunter two", 10, 134),
+        ]);
+        let found = places(&read, 800);
+        assert!(read[2].words.iter().all(|w| under(&found, w)), "{found:?}");
+        assert!(!under(&found, &read[1].words[0]), "{found:?}");
+    }
+
+    #[test]
+    fn a_label_covers_its_value_and_nothing_else() {
+        for (above, below) in [
+            ("Show password", "Sign in"),
+            ("Forgot your password?", "Sign in"),
+            ("Change password policy", "Sign in"),
+            // An empty field: what comes under its name is the name of the next one.
+            ("Contraseña actual", "Nueva contraseña"),
+        ] {
+            let read = lines(&[(above, 10, 100), (below, 10, 120)]);
+            let found = places(&read, 800);
+            assert!(found.is_empty(), "{above} / {below}: {found:?}");
+        }
+        // One pixel past the space a page leaves (4 heights), and at it.
+        let read = |top| lines(&[("Password", 10, 100), ("hunter two", 10, top)]);
+        assert!(!places(&read(112 + 48), 800).is_empty());
+        assert!(places(&read(112 + 49), 800).is_empty());
+        // Two fields side by side: each value, no name.
+        let read = lines(&[
+            ("Contraseña actual", 10, 100),
+            ("Nueva contraseña", 300, 100),
+            ("hunter two", 10, 130),
+            ("other three", 300, 130),
+        ]);
+        let found = places(&read, 800);
+        for (line, covered) in read.iter().zip([false, false, true, true]) {
+            for word in &line.words {
+                assert_eq!(under(&found, word), covered, "{}: {found:?}", word.text);
+            }
+        }
+        // A table: the cell under the name, not the next column.
+        let read = lines(&[
+            ("Usuario", 10, 100),
+            ("Rol", 200, 100),
+            ("ana", 10, 118),
+            ("editor", 200, 118),
+        ]);
+        let found = places(&read, 800);
+        assert!(under(&found, &read[2].words[0]), "{found:?}");
+        assert!(!under(&found, &read[3].words[0]), "{found:?}");
+        assert!(!under(&found, &read[1].words[0]), "{found:?}");
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_control_named_as_a_password_does_not_give_its_value() {
+        for name in [
+            "Contraseña actual",
+            "Nueva contraseña",
+            "Current password *",
+            "Senha atual",
+        ] {
+            let mut report = serde_json::json!({ "elements": [
+                { "kind": "edit", "name": name, "value": "hunter two" } ] });
+            Names::default().hide(&mut report);
+            let told = report["elements"][0]["value"].as_str().unwrap();
+            assert!(
+                told.starts_with('[') && !told.contains("hunter"),
+                "{name}: {told}"
+            );
+        }
+        let mut report = serde_json::json!({ "elements": [
+            { "kind": "check_box", "name": "Show password", "value": "on" } ] });
+        Names::default().hide(&mut report);
+        assert_eq!(report["elements"][0]["value"], "on");
     }
 
     #[test]

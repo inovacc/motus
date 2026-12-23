@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- A password shown in clear is covered in a picture when its name stands alone above or beside it, however it is worded ("Contraseña actual", "Confirm your new password"), and a control with such a name gives a placeholder and not its value (BUG-313).
 - The text of `keyboard_type_text` says a line break presses Enter only with `type` and is pasted as it is with `paste`; the server instructions say a desktop turn needs a stdio session (BUG-286, BUG-288)
 - An id the caller wrote in the objective is no longer replaced by `[withheld]` in the answer; a value with a key's prefix or after a credential's name still is (BUG-285).
 - A text an objective types goes only to the window it is working in: `keyboard_type_text` takes `window`, as
