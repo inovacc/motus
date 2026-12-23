@@ -439,6 +439,55 @@ const BROWSERS: [&str; 6] = [
     "opera.exe",
     "vivaldi.exe",
 ];
+/// Whether a window of this program holds several of the person's things in tabs, so closing the
+/// window loses all of them at once: a browser, or Windows Terminal with what runs in it (BUG-305).
+fn holds_tabs(program: &str) -> bool {
+    is_browser(program) || program.eq_ignore_ascii_case("WindowsTerminal.exe")
+}
+
+/// Whether the program is one of [`BROWSERS`], in any case.
+fn is_browser(program: &str) -> bool {
+    BROWSERS.iter().any(|b| program.eq_ignore_ascii_case(b))
+}
+
+/// What a key chord closes in a program with tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closes {
+    /// The whole window: alt+f4, ctrl+shift+w, ctrl+shift+q.
+    Window,
+    /// The tab in front, in a browser: ctrl+w, ctrl+f4.
+    Tab,
+}
+
+/// What `keys` closes, however the chord is spelled; `None` when it closes nothing (BUG-305).
+fn closing_chord(keys: &str) -> Option<Closes> {
+    const W: u16 = 0x57;
+    const Q: u16 = 0x51;
+    const F4: u16 = 0x73;
+    let combo = crate::keys::parse(keys).ok()?;
+    let held = |vk: u16| combo.modifiers.contains(&vk);
+    let ctrl = held(crate::keys::VK_CONTROL);
+    let shift = held(crate::keys::VK_SHIFT);
+    let alt = held(crate::keys::VK_MENU);
+    match combo.key {
+        F4 if alt => Some(Closes::Window),
+        F4 if ctrl => Some(Closes::Tab),
+        W | Q if ctrl && shift => Some(Closes::Window),
+        W if ctrl => Some(Closes::Tab),
+        _ => None,
+    }
+}
+
+/// The refusal to close a window, or a tab of it, that may hold the person's tabs (BUG-305).
+fn kept_open(window: i64, program: &str) -> Value {
+    refused(
+        "not_own_window",
+        format!(
+            "window {window} ({program}) was open before this run, or Motus did not see it open, and it may hold the person's tabs: it is not closed, nor a tab of it, by this or any other way. Leave it as it is, the tab this run opened included, go on, and say in the summary what was left open"
+        ),
+    )
+}
+
 /// The characters above which the agent pastes a text instead of typing it key by key (operator,
 /// 2026-12-11: a script for a developer console is pasted with one Ctrl+V, not typed).
 const PASTE_ABOVE_CHARS: usize = 80;
@@ -1133,7 +1182,8 @@ fn offered_by_definition() -> Vec<Value> {
         tool(
             "windows_close",
             "Close a window as its close button would, without the pointer. The program may still \
-             ask to save; read the window again afterwards.",
+             ask to save; read the window again afterwards. A browser or Windows Terminal window \
+             that was open before this objective is refused: it holds the person's tabs.",
             json!({ "window_id": { "type": "integer" } }),
             &["window_id"],
         ),
@@ -3494,6 +3544,59 @@ impl<W: World> Run<'_, W> {
         self.last_window.or_else(|| self.acted_in.last().copied())
     }
 
+    /// The program of `window` when it holds tabs and this run cannot show that it opened it: the
+    /// window was open before the run, or no list was read before the first act. `Err` is the
+    /// refusal when the windows cannot be listed: nothing is closed on a guess (BUG-305).
+    async fn persons_tabs(&mut self, window: i64) -> Result<Option<String>, Value> {
+        if self
+            .at_start
+            .as_ref()
+            .is_some_and(|open| !open.contains(&window))
+        {
+            return Ok(None);
+        }
+        if !self.programs.contains_key(&window) {
+            let listed = self.world.call("windows_list", json!({})).await;
+            if all_listed(&listed).is_none() {
+                return Err(refused(
+                    "not_own_window",
+                    "Motus could not list the windows, so it cannot tell whether this one holds the person's tabs: nothing was closed",
+                ));
+            }
+            remember_programs(&mut self.programs, &listed);
+        }
+        Ok(self
+            .programs
+            .get(&window)
+            .filter(|program| holds_tabs(program))
+            .cloned())
+    }
+
+    /// Why `keys` is not sent when it would close the person's tabs in the window in front; `None`
+    /// when it closes nothing of theirs. The window in front is read now: the one this run last
+    /// acted in may be behind another window of the same program (BUG-305).
+    async fn closes_persons_tabs(&mut self, keys: &str) -> Option<Value> {
+        let closes = closing_chord(keys)?;
+        let listed = self.world.call("windows_list", json!({})).await;
+        remember_programs(&mut self.programs, &listed);
+        let Some(front) = listed["foreground_window_id"]
+            .as_i64()
+            .filter(|_| all_listed(&listed).is_some())
+        else {
+            return Some(refused(
+                "not_own_window",
+                "Motus could not tell which window is in front, so a key that closes it was not sent",
+            ));
+        };
+        match self.persons_tabs(front).await {
+            Err(refusal) => Some(refusal),
+            Ok(Some(program)) if closes == Closes::Window || is_browser(&program) => {
+                Some(kept_open(front, &program))
+            }
+            Ok(_) => None,
+        }
+    }
+
     async fn keyboard(&mut self, tool: &'static str, field: &str, arguments: &Value) -> Value {
         if !self.limits.allow_mutations && !self.limits.acquisition {
             // Keys stay refused with browse too; without it, the caller can give browse (BUG-122).
@@ -3560,6 +3663,12 @@ impl<W: World> Run<'_, W> {
                 );
             }
         }
+        // BUG-305: Alt+F4 or Ctrl+W in the person's browser takes their tabs with it.
+        if tool == "keyboard_press_keys"
+            && let Some(refusal) = self.closes_persons_tabs(value).await
+        {
+            return refusal;
+        }
         let outer = arguments;
         let mut arguments = json!({ field: value, "idempotency_key": self.key() });
         // The window this objective put in front: another program there refuses the keys (BUG-045).
@@ -3586,7 +3695,11 @@ impl<W: World> Run<'_, W> {
         // BUG-149, planchet's c8c641b4: Enter closed the Open dialog the keys were aimed at, while
         // the Notepad this objective had read was in front. Nothing was sent; the keys go once to
         // the window in front when this objective read or acted in it, and are refused otherwise.
-        if tool == "keyboard_press_keys" && report["code"] == crate::code::WINDOW_CLOSED {
+        // A key that closes a window is not sent on to the next one (BUG-305).
+        if tool == "keyboard_press_keys"
+            && report["code"] == crate::code::WINDOW_CLOSED
+            && closing_chord(value).is_none()
+        {
             self.front = None;
             let listed = self.world.call("windows_list", json!({})).await;
             if answered_ok(&listed)
@@ -5542,7 +5655,17 @@ pub async fn run_as<M: Model, W: World>(
                                         }
                                     }
                                 }
-                                world.call(tool, arguments).await
+                                // BUG-305: the person's browser window goes with every tab in it.
+                                let theirs = if tool == "windows_close" {
+                                    state.persons_tabs(window).await
+                                } else {
+                                    Ok(None)
+                                };
+                                match theirs {
+                                    Err(refusal) => refusal,
+                                    Ok(Some(program)) => kept_open(window, &program),
+                                    Ok(None) => world.call(tool, arguments).await,
+                                }
                             }
                             Some(_) => refused(
                                 "mutation_not_allowed",
@@ -8989,11 +9112,20 @@ mod tests {
         // Each goes to its own window tool, never to the pointer.
         let (report, calls) = run_with(limits()).await;
         let tools: Vec<&str> = calls.iter().map(|(tool, _)| *tool).collect();
-        assert_eq!(tools, ["windows_set_state", "windows_close"], "{report}");
+        assert_eq!(
+            tools,
+            ["windows_set_state", "windows_list", "windows_close"],
+            "{report}"
+        );
         assert_eq!(calls[0].1["window_id"], 7);
         assert_eq!(calls[0].1["state"], "minimized");
-        assert_eq!(calls[1].1["window_id"], 8);
-        assert!(calls.iter().all(|(_, a)| a["idempotency_key"].is_string()));
+        assert_eq!(calls[2].1["window_id"], 8);
+        assert!(
+            calls
+                .iter()
+                .filter(|(tool, _)| *tool != "windows_list")
+                .all(|(_, a)| a["idempotency_key"].is_string())
+        );
 
         // An objective that may only read, or an acquisition, changes no window.
         for limits in [
@@ -9020,6 +9152,157 @@ mod tests {
                 "{report}"
             );
         }
+    }
+
+    #[test]
+    fn a_chord_that_closes_is_known_however_it_is_spelled() {
+        for keys in [
+            "alt+f4",
+            "Shift+Alt+F4",
+            "ctrl+shift+w",
+            "SHIFT+CTRL+W",
+            "ctrl+shift+q",
+        ] {
+            assert_eq!(closing_chord(keys), Some(Closes::Window), "{keys}");
+        }
+        for keys in ["ctrl+w", " Ctrl + W ", "ctrl+f4"] {
+            assert_eq!(closing_chord(keys), Some(Closes::Tab), "{keys}");
+        }
+        for keys in [
+            "w",
+            "f4",
+            "shift+w",
+            "ctrl+t",
+            "ctrl+q",
+            "ctrl+shift+t",
+            "alt+w",
+            "",
+            "+",
+        ] {
+            assert_eq!(closing_chord(keys), None, "{keys}");
+        }
+    }
+
+    /// BUG-305: asked to close the one tab it opened, an objective closed the person's Chrome window
+    /// with about eight tabs (4b0a0d5b). Windows of programs with tabs that were open before the
+    /// run stay open, by the window tool and by keys; a window the run saw appear may be closed.
+    #[tokio::test]
+    async fn a_window_with_the_persons_tabs_is_not_closed_by_any_tool() {
+        /// Windows 1 to 3 are open at the start; 4, a browser, appears with the second list.
+        struct Screen {
+            front: i64,
+            lists: Mutex<usize>,
+            sent: Mutex<Vec<(&'static str, Value)>>,
+            blind: bool,
+        }
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                if tool != "windows_list" {
+                    if matches!(tool, "windows_close" | "keyboard_press_keys") {
+                        self.sent.lock().unwrap().push((tool, arguments));
+                    }
+                    return json!({ "status": "completed", "code": "ok" });
+                }
+                if self.blind {
+                    return json!({ "status": "failed", "code": "windows_failed" });
+                }
+                let mut lists = self.lists.lock().unwrap();
+                *lists += 1;
+                let mut windows = vec![
+                    json!({ "id": 1, "process": "Chrome.exe" }),
+                    json!({ "id": 2, "process": "WindowsTerminal.exe" }),
+                    json!({ "id": 3, "process": "notepad.exe" }),
+                ];
+                if *lists > 1 {
+                    windows.push(json!({ "id": 4, "process": "chrome.exe" }));
+                }
+                json!({ "status": "completed", "code": "ok",
+                    "foreground_window_id": self.front, "windows": windows })
+            }
+        }
+        let run = |front: i64, listed: bool, blind: bool, act: (&'static str, Value)| async move {
+            let mut turns = Vec::new();
+            if listed {
+                turns.push(Ok(vec![("windows_list", json!({}))]));
+                turns.push(Ok(vec![("windows_list", json!({}))]));
+            }
+            turns.push(Ok(vec![act]));
+            turns.push(Ok(vec![("give_up", json!({ "reason": "enough" }))]));
+            let screen = Screen {
+                front,
+                lists: Mutex::new(0),
+                sent: Mutex::new(Vec::new()),
+                blind,
+            };
+            let report = run_as(
+                &Brief {
+                    tools: Some(vec![
+                        "windows_list".into(),
+                        "windows_close".into(),
+                        "keyboard_press_keys".into(),
+                    ]),
+                    ..Brief::default()
+                },
+                "close only the tab you opened",
+                limits(),
+                "motus-exec-test",
+                &Script::of(turns),
+                &screen,
+                &|_, _| {},
+                &AtomicBool::new(false),
+            )
+            .await;
+            let step = report["steps"][if listed { 2 } else { 0 }].clone();
+            let sent = screen.sent.lock().unwrap().len();
+            (step["code"].as_str().unwrap_or_default().to_owned(), sent)
+        };
+        let close = |window: i64| ("windows_close", json!({ "window_id": window }));
+        let keys = |keys: &str| ("keyboard_press_keys", json!({ "keys": keys }));
+        let kept = ("not_own_window".to_owned(), 0);
+        let went = ("ok".to_owned(), 1);
+
+        assert_eq!(
+            run(1, true, false, close(1)).await,
+            kept,
+            "the person's browser"
+        );
+        assert_eq!(
+            run(1, true, false, close(2)).await,
+            kept,
+            "the person's terminal"
+        );
+        assert_eq!(
+            run(1, true, false, close(3)).await,
+            went,
+            "one document, no tabs"
+        );
+        assert_eq!(
+            run(1, true, false, close(4)).await,
+            went,
+            "opened during the run"
+        );
+        // No list was read before the act: Motus cannot say it opened the browser.
+        assert_eq!(run(1, false, false, close(1)).await, kept, "never listed");
+        assert_eq!(run(1, false, true, close(1)).await, kept, "the list failed");
+
+        for chord in ["ctrl+w", "ctrl+f4", "alt+f4", "ctrl+shift+w"] {
+            assert_eq!(run(1, true, false, keys(chord)).await, kept, "{chord}");
+            assert_eq!(run(4, true, false, keys(chord)).await, went, "{chord}");
+        }
+        // Ctrl+W erases a word in a terminal; Alt+F4 closes it with everything in it.
+        assert_eq!(run(2, true, false, keys("ctrl+w")).await, went);
+        assert_eq!(run(2, true, false, keys("alt+f4")).await, kept);
+        assert_eq!(run(3, true, false, keys("alt+f4")).await, went);
+        assert_eq!(
+            run(1, true, false, keys("ctrl+t")).await,
+            went,
+            "it closes nothing"
+        );
+        assert_eq!(
+            run(1, false, true, keys("alt+f4")).await,
+            kept,
+            "the list failed"
+        );
     }
 
     /// A browser (or not) as window 7; it records what is asked of it (BACKLOG M-51).

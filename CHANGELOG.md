@@ -17,6 +17,7 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- An objective no longer closes a browser or Windows Terminal window that was open before it, nor a browser tab in it: `windows_close`, Alt+F4, Ctrl+W, Ctrl+F4, Ctrl+Shift+W and Ctrl+Shift+Q answer `not_own_window`, and the tab the run opened is left open and told (BUG-305).
 - The text of `keyboard_type_text` says a line break presses Enter only with `type` and is pasted as it is with `paste`; the server instructions say a desktop turn needs a stdio session (BUG-286, BUG-288)
 - An id the caller wrote in the objective is no longer replaced by `[withheld]` in the answer; a value with a key's prefix or after a credential's name still is (BUG-285).
 - A text an objective types goes only to the window it is working in: `keyboard_type_text` takes `window`, as
