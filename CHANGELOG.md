@@ -23,6 +23,7 @@ uploaded. `motus --version` prints the number.
 
 ## 0.4.1 - 2026-12-23
 
+- The pictures of acts are kept again: a picture an objective saved in the evidence folder under its own name no longer counts among the last fifty, where it pushed every picture of an act out at once (BUG-346).
 - An act no longer waits while its pictures and its video are covered: it takes them and goes on, and they are covered and written after it, never uncovered (BUG-318). The same picture is covered once. The picture of an act just made answers `evidence_pending` for a few seconds.
 
 ## 0.4.0 - 2026-12-23

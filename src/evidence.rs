@@ -320,7 +320,11 @@ impl Folder {
             .filter_map(|e| e.file_name().into_string().ok())
         {
             if name.ends_with(".png") {
-                pictures.push(name);
+                // Only the pictures of acts: one an objective saved here under its own name is not
+                // counted and never removed (BUG-346).
+                if picture_stem(&name).is_some() {
+                    pictures.push(name);
+                }
             } else if name.ends_with(".json") {
                 records.push(name);
             }
@@ -730,6 +734,31 @@ mod tests {
             !std::path::Path::new(told["after"]["path"].as_str().expect("promised")).exists(),
             "a picture that could not be covered is not written"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BUG-346: pictures saved in the folder under other names do not push the acts' own out of it.
+    #[test]
+    fn pictures_of_other_names_are_not_counted_and_not_removed() {
+        let dir = folder("foreign");
+        std::fs::create_dir_all(&dir).expect("the folder");
+        for n in 0..6 {
+            std::fs::write(dir.join(format!("saved-by-an-objective-{n}.png")), b"png")
+                .expect("saved");
+        }
+        let evidence = Folder::new(dir.clone(), 4);
+        for n in 1..=3 {
+            act(&evidence, n);
+        }
+        let names = names(&dir);
+        assert_eq!(
+            names.iter().filter(|n| n.starts_with("saved-by")).count(),
+            6
+        );
+        // The limit of four holds the two pictures of each of the last two acts.
+        let own: Vec<_> = names.iter().filter(|n| picture_stem(n).is_some()).collect();
+        assert_eq!(own.len(), 4, "{names:?}");
+        assert!(own.iter().all(|n| !n.contains("op1")), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
