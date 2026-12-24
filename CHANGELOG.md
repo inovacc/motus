@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.4 - 2026-12-24
+
+- `motus queue join` and `motus queue leave` are answered by a Motus in agent mode: the turn of the desktop was offered only in the tools and hybrid modes, so the line of applications of 0.4.3 could not be joined on a machine in agent mode (BUG-358).
+
 ## 0.4.3 - 2026-12-24
 
 - An objective whose text refuses a new window ("do not open a new window", "sin abrir una ventana nueva") is no longer held to one: its keys go to the window in front (BUG-338).

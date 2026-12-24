@@ -407,7 +407,13 @@ pub(crate) fn offered_in(mode: crate::config::Mode, tool: &str) -> bool {
     match mode {
         Mode::Hybrid => true,
         Mode::Tools => !objective,
-        Mode::Agent => objective || crate::policy::impact(tool) == crate::policy::Impact::Read,
+        // The turn of the desktop is not an act on it: an application joins and leaves the line
+        // (M-80, `motus queue join`) in agent mode too (BUG-358).
+        Mode::Agent => {
+            objective
+                || crate::policy::impact(tool) == crate::policy::Impact::Read
+                || matches!(tool, "desktop_acquire" | "desktop_release")
+        }
     }
 }
 
@@ -10472,6 +10478,10 @@ mod tests {
         assert!(!super::offered_in(Mode::Agent, "mouse_click"));
         assert!(!super::offered_in(Mode::Agent, "keyboard_type_text"));
         assert!(!super::offered_in(Mode::Agent, "mouse_move"));
+        // The line of applications is joined and left in agent mode (BUG-358).
+        assert!(super::offered_in(Mode::Agent, "desktop_acquire"));
+        assert!(super::offered_in(Mode::Agent, "desktop_release"));
+        assert!(super::offered_in(Mode::Agent, "desktop_queue"));
         // Every tool is offered in at least one of the two narrow modes.
         for entry in &TABLE {
             assert!(
