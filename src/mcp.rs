@@ -537,6 +537,11 @@ pub struct ExecuteArgs {
     /// when the person is waiting for the answer. Default false (BUG-203).
     #[serde(default)]
     pub urgent: Option<bool>,
+    /// The job desktop_acquire gave with app (BACKLOG M-80): this objective runs inside that
+    /// job's turn of the desktop, without waiting in line again, and leaves the turn held at
+    /// its end. A job that no longer holds the desktop is refused; nothing is run.
+    #[serde(default)]
+    pub job: Option<String>,
 }
 
 /// Versioned high-level mission contract. This adapts to the existing bounded objective runner;
@@ -905,12 +910,27 @@ pub struct AcquireArgs {
     pub label: Option<String>,
     /// The same as `label`, under the name earlier versions used.
     pub repository: Option<String>,
+    /// An application's job (BACKLOG M-80): the name of the application that will run several
+    /// objectives one after another. Given, the answer carries `job`: a turn that no session
+    /// holds and that every objective given that job runs inside (job on motus_execute,
+    /// `motus do --job`), until desktop_release with that job, or five minutes with no objective.
+    /// Any caller may ask for one. At most 48 characters.
+    #[serde(default)]
+    pub app: Option<String>,
+    /// With app: the most milliseconds to wait in line, 0 to 960000. Default 960000.
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ReleaseArgs {
-    /// The lease_id returned by desktop_acquire.
+    /// The lease_id returned by desktop_acquire. Not needed with job.
+    #[serde(default)]
     pub lease_id: String,
+    /// The job returned by desktop_acquire with app: ends that job, and the next in line has
+    /// the desktop at once (BACKLOG M-80).
+    #[serde(default)]
+    pub job: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -2099,7 +2119,10 @@ impl MotusMcp {
         holds the turn. Call it before using the desktop and desktop_release when done: while \
         one caller holds the turn, the desktop tools of every other caller are refused with \
         desktop_busy. label names you to the others. Needs a stdio session. A turn ends after \
-        five minutes without a request from its holder."
+        five minutes without a request from its holder. With app instead of label: a job, for \
+        an application that runs several objectives one after another; the answer carries job, \
+        every objective given that job runs inside the same turn, and desktop_release with \
+        that job ends it."
     )]
     async fn desktop_acquire(&self, Parameters(a): Parameters<AcquireArgs>) -> String {
         self.tools
@@ -2112,7 +2135,7 @@ impl MotusMcp {
 
     #[tool(
         description = "End this session's turn of the desktop and let the next in the queue \
-        proceed. A wrong lease_id is refused and changes nothing."
+        proceed. A wrong lease_id is refused and changes nothing. With job: ends that job."
     )]
     async fn desktop_release(&self, Parameters(r): Parameters<ReleaseArgs>) -> String {
         self.tools
