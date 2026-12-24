@@ -285,9 +285,10 @@ fn acts_done(steps: &[Value]) -> BTreeMap<String, u64> {
     done
 }
 
-/// The parts of the objective a finish says it did not reach (BUG-220).
-fn left_out(arguments: &Value) -> Vec<&str> {
-    arguments["not_done"]
+/// The parts of the objective a finish says it did not reach (`not_done`, BUG-220), or carried out with
+/// no reading to confirm them (`not_confirmed`, BUG-330).
+fn left_out<'a>(arguments: &'a Value, list: &str) -> Vec<&'a str> {
+    arguments[list]
         .as_array()
         .into_iter()
         .flatten()
@@ -895,7 +896,41 @@ fn asks_for_a_new_window(objective: &str) -> bool {
         "terminal novo",
     ]
     .iter()
-    .any(|words| said.contains(words))
+    .any(|words| {
+        said.match_indices(words)
+            .any(|(at, _)| !refused_before(&said[..at]))
+    })
+}
+
+/// BUG-338: whether the words right before a phrase refuse it ("do not open a new window", "sin abrir
+/// una ventana nueva"): the same sentence, at most forty characters back.
+fn refused_before(before: &str) -> bool {
+    let sentence = before
+        .rfind(['.', ';', '\n', ':'])
+        .map_or(before, |end| &before[end + 1..]);
+    let near: String = {
+        let chars: Vec<char> = sentence.chars().collect();
+        chars[chars.len().saturating_sub(40)..].iter().collect()
+    };
+    let near = format!(" {near}");
+    [
+        " not ",
+        " no ",
+        " don't ",
+        " dont ",
+        " never ",
+        " without ",
+        " nor ",
+        " sin ",
+        " ni ",
+        " nunca ",
+        " não ",
+        " nao ",
+        " sem ",
+        " nem ",
+    ]
+    .iter()
+    .any(|word| near.contains(word))
 }
 
 /// The windows a list answers that were not among `before`: id, class and program, never a
@@ -1695,7 +1730,8 @@ pub fn offered() -> Vec<Value> {
              selector screen; a window check has no selector.",
             json!({
                 "summary": { "type": "string", "description": format!("The answer to the objective. {ONLY_THE_OBJECTIVE}") },
-                "not_done": { "type": "array", "items": { "type": "string" }, "description": "The parts of what was asked that were not reached or could not be read, each in a few words. Leave it out when everything asked was answered; that something asked about is not there is an answer, not a part left out." },
+                "not_done": { "type": "array", "items": { "type": "string" }, "description": "The parts of what was asked that were not reached or could not be read, each in a few words. Leave it out when everything asked was answered; that something asked about is not there is an answer, not a part left out. What was carried out and could not be read back goes in not_confirmed, not here." },
+                "not_confirmed": { "type": "array", "items": { "type": "string" }, "description": "What was carried out and no reading confirmed, each in a few words: a state the window does not show, a field whose text cannot be read. The caller is told of it and the objective still ends as done. Never here: a part that was not carried out." },
                 "checks": { "type": "array", "items": { "type": "object", "properties": {
                     "window_id": window,
                     "selector": { "type": "string", "description": "Required for field text and check: the selector of a control as the window's map gives it. For field screen_text: the word screen. For field window: leave it out." },
@@ -5301,9 +5337,11 @@ fn recorded_finish(arguments: &Value) -> Value {
         if arguments.get("checks").is_some() {
             kept.insert("checks".into(), json!(checks));
         }
-        let missing = left_out(arguments).len();
-        if missing > 0 {
-            kept.insert("not_done".into(), json!(missing));
+        for list in ["not_done", "not_confirmed"] {
+            let named = left_out(arguments, list).len();
+            if named > 0 {
+                kept.insert(list.into(), json!(named));
+            }
         }
     }
     kept
@@ -6644,7 +6682,7 @@ pub async fn run_as<M: Model, W: World>(
                         } else if let Some(why) = brief.output_broken(&summary) {
                             lacks.add("output_contract", why);
                         }
-                        let mut missing: Vec<String> = left_out(&call.arguments)
+                        let mut missing: Vec<String> = left_out(&call.arguments, "not_done")
                             .into_iter()
                             .map(str::to_owned)
                             .collect();
@@ -6695,17 +6733,33 @@ pub async fn run_as<M: Model, W: World>(
                                 state.note(json!({ "tool": "finish",
                                 "arguments": recorded_finish(&call.arguments),
                                 "status": "completed", "code": code }));
+                                // Carried out, and no reading confirmed it: told, and no failure
+                                // (BUG-330).
+                                let unread = |told: String| {
+                                    let parts = left_out(&call.arguments, "not_confirmed");
+                                    if parts.is_empty() {
+                                        told
+                                    } else {
+                                        format!(
+                                            "{told}; not confirmed by a reading: {}",
+                                            parts.join("; ")
+                                        )
+                                    }
+                                };
                                 if !missing.is_empty() {
                                     // It was taken: the ending does not call it unchecked.
                                     offered = None;
                                     break 'run (
                                         "failed",
                                         "partly_done".into(),
-                                        format!("{summary}; not done: {}", missing.join("; ")),
+                                        unread(format!(
+                                            "{summary}; not done: {}",
+                                            missing.join("; ")
+                                        )),
                                         held,
                                     );
                                 }
-                                break 'run ("completed", code.into(), summary, held);
+                                break 'run ("completed", code.into(), unread(summary), held);
                             }
                             Ok(_) => lacks.refusal(),
                             Err(found) if found.invalid.is_some() => found.refusal(),
@@ -10967,6 +11021,7 @@ mod tests {
             "open a new PowerShell window",
             "Open a NEW terminal and run it",
             "abra uma nova janela do PowerShell",
+            "Do not touch my browser. Open a new PowerShell window",
         ] {
             assert!(asks_for_a_new_window(asked), "{asked}");
         }
@@ -10975,6 +11030,10 @@ mod tests {
             "",
             "renew the window title",
             "news window",
+            "Press F12. Do not open a new window",
+            "sin abrir una ventana nueva, pulsa F12",
+            "use the window in front, never a new terminal",
+            "não abra uma nova janela",
         ] {
             assert!(!asks_for_a_new_window(not), "{not}");
         }
@@ -11381,6 +11440,38 @@ mod tests {
             let report = go(&finish(whole), &Desk::new(), limits()).await;
             assert_eq!(report["code"], "answered", "{report}");
             assert_eq!(report["summary"], "two windows are open");
+        }
+    }
+
+    /// BUG-330: a button was pressed and the card closed, and the run ended partly_done because no
+    /// reading confirmed it. What was carried out unread is told and does not fail the objective; a
+    /// part not carried out still does.
+    #[tokio::test]
+    async fn what_no_reading_confirmed_is_told_and_is_not_a_part_left_out() {
+        for (not_done, code, summary) in [
+            (
+                json!([]),
+                "answered",
+                "the card closed; not confirmed by a reading: that nothing was saved",
+            ),
+            (
+                json!(["the second card"]),
+                "partly_done",
+                "the card closed; not done: the second card; not confirmed by a reading: that nothing was saved",
+            ),
+        ] {
+            let script = Script::of(vec![
+                Ok(vec![("windows_list", json!({}))]),
+                Ok(vec![(
+                    "finish",
+                    json!({ "summary": "the card closed", "checks": [], "not_done": not_done,
+                        "not_confirmed": ["that nothing was saved", " "] }),
+                )]),
+            ]);
+            let report = go(&script, &Desk::new(), limits()).await;
+            assert_eq!(report["code"], code, "{report}");
+            assert_eq!(report["summary"], summary, "{report}");
+            assert_eq!(report["steps"][1]["arguments"]["not_confirmed"], 1);
         }
     }
 

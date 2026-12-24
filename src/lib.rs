@@ -1498,15 +1498,55 @@ fn utc_day_and_time(ms: u64) -> (String, String) {
 /// receipt (one stored before M-107) gives no line. Counts and sizes, then a line for each file the
 /// objective had saved (BUG-312).
 fn receipt_lines(receipt: &serde_json::Value) -> Vec<String> {
+    receipt_lines_in(receipt, local_offset_minutes())
+}
+
+#[cfg(feature = "server")]
+/// How many minutes this machine's clock is ahead of UTC; `None` where it is not read (in tests, so
+/// that what they expect does not depend on the machine's zone).
+fn local_offset_minutes() -> Option<i32> {
+    #[cfg(all(windows, not(test)))]
+    {
+        Some(win32::local_date_and_offset().1)
+    }
+    #[cfg(not(all(windows, not(test))))]
+    {
+        None
+    }
+}
+
+#[cfg(feature = "server")]
+/// [`receipt_lines`] with the times in the zone `offset` minutes ahead of UTC, told with that offset
+/// (`-03:00`), or in UTC with `Z` when there is none (BUG-334).
+fn receipt_lines_in(receipt: &serde_json::Value, offset: Option<i32>) -> Vec<String> {
     if !receipt.is_object() {
         return Vec::new();
     }
     let number = |key: &str| receipt[key].as_u64().unwrap_or(0);
-    let (day, started) = utc_day_and_time(number("started_unix_ms"));
-    let (_, ended) = utc_day_and_time(number("ended_unix_ms"));
+    let at = |key: &str| {
+        let ms = number(key);
+        match offset {
+            Some(minutes) => {
+                let moved = i64::from(minutes).saturating_mul(60_000);
+                let local =
+                    u64::try_from(i64::try_from(ms).unwrap_or(i64::MAX).saturating_add(moved))
+                        .unwrap_or(0);
+                let (day, time) = utc_day_and_time(local);
+                (day, time.trim_end_matches('Z').to_owned())
+            }
+            None => utc_day_and_time(ms),
+        }
+    };
+    let (day, started) = at("started_unix_ms");
+    let (_, ended) = at("ended_unix_ms");
+    let zone = offset.map_or_else(String::new, |minutes| {
+        let sign = if minutes < 0 { '-' } else { '+' };
+        let minutes = minutes.unsigned_abs();
+        format!(" {sign}{:02}:{:02}", minutes / 60, minutes % 60)
+    });
     let mut lines = vec![
         format!(
-            "started {day} {started} · ended {ended} ({})",
+            "started {day} {started} · ended {ended}{zone} ({})",
             elapsed_text(number("elapsed_ms"))
         ),
         format!(
@@ -2780,6 +2820,19 @@ mod operation_tests {
         assert_eq!(
             super::utc_day_and_time(951_868_799_999),
             ("2000-02-29".to_owned(), "23:59:59Z".to_owned())
+        );
+        // BUG-334: with the machine's offset the times are local and say so.
+        assert_eq!(
+            super::receipt_lines_in(&answer["receipt"], Some(-180))[0],
+            "started 2026-12-22 15:03:11 · ended 15:03:44 -03:00 (33 s)"
+        );
+        assert_eq!(
+            super::receipt_lines_in(&serde_json::json!({ "started_unix_ms": 0 }), Some(330))[0],
+            "started 1970-01-01 05:30:00 · ended 05:30:00 +05:30 (0 ms)"
+        );
+        assert!(
+            super::receipt_lines_in(&serde_json::json!({}), Some(-180))[0]
+                .starts_with("started 1970-01-01 00:00:00")
         );
         // The largest time is written, not a panic.
         assert!(super::utc_day_and_time(u64::MAX).1.ends_with('Z'));
