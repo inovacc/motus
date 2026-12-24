@@ -21,6 +21,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.1 - 2026-12-23
+
 - An act no longer waits while its pictures and its video are covered: it takes them and goes on, and they are covered and written after it, never uncovered (BUG-318). The same picture is covered once. The picture of an act just made answers `evidence_pending` for a few seconds.
 
 ## 0.4.0 - 2026-12-23
