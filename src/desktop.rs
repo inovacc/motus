@@ -1614,6 +1614,12 @@ impl Desktop {
         aim: Option<i64>,
         hold_ms: u32,
     ) -> Result<((i32, i32), Option<String>), Stop> {
+        // Refused before the pointer travels when the place is already covered (BUG-350): the
+        // travel is most of a click's time. It is read again just before each press.
+        if aim.is_some() {
+            on_screen(x, y)?;
+            under_point(aim, (x, y), || "nothing was clicked".to_owned())?;
+        }
         let at = self.do_move(guard, x, y)?;
         let hold_ms = held_for(hold_ms, clicks)?;
         let mut rng = Rng::from_entropy();

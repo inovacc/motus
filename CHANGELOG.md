@@ -28,6 +28,7 @@ uploaded. `motus --version` prints the number.
 - The receipt of a run gives its times in this machine's time, with the offset (`-03:00`) (BUG-334).
 - `finish` takes `not_confirmed`: what was carried out and no reading confirmed is told, and is not a failure (BUG-330).
 - The test of a program that does not end in time allows a loaded machine its seconds (BUG-337).
+- A click on a place that is already covered is refused before the pointer travels there (BUG-350).
 
 ## 0.4.2 - 2026-12-24
 
