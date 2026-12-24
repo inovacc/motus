@@ -390,6 +390,26 @@ impl Turns {
         verdict
     }
 
+    /// Renews `id`'s turn when `id` holds it, and says whether it does. Never joins the line and
+    /// never takes a turn: for an objective inside a job, which runs only while its job holds the
+    /// desktop (M-80; Codex on #405).
+    pub fn renew(&self, id: &str, now: Now) -> bool {
+        let mut state = self.lock();
+        let expired = state.expire(now, self.idle_ms, &*self.gone);
+        let mine = match state.owner.as_mut().filter(|o| o.id == id) {
+            Some(owner) => {
+                owner.last_seen_ms = now.tick_ms;
+                true
+            }
+            None => false,
+        };
+        drop(state);
+        if expired {
+            self.changed.notify_waiters();
+        }
+        mine
+    }
+
     /// Who holds the turn now.
     pub fn holder(&self, now: Now) -> Option<Holder> {
         let mut state = self.lock();
@@ -596,6 +616,10 @@ mod tests {
         turns.end_identity(&job);
         let second = granted(turns.try_take("job:9z", "specs", at(4_000)));
         assert_ne!(second.lease_id, first.lease_id);
+        assert_eq!(holder_of(&turns, 4_000).as_deref(), Some("job:9z"));
+        // An objective of the ended job renews nothing and takes nothing; the holder's does.
+        assert!(!turns.renew(&job, at(4_000)));
+        assert!(turns.renew("job:9z", at(4_000)));
         assert_eq!(holder_of(&turns, 4_000).as_deref(), Some("job:9z"));
         // A job nobody uses for the idle limit ends by itself.
         assert_eq!(holder_of(&turns, 4_000 + IDLE_MS), None);

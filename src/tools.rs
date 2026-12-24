@@ -1729,6 +1729,8 @@ struct OpTurn {
     queue_ms: u64,
     /// Ahead of the ones waiting (BUG-203).
     urgent: bool,
+    /// Inside an application's job (M-80): the turn is the job's, only renewed, never taken.
+    job: bool,
 }
 
 impl OpTurn {
@@ -1748,6 +1750,7 @@ impl OpTurn {
             wait_ms: coordination::WAIT_LIMIT_MS,
             queue_ms: QUEUE_MS,
             urgent: false,
+            job: false,
         }
     }
 
@@ -1772,6 +1775,7 @@ impl OpTurn {
             self.id = job.id;
             self.label = job.label;
             self.releases = false;
+            self.job = true;
         }
         self
     }
@@ -1787,6 +1791,7 @@ impl OpTurn {
             wait_ms: self.wait_ms,
             queue_ms: self.queue_ms,
             urgent: self.urgent,
+            job: self.job,
         }
     }
 
@@ -1828,6 +1833,18 @@ impl OpTurn {
             // The caller's own turn is renewed by each act, or it lapses mid-run (Codex on #263).
             let _ = self.turns.check("screen_capture", &key, now);
             return Ok(());
+        }
+        // Inside a job the turn is never waited for or taken: the job holds it, or it ended and
+        // the objective stops here, behind whoever came next (Codex on #405).
+        if self.job {
+            return if self.turns.renew(&self.id, now) {
+                Ok(())
+            } else {
+                Err(self
+                    .turns
+                    .holder(now)
+                    .map_or_else(|| "nobody: the job ended".to_owned(), |h| h.label))
+            };
         }
         let wait = coordination::acquire(
             &self.turns,
