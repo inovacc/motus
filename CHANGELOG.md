@@ -23,7 +23,7 @@ uploaded. `motus --version` prints the number.
 
 ## 0.4.4 - 2026-12-24
 
-- `motus queue join` and `motus queue leave` are answered by a Motus in agent mode: the turn of the desktop was offered only in the tools and hybrid modes, so the line of applications of 0.4.3 could not be joined on a machine in agent mode (BUG-358).
+- `motus queue join` and `motus queue leave` are answered by a Motus in agent mode: the turn of the desktop was offered only in the tools and hybrid modes, so the line of applications of 0.4.3 could not be joined on a machine in agent mode. In agent mode the turn is given only to a named application (BUG-358).
 
 ## 0.4.3 - 2026-12-24
 

@@ -52,7 +52,10 @@ clipboard_history and clipboard_paste work with text through the clipboard, with
 kept in memory only. Call desktop_acquire before using the desktop \
 and desktop_release after: while another caller holds the turn your desktop tools are refused \
 with desktop_busy. A turn needs a stdio session: over HTTP every request is a new caller, so \
-desktop_acquire is refused there and an HTTP caller works without a turn.";
+desktop_acquire is refused there and an HTTP caller works without a turn. An application that \
+gives several objectives one after another calls desktop_acquire with app instead (any caller, \
+and the only form in agent mode): it waits in line and is given a job; give that job to each \
+motus_execute, and end it with desktop_release and that job.";
 
 /// One MCP session. `session` names it in the step history and in its rate-limit bucket:
 /// `stdio`, or `http:` and 8 hex digits for each HTTP session.
@@ -903,7 +906,7 @@ pub struct TopmostArgs {
     pub idempotency_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct AcquireArgs {
     /// A short name for who is using the desktop, shown to the others in desktop_queue and in
     /// their refusals (at most 48 characters).
@@ -2122,13 +2125,17 @@ impl MotusMcp {
         five minutes without a request from its holder. With app instead of label: a job, for \
         an application that runs several objectives one after another; the answer carries job, \
         every objective given that job runs inside the same turn, and desktop_release with \
-        that job ends it."
+        that job ends it. In agent mode app is required."
     )]
     async fn desktop_acquire(&self, Parameters(a): Parameters<AcquireArgs>) -> String {
+        let policy_args = serde_json::to_value(&a).expect("tool arguments are JSON values");
         self.tools
-            .gated("desktop_acquire", &self.caller(), |d, c| async move {
-                tools::desktop_acquire(&d, &c, a).await
-            })
+            .gated_call(
+                "desktop_acquire",
+                &policy_args,
+                &self.caller(),
+                |d, c| async move { tools::desktop_acquire(&d, &c, a).await },
+            )
             .await
             .text()
     }

@@ -39,7 +39,7 @@ on the same machine at the same time.
 | Mode | Who drives | The MCP tools offered |
 |---|---|---|
 | `tools` | Your harness alone | Every tool except the objective ones (`motus_execute`, `motus_mission_submit` and the rest) |
-| `agent` | Motus's agent; your harness sends the task and watches | The objective tools and the tools that only look (capture, windows, status) |
+| `agent` | Motus's agent; your harness sends the task and watches | The objective tools, the tools that only look (capture, windows, status), and the line of applications (`motus queue join`, `leave`) |
 | `hybrid` (default) | Both together | Every tool |
 
 A tool the mode does not offer is not listed and is refused with `tool_not_allowed`. Motus's own agent is not

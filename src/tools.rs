@@ -611,6 +611,21 @@ impl Tools {
                 ),
             ));
         }
+        // In agent mode only an application takes the turn (BUG-358): a session's own turn is for
+        // driving the desktop tools, which this mode does not offer, and would only hold up the
+        // objectives of the others.
+        if self.mode == crate::config::Mode::Agent
+            && name == "desktop_acquire"
+            && !arguments["app"].is_string()
+        {
+            return Err(ToolOutcome::refused(
+                name,
+                code::TOOL_NOT_ALLOWED,
+                "in the agent mode desktop_acquire needs app, the name of the application \
+                 (`motus queue join --app <name>`)"
+                    .into(),
+            ));
+        }
         if let Err(denied) = self.guard.decide_call(
             &caller.scope(),
             name,
@@ -10525,6 +10540,31 @@ mod tests {
             "{}",
             read.report
         );
+    }
+
+    /// BUG-358: in agent mode an application joins and leaves the line; a turn that names no
+    /// application is refused and holds nobody up.
+    #[tokio::test]
+    async fn in_agent_mode_only_an_application_takes_the_turn() {
+        let _lock = testing::state_lock().await;
+        let tools = Tools::new(testing::desktop()).with_mode(crate::config::Mode::Agent);
+        let who = || Caller::local("s", None);
+        for arguments in [json!({ "label": "x" }), json!({ "app": null }), json!({})] {
+            let refused = tools.dispatch("desktop_acquire", arguments, who()).await;
+            assert_eq!(refused.code(), code::TOOL_NOT_ALLOWED, "{}", refused.text());
+        }
+        let joined = tools
+            .dispatch("desktop_acquire", json!({ "app": "legein" }), who())
+            .await;
+        assert_eq!(joined.report["status"], "acquired", "{}", joined.text());
+        let left = tools
+            .dispatch(
+                "desktop_release",
+                json!({ "job": joined.report["job"] }),
+                who(),
+            )
+            .await;
+        assert_eq!(left.report["status"], "released", "{}", left.text());
     }
 
     #[test]
