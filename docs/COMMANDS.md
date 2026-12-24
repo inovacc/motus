@@ -27,6 +27,28 @@ Give Motus an objective, here, without any other program. It answers when the ob
 | `--timeout-ms` | The most time the objective may take, in milliseconds, 1000 to 600000. Not given: 180000 |
 | `--max-steps` | The most requests to the model, 1 to 40. Not given: 24, or the chosen agent's own cap |
 | `--urgent` | Ahead of the objectives waiting for the desktop, behind an urgent one that came first; the one running is not cut. For when the person is waiting for the answer |
+| `--job` | Run inside the job `motus queue join` gave: the objective does not wait in line again, and the desktop stays held for the next objective of the same job |
+
+## `motus queue join`
+
+Wait in line for the desktop and print a job when the turn is yours. Every `motus do --job <job>` then runs inside it, one after another, and no other application gets the desktop in between. It ends with `motus queue leave`, or by itself after five minutes with no objective
+
+| Option | What it does |
+|---|---|
+| `--app` | The name of the application, as the others see it in the line (at most 48 characters) |
+| `--wait-ms` | How long, in milliseconds, to wait in line (0 to 960000). Not given: 16 minutes |
+
+## `motus queue leave`
+
+End a job: the next application in line has the desktop at once
+
+| Option | What it does |
+|---|---|
+| `<job>` | The job `motus queue join` printed |
+
+## `motus queue list`
+
+Who holds the desktop and who waits, in order
 
 ## `motus quiz`
 
