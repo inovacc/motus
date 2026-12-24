@@ -3236,14 +3236,38 @@ fn evidence_picture(stored: &Value, n: i64, side: &str) -> Result<Vec<u8>, (&'st
             ),
         )
     };
-    let path = stored["steps"]
+    let kept = stored["steps"]
         .as_array()
         .into_iter()
         .flatten()
         .find(|row| row["n"] == n)
-        .and_then(|row| row["step"]["evidence"][side]["path"].as_str())
+        .map(|row| &row["step"]["evidence"])
         .ok_or_else(gone)?;
-    let size = std::fs::metadata(path).map_err(|_| gone())?.len();
+    let path = kept[side]["path"].as_str().ok_or_else(gone)?;
+    // Not there: still being covered, not kept for a reason the record gives, or gone (BUG-318).
+    let missing = || {
+        let record = kept["record"]["path"]
+            .as_str()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or(Value::Null);
+        if record["pending"] == true {
+            return (
+                "evidence_pending",
+                format!(
+                    "the {side} picture of step {n} is still being covered: ask again in a few seconds"
+                ),
+            );
+        }
+        match record[side]["error"].as_str() {
+            Some(why) => (
+                code::FAILED,
+                format!("the {side} picture of step {n} was not kept: {why}"),
+            ),
+            None => gone(),
+        }
+    };
+    let size = std::fs::metadata(path).map_err(|_| missing())?.len();
     if size > 16 * 1024 * 1024 {
         return Err((
             code::FAILED,
@@ -8244,6 +8268,27 @@ input_micros_per_million = 7
             super::evidence_picture(&with, 1, "middle").unwrap_err().0,
             crate::code::INVALID
         );
+        // BUG-318: one still being covered, and one that could not be, are not told as gone.
+        let record = dir.join("3-op.json");
+        let waits = json!({ "steps": [{ "n": 1, "step": { "evidence": {
+            "before": path(&dir.join("3-op-1-before.png")), "record": path(&record) } } }] });
+        for (kept, code) in [
+            (json!({ "pending": true }), "evidence_pending"),
+            (
+                json!({ "before": { "error": "not read" } }),
+                crate::code::FAILED,
+            ),
+            (
+                json!({ "before": path(&dir.join("3-op-1-before.png")) }),
+                "evidence_gone",
+            ),
+        ] {
+            std::fs::write(&record, kept.to_string()).unwrap();
+            assert_eq!(
+                super::evidence_picture(&waits, 1, "before").unwrap_err().0,
+                code
+            );
+        }
         assert_eq!(
             super::evidence_of(&stored, "op", "0", true).unwrap_err().0,
             "evidence_unknown"

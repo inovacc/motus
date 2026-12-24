@@ -6,12 +6,15 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use win32::Rect;
+use win32::capture::Bgra;
+
+use crate::covered::Covers;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct RetentionSummary {
@@ -201,6 +204,32 @@ pub struct Recording {
     thread: Option<JoinHandle<()>>,
     partial_path: PathBuf,
     final_path: PathBuf,
+    light: Light,
+    last: Arc<Mutex<Option<Arc<Bgra>>>>,
+}
+
+/// One recording among those that record now. It goes out once, at the end of the act or of a
+/// recording that failed before it: a clip still being closed is not one that records (BUG-318).
+#[derive(Clone)]
+struct Light {
+    lit: Arc<AtomicBool>,
+    active: Arc<AtomicUsize>,
+}
+
+impl Light {
+    fn new(active: Arc<AtomicUsize>) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        Self {
+            lit: Arc::new(AtomicBool::new(true)),
+            active,
+        }
+    }
+
+    fn put_out(&self) {
+        if self.lit.swap(false, Ordering::AcqRel) {
+            self.active.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 }
 
 impl Recording {
@@ -208,7 +237,8 @@ impl Recording {
         area: Rect,
         path: &Path,
         frames_per_second: u8,
-        active: Arc<AtomicBool>,
+        active: Arc<AtomicUsize>,
+        covers: Arc<Covers>,
     ) -> Result<Self, String> {
         if area.width <= 0 || area.height <= 0 {
             return Err("the target monitor has an empty capture area".into());
@@ -226,14 +256,17 @@ impl Recording {
             .ok_or_else(|| "FFmpeg did not open its video input".to_owned())?;
         let stop = Arc::new(AtomicBool::new(false));
         let result = Arc::new(Mutex::new(None));
-        active.store(true, Ordering::Release);
+        let light = Light::new(active);
+        let last = Arc::new(Mutex::new(None));
         let job = RecordingJob {
             area,
             fps: frames_per_second,
             stop: Arc::clone(&stop),
             result: Arc::clone(&result),
             path: partial_path.clone(),
-            active: Arc::clone(&active),
+            light: light.clone(),
+            covers,
+            last: Arc::clone(&last),
         };
         let thread = match thread::Builder::new()
             .name("motus-screen-recording".into())
@@ -241,7 +274,7 @@ impl Recording {
         {
             Ok(thread) => thread,
             Err(e) => {
-                active.store(false, Ordering::Release);
+                light.put_out();
                 let _ = std::fs::remove_file(&partial_path);
                 return Err(format!("start screen recording thread: {e}"));
             }
@@ -252,7 +285,29 @@ impl Recording {
             thread: Some(thread),
             partial_path,
             final_path: path.to_path_buf(),
+            light,
+            last,
         })
+    }
+
+    /// Ends the recording with the act; `last`, the picture after it, is the last frame. It does not
+    /// wait for the frame being covered: [`Recording::finish`] does, after the act (BUG-318).
+    pub fn stop(&self, last: Option<Arc<Bgra>>) {
+        if let Ok(mut slot) = self.last.lock() {
+            *slot = last;
+        }
+        self.stop.store(true, Ordering::Release);
+        self.light.put_out();
+    }
+
+    /// Whether it has ended already, as one whose FFmpeg failed: [`Recording::finish`] does not wait.
+    pub fn is_over(&self) -> bool {
+        self.result.lock().is_ok_and(|result| result.is_some())
+    }
+
+    /// Where the clip will be when it is closed.
+    pub fn path(&self) -> &Path {
+        &self.final_path
     }
 
     /// Stops recording, closes FFmpeg's input, and reports whether a playable file was written.
@@ -341,7 +396,9 @@ struct RecordingJob {
     stop: Arc<AtomicBool>,
     result: Arc<Mutex<Option<ResultData>>>,
     path: PathBuf,
-    active: Arc<AtomicBool>,
+    light: Light,
+    covers: Arc<Covers>,
+    last: Arc<Mutex<Option<Arc<Bgra>>>>,
 }
 
 fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
@@ -351,7 +408,9 @@ fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
         stop,
         result,
         path,
-        active,
+        light,
+        covers,
+        last,
     } = job;
     let interval = Duration::from_millis(1000 / u64::from(fps.max(1)));
     let mut frames = 0;
@@ -359,17 +418,14 @@ fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
     let mut next = Instant::now();
     while !stop.load(Ordering::Acquire) {
         match win32::capture::capture(area) {
-            Ok(mut frame) => {
+            Ok(frame) => {
                 // A window that asks a secret is black; every other frame passes the same local
                 // sanitizer as screen_capture before any bytes reach FFmpeg. A sanitizer error
                 // ends this recording and the partial file is removed below.
                 let secret_window = win32::window::secret_window_on(area).unwrap_or(true);
-                match write_sanitized_frame(
-                    &mut input,
-                    &mut frame,
-                    secret_window,
-                    crate::mask::cover,
-                ) {
+                match write_sanitized_frame(&mut input, &frame, secret_window, |frame| {
+                    covers.cover(frame)
+                }) {
                     Ok(()) => frames += 1,
                     Err(e) => {
                         error = Some(e);
@@ -387,6 +443,18 @@ fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
             thread::sleep(delay);
         } else {
             next = Instant::now();
+        }
+    }
+    // The picture after the act, taken with no secret window on the area.
+    let last = last.lock().ok().and_then(|mut last| last.take());
+    if error.is_none()
+        && let Some(frame) = last
+        && i64::from(frame.width) == i64::from(area.width)
+        && i64::from(frame.height) == i64::from(area.height)
+    {
+        match write_sanitized_frame(&mut input, &frame, false, |frame| covers.cover(frame)) {
+            Ok(()) => frames += 1,
+            Err(e) => error = Some(e),
         }
     }
     drop(input);
@@ -408,7 +476,7 @@ fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
     if error.is_some() {
         let _ = std::fs::remove_file(&path);
     }
-    active.store(false, Ordering::Release);
+    light.put_out();
     if let Ok(mut slot) = result.lock() {
         *slot = Some(ResultData { frames, error });
     }
@@ -419,19 +487,21 @@ fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
 /// The injected `cover` function keeps the write boundary testable without a live desktop or OCR.
 fn write_sanitized_frame(
     input: &mut impl Write,
-    frame: &mut win32::capture::Bgra,
+    frame: &Bgra,
     secret_window: bool,
-    cover: impl FnOnce(&mut win32::capture::Bgra) -> Result<usize, String>,
+    cover: impl FnOnce(&Bgra) -> Result<Bgra, String>,
 ) -> Result<(), String> {
-    if secret_window {
-        frame.pixels.fill(0);
+    let pixels = if secret_window {
+        vec![0; frame.pixels.len()]
     } else {
-        cover(frame).map_err(|why| {
-            format!("{why}: personal data could not be covered; the frame was not recorded")
-        })?;
-    }
+        cover(frame)
+            .map_err(|why| {
+                format!("{why}: personal data could not be covered; the frame was not recorded")
+            })?
+            .pixels
+    };
     input
-        .write_all(&frame.pixels)
+        .write_all(&pixels)
         .map_err(|e| format!("write sanitized video frame: {e}"))
 }
 
@@ -547,14 +617,14 @@ mod retention_tests {
 
     #[test]
     fn a_frame_is_not_written_when_sanitization_fails() {
-        let mut frame = win32::capture::Bgra {
+        let frame = Bgra {
             width: 1,
             height: 1,
             pixels: vec![17, 34, 51, 255],
         };
         let mut output = Vec::new();
 
-        let result = write_sanitized_frame(&mut output, &mut frame, false, |_| {
+        let result = write_sanitized_frame(&mut output, &frame, false, |_| {
             Err("synthetic sanitizer failure".to_owned())
         });
 
@@ -564,16 +634,19 @@ mod retention_tests {
 
     #[test]
     fn the_recorded_bytes_are_the_sanitized_frame() {
-        let mut frame = win32::capture::Bgra {
+        let frame = Bgra {
             width: 1,
             height: 1,
             pixels: vec![17, 34, 51, 255],
         };
         let mut output = Vec::new();
 
-        let result = write_sanitized_frame(&mut output, &mut frame, false, |frame| {
-            frame.pixels.fill(0);
-            Ok(1)
+        let result = write_sanitized_frame(&mut output, &frame, false, |frame| {
+            Ok(Bgra {
+                width: frame.width,
+                height: frame.height,
+                pixels: vec![0; 4],
+            })
         });
 
         assert_eq!(result, Ok(()));
@@ -582,18 +655,31 @@ mod retention_tests {
 
     #[test]
     fn a_secret_window_is_black_without_calling_the_text_sanitizer() {
-        let mut frame = win32::capture::Bgra {
+        let frame = Bgra {
             width: 1,
             height: 1,
             pixels: vec![17, 34, 51, 255],
         };
         let mut output = Vec::new();
 
-        let result = write_sanitized_frame(&mut output, &mut frame, true, |_| {
+        let result = write_sanitized_frame(&mut output, &frame, true, |_| {
             panic!("a secret window must not be inspected by OCR")
         });
 
         assert_eq!(result, Ok(()));
         assert_eq!(output, [0, 0, 0, 0]);
+    }
+
+    /// BUG-318: a clip that is still being closed does not put out the light of the next one.
+    #[test]
+    fn a_light_goes_out_once_and_only_its_own() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let first = Light::new(Arc::clone(&active));
+        first.put_out();
+        let second = Light::new(Arc::clone(&active));
+        first.clone().put_out();
+        assert_eq!(active.load(Ordering::Acquire), 1);
+        second.put_out();
+        assert_eq!(active.load(Ordering::Acquire), 0);
     }
 }

@@ -832,7 +832,8 @@ pub struct StoredOperationArgs {
     /// Answers the record of that step's action and whether its two pictures are still kept.
     pub evidence: Option<String>,
     /// With `evidence`: `before` or `after` returns that picture of the step as an image in the
-    /// answer. A picture that is no longer kept answers `evidence_gone`.
+    /// answer. A picture that is no longer kept answers `evidence_gone`; one of an act just made,
+    /// `evidence_pending` for the seconds it takes to cover its personal data.
     pub picture: Option<String>,
     /// true, with no id: the addresses of the evidence of your latest 20 operations, as
     /// `resources` (uri, operation_id, objective). Each is read with `evidence`.

@@ -23,6 +23,8 @@ mod config;
 mod contract;
 mod coordination;
 #[cfg(windows)]
+mod covered;
+#[cfg(windows)]
 mod evidence;
 #[cfg(windows)]
 mod gesture;

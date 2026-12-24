@@ -4,7 +4,10 @@
 //! The files stay in `evidence/` under the Motus data directory, three per action and named so
 //! that they sort by age: `<unix ms>-<operation id>-1-before.png`, `...-2-after.png` and
 //! `<unix ms>-<operation id>.json`. The folder is a ring: it holds at most [`MAX_IMAGES`]
-//! pictures, and each new one removes the oldest. A record whose two pictures are gone goes too.
+//! pictures, and each new one removes the oldest. A record older than every picture goes too.
+//!
+//! The act only takes the two pictures. A thread covers the personal data in them and writes them
+//! after it (BUG-318): until then the record says `pending`, and nothing uncovered is written.
 //!
 //! The record always says which action ran, how it ended and which window it acted on. In debug
 //! mode (`[evidence] debug = true`, or `MOTUS_DEBUG=1`) it also keeps the intention (the action's
@@ -13,10 +16,16 @@
 //! debug part is for a person diagnosing a run on their own machine.
 
 use std::path::PathBuf;
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 use serde_json::{Value, json};
 use win32::Rect;
+use win32::capture::Bgra;
 use win32::window::WindowId;
+
+use crate::covered::Covers;
 
 /// The most pictures the folder holds.
 pub const MAX_IMAGES: usize = 50;
@@ -28,33 +37,56 @@ const MAX_SIDE: u32 = 1920;
 const BEFORE: &str = "1-before";
 const AFTER: &str = "2-after";
 
-pub struct Evidence {
-    dir: PathBuf,
-    max_images: usize,
-    debug: bool,
-    /// One writer at a time: the ring is counted and trimmed under it.
-    ring: std::sync::Mutex<()>,
+/// One picture taken around an act: in memory only until it is covered.
+pub struct Look {
+    pub frame: Arc<Bgra>,
+    area: Rect,
+    /// The control the act is on, in screen coordinates: outlined in the picture.
+    mark: Option<Rect>,
 }
 
-/// The two pictures of one action: each is the file written, or why there is none.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Shots {
+/// What an act leaves to be written: its two pictures, its record and its video.
+pub struct Kept {
     pub stem: String,
-    pub before: Result<PathBuf, String>,
-    pub after: Result<PathBuf, String>,
+    pub before: Result<Look, String>,
+    pub after: Result<Look, String>,
+    pub record: Value,
+    pub clip: Option<Clip>,
+}
+
+/// The video of an act that is over: closes it, and says where it is or why there is none.
+pub type Clip = Box<dyn FnOnce() -> Value + Send>;
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// The one thread that covers and writes, started at the first act.
+struct Worker {
+    jobs: SyncSender<Job>,
+    thread: JoinHandle<()>,
+}
+
+pub struct Evidence {
+    folder: Arc<Folder>,
+    debug: bool,
+    covers: Arc<Covers>,
+    worker: Mutex<Option<Worker>>,
+}
+
+/// The ring of files.
+struct Folder {
+    dir: PathBuf,
+    max_images: usize,
+    /// One writer at a time: the ring is counted and trimmed under it.
+    ring: Mutex<()>,
 }
 
 impl Evidence {
     pub fn new(dir: PathBuf, debug: bool) -> Self {
-        Self::with_limit(dir, debug, MAX_IMAGES)
-    }
-
-    fn with_limit(dir: PathBuf, debug: bool, max_images: usize) -> Self {
         Self {
-            dir,
-            max_images: max_images.max(2),
+            folder: Arc::new(Folder::new(dir, MAX_IMAGES)),
             debug,
-            ring: std::sync::Mutex::new(()),
+            covers: Arc::new(Covers::new()),
+            worker: Mutex::new(None),
         }
     }
 
@@ -62,29 +94,19 @@ impl Evidence {
         self.debug
     }
 
+    /// The covered pictures, shared with the video of the act.
+    pub fn covers(&self) -> Arc<Covers> {
+        Arc::clone(&self.covers)
+    }
+
     /// The name the files of one action share.
     pub fn stem(at_unix_ms: u128, operation_id: &str) -> String {
         format!("{at_unix_ms:013}-{operation_id}")
     }
 
-    /// Takes the picture before the action. Blocking: call it from a blocking thread.
-    pub fn before(&self, stem: &str, area: Rect, mark: Option<Rect>) -> Result<PathBuf, String> {
-        self.shoot(stem, BEFORE, area, mark)
-    }
-
-    /// Takes the picture after the action. Blocking: call it from a blocking thread.
-    pub fn after(&self, stem: &str, area: Rect, mark: Option<Rect>) -> Result<PathBuf, String> {
-        self.shoot(stem, AFTER, area, mark)
-    }
-
-    /// `mark`, when given, is the control an act is on, in screen coordinates: outlined in the picture.
-    fn shoot(
-        &self,
-        stem: &str,
-        phase: &str,
-        area: Rect,
-        mark: Option<Rect>,
-    ) -> Result<PathBuf, String> {
+    /// Takes one picture and covers nothing: [`Evidence::keep`] does, after the act. Blocking: call
+    /// it from a blocking thread.
+    pub fn look(area: Rect, mark: Option<Rect>) -> Result<Look, String> {
         // A window that asks a secret is never in a picture (BUG-106): asked before the pixels are
         // read and again after, for one that came meanwhile. Not knowing counts as one being there.
         let secret = || win32::window::secret_window_on(area).unwrap_or(true);
@@ -95,20 +117,144 @@ impl Evidence {
         if secret() {
             return Err(refused());
         }
-        let mut frame =
+        let frame =
             win32::capture::capture(area).map_err(|e| format!("capture the screen: {e}"))?;
-        crate::mask::cover(&mut frame).map_err(|why| {
-            format!("{why}: personal data could not be covered, so no evidence picture is kept")
-        })?;
-        if let Some(mark) = mark {
-            outline(&mut frame.pixels, area, mark);
-        }
         if secret() {
             return Err(refused());
         }
-        let (image, _) = crate::image::fit(frame.width, frame.height, &frame.pixels, MAX_SIDE);
-        let png = crate::image::png(&image).map_err(|e| format!("encode the picture: {e}"))?;
-        self.save(stem, phase, &png)
+        Ok(Look {
+            frame: Arc::new(frame),
+            area,
+            mark,
+        })
+    }
+
+    /// Hands what an act left to the thread that covers and writes it, and answers what the act's
+    /// report carries: the three files, or why one is missing. The record is written at once with
+    /// `pending`, and again without it when its pictures are there or the reason they are not.
+    /// Blocking: with two acts still being written it waits until there is room for this one.
+    pub fn keep(&self, kept: Kept) -> Value {
+        let (folder, covers) = (Arc::clone(&self.folder), Arc::clone(&self.covers));
+        let told = folder.promise(&kept);
+        self.hand_over(Box::new(move || {
+            folder.write(kept, |look| draw(look, &covers));
+        }));
+        told
+    }
+
+    fn hand_over(&self, job: Job) {
+        let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
+        if worker.is_none() {
+            // One is being written and one waits.
+            let (jobs, waiting) = std::sync::mpsc::sync_channel::<Job>(1);
+            match std::thread::Builder::new()
+                .name("motus-evidence".into())
+                .spawn(move || {
+                    for job in waiting {
+                        // One act that cannot be written does not end the thread for the next ones.
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    }
+                }) {
+                Ok(thread) => *worker = Some(Worker { jobs, thread }),
+                Err(e) => {
+                    tracing::warn!(error = %e, "no thread for the evidence: written by the act");
+                    drop(worker);
+                    job();
+                    return;
+                }
+            }
+        }
+        if let Some(Worker { jobs, .. }) = worker.as_ref()
+            && let Err(back) = jobs.send(job)
+        {
+            (back.0)();
+        }
+    }
+}
+
+impl Drop for Evidence {
+    /// What the last acts left is written before Motus goes.
+    fn drop(&mut self) {
+        let worker = self
+            .worker
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(Worker { jobs, thread }) = worker {
+            drop(jobs);
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The PNG of one picture: covered, its control outlined, and shrunk.
+fn draw(look: &Look, covers: &Covers) -> Result<Vec<u8>, String> {
+    let mut frame = covers.cover(&look.frame).map_err(|why| {
+        format!("{why}: personal data could not be covered, so no evidence picture is kept")
+    })?;
+    if let Some(mark) = look.mark {
+        outline(&mut frame.pixels, look.area, mark);
+    }
+    let (image, _) = crate::image::fit(frame.width, frame.height, &frame.pixels, MAX_SIDE);
+    crate::image::png(&image).map_err(|e| format!("encode the picture: {e}"))
+}
+
+/// One picture as the report and the record tell it.
+fn side(shot: &Result<PathBuf, String>) -> Value {
+    match shot {
+        Ok(path) => json!({ "path": path.to_string_lossy() }),
+        Err(why) => json!({ "error": why }),
+    }
+}
+
+impl Folder {
+    fn new(dir: PathBuf, max_images: usize) -> Self {
+        Self {
+            dir,
+            max_images: max_images.max(2),
+            ring: Mutex::new(()),
+        }
+    }
+
+    fn picture(&self, stem: &str, phase: &str) -> PathBuf {
+        self.dir.join(format!("{stem}-{phase}.png"))
+    }
+
+    /// Writes the record of an act whose pictures are still to be covered, and answers what its
+    /// report carries.
+    fn promise(&self, kept: &Kept) -> Value {
+        let will = |look: &Result<Look, String>, phase: &str| match look {
+            Ok(_) => Ok(self.picture(&kept.stem, phase)),
+            Err(why) => Err(why.clone()),
+        };
+        let mut record = kept.record.clone();
+        record["pending"] = json!(true);
+        self.record(
+            &kept.stem,
+            &will(&kept.before, BEFORE),
+            &will(&kept.after, AFTER),
+            record,
+        )
+    }
+
+    /// Covers and writes the pictures of an act, closes its video, and writes its record anew.
+    fn write(&self, kept: Kept, draw: impl Fn(&Look) -> Result<Vec<u8>, String>) {
+        let Kept {
+            stem,
+            before,
+            after,
+            mut record,
+            clip,
+        } = kept;
+        let one = |look: Result<Look, String>, phase: &str| {
+            look.and_then(|look| draw(&look))
+                .and_then(|png| self.save(&stem, phase, &png))
+        };
+        let (before, after) = (one(before, BEFORE), one(after, AFTER));
+        if let Some(clip) = clip {
+            record["recording"] = clip();
+        }
+        self.record(&stem, &before, &after, record);
     }
 
     /// Writes one picture and trims the ring to its limit.
@@ -119,7 +265,7 @@ impl Evidence {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| format!("create the evidence folder: {e}"))?;
-        let path = self.dir.join(format!("{stem}-{phase}.png"));
+        let path = self.picture(stem, phase);
         std::fs::write(&path, png).map_err(|e| format!("write the picture: {e}"))?;
         self.trim();
         Ok(path)
@@ -127,17 +273,19 @@ impl Evidence {
 
     /// Writes the record that sits between the two pictures and returns what the report of the
     /// action carries: the folder's three files, or why one is missing.
-    pub fn record(&self, shots: &Shots, mut record: Value) -> Value {
-        let side = |shot: &Result<PathBuf, String>| match shot {
-            Ok(path) => json!({ "path": path.to_string_lossy() }),
-            Err(why) => json!({ "error": why }),
-        };
-        let (before, after) = (side(&shots.before), side(&shots.after));
+    fn record(
+        &self,
+        stem: &str,
+        before: &Result<PathBuf, String>,
+        after: &Result<PathBuf, String>,
+        mut record: Value,
+    ) -> Value {
+        let (before, after) = (side(before), side(after));
         if let Some(map) = record.as_object_mut() {
             map.insert("before".into(), before.clone());
             map.insert("after".into(), after.clone());
         }
-        let path = self.dir.join(format!("{}.json", shots.stem));
+        let path = self.dir.join(format!("{stem}.json"));
         let written = {
             let _ring = self
                 .ring
@@ -159,8 +307,8 @@ impl Evidence {
         json!({ "before": before, "after": after, "record": record })
     }
 
-    /// Removes the oldest pictures until at most `max_images` are left, then the records whose
-    /// pictures are all gone. A file that cannot be removed is left and tried again next time.
+    /// Removes the oldest pictures until at most `max_images` are left, then the records older than
+    /// every picture left: a newer one may still wait for its own. A file that cannot be removed is left and tried again next time.
     fn trim(&self) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
@@ -172,7 +320,11 @@ impl Evidence {
             .filter_map(|e| e.file_name().into_string().ok())
         {
             if name.ends_with(".png") {
-                pictures.push(name);
+                // Only the pictures of acts: one an objective saved here under its own name is not
+                // counted and never removed (BUG-346).
+                if picture_stem(&name).is_some() {
+                    pictures.push(name);
+                }
             } else if name.ends_with(".json") {
                 records.push(name);
             }
@@ -185,7 +337,11 @@ impl Evidence {
         }
         for record in records {
             let stem = record.trim_end_matches(".json");
-            if !pictures.iter().any(|p| picture_stem(p) == Some(stem)) {
+            if pictures
+                .first()
+                .and_then(|p| picture_stem(p))
+                .is_some_and(|oldest| stem < oldest)
+            {
                 let _ = std::fs::remove_file(self.dir.join(&record));
             }
         }
@@ -501,20 +657,141 @@ mod tests {
         names
     }
 
-    fn act(evidence: &Evidence, n: u128) -> Value {
-        let stem = Evidence::stem(n, &format!("op{n}"));
-        let shots = Shots {
-            before: evidence.save(&stem, BEFORE, b"png"),
-            after: evidence.save(&stem, AFTER, b"png"),
-            stem,
+    /// The picture before an act on the real screen, once Motus has written it.
+    fn live_picture(dir: &std::path::Path, name: &str) -> PathBuf {
+        let evidence = Evidence::new(dir.to_path_buf(), true);
+        let told = evidence.keep(Kept {
+            stem: Evidence::stem(1, name),
+            before: Evidence::look(win32::virtual_screen(), None),
+            after: Err("not taken".into()),
+            record: json!({}),
+            clip: None,
+        });
+        drop(evidence);
+        PathBuf::from(
+            told["before"]["path"]
+                .as_str()
+                .expect("a picture of the screen"),
+        )
+    }
+
+    fn look(value: u8) -> Look {
+        Look {
+            frame: Arc::new(Bgra {
+                width: 2,
+                height: 2,
+                pixels: vec![value; 16],
+            }),
+            area: Rect {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2,
+            },
+            mark: None,
+        }
+    }
+
+    fn read(told: &Value) -> Value {
+        let path = told["record"]["path"].as_str().expect("the record's path");
+        serde_json::from_slice(&std::fs::read(path).expect("read")).expect("json")
+    }
+
+    /// BUG-318: the report names the pictures at once; the record says they are pending until they
+    /// are covered and written, and says so of one that could not be.
+    #[test]
+    fn the_pictures_are_promised_at_once_and_written_after() {
+        let dir = folder("promise");
+        let evidence = Folder::new(dir.clone(), MAX_IMAGES);
+        let stem = Evidence::stem(9, "op9");
+        let kept = Kept {
+            stem: stem.clone(),
+            before: Ok(look(1)),
+            after: Ok(look(2)),
+            record: json!({ "action": "mouse_click" }),
+            clip: Some(Box::new(|| json!({ "path": "a.mp4", "frames": 3 }))),
         };
-        evidence.record(&shots, json!({ "action": "mouse_click" }))
+        let told = evidence.promise(&kept);
+        assert_eq!(read(&told)["pending"], true);
+        assert_eq!(names(&dir), [format!("{stem}.json")], "no picture yet");
+        // Another act's picture trims the ring meanwhile: the record that waits stays.
+        evidence
+            .save(&Evidence::stem(8, "op8"), BEFORE, b"png")
+            .expect("saved");
+        assert!(names(&dir).contains(&format!("{stem}.json")));
+        evidence.write(kept, |look| match look.frame.pixels[0] {
+            1 => Ok(b"covered".to_vec()),
+            _ => Err("not read".into()),
+        });
+        let record = read(&told);
+        assert!(record["pending"].is_null(), "{record}");
+        assert_eq!(record["before"], told["before"]);
+        assert_eq!(record["after"]["error"], "not read");
+        assert_eq!(record["recording"]["frames"], 3);
+        let before = told["before"]["path"].as_str().expect("the picture");
+        assert_eq!(std::fs::read(before).expect("read"), b"covered");
+        assert!(
+            !std::path::Path::new(told["after"]["path"].as_str().expect("promised")).exists(),
+            "a picture that could not be covered is not written"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// BUG-346: pictures saved in the folder under other names do not push the acts' own out of it.
+    #[test]
+    fn pictures_of_other_names_are_not_counted_and_not_removed() {
+        let dir = folder("foreign");
+        std::fs::create_dir_all(&dir).expect("the folder");
+        for n in 0..6 {
+            std::fs::write(dir.join(format!("saved-by-an-objective-{n}.png")), b"png")
+                .expect("saved");
+        }
+        let evidence = Folder::new(dir.clone(), 4);
+        for n in 1..=3 {
+            act(&evidence, n);
+        }
+        let names = names(&dir);
+        assert_eq!(
+            names.iter().filter(|n| n.starts_with("saved-by")).count(),
+            6
+        );
+        // The limit of four holds the two pictures of each of the last two acts.
+        let own: Vec<_> = names.iter().filter(|n| picture_stem(n).is_some()).collect();
+        assert_eq!(own.len(), 4, "{names:?}");
+        assert!(own.iter().all(|n| !n.contains("op1")), "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What was handed over is written when the evidence goes, a job that panics included.
+    #[test]
+    fn the_worker_ends_what_it_was_given_before_it_goes() {
+        let dir = folder("worker");
+        let evidence = Evidence::new(dir.clone(), false);
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        evidence.hand_over(Box::new(|| panic!("one act that cannot be written")));
+        for _ in 0..3 {
+            let done = Arc::clone(&done);
+            evidence.hand_over(Box::new(move || {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                done.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }));
+        }
+        drop(evidence);
+        assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn act(folder: &Folder, n: u128) -> Value {
+        let stem = Evidence::stem(n, &format!("op{n}"));
+        let before = folder.save(&stem, BEFORE, b"png");
+        let after = folder.save(&stem, AFTER, b"png");
+        folder.record(&stem, &before, &after, json!({ "action": "mouse_click" }))
     }
 
     #[test]
     fn the_ring_keeps_the_newest_pictures_and_drops_the_oldest_first() {
         let dir = folder("ring");
-        let evidence = Evidence::with_limit(dir.clone(), false, 4);
+        let evidence = Folder::new(dir.clone(), 4);
         for n in 1..=2 {
             act(&evidence, n);
         }
@@ -558,7 +835,7 @@ mod tests {
     #[test]
     fn the_default_limit_is_fifty_pictures_however_many_actions_run() {
         let dir = folder("fifty");
-        let evidence = Evidence::new(dir.clone(), false);
+        let evidence = Folder::new(dir.clone(), MAX_IMAGES);
         for n in 1..=40 {
             act(&evidence, n);
         }
@@ -582,14 +859,14 @@ mod tests {
     #[test]
     fn the_record_names_both_pictures_and_a_missing_one_says_why() {
         let dir = folder("record");
-        let evidence = Evidence::new(dir.clone(), false);
+        let evidence = Folder::new(dir.clone(), MAX_IMAGES);
         let stem = Evidence::stem(7, "op7");
-        let shots = Shots {
-            before: evidence.save(&stem, BEFORE, b"png"),
-            after: Err("capture the screen: no desktop".into()),
-            stem,
-        };
-        let told = evidence.record(&shots, json!({ "action": "keyboard_type_text" }));
+        let told = evidence.record(
+            &stem,
+            &evidence.save(&stem, BEFORE, b"png"),
+            &Err("capture the screen: no desktop".into()),
+            json!({ "action": "keyboard_type_text" }),
+        );
         assert!(
             told["before"]["path"]
                 .as_str()
@@ -609,10 +886,7 @@ mod tests {
     #[ignore = "reads the real screen; run explicitly on a desktop session or in the test VM"]
     fn a_real_picture_of_the_screen_is_a_png_file_in_the_folder() {
         let dir = folder("live");
-        let evidence = Evidence::new(dir.clone(), true);
-        let path = evidence
-            .before(&Evidence::stem(1, "live"), win32::virtual_screen(), None)
-            .expect("a picture of the screen");
+        let path = live_picture(&dir, "live");
         let bytes = std::fs::read(&path).expect("read the picture");
         assert_eq!(
             &bytes[..8],
@@ -626,14 +900,7 @@ mod tests {
     #[ignore = "reads the real screen; run explicitly in the test VM"]
     fn a_real_picture_of_the_screen_is_read_as_text() {
         let dir = folder("live-text");
-        let evidence = Evidence::new(dir.clone(), true);
-        let path = evidence
-            .before(
-                &Evidence::stem(1, "live-text"),
-                win32::virtual_screen(),
-                None,
-            )
-            .expect("a picture of the screen");
+        let path = live_picture(&dir, "live-text");
         let read = crate::tools::text_of_picture(&std::fs::read(&path).expect("read the picture"));
         let _ = std::fs::remove_dir_all(&dir);
         // A desktop always shows some text (the taskbar's clock at least).
