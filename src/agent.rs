@@ -903,11 +903,20 @@ fn asks_for_a_new_window(objective: &str) -> bool {
 }
 
 /// BUG-338: whether the words right before a phrase refuse it ("do not open a new window", "sin abrir
-/// una ventana nueva"): the same sentence, at most forty characters back.
+/// una ventana nueva"): the same clause, at most forty characters back. A refusal of something else
+/// before a comma or a joining word does not count ("do not use the old one, open a new window"):
+/// missing a real request would let the run type in the person's own window (Codex).
 fn refused_before(before: &str) -> bool {
     let sentence = before
-        .rfind(['.', ';', '\n', ':'])
+        .rfind(['.', ';', '\n', ':', ','])
         .map_or(before, |end| &before[end + 1..]);
+    let sentence = [
+        " and ", " then ", " but ", " y ", " e ", " pero ", " luego ", " mas ", " depois ",
+    ]
+    .iter()
+    .filter_map(|joint| sentence.rfind(joint).map(|at| at + joint.len() - 1))
+    .max()
+    .map_or(sentence, |from| &sentence[from..]);
     let near: String = {
         let chars: Vec<char> = sentence.chars().collect();
         chars[chars.len().saturating_sub(40)..].iter().collect()
@@ -11022,6 +11031,9 @@ mod tests {
             "Open a NEW terminal and run it",
             "abra uma nova janela do PowerShell",
             "Do not touch my browser. Open a new PowerShell window",
+            "Do not use the old terminal, open a new PowerShell window",
+            "do not close anything and open a new terminal",
+            "no uses mi terminal y abre una ventana nueva",
         ] {
             assert!(asks_for_a_new_window(asked), "{asked}");
         }
@@ -11034,6 +11046,7 @@ mod tests {
             "sin abrir una ventana nueva, pulsa F12",
             "use the window in front, never a new terminal",
             "não abra uma nova janela",
+            "do not close it and do not open a new window",
         ] {
             assert!(!asks_for_a_new_window(not), "{not}");
         }

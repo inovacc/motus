@@ -511,6 +511,9 @@ mod tests {
         assert!(seq("alt", &["ctrl+tab"]).is_err());
         assert!(seq("alt", &["win+tab"]).is_err());
         assert!(seq("alt", &["tab+tab"]).is_err());
+        // A modifier alone is a key by itself only (BUG-349), never a tap under a held one (Codex).
+        assert!(seq("ctrl", &["shift"]).is_err());
+        assert!(seq("alt", &["ctrl"]).is_err());
     }
 
     #[test]
