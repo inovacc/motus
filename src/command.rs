@@ -426,7 +426,9 @@ mod tests {
         assert_eq!(report["status"], "failed", "{report}");
         assert_eq!(report["code"], TIMEOUT);
         assert!(
-            began.elapsed() < Duration::from_secs(15),
+            // The program would end by itself after 29 s; a loaded machine takes seconds to end the
+            // tree (BUG-337).
+            began.elapsed() < Duration::from_secs(25),
             "the wait ended with the limit"
         );
         assert!(

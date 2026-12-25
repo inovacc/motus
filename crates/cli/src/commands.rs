@@ -57,6 +57,14 @@ pub enum Command {
         /// Ahead of the objectives waiting for the desktop, behind an urgent one that came first; the one running is not cut. For when the person is waiting for the answer.
         #[arg(long)]
         urgent: bool,
+        /// Run inside the job `motus queue join` gave: the objective does not wait in line again, and the desktop stays held for the next objective of the same job.
+        #[arg(long, value_name = "JOB")]
+        job: Option<String>,
+    },
+    /// The line of applications for the desktop: join it for a task of several objectives, and leave it at the end so the next one starts.
+    Queue {
+        #[command(subcommand)]
+        action: QueueAction,
     },
     /// Read the question in front, read-only, into today's quiz folder (quiz\<date>\<NNN>.md in the data folder). Motus never chooses or suggests an answer; `motus quiz answer` selects the option you name. Exit code 0 read, or no question on the page; 1 nothing written.
     Quiz {
@@ -1100,6 +1108,27 @@ mod tests {
             "docs/COMMANDS.md differs from `motus commands`"
         );
     }
+}
+
+/// What `motus queue` does.
+#[derive(Debug, Subcommand)]
+pub enum QueueAction {
+    /// Wait in line for the desktop and print a job when the turn is yours. Every `motus do --job <job>` then runs inside it, one after another, and no other application gets the desktop in between. It ends with `motus queue leave`, or by itself after five minutes with no objective.
+    Join {
+        /// The name of the application, as the others see it in the line (at most 48 characters)
+        #[arg(long, value_name = "NAME")]
+        app: String,
+        /// How long, in milliseconds, to wait in line (0 to 960000). Not given: 16 minutes.
+        #[arg(long, value_name = "MS", value_parser = clap::value_parser!(u64).range(0..=960_000))]
+        wait_ms: Option<u64>,
+    },
+    /// End a job: the next application in line has the desktop at once.
+    Leave {
+        /// The job `motus queue join` printed
+        job: String,
+    },
+    /// Who holds the desktop and who waits, in order.
+    List,
 }
 
 /// What `motus quiz` does besides reading.

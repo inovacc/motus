@@ -407,7 +407,13 @@ pub(crate) fn offered_in(mode: crate::config::Mode, tool: &str) -> bool {
     match mode {
         Mode::Hybrid => true,
         Mode::Tools => !objective,
-        Mode::Agent => objective || crate::policy::impact(tool) == crate::policy::Impact::Read,
+        // The turn of the desktop is not an act on it: an application joins and leaves the line
+        // (M-80, `motus queue join`) in agent mode too (BUG-358).
+        Mode::Agent => {
+            objective
+                || crate::policy::impact(tool) == crate::policy::Impact::Read
+                || matches!(tool, "desktop_acquire" | "desktop_release")
+        }
     }
 }
 
@@ -603,6 +609,21 @@ impl Tools {
                     "{name} is not offered in the {} mode (server.mode in config.toml)",
                     self.mode.name()
                 ),
+            ));
+        }
+        // In agent mode only an application takes the turn (BUG-358): a session's own turn is for
+        // driving the desktop tools, which this mode does not offer, and would only hold up the
+        // objectives of the others.
+        if self.mode == crate::config::Mode::Agent
+            && name == "desktop_acquire"
+            && !arguments["app"].is_string()
+        {
+            return Err(ToolOutcome::refused(
+                name,
+                code::TOOL_NOT_ALLOWED,
+                "in the agent mode desktop_acquire needs app, the name of the application \
+                 (`motus queue join --app <name>`)"
+                    .into(),
             ));
         }
         if let Err(denied) = self.guard.decide_call(
@@ -1729,6 +1750,8 @@ struct OpTurn {
     queue_ms: u64,
     /// Ahead of the ones waiting (BUG-203).
     urgent: bool,
+    /// Inside an application's job (M-80): the turn is the job's, only renewed, never taken.
+    job: bool,
 }
 
 impl OpTurn {
@@ -1748,6 +1771,7 @@ impl OpTurn {
             wait_ms: coordination::WAIT_LIMIT_MS,
             queue_ms: QUEUE_MS,
             urgent: false,
+            job: false,
         }
     }
 
@@ -1765,6 +1789,18 @@ impl OpTurn {
         self
     }
 
+    /// Inside an application's job (M-80): the operation takes the turn the job holds, under the
+    /// job's identity and name, and does not give it back at its end.
+    fn for_job(mut self, job: Option<coordination::Holder>) -> Self {
+        if let Some(job) = job {
+            self.id = job.id;
+            self.label = job.label;
+            self.releases = false;
+            self.job = true;
+        }
+        self
+    }
+
     /// The parent's turn, for a run the parent's agent started.
     fn borrowed(&self) -> Self {
         Self {
@@ -1776,6 +1812,7 @@ impl OpTurn {
             wait_ms: self.wait_ms,
             queue_ms: self.queue_ms,
             urgent: self.urgent,
+            job: self.job,
         }
     }
 
@@ -1817,6 +1854,18 @@ impl OpTurn {
             // The caller's own turn is renewed by each act, or it lapses mid-run (Codex on #263).
             let _ = self.turns.check("screen_capture", &key, now);
             return Ok(());
+        }
+        // Inside a job the turn is never waited for or taken: the job holds it, or it ended and
+        // the objective stops here, behind whoever came next (Codex on #405).
+        if self.job {
+            return if self.turns.renew(&self.id, now) {
+                Ok(())
+            } else {
+                Err(self
+                    .turns
+                    .holder(now)
+                    .map_or_else(|| "nobody: the job ended".to_owned(), |h| h.label))
+            };
         }
         let wait = coordination::acquire(
             &self.turns,
@@ -1961,6 +2010,7 @@ impl LiveTools {
             };
             let asked = crate::mcp::ExecuteArgs {
                 queue_ms: None,
+                job: None,
                 urgent: None,
                 clipboard_secret: Some(self.clipboard_secret),
                 acquisition: None,
@@ -2465,6 +2515,31 @@ fn prepare_with_budget(
     let mut objective = a.objective.trim().to_owned();
     let queue_ms = a.queue_ms;
     let urgent = a.urgent == Some(true);
+    // An application's job (M-80): the objective runs inside the turn the job holds. A job that
+    // ended (left, or five minutes with no objective) is refused here, before anything runs, so
+    // the application learns it lost the desktop instead of taking a new turn unseen.
+    let job = match a.job.as_deref() {
+        None => None,
+        Some(job) => {
+            let holding = coordination::job_identity(job).and_then(|id| {
+                d.turns()
+                    .holder(coordination::Now::real())
+                    .filter(|h| h.id == id)
+            });
+            match holding {
+                Some(holder) => Some(holder),
+                None => {
+                    return Err(refuse(
+                        code::DESKTOP_BUSY,
+                        "this job does not hold the desktop: it was ended, or five minutes passed \
+                         with no objective. Join the queue again (desktop_acquire with app, or \
+                         `motus queue join`); nothing was run"
+                            .into(),
+                    ));
+                }
+            }
+        }
+    };
     if urgent && !matches!(caller, Caller::Local { .. }) {
         return Err(refuse(
             code::INVALID,
@@ -2694,7 +2769,8 @@ fn prepare_with_budget(
         world: LiveTools {
             turn: OpTurn::of(d.turns(), &id)
                 .with_queue(queue_ms)
-                .urgent(urgent),
+                .urgent(urgent)
+                .for_job(job),
             clipboard_secret: limits.clipboard_secret,
             desktop: Arc::clone(d),
             caller: caller.clone(),
@@ -3712,6 +3788,8 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
     Some(crate::mcp::ExecuteArgs {
         // Each hop waits in line no longer than the caller asked (Codex on #297).
         queue_ms: a.queue_ms,
+        // Every hop of the chain runs inside the caller's job (M-80).
+        job: a.job.clone(),
         urgent: a.urgent,
         clipboard_secret: a.clipboard_secret,
         acquisition: None,
@@ -4123,6 +4201,7 @@ pub(crate) async fn motus_mission_submit(
         caller,
         crate::mcp::ExecuteArgs {
             queue_ms: None,
+            job: None,
             urgent: None,
             clipboard_secret: None,
             objective: a.objective,
@@ -4294,6 +4373,7 @@ fn acquisition_submit(
         ("then_objectives", a.then_objectives.is_some()),
         ("then_inputs", a.then_inputs.is_some()),
         ("queue_ms", a.queue_ms.is_some()),
+        ("job", a.job.is_some()),
         ("urgent", a.urgent.is_some()),
     ];
     if let Some((name, _)) = others.iter().find(|(_, given)| *given) {
@@ -6486,6 +6566,10 @@ pub(crate) async fn desktop_acquire(
     caller: &Caller,
     a: AcquireArgs,
 ) -> ToolOutcome {
+    // An application's job (M-80): a turn no session holds, so any caller may ask for one.
+    if let Some(app) = a.app.as_deref() {
+        return job_join(d, app, a.wait_ms).await;
+    }
     if !coordination::can_hold(caller) {
         return ToolOutcome::refused(
             "desktop_acquire",
@@ -6538,12 +6622,98 @@ pub(crate) async fn desktop_acquire(
     }
 }
 
+/// An application joins the line and has a job when the turn is its own (M-80).
+async fn job_join(d: &Arc<Desktop>, app: &str, wait_ms: Option<u64>) -> ToolOutcome {
+    let label = coordination::clean_label(app);
+    if label.is_empty() {
+        return ToolOutcome::refused(
+            "desktop_acquire",
+            code::INVALID,
+            "app is empty: give the name of the application that will use the desktop".into(),
+        );
+    }
+    let job = crate::desktop::new_id();
+    let Some(id) = coordination::job_identity(&job) else {
+        return ToolOutcome::refused(
+            "desktop_acquire",
+            code::INVALID,
+            "no job could be named".into(),
+        );
+    };
+    match coordination::acquire(
+        d.turns(),
+        &id,
+        &label,
+        false,
+        wait_ms.unwrap_or(QUEUE_MS).min(QUEUE_MS),
+        coordination::Now::real,
+    )
+    .await
+    {
+        coordination::Acquired::Granted(grant) => ToolOutcome::of(json!({
+            "action": "desktop_acquire",
+            "status": "acquired",
+            "code": code::OK,
+            "job": job,
+            "label": grant.label,
+            "ticket": grant.ticket,
+            "idle_ms": coordination::IDLE_MS,
+            "instructions": "give this job to every objective of the task (job on \
+                motus_execute, or `motus do --job`), and end it with desktop_release and this \
+                job (`motus queue leave`). It ends by itself after idle_ms with no objective",
+        })),
+        coordination::Acquired::TimedOut => {
+            let mut report = d.turns().view(&id, coordination::Now::real());
+            report["action"] = json!("desktop_acquire");
+            report["status"] = json!("waiting");
+            report["code"] = json!(code::BUSY);
+            report["detail"] = json!(
+                "the desktop is still held by someone else after the wait; this call left the \
+                 line and no job was made. Ask again to join it"
+            );
+            ToolOutcome::of(report)
+        }
+    }
+}
+
+/// An application ends its job: the next in line has the desktop at once (M-80).
+fn job_leave(d: &Arc<Desktop>, job: &str) -> ToolOutcome {
+    let holding = coordination::job_identity(job).filter(|id| {
+        d.turns()
+            .holder(coordination::Now::real())
+            .is_some_and(|h| &h.id == id)
+    });
+    match holding {
+        Some(id) => {
+            d.turns().end_identity(&id);
+            ToolOutcome::of(json!({
+                "action": "desktop_release",
+                "status": "released",
+                "code": code::OK,
+            }))
+        }
+        None => {
+            let mut report = code::refused(
+                "desktop_release",
+                "this job does not hold the desktop: it was already ended, or it ended by \
+                 itself after five minutes with no objective"
+                    .into(),
+            );
+            report["error"] = report["detail"].clone();
+            ToolOutcome::of(report)
+        }
+    }
+}
+
 /// Ends the caller's turn.
 pub(crate) async fn desktop_release(
     d: &Arc<Desktop>,
     caller: &Caller,
     r: ReleaseArgs,
 ) -> ToolOutcome {
+    if let Some(job) = r.job.as_deref() {
+        return job_leave(d, job);
+    }
     if d.turns()
         .release(&caller.rate_key(), &r.lease_id, coordination::Now::real())
     {
@@ -7574,6 +7744,7 @@ mod episode_tests {
             .expect("a runtime");
         let follow = || crate::mcp::ExecuteArgs {
             queue_ms: None,
+            job: None,
             urgent: None,
             clipboard_secret: None,
             acquisition: None,
@@ -10322,6 +10493,10 @@ mod tests {
         assert!(!super::offered_in(Mode::Agent, "mouse_click"));
         assert!(!super::offered_in(Mode::Agent, "keyboard_type_text"));
         assert!(!super::offered_in(Mode::Agent, "mouse_move"));
+        // The line of applications is joined and left in agent mode (BUG-358).
+        assert!(super::offered_in(Mode::Agent, "desktop_acquire"));
+        assert!(super::offered_in(Mode::Agent, "desktop_release"));
+        assert!(super::offered_in(Mode::Agent, "desktop_queue"));
         // Every tool is offered in at least one of the two narrow modes.
         for entry in &TABLE {
             assert!(
@@ -10365,6 +10540,31 @@ mod tests {
             "{}",
             read.report
         );
+    }
+
+    /// BUG-358: in agent mode an application joins and leaves the line; a turn that names no
+    /// application is refused and holds nobody up.
+    #[tokio::test]
+    async fn in_agent_mode_only_an_application_takes_the_turn() {
+        let _lock = testing::state_lock().await;
+        let tools = Tools::new(testing::desktop()).with_mode(crate::config::Mode::Agent);
+        let who = || Caller::local("s", None);
+        for arguments in [json!({ "label": "x" }), json!({ "app": null }), json!({})] {
+            let refused = tools.dispatch("desktop_acquire", arguments, who()).await;
+            assert_eq!(refused.code(), code::TOOL_NOT_ALLOWED, "{}", refused.text());
+        }
+        let joined = tools
+            .dispatch("desktop_acquire", json!({ "app": "legein" }), who())
+            .await;
+        assert_eq!(joined.report["status"], "acquired", "{}", joined.text());
+        let left = tools
+            .dispatch(
+                "desktop_release",
+                json!({ "job": joined.report["job"] }),
+                who(),
+            )
+            .await;
+        assert_eq!(left.report["status"], "released", "{}", left.text());
     }
 
     #[test]
@@ -11122,6 +11322,67 @@ mod tests {
             .dispatch("desktop_release", json!({ "lease_id": lease }), me)
             .await;
         assert_eq!(released.report["status"], "released");
+    }
+
+    /// M-80: an application over HTTP is given a job; a second one waits its time out and is
+    /// told who holds the desktop; the job is ended once, and the second then has its own.
+    #[tokio::test]
+    async fn an_application_joins_with_a_job_and_the_next_has_the_desktop_when_it_leaves() {
+        let _lock = testing::state_lock().await;
+        let tools = testing::tools();
+        let first = tools
+            .dispatch(
+                "desktop_acquire",
+                json!({ "app": "legein" }),
+                local("http-a"),
+            )
+            .await;
+        assert_eq!(first.report["status"], "acquired", "{}", first.text());
+        assert_eq!(first.report["label"], "legein");
+        let job = first.report["job"].as_str().expect("a job").to_owned();
+        let second = tools
+            .dispatch(
+                "desktop_acquire",
+                json!({ "app": "specs", "wait_ms": 0 }),
+                local("http-b"),
+            )
+            .await;
+        assert_eq!(second.report["status"], "waiting", "{}", second.text());
+        assert_eq!(second.report["held_by"]["label"], "legein");
+        assert!(second.report.get("job").is_none(), "{}", second.text());
+        // An objective given a job that holds nothing is refused before anything runs.
+        let lost = tools
+            .dispatch(
+                "motus_execute",
+                json!({ "objective": "x", "job": "0000" }),
+                local("http-b"),
+            )
+            .await;
+        assert_eq!(lost.code(), "desktop_busy", "{}", lost.text());
+        let wrong = tools
+            .dispatch("desktop_release", json!({ "job": "0000" }), local("http-b"))
+            .await;
+        assert!(wrong.is_error);
+        let left = tools
+            .dispatch("desktop_release", json!({ "job": job }), local("http-a"))
+            .await;
+        assert_eq!(left.report["status"], "released", "{}", left.text());
+        let again = tools
+            .dispatch("desktop_release", json!({ "job": job }), local("http-a"))
+            .await;
+        assert!(again.is_error, "a job is ended once");
+        let next = tools
+            .dispatch(
+                "desktop_acquire",
+                json!({ "app": "specs" }),
+                local("http-b"),
+            )
+            .await;
+        assert_eq!(next.report["status"], "acquired", "{}", next.text());
+        let job = next.report["job"].as_str().expect("a job").to_owned();
+        tools
+            .dispatch("desktop_release", json!({ "job": job }), local("http-b"))
+            .await;
     }
 
     // --- one dispatch, two ways in -------------------------------------------------------

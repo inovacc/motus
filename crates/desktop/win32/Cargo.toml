@@ -1,6 +1,6 @@
 [package]
 name = "win32"
-version = "0.4.2"
+version = "0.4.4"
 edition = "2024"
 publish = false
 license = "BSD-3-Clause"

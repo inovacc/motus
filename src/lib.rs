@@ -1167,7 +1167,7 @@ pub fn objective_queued(
 /// How much one objective of `motus do` may spend (BUG-199 c, BUG-191): its tokens and its time.
 /// A value not given is the engine's default (200000 tokens, 180000 ms); the engine keeps it in
 /// its own bounds (1000 to 2000000 tokens, 1000 to 600000 ms).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Budget {
     pub max_tokens: Option<u64>,
     pub timeout_ms: Option<u64>,
@@ -1179,6 +1179,9 @@ pub struct Budget {
     /// read what is behind it (`motus do --navigate`, BUG-272). Kept here with the other options
     /// added after the objective functions took their arguments one by one.
     pub navigate: bool,
+    /// The job `motus queue join` gave (`motus do --job`, M-80): the objective runs inside that
+    /// job's turn of the desktop and leaves it held.
+    pub job: Option<String>,
 }
 
 #[cfg(feature = "server")]
@@ -1277,6 +1280,9 @@ fn with_budget(mut arguments: serde_json::Value, budget: Budget) -> serde_json::
     }
     if budget.navigate {
         arguments["navigate"] = serde_json::json!(true);
+    }
+    if let Some(job) = budget.job {
+        arguments["job"] = serde_json::json!(job);
     }
     arguments
 }
@@ -1498,15 +1504,55 @@ fn utc_day_and_time(ms: u64) -> (String, String) {
 /// receipt (one stored before M-107) gives no line. Counts and sizes, then a line for each file the
 /// objective had saved (BUG-312).
 fn receipt_lines(receipt: &serde_json::Value) -> Vec<String> {
+    receipt_lines_in(receipt, local_offset_minutes())
+}
+
+#[cfg(feature = "server")]
+/// How many minutes this machine's clock is ahead of UTC; `None` where it is not read (in tests, so
+/// that what they expect does not depend on the machine's zone).
+fn local_offset_minutes() -> Option<i32> {
+    #[cfg(all(windows, not(test)))]
+    {
+        Some(win32::local_date_and_offset().1)
+    }
+    #[cfg(not(all(windows, not(test))))]
+    {
+        None
+    }
+}
+
+#[cfg(feature = "server")]
+/// [`receipt_lines`] with the times in the zone `offset` minutes ahead of UTC, told with that offset
+/// (`-03:00`), or in UTC with `Z` when there is none (BUG-334).
+fn receipt_lines_in(receipt: &serde_json::Value, offset: Option<i32>) -> Vec<String> {
     if !receipt.is_object() {
         return Vec::new();
     }
     let number = |key: &str| receipt[key].as_u64().unwrap_or(0);
-    let (day, started) = utc_day_and_time(number("started_unix_ms"));
-    let (_, ended) = utc_day_and_time(number("ended_unix_ms"));
+    let at = |key: &str| {
+        let ms = number(key);
+        match offset {
+            Some(minutes) => {
+                let moved = i64::from(minutes).saturating_mul(60_000);
+                let local =
+                    u64::try_from(i64::try_from(ms).unwrap_or(i64::MAX).saturating_add(moved))
+                        .unwrap_or(0);
+                let (day, time) = utc_day_and_time(local);
+                (day, time.trim_end_matches('Z').to_owned())
+            }
+            None => utc_day_and_time(ms),
+        }
+    };
+    let (day, started) = at("started_unix_ms");
+    let (_, ended) = at("ended_unix_ms");
+    let zone = offset.map_or_else(String::new, |minutes| {
+        let sign = if minutes < 0 { '-' } else { '+' };
+        let minutes = minutes.unsigned_abs();
+        format!(" {sign}{:02}:{:02}", minutes / 60, minutes % 60)
+    });
     let mut lines = vec![
         format!(
-            "started {day} {started} · ended {ended} ({})",
+            "started {day} {started} · ended {ended}{zone} ({})",
             elapsed_text(number("elapsed_ms"))
         ),
         format!(
@@ -1529,6 +1575,95 @@ fn receipt_lines(receipt: &serde_json::Value) -> Vec<String> {
     ];
     let files = receipt["files_saved"].as_array().into_iter().flatten();
     lines.extend(files.filter_map(|file| Some(format!("saved {}", file.as_str()?))));
+    lines
+}
+
+#[cfg(feature = "server")]
+/// `motus queue join` (M-80): the application waits in line for the desktop and is given a job
+/// when the turn is its own. Prints the job alone on the first line, for a caller to keep. Exit
+/// code 0 with a job, 1 when the wait ended first.
+pub fn queue_join(lines: Lines, app: String, wait_ms: Option<u64>) -> Outcome {
+    let mut arguments = serde_json::json!({ "app": app });
+    if let Some(ms) = wait_ms {
+        arguments["wait_ms"] = serde_json::json!(ms);
+    }
+    let answer = engine_call("motus-queue", "desktop_acquire", &arguments)?;
+    match answer["job"].as_str() {
+        Some(job) => {
+            lines(job);
+            lines(&format!(
+                "the desktop is held for {}: give this job to each objective (motus do --job {job}) and end it with motus queue leave {job}; it ends by itself after {} with no objective",
+                answer["label"].as_str().unwrap_or("this application"),
+                elapsed_text(answer["idle_ms"].as_u64().unwrap_or(0))
+            ));
+            Ok(0)
+        }
+        None => {
+            lines(&format!(
+                "no job ({}): {}",
+                answer["code"].as_str().unwrap_or("-"),
+                answer["detail"].as_str().unwrap_or_default()
+            ));
+            for line in queue_lines(&answer) {
+                lines(&line);
+            }
+            Ok(1)
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+/// `motus queue leave` (M-80): ends the job; the next in line has the desktop at once. Exit code 0
+/// when it was ended, 1 when the job did not hold the desktop.
+pub fn queue_leave(lines: Lines, job: String) -> Outcome {
+    let answer = engine_call(
+        "motus-queue",
+        "desktop_release",
+        &serde_json::json!({ "job": job }),
+    )?;
+    let released = answer["status"] == "released";
+    if released {
+        lines("the job is ended; the desktop is free for the next in line");
+    } else {
+        lines(&format!(
+            "refused ({}): {}",
+            answer["code"].as_str().unwrap_or("-"),
+            answer["detail"].as_str().unwrap_or_default()
+        ));
+    }
+    Ok(u8::from(!released))
+}
+
+#[cfg(feature = "server")]
+/// `motus queue list` (M-80): who holds the desktop and who waits, in order.
+pub fn queue_list(lines: Lines) -> Outcome {
+    let answer = engine_call("motus-queue", "desktop_queue", &serde_json::json!({}))?;
+    for line in queue_lines(&answer) {
+        lines(&line);
+    }
+    Ok(0)
+}
+
+#[cfg(feature = "server")]
+/// The desktop's turn as lines: the holder and since when, then each one waiting with its place.
+fn queue_lines(view: &serde_json::Value) -> Vec<String> {
+    let mut lines = vec![match view["held_by"]["label"].as_str() {
+        Some(label) => {
+            let (day, time) =
+                utc_day_and_time(view["held_by"]["since_unix_ms"].as_u64().unwrap_or(0));
+            format!("held by {label} since {day} {time}")
+        }
+        None => "nobody holds the desktop".to_owned(),
+    }];
+    let waiting = view["queue"].as_array().into_iter().flatten();
+    lines.extend(waiting.map(|w| {
+        format!(
+            "{}. {}{}",
+            w["position"].as_u64().unwrap_or(0),
+            w["label"].as_str().unwrap_or("-"),
+            if w["urgent"] == true { " (urgent)" } else { "" }
+        )
+    }));
     lines
 }
 
@@ -2781,6 +2916,38 @@ mod operation_tests {
             super::utc_day_and_time(951_868_799_999),
             ("2000-02-29".to_owned(), "23:59:59Z".to_owned())
         );
+        // BUG-334: with the machine's offset the times are local and say so.
+        assert_eq!(
+            super::receipt_lines_in(&answer["receipt"], Some(-180))[0],
+            "started 2026-12-22 15:03:11 · ended 15:03:44 -03:00 (33 s)"
+        );
+        assert_eq!(
+            super::receipt_lines_in(&serde_json::json!({ "started_unix_ms": 0 }), Some(330))[0],
+            "started 1970-01-01 05:30:00 · ended 05:30:00 +05:30 (0 ms)"
+        );
+        assert!(
+            super::receipt_lines_in(&serde_json::json!({}), Some(-180))[0]
+                .starts_with("started 1970-01-01 00:00:00")
+        );
+        // M-80: the turn as lines.
+        assert_eq!(
+            super::queue_lines(&serde_json::json!({})),
+            ["nobody holds the desktop"]
+        );
+        assert_eq!(
+            super::queue_lines(&serde_json::json!({
+                "held_by": { "label": "legein", "since_unix_ms": 1_797_962_591_250_u64 },
+                "queue": [
+                    { "position": 1, "label": "specs", "urgent": false },
+                    { "position": 2, "label": "web2api", "urgent": true },
+                ],
+            })),
+            [
+                "held by legein since 2026-12-22 18:03:11Z",
+                "1. specs",
+                "2. web2api (urgent)",
+            ]
+        );
         // The largest time is written, not a panic.
         assert!(super::utc_day_and_time(u64::MAX).1.ends_with('Z'));
         // A receipt with nothing in it prints zeros.
@@ -3050,9 +3217,11 @@ mod tests {
                 max_steps: Some(40),
                 urgent: true,
                 navigate: true,
+                job: Some("0a1b".into()),
             },
         );
         let args: crate::mcp::ExecuteArgs = serde_json::from_value(given).unwrap();
+        assert_eq!(args.job.as_deref(), Some("0a1b"));
         // Read-only stays read-only: navigate is sent beside it (BUG-272).
         assert_eq!(args.navigate, Some(true));
         assert_eq!(args.allow_mutations, Some(false));

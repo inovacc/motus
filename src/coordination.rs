@@ -46,6 +46,15 @@ pub fn stdio_pid(id: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// The identity of an application's job in the turn table (M-80): a turn that several objectives
+/// run inside, one after another, and that ends when the application says so. `None` for a name
+/// that is not one Motus gave (1 to 64 letters and digits).
+pub fn job_identity(job: &str) -> Option<String> {
+    let known =
+        !job.is_empty() && job.len() <= 64 && job.bytes().all(|b| b.is_ascii_alphanumeric());
+    known.then(|| format!("job:{job}"))
+}
+
 /// The two clocks of one moment: the monotonic tick (lease expiry) and the wall clock (what is
 /// shown to people).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,6 +390,26 @@ impl Turns {
         verdict
     }
 
+    /// Renews `id`'s turn when `id` holds it, and says whether it does. Never joins the line and
+    /// never takes a turn: for an objective inside a job, which runs only while its job holds the
+    /// desktop (M-80; Codex on #405).
+    pub fn renew(&self, id: &str, now: Now) -> bool {
+        let mut state = self.lock();
+        let expired = state.expire(now, self.idle_ms, &*self.gone);
+        let mine = match state.owner.as_mut().filter(|o| o.id == id) {
+            Some(owner) => {
+                owner.last_seen_ms = now.tick_ms;
+                true
+            }
+            None => false,
+        };
+        drop(state);
+        if expired {
+            self.changed.notify_waiters();
+        }
+        mine
+    }
+
     /// Who holds the turn now.
     pub fn holder(&self, now: Now) -> Option<Holder> {
         let mut state = self.lock();
@@ -559,6 +588,41 @@ mod tests {
 
     fn holder_of(turns: &Turns, ms: u64) -> Option<String> {
         turns.holder(at(ms)).map(|h| h.id)
+    }
+
+    /// M-80: a job holds the turn across two objectives; another application waits the whole
+    /// time and has the turn the moment the job is ended.
+    #[test]
+    fn a_job_keeps_the_turn_between_its_objectives_and_the_next_starts_when_it_leaves() {
+        let turns = Turns::new();
+        let job = job_identity("0a1b2c").expect("a job");
+        assert_eq!(job, "job:0a1b2c");
+        for wrong in ["", "a b", "a:b", "../x", &"a".repeat(65)] {
+            assert_eq!(job_identity(wrong), None, "{wrong}");
+        }
+        // The application joins: the turn is its job's.
+        let first = granted(turns.try_take(&job, "legein", at(0)));
+        // Its first objective runs under the job and gives nothing back at its end; the second
+        // finds the same turn.
+        assert_eq!(granted(turns.try_take(&job, "legein", at(1_000))), first);
+        // Another application asks meanwhile, and between the two objectives: it waits.
+        assert!(matches!(
+            turns.try_take("job:9z", "specs", at(2_000)),
+            Take::Waiting { position: 1, .. }
+        ));
+        assert_eq!(granted(turns.try_take(&job, "legein", at(3_000))), first);
+        assert_eq!(holder_of(&turns, 3_500).as_deref(), Some(job.as_str()));
+        // The first leaves: the second has the turn at its next look.
+        turns.end_identity(&job);
+        let second = granted(turns.try_take("job:9z", "specs", at(4_000)));
+        assert_ne!(second.lease_id, first.lease_id);
+        assert_eq!(holder_of(&turns, 4_000).as_deref(), Some("job:9z"));
+        // An objective of the ended job renews nothing and takes nothing; the holder's does.
+        assert!(!turns.renew(&job, at(4_000)));
+        assert!(turns.renew("job:9z", at(4_000)));
+        assert_eq!(holder_of(&turns, 4_000).as_deref(), Some("job:9z"));
+        // A job nobody uses for the idle limit ends by itself.
+        assert_eq!(holder_of(&turns, 4_000 + IDLE_MS), None);
     }
 
     #[test]

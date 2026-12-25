@@ -267,6 +267,16 @@ fn parse_with(text: &str, layout: &dyn Fn(char) -> Option<u16>) -> Result<Combo,
                 .into(),
         );
     }
+    // A modifier pressed alone is a key, as a person presses it (BUG-349).
+    if mods.is_empty()
+        && let Some((vk, name)) = modifier(last)
+    {
+        return Ok(Combo {
+            modifiers: Vec::new(),
+            key: vk,
+            label: name.into(),
+        });
+    }
     let mut modifiers = Vec::new();
     let mut label = Vec::new();
     for m in mods {
@@ -292,7 +302,7 @@ fn parse_with(text: &str, layout: &dyn Fn(char) -> Option<u16>) -> Result<Combo,
             return Err(format!(
                 "'{last}' is not a key Motus knows (letters, digits, f1-f24, enter, tab, esc, \
                  space, backspace, delete, insert, home, end, pageup, pagedown, arrows, menu, \
-                 or one punctuation character this keyboard layout types without shift)"
+                 ctrl, shift or alt alone, or one punctuation character this keyboard layout types without shift)"
             ));
         }
     };
@@ -501,6 +511,9 @@ mod tests {
         assert!(seq("alt", &["ctrl+tab"]).is_err());
         assert!(seq("alt", &["win+tab"]).is_err());
         assert!(seq("alt", &["tab+tab"]).is_err());
+        // A modifier alone is a key by itself only (BUG-349), never a tap under a held one (Codex).
+        assert!(seq("ctrl", &["shift"]).is_err());
+        assert!(seq("alt", &["ctrl"]).is_err());
     }
 
     #[test]
@@ -628,5 +641,12 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad:?} should be refused");
         }
         assert!(parse("win+r").is_err_and(|e| e.contains("Windows key")));
+        // BUG-349: a modifier alone is a key; two of them with no key are still refused.
+        for (alone, vk) in [("shift", VK_SHIFT), ("Ctrl", VK_CONTROL), ("alt", VK_MENU)] {
+            let c = parse(alone).expect("a modifier alone");
+            assert!(c.modifiers.is_empty(), "{alone}");
+            assert_eq!(c.key, vk, "{alone}");
+        }
+        assert_eq!(parse("control").map(|c| c.label), Ok("ctrl".to_owned()));
     }
 }

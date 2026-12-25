@@ -110,6 +110,7 @@ fn main() -> ExitCode {
             timeout_ms,
             max_steps,
             urgent,
+            job,
         } => motus::objective_budgeted(
             out,
             objective,
@@ -126,8 +127,14 @@ fn main() -> ExitCode {
                 max_steps,
                 urgent,
                 navigate,
+                job,
             },
         ),
+        Command::Queue { action } => match action {
+            commands::QueueAction::Join { app, wait_ms } => motus::queue_join(out, app, wait_ms),
+            commands::QueueAction::Leave { job } => motus::queue_leave(out, job),
+            commands::QueueAction::List => motus::queue_list(out),
+        },
         Command::Quiz { action: None } => motus::quiz(out),
         Command::Quiz {
             action: Some(commands::QuizAction::Answer { choice }),

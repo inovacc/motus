@@ -543,6 +543,7 @@ mod tests {
             .expect("a runtime");
         let arguments = crate::mcp::ExecuteArgs {
             queue_ms: None,
+            job: None,
             urgent: None,
             clipboard_secret: None,
             acquisition: None,
@@ -1361,6 +1362,7 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
         shot("51-before-the-objective");
         let arguments = crate::mcp::ExecuteArgs {
             queue_ms: None,
+            job: None,
             urgent: None,
             clipboard_secret: None,
             acquisition: None,
@@ -1524,6 +1526,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
         shot("61-before-the-objective-form");
         let arguments = crate::mcp::ExecuteArgs {
             queue_ms: None,
+            job: None,
             urgent: None,
             clipboard_secret: None,
             acquisition: None,
@@ -1748,6 +1751,7 @@ navigate: None,
         shot("81-before-the-chain");
         let arguments = crate::mcp::ExecuteArgs {
             queue_ms: None,
+            job: None,
             urgent: None,
             clipboard_secret: None,
             acquisition: None,

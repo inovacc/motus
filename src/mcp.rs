@@ -52,7 +52,10 @@ clipboard_history and clipboard_paste work with text through the clipboard, with
 kept in memory only. Call desktop_acquire before using the desktop \
 and desktop_release after: while another caller holds the turn your desktop tools are refused \
 with desktop_busy. A turn needs a stdio session: over HTTP every request is a new caller, so \
-desktop_acquire is refused there and an HTTP caller works without a turn.";
+desktop_acquire is refused there and an HTTP caller works without a turn. An application that \
+gives several objectives one after another calls desktop_acquire with app instead (any caller, \
+and the only form in agent mode): it waits in line and is given a job; give that job to each \
+motus_execute, and end it with desktop_release and that job.";
 
 /// One MCP session. `session` names it in the step history and in its rate-limit bucket:
 /// `stdio`, or `http:` and 8 hex digits for each HTTP session.
@@ -537,6 +540,11 @@ pub struct ExecuteArgs {
     /// when the person is waiting for the answer. Default false (BUG-203).
     #[serde(default)]
     pub urgent: Option<bool>,
+    /// The job desktop_acquire gave with app (BACKLOG M-80): this objective runs inside that
+    /// job's turn of the desktop, without waiting in line again, and leaves the turn held at
+    /// its end. A job that no longer holds the desktop is refused; nothing is run.
+    #[serde(default)]
+    pub job: Option<String>,
 }
 
 /// Versioned high-level mission contract. This adapts to the existing bounded objective runner;
@@ -898,19 +906,34 @@ pub struct TopmostArgs {
     pub idempotency_key: Option<String>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct AcquireArgs {
     /// A short name for who is using the desktop, shown to the others in desktop_queue and in
     /// their refusals (at most 48 characters).
     pub label: Option<String>,
     /// The same as `label`, under the name earlier versions used.
     pub repository: Option<String>,
+    /// An application's job (BACKLOG M-80): the name of the application that will run several
+    /// objectives one after another. Given, the answer carries `job`: a turn that no session
+    /// holds and that every objective given that job runs inside (job on motus_execute,
+    /// `motus do --job`), until desktop_release with that job, or five minutes with no objective.
+    /// Any caller may ask for one. At most 48 characters.
+    #[serde(default)]
+    pub app: Option<String>,
+    /// With app: the most milliseconds to wait in line, 0 to 960000. Default 960000.
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ReleaseArgs {
-    /// The lease_id returned by desktop_acquire.
+    /// The lease_id returned by desktop_acquire. Not needed with job.
+    #[serde(default)]
     pub lease_id: String,
+    /// The job returned by desktop_acquire with app: ends that job, and the next in line has
+    /// the desktop at once (BACKLOG M-80).
+    #[serde(default)]
+    pub job: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -2099,20 +2122,27 @@ impl MotusMcp {
         holds the turn. Call it before using the desktop and desktop_release when done: while \
         one caller holds the turn, the desktop tools of every other caller are refused with \
         desktop_busy. label names you to the others. Needs a stdio session. A turn ends after \
-        five minutes without a request from its holder."
+        five minutes without a request from its holder. With app instead of label: a job, for \
+        an application that runs several objectives one after another; the answer carries job, \
+        every objective given that job runs inside the same turn, and desktop_release with \
+        that job ends it. In agent mode app is required."
     )]
     async fn desktop_acquire(&self, Parameters(a): Parameters<AcquireArgs>) -> String {
+        let policy_args = serde_json::to_value(&a).expect("tool arguments are JSON values");
         self.tools
-            .gated("desktop_acquire", &self.caller(), |d, c| async move {
-                tools::desktop_acquire(&d, &c, a).await
-            })
+            .gated_call(
+                "desktop_acquire",
+                &policy_args,
+                &self.caller(),
+                |d, c| async move { tools::desktop_acquire(&d, &c, a).await },
+            )
             .await
             .text()
     }
 
     #[tool(
         description = "End this session's turn of the desktop and let the next in the queue \
-        proceed. A wrong lease_id is refused and changes nothing."
+        proceed. A wrong lease_id is refused and changes nothing. With job: ends that job."
     )]
     async fn desktop_release(&self, Parameters(r): Parameters<ReleaseArgs>) -> String {
         self.tools

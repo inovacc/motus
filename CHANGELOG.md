@@ -21,6 +21,20 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.4 - 2026-12-24
+
+- `motus queue join` and `motus queue leave` are answered by a Motus in agent mode: the turn of the desktop was offered only in the tools and hybrid modes, so the line of applications of 0.4.3 could not be joined on a machine in agent mode. In agent mode the turn is given only to a named application (BUG-358).
+
+## 0.4.3 - 2026-12-24
+
+- An objective whose text refuses a new window ("do not open a new window", "sin abrir una ventana nueva") is no longer held to one: its keys go to the window in front (BUG-338).
+- A modifier pressed alone (`shift`, `ctrl`, `alt`) is a key (BUG-349).
+- The receipt of a run gives its times in this machine's time, with the offset (`-03:00`) (BUG-334).
+- `finish` takes `not_confirmed`: what was carried out and no reading confirmed is told, and is not a failure (BUG-330).
+- The test of a program that does not end in time allows a loaded machine its seconds (BUG-337).
+- A click on a place that is already covered is refused before the pointer travels there (BUG-350).
+- The line of applications (M-80): `motus queue join --app <name>` waits for the desktop and prints a job; every `motus do --job <job>` runs inside it, one after another, and no other application gets the desktop in between; `motus queue leave <job>` ends it and the next in line starts; `motus queue list` shows who holds and who waits. Over MCP: `desktop_acquire` with `app`, `job` on `motus_execute`, `desktop_release` with `job`. A job ends by itself after five minutes with no objective.
+
 ## 0.4.2 - 2026-12-24
 
 - The pictures of acts are kept again: a picture an objective saved in the evidence folder under its own name no longer counts among the last fifty, where it pushed every picture of an act out at once (BUG-346).

@@ -9,18 +9,18 @@ use std::process::{Command, Stdio};
 /// Deviation: the original had a branch for other systems (`pkill`, `kill`); Motus is Windows
 /// only, so it is not ported.
 pub fn kill_tree(pid: u32) -> std::io::Result<()> {
-    let status = Command::new("taskkill")
+    let out = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    if status.success() {
+        .output()?;
+    if out.status.success() {
         Ok(())
     } else {
         Err(std::io::Error::other(format!(
-            "taskkill /PID {pid} /T exited with {:?}",
-            status.code()
+            "taskkill /PID {pid} /T exited with {:?}: {} {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
         )))
     }
 }
