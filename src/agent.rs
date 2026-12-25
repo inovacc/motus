@@ -5576,13 +5576,13 @@ const SHORT_UNTIL_USED: [(&str, &str); 10] = [
     (
         "screen_read_back",
         "Read a long list (a chat, a mail list, a log) back to its beginning, above the view. x, y: \
-         a point of the screen inside the list.",
+         a point of the screen inside the list (from a screen_text line), not on its header or a button.",
     ),
     (
         "screen_save",
         "Save a picture of a window, or of the whole screen with screen true, to a new .png file \
          (path, absolute) when the objective asks to keep one. An existing file is never replaced; the \
-         picture goes to no model.",
+         picture goes to no model. grid only when the objective asks for the grid.",
     ),
     (
         "program_start",
