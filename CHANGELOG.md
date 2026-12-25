@@ -23,7 +23,7 @@ uploaded. `motus --version` prints the number.
 
 ## 0.4.6 - 2026-12-25
 
-- A request to the model carries short definitions of ten tools seldom used, and the whole one from the first use of each: the definitions were most of what a request carried (BUG-353).
+- A request to the model carries short definitions of fourteen tools, and the whole one from the first use of each: the definitions were most of what a request carried (BUG-353).
 
 ## 0.4.5 - 2026-12-24
 
