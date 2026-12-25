@@ -33,14 +33,38 @@ fn normalize(s: &str) -> Vec<char> {
         .collect()
 }
 
-pub fn check(before: &str, after: &str, typed: &str) -> Verdict {
+/// Both readings with their line endings alike, and the line break both end with left out.
+fn readings(before: &str, after: &str) -> (Vec<char>, Vec<char>) {
     let mut b = normalize(before);
     let mut a = normalize(after);
-    let t = normalize(typed);
     if b.last() == Some(&'\n') && a.last() == Some(&'\n') {
         b.pop();
         a.pop();
     }
+    (b, a)
+}
+
+/// How a field that is a [`Verdict::Mismatch`] differs from what it held plus what was typed
+/// (BUG-013), by counts only and never the text: the kind tells an editor that added a bracket
+/// from a lost character and from keys that went elsewhere.
+pub fn difference(before: &str, after: &str, typed: &str) -> String {
+    let (b, a) = readings(before, after);
+    let expected = b.len().saturating_add(normalize(typed).len());
+    if a == b {
+        return "the field is as it was before".into();
+    }
+    let by = a.len().abs_diff(expected);
+    let characters = if by == 1 { "character" } else { "characters" };
+    match a.len().cmp(&expected) {
+        std::cmp::Ordering::Greater => format!("{by} more {characters} than expected"),
+        std::cmp::Ordering::Less => format!("{by} fewer {characters} than expected"),
+        std::cmp::Ordering::Equal => "as many characters as expected, some different".into(),
+    }
+}
+
+pub fn check(before: &str, after: &str, typed: &str) -> Verdict {
+    let (b, a) = readings(before, after);
+    let t = normalize(typed);
     if !b.is_empty() && a != b && a.strip_suffix(&['\n']).unwrap_or(&a) == t {
         return Verdict::Replaced;
     }
@@ -65,6 +89,26 @@ pub fn check(before: &str, after: &str, typed: &str) -> Verdict {
     } else {
         Verdict::Mismatch
     }
+}
+
+/// [`difference`] from the two readings of one field. The value is told before the text range,
+/// which can be something else than what the field holds (BUG-140), unless the value is as it was
+/// and the range is not: then the range is the one that saw the typing.
+pub fn difference_of(
+    text: Option<(&str, &str)>,
+    value: Option<(&str, &str)>,
+    typed: &str,
+) -> Option<String> {
+    let changed = |reading: &(&str, &str)| {
+        let (b, a) = readings(reading.0, reading.1);
+        a != b
+    };
+    value
+        .filter(changed)
+        .or(text.filter(changed))
+        .or(value)
+        .or(text)
+        .map(|(before, after)| difference(before, after, typed))
 }
 
 /// The verdict from two readings of one field, each a (before, after) pair: its text (UIA's
@@ -229,6 +273,52 @@ pub fn await_console<'a, E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BUG-013: a field that does not hold what was typed says how it differs, by counts.
+    #[test]
+    fn a_mismatch_says_its_kind_of_difference_and_never_the_text() {
+        for (before, after, typed, said) in [
+            // An editor closed the bracket itself.
+            ("", "f()", "f(", "1 more character than expected"),
+            ("ab", "abcdeXY", "cde", "2 more characters than expected"),
+            ("", "hell", "hello", "1 fewer character than expected"),
+            ("ab", "abc", "cde", "2 fewer characters than expected"),
+            (
+                "",
+                "hellO",
+                "hello",
+                "as many characters as expected, some different",
+            ),
+            ("ab", "ab", "cde", "the field is as it was before"),
+            ("", "", "x", "the field is as it was before"),
+            // The line break a rich edit ends with, and its line endings, are not a difference.
+            ("\r", "f()\r", "f(", "1 more character than expected"),
+            ("a\r\nb", "a\nbcX", "c", "1 more character than expected"),
+        ] {
+            assert_eq!(check(before, after, typed), Verdict::Mismatch, "{said}");
+            assert_eq!(difference(before, after, typed), said);
+        }
+        // Text range and value apart: the value, unless only the range saw the typing.
+        let (more, fewer) = (("", "f()"), ("", "f"));
+        let said = |text, value| difference_of(text, value, "f(");
+        assert_eq!(
+            said(Some(fewer), Some(more)).as_deref(),
+            Some("1 more character than expected")
+        );
+        assert_eq!(
+            said(Some(fewer), Some(("", ""))).as_deref(),
+            Some("1 fewer character than expected")
+        );
+        assert_eq!(
+            said(Some(("x", "x")), Some(more)).as_deref(),
+            Some("1 more character than expected")
+        );
+        assert_eq!(
+            said(Some(fewer), None).as_deref(),
+            Some("1 fewer character than expected")
+        );
+        assert_eq!(said(None, None), None);
+    }
 
     /// BUG-192: on 2026-12-23 a terminal showed 12 of 14 characters 1.2 s after the keys, and the Enter
     /// that followed was refused. A line still being drawn is waited for; one that stays cut is not.

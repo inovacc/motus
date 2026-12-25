@@ -477,6 +477,10 @@ pub struct Report {
     /// controls without a text pattern). For pointer actions, and anything not completed:
     /// `required`, meaning the agent captures the screen to confirm the effect.
     pub verification: &'static str,
+    /// For a `mismatch`: how the field differs from what was expected, by counts, never the text
+    /// (BUG-013).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_difference: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub final_position: Option<[i32; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2162,16 +2166,17 @@ impl Desktop {
         } else {
             detail
         };
-        let (verification, console) = if status == Status::Completed {
+        let (verification, console, verification_difference) = if status == Status::Completed {
             read_back(field.as_ref(), text)
         } else {
-            ("required", None)
+            ("required", None, None)
         };
         Report {
             chars_typed: Some(typed),
             chars_total: Some(total),
             interrupted,
             verification,
+            verification_difference,
             field: field.as_ref().map(FieldReport::of),
             layout: Some(layout.id),
             typos_corrected: Some(plan.typos),
@@ -2340,8 +2345,9 @@ fn focus_moved_detail(
 fn read_back(
     before: Option<&uia::Focused>,
     typed: &str,
-) -> (&'static str, Option<verify::ConsoleCounts>) {
-    const NOT_AVAILABLE: (&str, Option<verify::ConsoleCounts>) = ("not_available", None);
+) -> (&'static str, Option<verify::ConsoleCounts>, Option<String>) {
+    const NOT_AVAILABLE: (&str, Option<verify::ConsoleCounts>, Option<String>) =
+        ("not_available", None, None);
     let Some(before) = before else {
         return NOT_AVAILABLE;
     };
@@ -2371,11 +2377,12 @@ fn read_back(
                 .ok_or("not_available")
         });
         return match waited {
-            Ok((verdict, counts)) => (verdict.label(), counts),
-            Err(why) => (why, None),
+            Ok((verdict, counts)) => (verdict.label(), counts, None),
+            Err(why) => (why, None, None),
         };
     }
     let mut verdict = verify::Verdict::Mismatch;
+    let mut difference = None;
     for attempt in 0..5 {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(60));
@@ -2384,22 +2391,22 @@ fn read_back(
             return NOT_AVAILABLE;
         };
         if now.pid != before.pid || now.class != before.class {
-            return ("focus_moved", None);
+            return ("focus_moved", None, None);
         }
         // Both readings: the text range, and the value a map counts (BUG-140).
-        let Some(v) = verify::check_readings(
-            before.text.as_deref().zip(now.text.as_deref()),
-            before.value.as_deref().zip(now.value.as_deref()),
-            typed,
-        ) else {
+        let by_text = before.text.as_deref().zip(now.text.as_deref());
+        let by_value = before.value.as_deref().zip(now.value.as_deref());
+        let Some(v) = verify::check_readings(by_text, by_value, typed) else {
             return NOT_AVAILABLE;
         };
         verdict = v;
         if verdict != verify::Verdict::Mismatch {
+            difference = None;
             break;
         }
+        difference = verify::difference_of(by_text, by_value, typed);
     }
-    (verdict.label(), None)
+    (verdict.label(), None, difference)
 }
 
 /// What Motus knows about the field text went to; never its content.
@@ -3079,6 +3086,7 @@ fn blank(
         code: crate::code::for_status(status),
         interrupted: false,
         verification: "required",
+        verification_difference: None,
         final_position: None,
         chars_typed: None,
         chars_total: None,
