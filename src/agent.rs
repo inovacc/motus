@@ -5556,6 +5556,79 @@ fn offered_within(brief: &Brief, limits: &Limits) -> Vec<Value> {
     tools
 }
 
+/// The tools seldom used, each with the short definition a request carries until the run has used
+/// it: what it is for and what tells it from the others. The whole definitions were 61 % of what
+/// 797 recorded requests carried (BUG-353).
+const SHORT_UNTIL_USED: [(&str, &str); 10] = [
+    (
+        "windows_set_state",
+        "Minimize, maximize or restore a window without the pointer.",
+    ),
+    (
+        "windows_move",
+        "Set a window's outer size and place, in pixels, without the pointer; omit what stays.",
+    ),
+    (
+        "windows_close",
+        "Close a window as its close button would, without the pointer. A browser window is refused.",
+    ),
+    (
+        "screen_read_back",
+        "Read a long list (a chat, a mail list, a log) back to its beginning, above the view. x, y: \
+         a point of the screen inside the list.",
+    ),
+    (
+        "screen_save",
+        "Save a picture of a window, or of the whole screen with screen true, to a new .png file \
+         (path, absolute) when the objective asks to keep one. It goes to no model.",
+    ),
+    (
+        "program_start",
+        "Open a TERMINAL, and nothing but a terminal, in a window of its own. Any other program is \
+         opened from Start: press ctrl+esc, type its name, press enter.",
+    ),
+    (
+        "control_drag",
+        "Drag with the left button from the middle of one control of a map to the middle of another.",
+    ),
+    (
+        "pointer_move",
+        "Move the pointer, pressing nothing: over a control of the map (window_id and selector), a \
+         cell screen_ask named, or a place in thousandths from the left and the top.",
+    ),
+    (
+        "screen_find",
+        "Find two or more things of one window that no map holds, in ONE picture; then click each \
+         with control_click, window_id and item (its number). items: each in a few words.",
+    ),
+    (
+        "browser_go",
+        "In a browser window, open an address, or go back or forward: to is an http:// or https:// \
+         address, or exactly back or forward.",
+    ),
+];
+
+/// `tools` as a request carries them: those of [`SHORT_UNTIL_USED`] the run has no step of are told
+/// short, with their parameters' names, kinds and limits and no words on each.
+fn told_short(mut tools: Vec<Value>, steps: &[Value]) -> Vec<Value> {
+    for tool in &mut tools {
+        let name = tool["function"]["name"].as_str().unwrap_or_default();
+        let Some((_, short)) = SHORT_UNTIL_USED.iter().find(|(of, _)| *of == name) else {
+            continue;
+        };
+        if steps.iter().any(|step| step["tool"] == name) {
+            continue;
+        }
+        tool["function"]["description"] = json!(short);
+        if let Some(properties) = tool["function"]["parameters"]["properties"].as_object_mut() {
+            for property in properties.values_mut().filter_map(Value::as_object_mut) {
+                property.remove("description");
+            }
+        }
+    }
+    tools
+}
+
 /// [`run`] as the agent `brief` describes.
 #[expect(
     clippy::too_many_arguments,
@@ -5817,7 +5890,7 @@ pub async fn run_as<M: Model, W: World>(
             .ask(
                 format!("{operation}-{calls}"),
                 messages.clone(),
-                offered_within(brief, &limits),
+                told_short(offered_within(brief, &limits), &state.steps),
             )
             .await;
         model_ms += asked_at.elapsed().as_millis();
@@ -11536,6 +11609,53 @@ mod tests {
         );
         println!("tools in a request: {all} characters, for a reading {some}");
         assert!(some < all);
+    }
+
+    /// BUG-353: a tool seldom used is told short until the run has a step of it, with every
+    /// parameter, its kind and what is required; no other tool changes.
+    #[test]
+    fn a_tool_seldom_used_is_told_short_until_it_is_used() {
+        let brief = Brief {
+            tools: Some(crate::agents::DESKTOP_TOOLS.map(String::from).to_vec()),
+            ..Brief::default()
+        };
+        let whole = brief.offered();
+        let short = super::told_short(whole.clone(), &[]);
+        let name = |tool: &Value| tool["function"]["name"].as_str().unwrap().to_owned();
+        let of =
+            |tools: &[Value], named: &str| tools.iter().find(|t| name(t) == named).unwrap().clone();
+        assert_eq!(whole.len(), short.len());
+        for (named, _) in super::SHORT_UNTIL_USED {
+            let (was, is) = (of(&whole, named), of(&short, named));
+            let size = |tool: &Value| tool.to_string().len();
+            assert!(size(&is) < size(&was), "{named}");
+            let (was, is) = (
+                &was["function"]["parameters"],
+                &is["function"]["parameters"],
+            );
+            assert_eq!(was["required"], is["required"], "{named}");
+            for (key, property) in was["properties"].as_object().unwrap() {
+                let mut bare = property.clone();
+                bare.as_object_mut().unwrap().remove("description");
+                assert_eq!(is["properties"][key], bare, "{named}.{key}");
+            }
+        }
+        for tool in &whole {
+            let seldom = super::SHORT_UNTIL_USED
+                .iter()
+                .any(|(of, _)| *of == name(tool));
+            assert!(seldom || of(&short, &name(tool)) == *tool, "{tool}");
+        }
+        let used = super::told_short(whole.clone(), &[json!({ "tool": "screen_find" })]);
+        assert_eq!(of(&used, "screen_find"), of(&whole, "screen_find"));
+        assert_eq!(of(&used, "browser_go"), of(&short, "browser_go"));
+        let size = |tools: &[Value]| json!(tools).to_string().len();
+        println!(
+            "tools in a request: {} characters, short {}",
+            size(&whole),
+            size(&short)
+        );
+        assert!(size(&short) * 4 < size(&whole) * 3);
     }
 
     /// BUG-161: a run cut at a limit returns what its readings showed, marked incomplete; the

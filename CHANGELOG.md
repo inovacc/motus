@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.6 - 2026-12-25
+
+- A request to the model carries short definitions of ten tools seldom used, and the whole one from the first use of each: the definitions were most of what a request carried (BUG-353).
+
 ## 0.4.5 - 2026-12-24
 
 - When a text field does not hold what was typed, the answer and `motus operations show` say how it differs, by counts and never the text: more characters, fewer, as many with some different, or as it was before (BUG-013).
