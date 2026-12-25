@@ -167,7 +167,7 @@ How the proofs below are run and read.
 | 2.2 | - | - | - | already built |
 | 2.3 | - | - | - | already built |
 | 2.4 | - | - | - | already built |
-| 2.5 | - | - | - | open |
+| 2.5 | - | - | - | already built (read 2026-12-24: a request that answers ok drops its earlier refusals, `src/agent.rs`) |
 
 **Amendments to wave 2**
 
@@ -192,7 +192,7 @@ How the proofs below are run and read.
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
 | 3.1 | not run (needs the platform key in P and the operator's go) | `a_key_press_names_the_window_the_objective_put_in_front` failed with the window not passed, then passed; `a_key_press_refused_for_the_front_names_both_windows_and_no_title` | not run | built |
-| 3.2 | - | - | - | open |
+| 3.2 | - | - | - | addressed another way in #166 (read 2026-12-24): the typing answer says when the focused control is not a text field; the typing is not refused before the first key |
 
 **Amendments to wave 3**
 
@@ -217,7 +217,7 @@ How the proofs below are run and read.
 
 | Item | Before | Test (seen failing) | Proof | State |
 |---|---|---|---|---|
-| 4.1 | - | - | - | open |
+| 4.1 | the step said `mismatch` and nothing else | `a_mismatch_says_its_kind_of_difference_and_never_the_text`, `a_typing_step_prints_how_the_field_differed` (not seen failing) | 0.4.5 installed, 2026-12-25: 9 characters typed in Character Map's "Go to Unicode", which holds 4: the answer and the stored step say `5 fewer characters than expected` (operation ef2043ad…). `operations show` not read there: that database has a newer schema (BUG-339) | built, #406 |
 | 4.2 | - | - | - | open |
 | 4.3 | - | - | - | open |
 
