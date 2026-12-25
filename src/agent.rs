@@ -5570,7 +5570,8 @@ const SHORT_UNTIL_USED: [(&str, &str); 10] = [
     ),
     (
         "windows_close",
-        "Close a window as its close button would, without the pointer. A browser window is refused.",
+        "Close a window as its close button would, without the pointer. Refused for a browser window and \
+         for a Windows Terminal window program_start did not open: they hold the person's tabs.",
     ),
     (
         "screen_read_back",
@@ -5580,7 +5581,8 @@ const SHORT_UNTIL_USED: [(&str, &str); 10] = [
     (
         "screen_save",
         "Save a picture of a window, or of the whole screen with screen true, to a new .png file \
-         (path, absolute) when the objective asks to keep one. It goes to no model.",
+         (path, absolute) when the objective asks to keep one. An existing file is never replaced; the \
+         picture goes to no model.",
     ),
     (
         "program_start",
@@ -5604,7 +5606,8 @@ const SHORT_UNTIL_USED: [(&str, &str); 10] = [
     (
         "browser_go",
         "In a browser window, open an address, or go back or forward: to is an http:// or https:// \
-         address, or exactly back or forward.",
+         address, a file as file:///C:/path when the objective may change things, or exactly back or \
+         forward.",
     ),
 ];
 
@@ -11625,6 +11628,17 @@ mod tests {
         let of =
             |tools: &[Value], named: &str| tools.iter().find(|t| name(t) == named).unwrap().clone();
         assert_eq!(whole.len(), short.len());
+        // What each refuses is said before the first call, not only after it.
+        for (named, says) in [
+            ("windows_close", "browser window"),
+            ("windows_close", "Windows Terminal"),
+            ("screen_save", "never replaced"),
+            ("program_start", "nothing but a terminal"),
+            ("browser_go", "file:///"),
+        ] {
+            let told = of(&short, named)["function"]["description"].to_string();
+            assert!(told.contains(says), "{named}: {says}");
+        }
         for (named, _) in super::SHORT_UNTIL_USED {
             let (was, is) = (of(&whole, named), of(&short, named));
             let size = |tool: &Value| tool.to_string().len();
