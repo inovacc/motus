@@ -91,6 +91,26 @@ pub fn check(before: &str, after: &str, typed: &str) -> Verdict {
     }
 }
 
+/// [`difference`] from the two readings of one field. The value is told before the text range,
+/// which can be something else than what the field holds (BUG-140), unless the value is as it was
+/// and the range is not: then the range is the one that saw the typing.
+pub fn difference_of(
+    text: Option<(&str, &str)>,
+    value: Option<(&str, &str)>,
+    typed: &str,
+) -> Option<String> {
+    let changed = |reading: &(&str, &str)| {
+        let (b, a) = readings(reading.0, reading.1);
+        a != b
+    };
+    value
+        .filter(changed)
+        .or(text.filter(changed))
+        .or(value)
+        .or(text)
+        .map(|(before, after)| difference(before, after, typed))
+}
+
 /// The verdict from two readings of one field, each a (before, after) pair: its text (UIA's
 /// TextPattern) and its value (ValuePattern). Either one showing the typed text inserted once is
 /// enough: a page's edit can expose a text range that is not what it holds while its value is
@@ -278,6 +298,26 @@ mod tests {
             assert_eq!(check(before, after, typed), Verdict::Mismatch, "{said}");
             assert_eq!(difference(before, after, typed), said);
         }
+        // Text range and value apart: the value, unless only the range saw the typing.
+        let (more, fewer) = (("", "f()"), ("", "f"));
+        let said = |text, value| difference_of(text, value, "f(");
+        assert_eq!(
+            said(Some(fewer), Some(more)).as_deref(),
+            Some("1 more character than expected")
+        );
+        assert_eq!(
+            said(Some(fewer), Some(("", ""))).as_deref(),
+            Some("1 fewer character than expected")
+        );
+        assert_eq!(
+            said(Some(("x", "x")), Some(more)).as_deref(),
+            Some("1 more character than expected")
+        );
+        assert_eq!(
+            said(Some(fewer), None).as_deref(),
+            Some("1 fewer character than expected")
+        );
+        assert_eq!(said(None, None), None);
     }
 
     /// BUG-192: on 2026-12-23 a terminal showed 12 of 14 characters 1.2 s after the keys, and the Enter

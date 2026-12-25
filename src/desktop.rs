@@ -2404,9 +2404,7 @@ fn read_back(
             difference = None;
             break;
         }
-        difference = by_text
-            .or(by_value)
-            .map(|(was, is)| verify::difference(was, is, typed));
+        difference = verify::difference_of(by_text, by_value, typed);
     }
     (verdict.label(), None, difference)
 }
