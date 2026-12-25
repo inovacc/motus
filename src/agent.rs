@@ -7127,6 +7127,10 @@ pub async fn run_as<M: Model, W: World>(
                 if let Some(verification) = report["verification"].as_str() {
                     step["verification"] = json!(verification);
                 }
+                // How it differed, by counts (BUG-013).
+                if let Some(how) = report["verification_difference"].as_str() {
+                    step["verification_difference"] = json!(how);
+                }
                 if let Some(kind) = report["field"]["kind"].as_str() {
                     step["field_kind"] = json!(kind);
                 }
@@ -16800,7 +16804,8 @@ a" })]
             async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
                 match tool {
                     "keyboard_type_text" => json!({ "status": "completed", "code": "ok",
-                        "window_id": 7, "verification": "mismatch", "field": { "kind": "edit" } }),
+                        "window_id": 7, "verification": "mismatch", "verification_difference": "1 fewer character than expected",
+                        "field": { "kind": "edit" } }),
                     _ => {
                         json!({ "status": "completed", "code": "ok", "window_id": 7, "hash": "h" })
                     }
@@ -16834,6 +16839,10 @@ a" })]
         .await;
         let steps = report["steps"].as_array().unwrap();
         assert_eq!(steps[0]["verification"], "mismatch", "{report}");
+        assert_eq!(
+            steps[0]["verification_difference"], "1 fewer character than expected",
+            "{report}"
+        );
         assert_eq!(steps[0]["field_kind"], "edit", "{report}");
         assert_eq!(steps[2]["code"], "text_not_held", "{report}");
         assert_eq!(steps[3]["code"], "ok", "{report}");

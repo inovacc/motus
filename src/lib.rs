@@ -2254,6 +2254,13 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
         if let Some(why) = body["detail"].as_str() {
             out.push(format!("      why: {why}"));
         }
+        // Whether the field held what was typed, and how it differed (BUG-013).
+        if let Some(held) = body["verification"].as_str() {
+            let how = body["verification_difference"]
+                .as_str()
+                .map_or_else(String::new, |how| format!(", {how}"));
+            out.push(format!("      verification: {held}{how}"));
+        }
         // What the act left: whether the window looked the same after it, and whether it has
         // pictures (BUG-077: a report of a run has to say which acts changed nothing).
         let mut left = Vec::new();
@@ -3064,6 +3071,27 @@ mod operation_tests {
         assert_eq!(lines[at + 1], "  model call  1: 12 + 2 tokens, 10 ms");
         assert_eq!(lines[at + 2], "  model call  2: 18 + 3 tokens, 20 ms");
         assert_eq!(lines.len(), at + 3, "{lines:?}");
+    }
+
+    /// BUG-013: a typing step says whether the field held the text, and how it differed.
+    #[test]
+    fn a_typing_step_prints_how_the_field_differed() {
+        let operation = serde_json::json!({ "steps": [
+            { "n": 0, "step": { "tool": "keyboard_type_text", "code": "ok", "verification": "mismatch",
+                "verification_difference": "1 more character than expected" } },
+            { "n": 1, "step": { "tool": "keyboard_type_text", "code": "ok", "verification": "verified" } },
+        ] });
+        let lines = super::operation_lines(&operation);
+        assert!(
+            lines.contains(
+                &"      verification: mismatch, 1 more character than expected".to_owned()
+            ),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&"      verification: verified".to_owned()),
+            "{lines:?}"
+        );
     }
 
     #[test]

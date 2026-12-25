@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.5 - 2026-12-24
+
+- When a text field does not hold what was typed, the answer and `motus operations show` say how it differs, by counts and never the text: more characters, fewer, as many with some different, or as it was before (BUG-013).
+
 ## 0.4.4 - 2026-12-24
 
 - `motus queue join` and `motus queue leave` are answered by a Motus in agent mode: the turn of the desktop was offered only in the tools and hybrid modes, so the line of applications of 0.4.3 could not be joined on a machine in agent mode. In agent mode the turn is given only to a named application (BUG-358).
