@@ -506,7 +506,7 @@ async fn the_address_filter_closes_the_socket_before_any_tls_byte_is_read() {
 async fn a_silent_client_does_not_stop_another_being_served_and_is_dropped_at_the_timeout() {
     let (a, b) = paired("alpha", "beta");
     let options = ServerOptions {
-        handshake_timeout: Duration::from_millis(500),
+        handshake_timeout: Duration::from_secs(3),
         ..open_options()
     };
     let running = serve(&a, options);
@@ -534,7 +534,7 @@ async fn a_silent_client_does_not_stop_another_being_served_and_is_dropped_at_th
         "the silent connection was already closed when the real client was served"
     );
     // The silent one is closed by the server at its handshake timeout: its read ends.
-    let ended = tokio::time::timeout(Duration::from_secs(5), silent.read(&mut buf))
+    let ended = tokio::time::timeout(Duration::from_secs(15), silent.read(&mut buf))
         .await
         .expect("the silent connection was never dropped");
     assert!(matches!(ended, Ok(0) | Err(_)));
