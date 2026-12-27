@@ -1606,7 +1606,7 @@ fn offered_by_definition() -> Vec<Value> {
              document, a spreadsheet or the like. A pasted text presses no Enter, even one that ends in a line \
              break: press enter after it. To open an address in a browser use browser_go when you have it.",
             json!({ "text": { "type": "string", "description": "The text to type, exactly as it must arrive." },
-                    "by": { "type": "string", "enum": ["paste", "keys"], "description": "paste: one ctrl+v (addresses, searches, names). keys: key by key (chat, sign-in, documents). Absent: an address or a long or several-line text is pasted, the rest typed." } }),
+                    "by": { "type": "string", "enum": ["paste", "keys"], "description": "Absent: an address or a long or several-line text is pasted, the rest typed." } }),
             &["text"],
         ),
         tool(
@@ -5591,7 +5591,7 @@ const SHORT_UNTIL_USED: [(&str, &str); 14] = [
     ),
     (
         "control_drag",
-        "Drag with the left button from the middle of one control of a map to the middle of another.",
+        "Drag with the left button from one control of a map to another.",
     ),
     (
         "pointer_move",
