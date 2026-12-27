@@ -441,14 +441,15 @@ impl Default for Server {
 impl Default for Activity {
     fn default() -> Self {
         Self {
-            resume_after_seconds: 60,
+            resume_after_seconds: AWAY_AFTER_SECONDS,
         }
     }
 }
 
-/// The smallest accepted resume delay: below it, a person reaching for the mouse could lose
-/// the race against the next agent action.
-pub const MIN_RESUME_AFTER_SECONDS: u64 = 5;
+/// How long without keyboard or mouse input until the person counts as away, and the least a
+/// configuration may ask for (operator, 2026-12-26: Motus uses nothing while they use the machine;
+/// away is 15 minutes, BUG-369).
+pub const AWAY_AFTER_SECONDS: u64 = 15 * 60;
 
 /// What went wrong reading or writing configuration.
 #[derive(Debug)]
@@ -878,8 +879,22 @@ impl Config {
             ));
         }
         config.settle_cosmetic();
+        // The live tests of the test VM write a short wait; nothing else may.
+        config.settle_away(if cfg!(test) { 5 } else { AWAY_AFTER_SECONDS });
         config.validate()?;
         Ok(config)
+    }
+
+    /// Raises a wait shorter than `least` to 15 minutes and says so in `warnings`: a file written
+    /// before the rule still starts Motus, and never with the short wait (BUG-369).
+    fn settle_away(&mut self, least: u64) {
+        let asked = self.activity.resume_after_seconds;
+        if asked < least {
+            self.warnings.push(format!(
+                "activity.resume_after_seconds = {asked} is refused: Motus does nothing until the person has been away for {AWAY_AFTER_SECONDS} s; {AWAY_AFTER_SECONDS} is used"
+            ));
+            self.activity.resume_after_seconds = AWAY_AFTER_SECONDS;
+        }
     }
 
     /// Replaces each cosmetic setting out of range (how the glow and the recordings look) by its
@@ -975,11 +990,6 @@ impl Config {
         }
         if self.server.port == 0 {
             return Err(ConfigError::Invalid("server.port must not be 0".into()));
-        }
-        if self.activity.resume_after_seconds < MIN_RESUME_AFTER_SECONDS {
-            return Err(ConfigError::Invalid(format!(
-                "activity.resume_after_seconds must be at least {MIN_RESUME_AFTER_SECONDS}"
-            )));
         }
         if let Some(why) = self.policy.invalid() {
             return Err(ConfigError::Invalid(why));
@@ -1135,7 +1145,7 @@ mod tests {
     fn partial_files_take_defaults() {
         let c = Config::parse("[server]\nport = 5000\n").expect("parses");
         assert_eq!(c.server.port, 5000);
-        assert_eq!(c.activity.resume_after_seconds, 60);
+        assert_eq!(c.activity.resume_after_seconds, 900);
         assert_eq!(c.endpoint(), "http://127.0.0.1:5000/mcp");
         // Not set: agent with a stored key, hybrid without one.
         assert_eq!(c.server.mode, None);
@@ -1211,10 +1221,18 @@ mod tests {
             Config::parse("[server]\nport = 0\n"),
             Err(ConfigError::Invalid(_))
         ));
-        assert!(matches!(
-            Config::parse("[activity]\nresume_after_seconds = 1\n"),
-            Err(ConfigError::Invalid(_))
-        ));
+    }
+
+    /// BUG-369: a wait under 15 minutes is not used, whatever the file says, and Motus still starts.
+    #[test]
+    fn a_wait_under_fifteen_minutes_is_raised_and_named() {
+        for (asked, used, warned) in [(1, 900, 1), (899, 900, 1), (900, 900, 0), (901, 901, 0)] {
+            let mut c = Config::default();
+            c.activity.resume_after_seconds = asked;
+            c.settle_away(AWAY_AFTER_SECONDS);
+            assert_eq!(c.activity.resume_after_seconds, used, "{asked}");
+            assert_eq!(c.warnings.len(), warned, "{asked}: {:?}", c.warnings);
+        }
     }
 
     /// BUG-083: a key, a nested key or a section this Motus does not know is left out with a

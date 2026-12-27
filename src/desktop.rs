@@ -553,6 +553,9 @@ pub const MAX_NOTCHES: i32 = 50;
 pub struct Desktop {
     activity: ActivityMonitor,
     resume_after_ms: u64,
+    /// The shared engine of the tests is always paused; the tests of the queue say nobody is here.
+    #[cfg(test)]
+    pub nobody_here: AtomicBool,
     /// The tick Motus started at; counted as physical input, since the person just launched it.
     started_ms: u64,
     emergency: AtomicBool,
@@ -663,6 +666,8 @@ impl Desktop {
         Self {
             activity,
             resume_after_ms: u64::try_from(resume_after.as_millis()).unwrap_or(u64::MAX),
+            #[cfg(test)]
+            nobody_here: AtomicBool::new(true),
             // The start is not the person's input (BUG-021): the pause runs from the last input
             // Windows saw before it. When Windows does not say, from the start, as before.
             started_ms: win32::tick_ms().saturating_sub(win32::input_idle_ms().unwrap_or(0)),
@@ -834,8 +839,31 @@ impl Desktop {
     /// Why the engine is paused now (`engine_start` or `physical_input`); `None` when it is not
     /// paused by the person.
     pub fn pause_cause(&self) -> Option<&'static str> {
-        matches!(self.state(), State::PausedByHuman { .. })
-            .then(|| pause_cause(self.activity.last_physical_ms(), self.started_ms))
+        match self.read_state() {
+            (State::PausedByHuman { .. }, Some(watching)) => Some(watching),
+            (State::PausedByHuman { .. }, None) => Some(pause_cause(
+                self.activity.last_physical_ms(),
+                self.started_ms,
+            )),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "asked by the runs and the queue of the server")
+    )]
+    /// Why nothing may start or go on now because the person is at the computer; `None` when they
+    /// are away. While it is `Some`, no objective and no turn is given, one that only reads
+    /// included (BUG-369).
+    pub fn person_present(&self) -> Option<String> {
+        #[cfg(test)]
+        if self.nobody_here.load(Ordering::Acquire) {
+            return None;
+        }
+        let state = self.state();
+        matches!(state, State::PausedByHuman { .. })
+            .then(|| describe_with(&state, self.pause_cause()))
     }
 
     /// Whether the person touched the computer since Motus last acted (BACKLOG M-92): `pristine`, or
@@ -896,14 +924,33 @@ impl Desktop {
     }
 
     pub fn state(&self) -> State {
-        decide(
+        self.read_state().0
+    }
+
+    /// The state, and what keeps the person here when it is not their input (BUG-369). During an
+    /// objective only their input counts: it began with nobody here, and a program it opened may
+    /// fill the screen.
+    fn read_state(&self) -> (State, Option<&'static str>) {
+        let state = decide(
             win32::tick_ms(),
             self.last_physical_ms(),
             self.resume_after_ms,
             self.emergency.load(Ordering::Acquire),
             &input_desktop(),
             self.executing.load(Ordering::Acquire),
-        )
+        );
+        if state == State::Available
+            && self.border_holds.load(Ordering::Acquire) == 0
+            && let Some(watching) = win32::window::person_watching()
+        {
+            return (
+                State::PausedByHuman {
+                    resumes_in_ms: self.resume_after_ms,
+                },
+                Some(watching),
+            );
+        }
+        (state, None)
     }
 
     /// Lets `ms` milliseconds pass without touching the desktop (`crate::wait`): no scheduler
@@ -3168,6 +3215,8 @@ pub fn describe_with(state: &State, cause: Option<&str>) -> String {
             "paused because the computer was in use shortly before Motus started (no physical input was seen since the start); resumes after {} s without physical input",
             resumes_in_ms.div_ceil(1000)
         ),
+        (State::PausedByHuman { .. }, Some("full_screen")) => "paused because a program fills the screen (a game, a video, a presentation): the person counts as here while it does, with no keyboard or mouse input too".to_owned(),
+        (State::PausedByHuman { .. }, Some("screen_kept_on")) => "paused because a program keeps the screen on, as a video that plays does: the person counts as here while it does, with no keyboard or mouse input too".to_owned(),
         _ => describe(state),
     }
 }
@@ -3499,6 +3548,14 @@ mod tests {
         assert!(!at_start.contains("the person is using"), "{at_start}");
         assert!(describe_with(&paused, Some("physical_input")).contains("the person is using"));
         assert_eq!(describe_with(&State::Available, None), "available");
+        // BUG-369: a game or a video in front names itself, and no time after which it ends.
+        for cause in ["full_screen", "screen_kept_on"] {
+            let said = describe_with(&paused, Some(cause));
+            assert!(
+                said.contains("counts as here") && !said.contains("60 s"),
+                "{said}"
+            );
+        }
     }
 }
 

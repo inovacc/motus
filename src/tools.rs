@@ -2066,6 +2066,10 @@ fn started_run_report(id: &str, report: &Value) -> Value {
 }
 
 impl crate::agent::World for LiveTools {
+    fn person_here(&self) -> bool {
+        self.desktop.person_present().is_some()
+    }
+
     fn found(&self, places: Vec<(String, i32, i32)>) {
         crate::sight::Marks::found(&self.desktop, places);
     }
@@ -2873,6 +2877,25 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     // While in line the operation reads `running (waiting_for_desktop)`, not running with no
     // steps (BUG-169); the mark clears once it holds the turn.
     let queued = world.depth == 0 && on_desktop;
+    // The person comes first: while they are at the computer nothing starts, one that only reads
+    // included, and nothing waits in line for them to leave (BUG-369).
+    let acquisition = limits.acquisition;
+    let kept_out = |world: &LiveTools| {
+        let why = (world.depth == 0)
+            .then(|| world.desktop.person_present())
+            .flatten()?;
+        Some(json!({
+            "action": "motus_execute",
+            "status": if acquisition { "interrupted" } else { "refused" },
+            "code": code::HUMAN_PAUSED,
+            "detail": format!("{why}. Nothing was read or done, and asking again before then is refused too"),
+            "operation_id": id,
+            "steps": [],
+        }))
+    };
+    if let Some(refused) = kept_out(&world) {
+        return refused;
+    }
     let in_line = if queued {
         // Cleared when the wait ends however it ends, an unwind too (Codex on #274).
         let _mark = store.as_ref().ok().map(|store| InLine::mark(store, &id));
@@ -2902,6 +2925,10 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
             "operation_id": id,
             "steps": [],
         });
+    }
+    // They may have come back while it waited.
+    if let Some(refused) = kept_out(&world) {
+        return refused;
     }
     // One border from the first act of the objective to its end, not one flash per act.
     let held = world.desktop.hold_border();
@@ -6566,6 +6593,9 @@ pub(crate) async fn desktop_acquire(
     caller: &Caller,
     a: AcquireArgs,
 ) -> ToolOutcome {
+    if let Some(why) = d.person_present() {
+        return ToolOutcome::refused("desktop_acquire", code::HUMAN_PAUSED, why);
+    }
     // An application's job (M-80): a turn no session holds, so any caller may ask for one.
     if let Some(app) = a.app.as_deref() {
         return job_join(d, app, a.wait_ms).await;
@@ -11277,6 +11307,31 @@ mod tests {
         assert!(holders_own, "the holder's own calls are never refused");
         // Released: everyone may act again.
         assert!(tools.admit_at("windows_activate", &other, 0).is_ok());
+    }
+
+    /// BUG-369: with the person at the computer no turn is given, to an application or a session.
+    #[tokio::test]
+    async fn no_turn_is_given_while_the_person_is_at_the_computer() {
+        let _lock = testing::state_lock().await;
+        let desktop = testing::desktop();
+        desktop
+            .nobody_here
+            .store(false, std::sync::atomic::Ordering::Release);
+        let mut codes = Vec::new();
+        for (arguments, who) in [
+            (json!({ "app": "legein" }), "http-a"),
+            (json!({ "label": "x" }), "stdio:x"),
+        ] {
+            let out = testing::tools()
+                .dispatch("desktop_acquire", arguments, local(who))
+                .await;
+            codes.push(out.code().to_owned());
+        }
+        desktop
+            .nobody_here
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(codes, ["human_paused", "human_paused"]);
+        assert!(desktop.turns().holder(coordination::Now::real()).is_none());
     }
 
     #[tokio::test]

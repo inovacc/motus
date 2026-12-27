@@ -21,6 +21,12 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.7 - 2026-12-26
+
+- Motus does nothing while the person uses the computer (BUG-369). `motus do`, `--read-only` included, and `motus queue join` are refused at once with `human_paused`; an objective in progress ends, and is not tried again, when the person comes back.
+- The person counts as away after 15 minutes without keyboard or mouse input; it was 60 s. A shorter `[activity] resume_after_seconds` is not used: Motus says so in its log and waits the 15 minutes.
+- A program that fills the screen (a game, a video, a presentation) or keeps the screen on, as a video that plays does, counts as the person being there, however long without input. `motus status` says which.
+
 ## 0.4.6 - 2026-12-25
 
 - A request to the model carries short definitions of fourteen tools, and the whole one from the first use of each: the definitions were most of what a request carried (BUG-353).

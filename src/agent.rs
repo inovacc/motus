@@ -51,15 +51,6 @@ const PERSON_CODES: [&str; 4] = [
     "session_locked",
 ];
 
-/// How many times the person's pause may refuse an act of an objective that only reads before it
-/// ends: the other ways to read move nothing (BUG-215).
-const READ_PAUSES_MOST: u32 = 3;
-/// What such an objective is told with the refusal.
-const READ_PAST_THE_PAUSE: &str = "the person is using the computer and nothing was moved. This objective \
-     only reads, so it goes on by what moves nothing: screen_text, screen_ask and windows_inspect \
-     read a window where it is, covered or not. If what is left needs a window moved or scrolled, \
-     finish now with what you read and say what is missing";
-
 /// The runs of other agents one objective may start.
 const AGENT_RUNS_MOST: u32 = 2;
 
@@ -88,6 +79,12 @@ pub trait World {
     /// where it is not read (tests).
     fn machine(&self) -> Option<String> {
         None
+    }
+
+    /// Whether the person is at the computer now: the run ends there, one that only reads included
+    /// (BUG-369).
+    fn person_here(&self) -> bool {
+        false
     }
 
     /// Shows the person, when they asked to see it, every place one picture question found: the name
@@ -177,6 +174,10 @@ impl<W: World> World for Bounded<'_, W> {
 
     fn found(&self, places: Vec<(String, i32, i32)>) {
         self.inner.found(places);
+    }
+
+    fn person_here(&self) -> bool {
+        self.inner.person_here()
     }
 }
 
@@ -5785,7 +5786,6 @@ pub async fn run_as<M: Model, W: World>(
     let mut served_by: Option<String> = None;
     let mut model_ms = 0u128;
     // (tool, arguments, code) of every step that was not ok: the same one twice ends the run.
-    let mut read_pauses = 0_u32;
     let mut refusals: Vec<(String, String, String)> = Vec::new();
     // Acts after which the window looked the same: the same one twice ends the run (M-50).
     let mut unchanged_acts: Vec<(String, String, String)> = Vec::new();
@@ -5815,6 +5815,19 @@ pub async fn run_as<M: Model, W: World>(
             Vec::new(),
         )
     };
+    let person_back = || {
+        let (status, code) = if limits.acquisition {
+            ("interrupted", crate::code::HUMAN_PAUSED)
+        } else {
+            ("failed", crate::code::STOPPED_BY_PERSON)
+        };
+        (
+            status,
+            code.to_owned(),
+            "the person is at the computer: nothing more was read or done".to_owned(),
+            Vec::new(),
+        )
+    };
     // Whether a plan's moves were made: an objective that moved files did not only answer.
     let mut files_moved = false;
     // The last answer offered to a `finish` that was refused, so a run that ends at a limit still
@@ -5829,6 +5842,9 @@ pub async fn run_as<M: Model, W: World>(
     let ending: (&str, String, String, Vec<Value>) = 'run: loop {
         if cancel.load(Ordering::Relaxed) {
             break cancelled();
+        }
+        if world.person_here() {
+            break person_back();
         }
         if calls >= limits.max_model_calls {
             break (
@@ -5988,6 +6004,9 @@ pub async fn run_as<M: Model, W: World>(
             // Between two tools too: what was asked for and not started is not run.
             if cancel.load(Ordering::Relaxed) {
                 break 'run cancelled();
+            }
+            if world.person_here() {
+                break 'run person_back();
             }
             // A reading that names its window `window_id`, as the acts do, reads that window
             // (BUG-194: d4ad45d9 ended on a reading refused twice for want of `window`).
@@ -7480,19 +7499,7 @@ pub async fn run_as<M: Model, W: World>(
                     Vec::new(),
                 );
             }
-            // Nothing was done and reading needs no input: the person's pause is told to the model
-            // and does not end an objective that only reads (BUG-214, BUG-215).
-            let read_on = code == crate::code::HUMAN_PAUSED
-                && report["status"] == "refused"
-                && !limits.allow_mutations
-                && !limits.browse
-                && !limits.acquisition
-                && read_pauses < READ_PAUSES_MOST;
-            if read_on {
-                read_pauses += 1;
-                report["next"] = json!(READ_PAST_THE_PAUSE);
-            }
-            if !read_on && PERSON_CODES.contains(&code.as_str()) {
+            if PERSON_CODES.contains(&code.as_str()) {
                 break 'run (
                     "failed",
                     "stopped_by_person".into(),
@@ -10439,63 +10446,65 @@ mod tests {
         assert!(desk_calls(&calls).is_empty(), "{report}");
     }
 
-    /// BUG-214, BUG-215: the person at the machine refuses a window brought in front; an objective
-    /// that only reads goes on by the ways that move nothing, and one that may act still ends.
+    /// BUG-369: the person back at the computer ends the run before its next request and before its
+    /// next tool, one that only reads included, and nothing is tried again (operator, 2026-12-26).
     #[tokio::test]
-    async fn the_persons_pause_does_not_end_an_objective_that_only_reads() {
-        struct Busy;
-        impl World for Busy {
-            async fn call(&self, tool: &'static str, _: Value) -> Value {
-                match tool {
-                    "windows_activate" => {
-                        json!({ "status": "refused", "code": "human_paused", "detail": "the person is using the computer" })
-                    }
-                    "windows_list" => json!({ "status": "completed", "code": "ok",
-                        "foreground_window_id": 9, "windows": [{ "id": 7 }, { "id": 9 }] }),
-                    _ => json!({ "status": "completed", "code": "ok" }),
-                }
+    async fn the_person_coming_back_ends_a_run_that_only_reads_too() {
+        /// The person is there from the `back_at`-th time the run asks.
+        struct Desktop {
+            back_at: usize,
+            asked: std::sync::atomic::AtomicUsize,
+            read: std::sync::atomic::AtomicUsize,
+        }
+        impl World for Desktop {
+            fn person_here(&self) -> bool {
+                self.asked.fetch_add(1, Ordering::SeqCst) + 1 >= self.back_at
+            }
+            async fn call(&self, _: &'static str, _: Value) -> Value {
+                self.read.fetch_add(1, Ordering::SeqCst);
+                json!({ "status": "completed", "code": "ok", "windows": [{ "id": 7 }] })
             }
         }
-        let activate = || Ok(vec![("windows_activate", json!({ "window_id": 7 }))]);
-        let answer = || {
-            Ok(vec![(
-                "finish",
-                json!({ "summary": "two windows", "answer": "two windows", "checks": [] }),
-            )])
-        };
-        let run = async |read_only: bool, script: Vec<_>| {
-            run_as(
-                &Brief {
-                    tools: Some(vec!["windows_list".into(), "windows_activate".into()]),
-                    ..Brief::default()
-                },
-                "how many windows are open",
-                Limits {
-                    allow_mutations: !read_only,
-                    browse: false,
-                    ..limits()
-                },
-                "motus-exec-test",
-                &Script::of(script),
-                &Busy,
-                &|_, _| {},
-                &AtomicBool::new(false),
-            )
-            .await
-        };
-        let list = || Ok(vec![("windows_list", json!({}))]);
-        // Twice the same request, and it still answers.
-        let read = run(true, vec![list(), activate(), activate(), answer()]).await;
-        assert_eq!(read["status"], "completed", "{read}");
-        assert_eq!(read["steps"][1]["code"], "human_paused", "{read}");
-        // A person who stays at the machine ends it at the last pause it may pass.
-        let mut many = vec![list()];
-        many.extend((0..=READ_PAUSES_MOST).map(|_| activate()));
-        many.push(answer());
-        let stayed = run(true, many).await;
-        assert_eq!(stayed["code"], "stopped_by_person", "{stayed}");
-        let acting = run(false, vec![list(), activate(), answer()]).await;
-        assert_eq!(acting["code"], "stopped_by_person", "{acting}");
+        // Asked before the first request (1), before its tool (2), before the second request (3).
+        for (back_at, requests, reads) in [(1, 0, 0), (2, 1, 0), (3, 1, 1)] {
+            for acquisition in [false, true] {
+                let world = Desktop {
+                    back_at,
+                    asked: 0.into(),
+                    read: 0.into(),
+                };
+                let list = || Ok(vec![("windows_list", json!({}))]);
+                let report = run_as(
+                    &Brief {
+                        tools: Some(vec!["windows_list".into()]),
+                        ..Brief::default()
+                    },
+                    "how many windows are open",
+                    Limits {
+                        allow_mutations: false,
+                        acquisition,
+                        ..limits()
+                    },
+                    "motus-exec-test",
+                    &Script::of(vec![list(), list(), list()]),
+                    &world,
+                    &|_, _| {},
+                    &AtomicBool::new(false),
+                )
+                .await;
+                let code = if acquisition {
+                    "human_paused"
+                } else {
+                    "stopped_by_person"
+                };
+                assert_eq!(report["code"], code, "{back_at}: {report}");
+                assert_eq!(
+                    report["usage"]["model_calls"], requests,
+                    "{back_at}: {report}"
+                );
+                assert_eq!(world.read.load(Ordering::SeqCst), reads, "{back_at}");
+            }
+        }
     }
 
     /// BUG-060 and BUG-187: browsing may bring a window to the front, and so may a read-only objective

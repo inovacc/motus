@@ -354,6 +354,43 @@ pub fn foreground() -> Option<Foreground> {
     })
 }
 
+/// What keeps the person at the computer without any input: `full_screen` when a game, a video or a
+/// presentation fills the screen, `screen_kept_on` when a program asks Windows to keep the screen
+/// on, as a video that plays in a window does (BUG-369). `None` when neither is so or Windows does
+/// not say. No window and no title is read.
+pub fn person_watching() -> Option<&'static str> {
+    use windows::Win32::System::Power::{
+        CallNtPowerInformation, ES_DISPLAY_REQUIRED, SystemExecutionState,
+    };
+    use windows::Win32::UI::Shell::{
+        QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+        SHQueryUserNotificationState,
+    };
+    // SAFETY: no preconditions; the state is returned by value.
+    if let Ok(state) = unsafe { SHQueryUserNotificationState() }
+        && [
+            QUNS_BUSY,
+            QUNS_RUNNING_D3D_FULL_SCREEN,
+            QUNS_PRESENTATION_MODE,
+        ]
+        .contains(&state)
+    {
+        return Some("full_screen");
+    }
+    let mut kept = 0u32;
+    // SAFETY: the out-pointer is to a local u32 and its exact size is given.
+    let status = unsafe {
+        CallNtPowerInformation(
+            SystemExecutionState,
+            None,
+            0,
+            Some((&raw mut kept).cast()),
+            4,
+        )
+    };
+    (status.is_ok() && kept & ES_DISPLAY_REQUIRED.0 != 0).then_some("screen_kept_on")
+}
+
 /// The window that holds the mouse capture in a thread, `None` when none does or the thread
 /// cannot be asked; 0 asks the thread that is in front. A held capture takes every click of the
 /// pointer while that thread is in front (BUG-302).
