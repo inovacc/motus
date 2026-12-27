@@ -24,6 +24,7 @@ uploaded. `motus --version` prints the number.
 ## 0.4.6 - 2026-12-25
 
 - A request to the model carries short definitions of fourteen tools, and the whole one from the first use of each: the definitions were most of what a request carried (BUG-353).
+- The agent is told that the text of `keyboard_type_text` is the text to type; its description was the one of a message for the caller (BUG-375).
 
 ## 0.4.5 - 2026-12-24
 
