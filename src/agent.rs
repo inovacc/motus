@@ -7558,10 +7558,9 @@ pub async fn run_as<M: Model, W: World>(
                 // person's: a repeat does not end the run, and the step limit still bounds it
                 // (BUG-194 b). Only that one: another invalid request (a give_up without a reason)
                 // still ends at its second refusal (Codex on #316).
-                let fixable = read_on
-                    || code == "invalid"
-                        && WINDOW_READS.contains(&call.name.as_str())
-                        && call.arguments["window"].is_null();
+                let fixable = code == "invalid"
+                    && WINDOW_READS.contains(&call.name.as_str())
+                    && call.arguments["window"].is_null();
                 let seen = (call.name.clone(), call.arguments.to_string(), code.clone());
                 if !fixable && refusals.contains(&seen) {
                     break 'run (
