@@ -20,6 +20,15 @@ pub(crate) fn beside(trail: &Path) -> PathBuf {
     trail.with_file_name("calls.jsonl")
 }
 
+/// A tool's name as it is written and shown: a tool the client names that does not exist is its
+/// own text, so it is kept short and on one line.
+pub(crate) fn tool_name(tool: &str) -> String {
+    tool.chars()
+        .filter(|c| !c.is_control())
+        .take(TOOL_MAX)
+        .collect()
+}
+
 /// One call, as it is written: no argument, no report.
 pub(crate) fn entry(
     unix_ms: u64,
@@ -29,12 +38,7 @@ pub(crate) fn entry(
     ms: u64,
     operation: Option<&str>,
 ) -> Value {
-    // A tool the client names that does not exist is its own text: kept short and on one line.
-    let tool: String = tool
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(TOOL_MAX)
-        .collect();
+    let tool = tool_name(tool);
     let mut line =
         json!({ "at_ms": unix_ms, "caller": caller, "tool": tool, "code": code, "ms": ms });
     if let Some(operation) = operation {

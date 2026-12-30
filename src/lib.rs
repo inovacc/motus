@@ -127,6 +127,8 @@ mod server;
 mod sight;
 #[cfg(all(windows, feature = "server"))]
 mod skills;
+#[cfg(all(windows, feature = "server"))]
+mod summary;
 #[cfg(all(test, windows, feature = "server"))]
 mod testing;
 #[cfg(all(windows, feature = "server"))]
@@ -2372,6 +2374,89 @@ pub fn trail(lines: Lines, tool: Option<String>, denied_only: bool, most: usize)
             text("tool"),
             text("caller")
         ));
+    }
+    Ok(0)
+}
+
+/// The first instant a summary of the last `hours` counts, in Unix milliseconds; with no hours,
+/// everything. Saturating on purpose: a number of hours larger than the time since 1970 means
+/// everything too.
+#[cfg(all(windows, feature = "server"))]
+fn summary_since(hours: Option<u64>) -> u64 {
+    let Some(hours) = hours else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        });
+    now.saturating_sub(hours.saturating_mul(3_600_000))
+}
+
+/// What the logged calls cost (performance mission, W0.1): per tool, the calls, the share that
+/// ended `ok` and the 50th, 95th and 99th percentile of the time of those, read from the call log
+/// and its rolled-over file on disk. Of `caller` only when one is named, and of the last `hours`
+/// when given. It asks the running Motus nothing and starts none.
+#[cfg(all(windows, feature = "server"))]
+pub fn calls_summary(lines: Lines, caller: Option<String>, hours: Option<u64>) -> Outcome {
+    let file = calls::beside(&config::Paths::locate()?.audit);
+    let since = summary_since(hours);
+    let mut summary = summary::Calls::default();
+    let mut read = Vec::new();
+    // The rolled-over file first: it holds the older calls.
+    for path in [file.with_extension("jsonl.1"), file] {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        // Only whole lines: a last line still being written is not a line yet.
+        let whole = bytes
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |end| end + 1);
+        summary.add(
+            &String::from_utf8_lossy(&bytes[..whole]),
+            caller.as_deref(),
+            since,
+        );
+        if let Some(name) = path.file_name() {
+            read.push(name.to_string_lossy().into_owned());
+        }
+    }
+    if read.is_empty() {
+        lines("no call logged yet");
+        return Ok(0);
+    }
+    for line in summary.lines(&read) {
+        lines(&line);
+    }
+    Ok(0)
+}
+
+/// What the objectives cost (performance mission, W0.1): how many there are, how they ended, and
+/// the 50th and 95th percentile of their time, of the model's share of it, of its calls and of
+/// its tokens, read from the operation store on disk; of the last `hours` when given. Of every
+/// caller: counts and numbers only, no objective and no step.
+#[cfg(all(windows, feature = "server"))]
+pub fn operations_summary(lines: Lines, hours: Option<u64>) -> Outcome {
+    let path = config::Paths::locate()?.operations;
+    if !path.exists() {
+        lines("no operations: Motus has not kept any here yet");
+        return Ok(0);
+    }
+    let store = operations::Store::open_to_count(&path)?;
+    let since = i64::try_from(summary_since(hours)).unwrap_or(i64::MAX);
+    let mut summary = summary::Operations::default();
+    for operation in store.summaries(since)? {
+        summary.add(
+            operation["state"].as_str().unwrap_or("-"),
+            operation["code"].as_str(),
+            operation["created_ms"].as_u64().unwrap_or(0),
+            &operation["report"],
+        );
+    }
+    for line in summary.lines() {
+        lines(&line);
     }
     Ok(0)
 }

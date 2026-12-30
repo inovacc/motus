@@ -140,6 +140,8 @@ pub enum Command {
     },
     /// Every call Motus received: who asked, which tool, how it ended and how long it took; never what was typed or read. Oldest first
     Calls {
+        #[command(subcommand)]
+        action: Option<CallsAction>,
         /// Only the calls of this caller (as the list names it)
         #[arg(long)]
         caller: Option<String>,
@@ -518,6 +520,25 @@ pub enum OperationsAction {
     Show {
         /// The operation's id
         id: String,
+    },
+    /// What the objectives cost: how many, how they ended, and the 50th and 95th percentile of their time, of the model's share, of its calls and of its tokens. Of every caller; numbers only. Reads the store on disk and starts nothing.
+    Summary {
+        /// Only the operations begun in the last so many hours
+        #[arg(long)]
+        hours: Option<u64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CallsAction {
+    /// What the calls cost, per tool: how many, the share that ended ok, and the 50th, 95th and 99th percentile of the time of those. Tool names and numbers only. Reads the log on disk and starts nothing.
+    Summary {
+        /// Only the calls of this caller (as the list names it)
+        #[arg(long)]
+        caller: Option<String>,
+        /// Only the calls of the last so many hours
+        #[arg(long)]
+        hours: Option<u64>,
     },
 }
 

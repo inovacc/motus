@@ -152,6 +152,15 @@ impl Store {
         Ok(Self { db: Mutex::new(db) })
     }
 
+    /// Opens the database only to count it ([`Self::summaries`]), read-only, whichever Motus wrote
+    /// it: a summary reads four columns that the first version already had, so a database of
+    /// another version is read too, and one that lacks them answers with its own error.
+    pub fn open_to_count(path: &Path) -> Result<Self, StoreError> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
     fn prepare(db: Connection) -> Result<(Self, usize), StoreError> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         let found: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -744,6 +753,28 @@ impl Store {
             })?
             .filter_map(Result::ok)
             .collect();
+        Ok(rows)
+    }
+
+    /// What a summary counts of every operation begun at or after `since_ms`, oldest first, of
+    /// every owner: its state, code, start and report. No objective and no step.
+    pub fn summaries(&self, since_ms: i64) -> Result<Vec<Value>, StoreError> {
+        let db = self.db();
+        let mut read = db.prepare(
+            "SELECT state, code, created_ms, report FROM operations
+             WHERE created_ms >= ?1 ORDER BY created_ms, rowid",
+        )?;
+        let rows = read
+            .query_map([since_ms], |r| {
+                Ok(json!({
+                    "state": r.get::<_, String>(0)?,
+                    "code": r.get::<_, Option<String>>(1)?,
+                    "created_ms": r.get::<_, i64>(2)?,
+                    "report": r.get::<_, Option<String>>(3)?
+                        .and_then(|text| serde_json::from_str::<Value>(&text).ok()),
+                }))
+            })?
+            .collect::<Result<Vec<Value>, _>>()?;
         Ok(rows)
     }
 }
@@ -3323,6 +3354,62 @@ mod tests {
         assert_eq!(read["steps"][1]["step"]["tool"], "finish");
         assert_eq!(read["report"]["status"], "completed");
         assert_eq!(store.recent("local", 5).expect("recent").len(), 1);
+    }
+
+    #[test]
+    fn a_summary_reads_every_owner_from_a_start_and_no_objective() {
+        let store = Store::in_memory();
+        store
+            .begin("op1", "local", "open the notes")
+            .expect("begin");
+        store
+            .finish("op1", COMPLETED, "done", &json!({ "elapsed_ms": 1200 }))
+            .expect("finish");
+        store
+            .begin("op2", "peer:abc", "read the page")
+            .expect("begin");
+        let all = store.summaries(0).expect("summaries");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0]["state"], "completed");
+        assert_eq!(all[0]["code"], "done");
+        assert_eq!(all[0]["report"]["elapsed_ms"], 1200);
+        assert_eq!(all[1]["state"], "running");
+        assert!(all[1]["code"].is_null() && all[1]["report"].is_null());
+        // Numbers and codes only: no objective, no owner, no id.
+        for one in &all {
+            let keys: Vec<&String> = one.as_object().expect("object").keys().collect();
+            assert_eq!(keys, ["code", "created_ms", "report", "state"], "{one}");
+        }
+        // A start after both began leaves none; the instant itself is counted.
+        let begun = all[1]["created_ms"].as_i64().expect("created");
+        assert!(!store.summaries(begun).expect("summaries").is_empty());
+        assert!(store.summaries(begun + 1).expect("summaries").is_empty());
+    }
+
+    #[test]
+    fn a_database_of_another_version_is_still_counted_and_not_changed() {
+        let dir = std::env::temp_dir().join(format!("motus-count-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("operations.sqlite");
+        {
+            let (store, _) = Store::open(&path).expect("open");
+            store
+                .begin("op1", "local", "open the notes")
+                .expect("begin");
+            // As a later Motus would leave it.
+            store
+                .db()
+                .execute_batch("PRAGMA user_version = 99")
+                .expect("version");
+        }
+        assert!(matches!(
+            Store::open_beside(&path),
+            Err(StoreError::Newer { found: 99 })
+        ));
+        let store = Store::open_to_count(&path).expect("read-only");
+        assert_eq!(store.summaries(0).expect("summaries").len(), 1);
+        // Read-only: nothing can be begun through it.
+        assert!(store.begin("op2", "local", "x").is_err());
     }
 
     #[test]
