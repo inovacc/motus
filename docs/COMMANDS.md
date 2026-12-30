@@ -28,6 +28,7 @@ Give Motus an objective, here, without any other program. It answers when the ob
 | `--max-steps` | The most requests to the model, 1 to 40. Not given: 24, or the chosen agent's own cap |
 | `--urgent` | Ahead of the objectives waiting for the desktop, behind an urgent one that came first; the one running is not cut. For when the person is waiting for the answer |
 | `--job` | Run inside the job `motus queue join` gave: the objective does not wait in line again, and the desktop stays held for the next objective of the same job |
+| `--operator-asked` | The operator's own words asking for this objective now, as they said them: it starts while they are at the computer, each act waits only for their hands to be off for 3 s, and the words are kept in its record. Only for an objective they asked for |
 
 ## `motus queue join`
 

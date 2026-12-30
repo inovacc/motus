@@ -60,6 +60,9 @@ pub enum Command {
         /// Run inside the job `motus queue join` gave: the objective does not wait in line again, and the desktop stays held for the next objective of the same job.
         #[arg(long, value_name = "JOB")]
         job: Option<String>,
+        /// The operator's own words asking for this objective now, as they said them: it starts while they are at the computer, each act waits only for their hands to be off for 3 s, and the words are kept in its record. Only for an objective they asked for.
+        #[arg(long, value_name = "WORDS")]
+        operator_asked: Option<String>,
     },
     /// The line of applications for the desktop: join it for a task of several objectives, and leave it at the end so the next one starts.
     Queue {
