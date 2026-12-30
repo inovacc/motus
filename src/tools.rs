@@ -2906,20 +2906,10 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     let queued = world.depth == 0 && on_desktop;
     // The person comes first: while they are at the computer nothing starts, one that only reads
     // included, and nothing waits in line for them to leave (BUG-369).
-    // Their own words lift it for this one objective. It waits a little for their hands to be off,
-    // so that its first act is not refused by the key they sent the request with.
-    let asked_hold =
-        (world.depth == 0 && operator_words.is_some()).then(|| world.desktop.asked_hold());
-    if asked_hold.is_some() {
-        for _ in 0..ASKED_WAIT_POLLS {
-            if cancel.load(std::sync::atomic::Ordering::Acquire)
-                || world.desktop.pause_code() != Some(code::HUMAN_PAUSED)
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        }
-    }
+    // Their own words lift it for this one objective, from the moment it holds the turn and not
+    // while it waits in line: in line it would lift the rule for whoever holds the turn (Codex on
+    // #408).
+    let asked = world.depth == 0 && operator_words.is_some();
     let acquisition = limits.acquisition;
     let kept_out = |world: &LiveTools| {
         let why = (world.depth == 0)
@@ -2934,7 +2924,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
             "steps": [],
         }))
     };
-    if let Some(refused) = kept_out(&world) {
+    if !asked && let Some(refused) = kept_out(&world) {
         return refused;
     }
     let in_line = if queued {
@@ -2966,6 +2956,20 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
             "operation_id": id,
             "steps": [],
         });
+    }
+    // It waits a little for their hands to be off, so that its first act is not refused by the key
+    // they sent the request with. The emergency stop and the lock screen end the wait at once:
+    // they are not `human_paused`.
+    let asked_hold = asked.then(|| world.desktop.asked_hold());
+    if asked_hold.is_some() {
+        for _ in 0..ASKED_WAIT_POLLS {
+            if cancel.load(std::sync::atomic::Ordering::Acquire)
+                || world.desktop.pause_code() != Some(code::HUMAN_PAUSED)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
     }
     // They may have come back while it waited.
     if let Some(refused) = kept_out(&world) {
