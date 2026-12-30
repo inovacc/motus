@@ -2444,7 +2444,7 @@ pub fn operations_summary(lines: Lines, hours: Option<u64>) -> Outcome {
         lines("no operations: Motus has not kept any here yet");
         return Ok(0);
     }
-    let store = operations::Store::open_beside(&path)?;
+    let store = operations::Store::open_to_count(&path)?;
     let since = i64::try_from(summary_since(hours)).unwrap_or(i64::MAX);
     let mut summary = summary::Operations::default();
     for operation in store.summaries(since)? {

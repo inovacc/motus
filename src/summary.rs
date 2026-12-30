@@ -11,6 +11,12 @@ pub(crate) const FEW: usize = 20;
 /// The 99th percentile is given only from this many values.
 pub(crate) const MANY: usize = 100;
 
+/// Whether a call's code says it did what was asked: `ok`, a window that closed, and for an
+/// objective `done` or `answered`. Every other code is a refusal, a stop or a failure.
+fn succeeded(code: &str) -> bool {
+    crate::agent::worked(code) || matches!(code, "done" | "answered")
+}
+
 /// The nearest-rank percentile `p` (1 to 100) of `sorted`, which is ascending: the smallest value
 /// with at least `p` percent of the values at or below it. `None` when there is no value.
 pub(crate) fn percentile(sorted: &[u64], p: usize) -> Option<u64> {
@@ -58,7 +64,7 @@ pub(crate) struct Calls {
     tools: BTreeMap<String, Tool>,
 }
 
-/// One tool's calls: how many, and the time of each that ended `ok`.
+/// One tool's calls: how many, and the time of each that succeeded.
 #[derive(Debug, Default)]
 struct Tool {
     calls: usize,
@@ -82,7 +88,7 @@ impl Calls {
             span(&mut self.first_ms, &mut self.last_ms, at);
             let tool = self.tools.entry(tool.to_owned()).or_default();
             tool.calls = tool.calls.saturating_add(1);
-            if call["code"] == "ok"
+            if call["code"].as_str().is_some_and(succeeded)
                 && let Some(ms) = call["ms"].as_u64()
             {
                 tool.ok_ms.push(ms);
@@ -111,7 +117,7 @@ impl Calls {
                 files.join(", ")
             ),
             format!(
-                "times are of the calls that ended ok, in ms; under {FEW} of them: too few; the 99th needs {MANY}"
+                "ok is ok, closed, done or answered; times are of those calls, in ms; under {FEW} of them: too few; the 99th needs {MANY}"
             ),
             format!(
                 "{:<30} {:>7} {:>5} {:>9} {:>9} {:>9}",
@@ -286,7 +292,7 @@ mod tests {
         }
         text.push_str(&format!(
             "{}\n",
-            json!({ "at_ms": 3_000, "caller": "b", "tool": "motus_execute", "code": "ok", "ms": 60_000 })
+            json!({ "at_ms": 3_000, "caller": "b", "tool": "motus_execute", "code": "done", "ms": 60_000 })
         ));
         text.push_str(&format!(
             "{}\n",
@@ -320,7 +326,25 @@ mod tests {
         );
         // The objective tool comes after the direct ones.
         assert!(lines[5].starts_with("motus_execute "), "{lines:?}");
+        // An objective that ended `done` succeeded: 1 of 1.
+        assert!(lines[5].contains("     1   100 "), "{lines:?}");
         assert_eq!(lines.len(), 6);
+    }
+
+    #[test]
+    fn a_closed_window_and_an_answered_objective_succeeded_and_a_stop_did_not() {
+        for (code, yes) in [
+            ("ok", true),
+            ("closed", true),
+            ("done", true),
+            ("answered", true),
+            ("partly_done", false),
+            ("still_open", false),
+            ("human_paused", false),
+            ("", false),
+        ] {
+            assert_eq!(succeeded(code), yes, "{code}");
+        }
     }
 
     #[test]

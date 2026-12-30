@@ -152,6 +152,15 @@ impl Store {
         Ok(Self { db: Mutex::new(db) })
     }
 
+    /// Opens the database only to count it ([`Self::summaries`]), read-only, whichever Motus wrote
+    /// it: a summary reads four columns that the first version already had, so a database of
+    /// another version is read too, and one that lacks them answers with its own error.
+    pub fn open_to_count(path: &Path) -> Result<Self, StoreError> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
     fn prepare(db: Connection) -> Result<(Self, usize), StoreError> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         let found: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -3376,6 +3385,32 @@ mod tests {
         let begun = all[1]["created_ms"].as_i64().expect("created");
         assert!(!store.summaries(begun).expect("summaries").is_empty());
         assert!(store.summaries(begun + 1).expect("summaries").is_empty());
+    }
+
+    #[test]
+    fn a_database_of_another_version_is_still_counted_and_not_changed() {
+        let dir = std::env::temp_dir().join(format!("motus-count-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("operations.sqlite");
+        {
+            let (store, _) = Store::open(&path).expect("open");
+            store
+                .begin("op1", "local", "open the notes")
+                .expect("begin");
+            // As a later Motus would leave it.
+            store
+                .db()
+                .execute_batch("PRAGMA user_version = 99")
+                .expect("version");
+        }
+        assert!(matches!(
+            Store::open_beside(&path),
+            Err(StoreError::Newer { found: 99 })
+        ));
+        let store = Store::open_to_count(&path).expect("read-only");
+        assert_eq!(store.summaries(0).expect("summaries").len(), 1);
+        // Read-only: nothing can be begun through it.
+        assert!(store.begin("op2", "local", "x").is_err());
     }
 
     #[test]
