@@ -196,6 +196,15 @@ Every call Motus received: who asked, which tool, how it ended and how long it t
 | `--most` | How many lines |
 | `--follow` | Keep printing each new call as it comes, until stopped (Ctrl+C) |
 
+## `motus calls summary`
+
+What the calls cost, per tool: how many, the share that ended ok, and the 50th, 95th and 99th percentile of the time of those. Tool names and numbers only. Reads the log on disk and starts nothing
+
+| Option | What it does |
+|---|---|
+| `--caller` | Only the calls of this caller (as the list names it) |
+| `--hours` | Only the calls of the last so many hours |
+
 ## `motus approvals`
 
 What callers asked to do above their autonomy level, bound to the exact argument payload, and your answer. Previews are encrypted locally and shown only on request. Without a word: the list
@@ -300,6 +309,14 @@ One operation: what was asked, how it ended, what it cost, each step with its to
 | Option | What it does |
 |---|---|
 | `<id>` | The operation's id |
+
+## `motus operations summary`
+
+What the objectives cost: how many, how they ended, and the 50th and 95th percentile of their time, of the model's share, of its calls and of its tokens. Of every caller; numbers only. Reads the store on disk and starts nothing
+
+| Option | What it does |
+|---|---|
+| `--hours` | Only the operations begun in the last so many hours |
 
 ## `motus acquisitions resume`
 
