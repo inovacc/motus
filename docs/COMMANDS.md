@@ -205,6 +205,23 @@ What the calls cost, per tool: how many, the share that ended ok, and the 50th, 
 | `--caller` | Only the calls of this caller (as the list names it) |
 | `--hours` | Only the calls of the last so many hours |
 
+## `motus measure list`
+
+The cases, each with what it measures
+
+## `motus measure run`
+
+Run one case, or `all`: once, then so many times more; print the first run apart and the 50th, 95th and 99th percentile of the rest, and add the result to `measure.jsonl` of the data folder
+
+| Option | What it does |
+|---|---|
+| `<case>` | The case, as `motus measure list` names it, or `all` |
+| `--times` | How many runs after the first (1 to 1000) |
+
+## `motus measure report`
+
+The last result of each case measured on this machine
+
 ## `motus approvals`
 
 What callers asked to do above their autonomy level, bound to the exact argument payload, and your answer. Previews are encrypted locally and shown only on request. Without a word: the list
