@@ -30,7 +30,7 @@ pub(crate) const CASES: &[(&str, &str)] = &[
     ),
     (
         "read-1x-made",
-        "one text reading of a 1280x720 picture, its engine made for it",
+        "one text reading of a 1280x720 picture as the cover does it: a copy, a thread, an engine",
     ),
     (
         "read-1x-kept",
@@ -38,7 +38,7 @@ pub(crate) const CASES: &[(&str, &str)] = &[
     ),
     (
         "read-2x-made",
-        "one text reading of that picture twice as large, its engine made for it",
+        "one text reading of that picture twice as large, as the cover does it",
     ),
     (
         "read-2x-kept",
@@ -201,9 +201,12 @@ fn read_case(larger: u32, keep: bool, runs: usize) -> Result<Vec<Run>, String> {
             if reading.lines == 0 {
                 Err("no line of the page was read".to_owned())
             } else {
+                // What is left of the whole: the copy of the picture, the thread, the size check.
+                let parts = reading.engine.saturating_add(reading.recognize);
                 Ok(vec![
                     ("engine", reading.engine),
                     ("recognize", reading.recognize),
+                    ("other", reading.whole.saturating_sub(parts)),
                 ])
             }
         })
@@ -545,11 +548,12 @@ mod tests {
                 .collect()
         };
         for (datum, mark) in data() {
-            let with: Vec<&&str> = lines
+            let with: Vec<&str> = lines
                 .iter()
+                .copied()
                 .filter(|line| squeezed(line).contains(mark))
                 .collect();
-            assert_eq!(with, [&datum.as_str()], "{mark}");
+            assert_eq!(with, [datum.as_str()], "{mark}");
         }
         // A page too low for the data's lines holds fewer; one with no room holds none.
         assert_eq!(text_lines(40 + 30 * 4), 4);

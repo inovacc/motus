@@ -50,28 +50,59 @@ pub fn read(image: &Bgra) -> Result<(Vec<Line>, bool), OcrError> {
 }
 
 /// What one reading of [`read_timed`] cost: making the engine (zero when one was kept from an
-/// earlier reading), the recognition, and how many lines were read.
+/// earlier reading), the recognition, the whole reading as its caller waits for it, and how many
+/// lines were read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading {
     pub engine: std::time::Duration,
     pub recognize: std::time::Duration,
+    pub whole: std::time::Duration,
     pub lines: usize,
 }
 
-/// Reads `image` `times` times on one thread and answers what each reading cost, for measuring
-/// (performance mission, W0.2). With `keep`, the engine made for the first reading is used by all
-/// the later ones; without, each reading makes its own, as [`read`] does.
+/// Reads `image` `times` times and answers what each reading cost, for measuring (performance
+/// mission, W0.2). Without `keep`, each reading is done as [`read`] does it: a copy of the
+/// picture, a thread, an engine of its own. With `keep`, one thread reads them all with the
+/// engine made for the first.
 pub fn read_timed(image: &Bgra, times: usize, keep: bool) -> Result<Vec<Reading>, OcrError> {
     use std::time::{Duration, Instant};
+    let ended = || OcrError::Os("thread", "the reading thread ended".to_owned());
+    if !keep {
+        return (0..times)
+            .map(|_| {
+                let whole = Instant::now();
+                let (width, height, pixels) = (image.width, image.height, image.pixels.clone());
+                let (made, read, lines) =
+                    std::thread::spawn(move || -> Result<(Duration, Duration, usize), OcrError> {
+                        fits(width, height, &pixels)?;
+                        let start = Instant::now();
+                        let engine = new_engine()?;
+                        let made = start.elapsed();
+                        let start = Instant::now();
+                        let (lines, _) = recognize(&engine, width, height, &pixels)?;
+                        Ok((made, start.elapsed(), lines.len()))
+                    })
+                    .join()
+                    .unwrap_or_else(|_| Err(ended()))?;
+                Ok(Reading {
+                    engine: made,
+                    recognize: read,
+                    whole: whole.elapsed(),
+                    lines,
+                })
+            })
+            .collect();
+    }
     let (width, height, pixels) = (image.width, image.height, image.pixels.clone());
-    std::thread::spawn(move || {
-        fits(width, height, &pixels)?;
+    std::thread::spawn(move || -> Result<Vec<Reading>, OcrError> {
         let mut kept: Option<OcrEngine> = None;
         let mut readings = Vec::new();
         for _ in 0..times {
+            let whole = Instant::now();
             let (engine, made) = match kept.take() {
                 Some(engine) => (engine, Duration::ZERO),
                 None => {
+                    fits(width, height, &pixels)?;
                     let start = Instant::now();
                     let engine = new_engine()?;
                     (engine, start.elapsed())
@@ -82,19 +113,15 @@ pub fn read_timed(image: &Bgra, times: usize, keep: bool) -> Result<Vec<Reading>
             readings.push(Reading {
                 engine: made,
                 recognize: start.elapsed(),
+                whole: whole.elapsed(),
                 lines: lines.len(),
             });
-            if keep {
-                kept = Some(engine);
-            }
+            kept = Some(engine);
         }
         Ok(readings)
     })
     .join()
-    .unwrap_or(Err(OcrError::Os(
-        "thread",
-        "the reading thread ended".to_owned(),
-    )))
+    .unwrap_or_else(|_| Err(ended()))
 }
 
 /// The picture `times` larger on each side, smoothly. Windows reads small text wrong, and larger it
@@ -437,6 +464,12 @@ mod tests {
         assert!(kept[0].engine > std::time::Duration::ZERO, "{kept:?}");
         assert_eq!(kept[1].engine, std::time::Duration::ZERO);
         assert_eq!(kept[2].engine, std::time::Duration::ZERO);
+        // The whole of a reading is never less than its two parts.
+        assert!(
+            kept.iter()
+                .all(|reading| reading.whole >= reading.engine + reading.recognize),
+            "{kept:?}"
+        );
         // Without keeping, each reading makes its own.
         let made = read_timed(&picture, 2, false).expect("two readings");
         assert!(
