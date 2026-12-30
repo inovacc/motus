@@ -3031,18 +3031,12 @@ impl Desktop {
 }
 
 impl Desktop {
-    /// Holds the border up from the first act of an operation to its end (see [`BorderHold`]).
-    /// An operation that never acts shows no border.
-    #[cfg_attr(
-        not(feature = "server"),
-        allow(dead_code, reason = "used by the MCP server only")
-    )]
-    #[cfg_attr(
-        not(feature = "server"),
-        allow(dead_code, reason = "used by the MCP server only")
-    )]
     /// Marks an objective the operator asked for by their own words: until the hold is dropped the
     /// rule of the person at the computer does not refuse it (BUG-369).
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn asked_hold(self: &Arc<Self>) -> AskedHold {
         self.asked.fetch_add(1, Ordering::AcqRel);
         AskedHold {
@@ -3050,6 +3044,12 @@ impl Desktop {
         }
     }
 
+    /// Holds the border up from the first act of an operation to its end (see [`BorderHold`]).
+    /// An operation that never acts shows no border.
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
     pub fn hold_border(self: &Arc<Self>) -> BorderHold {
         self.border_holds.fetch_add(1, Ordering::AcqRel);
         BorderHold {
