@@ -166,6 +166,11 @@ fn main() -> ExitCode {
         Command::Panel { open } => motus::panel(out, open),
         Command::Trail { tool, denied, most } => motus::trail(out, tool, denied, most),
         Command::Calls {
+            action: Some(commands::CallsAction::Summary { caller, hours }),
+            ..
+        } => motus::calls_summary(out, caller, hours),
+        Command::Calls {
+            action: None,
             caller,
             most,
             follow,
@@ -173,11 +178,17 @@ fn main() -> ExitCode {
         Command::Acquisitions {
             action: commands::AcquisitionsAction::Resume { id },
         } => motus::acquisition_resume(out, id),
+        Command::Operations {
+            action: Some(commands::OperationsAction::Summary { hours }),
+        } => motus::operations_summary(out, hours),
         Command::Operations { action } => motus::operations(
             out,
             match action {
-                None | Some(commands::OperationsAction::List) => None,
                 Some(commands::OperationsAction::Show { id }) => Some(id),
+                None
+                | Some(
+                    commands::OperationsAction::List | commands::OperationsAction::Summary { .. },
+                ) => None,
             },
         ),
         Command::Apps { action } => match action {

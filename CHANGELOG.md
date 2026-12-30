@@ -21,6 +21,11 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.8 - 2026-12-30
+
+- `motus calls summary` says what the logged calls cost: per tool, how many there were, the share that ended `ok`, and the 50th, 95th and 99th percentile of the time of those, read from `calls.jsonl` and its rolled-over file (performance mission, W0.1). `--caller` and `--hours` narrow it. Fewer than 20 successful calls give no percentile, and the 99th needs 100. It prints tool names and numbers only, asks the running Motus nothing and starts none.
+- `motus operations summary` says what the objectives cost: how many there are, how they ended, and the 50th and 95th percentile of their time, of the model's share of it, of its calls and of its tokens, of every caller, read from the operation store. `--hours` narrows it.
+
 ## 0.4.7 - 2026-12-30
 
 - Motus does nothing while the person uses the computer (BUG-369). `motus do`, `--read-only` included, and `motus queue join` are refused at once with `human_paused`; an objective in progress ends, and is not tried again, when the person comes back.
