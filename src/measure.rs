@@ -122,6 +122,15 @@ fn page((width, height): (u32, u32), with_text: bool) -> Result<Bgra, String> {
         .ok_or_else(|| "the page could not be drawn".to_owned())
 }
 
+/// The same picture, to cover without changing the page.
+fn copy(shot: &Bgra) -> Bgra {
+    Bgra {
+        width: shot.width,
+        height: shot.height,
+        pixels: shot.pixels.clone(),
+    }
+}
+
 /// The letters and digits read on `shot`, in lower case and with nothing between them.
 fn letters(shot: &Bgra) -> Result<String, String> {
     let (lines, _) =
@@ -169,7 +178,7 @@ type Run = Result<Vec<(&'static str, Duration)>, String>;
 /// text are covered and unreadable after; a blank page has nothing covered.
 fn cover_case(size: (u32, u32), with_text: bool, runs: usize) -> Result<Vec<Run>, String> {
     let shot = page(size, with_text)?;
-    let mut covered = shot.clone();
+    let mut covered = copy(&shot);
     let places = crate::mask::cover(&mut covered)?;
     if with_text {
         judge(&letters(&shot)?, places, &letters(&covered)?)?;
@@ -178,9 +187,9 @@ fn cover_case(size: (u32, u32), with_text: bool, runs: usize) -> Result<Vec<Run>
     }
     Ok((0..runs)
         .map(|_| {
-            let mut copy = shot.clone();
+            let mut again = copy(&shot);
             let start = Instant::now();
-            crate::mask::cover(&mut copy).map(|_| vec![("", start.elapsed())])
+            crate::mask::cover(&mut again).map(|_| vec![("", start.elapsed())])
         })
         .collect())
 }
