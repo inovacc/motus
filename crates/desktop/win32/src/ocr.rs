@@ -380,16 +380,20 @@ fn drawn_as(
             right: width - 20,
             bottom: height - 20,
         };
-        DrawTextW(
-            dc,
-            &mut wide,
-            &mut rect,
-            if text.contains('\n') {
-                DT_LEFT
-            } else {
-                DT_LEFT | DT_SINGLELINE
-            },
-        );
+        // No text, no call: with an empty text the program ended with an access violation inside
+        // the call (seen 2026-12-30 with the blank page of `motus measure`).
+        if !wide.is_empty() {
+            DrawTextW(
+                dc,
+                &mut wide,
+                &mut rect,
+                if text.contains('\n') {
+                    DT_LEFT
+                } else {
+                    DT_LEFT | DT_SINGLELINE
+                },
+            );
+        }
         let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), count).to_vec();
         SelectObject(dc, old_font);
         SelectObject(dc, old_bitmap);
@@ -505,6 +509,10 @@ mod tests {
             small.pixels.iter().any(|byte| *byte != 255),
             "the text was drawn"
         );
+        // No text gives a white picture.
+        let blank = picture("", 64, 32, 20).expect("a blank picture");
+        assert_eq!(blank.pixels.len(), 64 * 32 * 4);
+        assert!(blank.pixels.iter().all(|byte| *byte == 255));
     }
 
     #[test]
