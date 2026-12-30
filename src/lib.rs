@@ -1182,6 +1182,9 @@ pub struct Budget {
     /// The job `motus queue join` gave (`motus do --job`, M-80): the objective runs inside that
     /// job's turn of the desktop and leaves it held.
     pub job: Option<String>,
+    /// The operator's own words asking for this objective now (`motus do --operator-asked`,
+    /// BUG-369): it starts while they are at the computer, and the words are kept in its record.
+    pub asked: Option<String>,
 }
 
 #[cfg(feature = "server")]
@@ -1283,6 +1286,9 @@ fn with_budget(mut arguments: serde_json::Value, budget: Budget) -> serde_json::
     }
     if let Some(job) = budget.job {
         arguments["job"] = serde_json::json!(job);
+    }
+    if let Some(words) = budget.asked {
+        arguments["operator_words"] = serde_json::json!(words);
     }
     arguments
 }
@@ -3246,10 +3252,12 @@ mod tests {
                 urgent: true,
                 navigate: true,
                 job: Some("0a1b".into()),
+                asked: Some("run the test now".into()),
             },
         );
         let args: crate::mcp::ExecuteArgs = serde_json::from_value(given).unwrap();
         assert_eq!(args.job.as_deref(), Some("0a1b"));
+        assert_eq!(args.operator_words.as_deref(), Some("run the test now"));
         // Read-only stays read-only: navigate is sent beside it (BUG-272).
         assert_eq!(args.navigate, Some(true));
         assert_eq!(args.allow_mutations, Some(false));

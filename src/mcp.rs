@@ -545,6 +545,14 @@ pub struct ExecuteArgs {
     /// its end. A job that no longer holds the desktop is refused; nothing is run.
     #[serde(default)]
     pub job: Option<String>,
+    /// The operator's own words asking for this objective now, as they said them (1 to 500
+    /// characters). Given only by the program they said them to, and only for that one objective:
+    /// it then starts while they are at the computer, and each act waits only for their hands to be
+    /// off the keyboard and mouse for 3 s. The words are kept in the operation's record
+    /// (`asked_by_operator`). Never given for an objective they did not ask for. Only for a
+    /// program on this machine (BUG-369).
+    #[serde(default)]
+    pub operator_words: Option<String>,
 }
 
 /// Versioned high-level mission contract. This adapts to the existing bounded objective runner;

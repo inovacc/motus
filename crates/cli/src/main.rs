@@ -111,6 +111,7 @@ fn main() -> ExitCode {
             max_steps,
             urgent,
             job,
+            operator_asked,
         } => motus::objective_budgeted(
             out,
             objective,
@@ -128,6 +129,7 @@ fn main() -> ExitCode {
                 urgent,
                 navigate,
                 job,
+                asked: operator_asked,
             },
         ),
         Command::Queue { action } => match action {

@@ -556,6 +556,8 @@ pub struct Desktop {
     /// The shared engine of the tests is always paused; the tests of the queue say nobody is here.
     #[cfg(test)]
     pub nobody_here: AtomicBool,
+    /// The objectives in progress that the operator asked for by their own words.
+    asked: AtomicUsize,
     /// The tick Motus started at; counted as physical input, since the person just launched it.
     started_ms: u64,
     emergency: AtomicBool,
@@ -668,6 +670,7 @@ impl Desktop {
             resume_after_ms: u64::try_from(resume_after.as_millis()).unwrap_or(u64::MAX),
             #[cfg(test)]
             nobody_here: AtomicBool::new(true),
+            asked: AtomicUsize::new(0),
             // The start is not the person's input (BUG-021): the pause runs from the last input
             // Windows saw before it. When Windows does not say, from the start, as before.
             started_ms: win32::tick_ms().saturating_sub(win32::input_idle_ms().unwrap_or(0)),
@@ -861,6 +864,11 @@ impl Desktop {
         if self.nobody_here.load(Ordering::Acquire) {
             return None;
         }
+        // Their own words lift it for the objective they asked for; each act still waits for
+        // their hands to be off.
+        if self.asked.load(Ordering::Acquire) > 0 {
+            return None;
+        }
         let state = self.state();
         matches!(state, State::PausedByHuman { .. })
             .then(|| describe_with(&state, self.pause_cause()))
@@ -931,15 +939,24 @@ impl Desktop {
     /// objective only their input counts: it began with nobody here, and a program it opened may
     /// fill the screen.
     fn read_state(&self) -> (State, Option<&'static str>) {
+        // An objective the operator asked for by their own words waits only for their hands to be
+        // off, and a game or a video in front does not hold it (BUG-369).
+        let asked = self.asked.load(Ordering::Acquire) > 0;
+        let resume_after_ms = if asked {
+            self.resume_after_ms.min(ASKED_QUIET_MS)
+        } else {
+            self.resume_after_ms
+        };
         let state = decide(
             win32::tick_ms(),
             self.last_physical_ms(),
-            self.resume_after_ms,
+            resume_after_ms,
             self.emergency.load(Ordering::Acquire),
             &input_desktop(),
             self.executing.load(Ordering::Acquire),
         );
         if state == State::Available
+            && !asked
             && self.border_holds.load(Ordering::Acquire) == 0
             && let Some(watching) = win32::window::person_watching()
         {
@@ -2952,6 +2969,24 @@ struct Running<'a> {
 /// flashed off between the acts of one operation while the model chose the next one). While a
 /// hold lives, an act that ends leaves the border up; when the last hold ends, the border goes
 /// [`win32::border::Border::linger`] later. The emergency stop takes it down at once.
+/// How long the operator's hands are off before an act of an objective they asked for goes out.
+const ASKED_QUIET_MS: u64 = 3_000;
+
+/// Held by an objective the operator asked for by their own words, from its start to its end.
+#[cfg_attr(
+    not(feature = "server"),
+    allow(dead_code, reason = "used by the MCP server only")
+)]
+pub struct AskedHold {
+    desktop: Arc<Desktop>,
+}
+
+impl Drop for AskedHold {
+    fn drop(&mut self) {
+        self.desktop.asked.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 #[cfg_attr(
     not(feature = "server"),
     allow(dead_code, reason = "used by the MCP server only")
@@ -3002,6 +3037,19 @@ impl Desktop {
         not(feature = "server"),
         allow(dead_code, reason = "used by the MCP server only")
     )]
+    #[cfg_attr(
+        not(feature = "server"),
+        allow(dead_code, reason = "used by the MCP server only")
+    )]
+    /// Marks an objective the operator asked for by their own words: until the hold is dropped the
+    /// rule of the person at the computer does not refuse it (BUG-369).
+    pub fn asked_hold(self: &Arc<Self>) -> AskedHold {
+        self.asked.fetch_add(1, Ordering::AcqRel);
+        AskedHold {
+            desktop: Arc::clone(self),
+        }
+    }
+
     pub fn hold_border(self: &Arc<Self>) -> BorderHold {
         self.border_holds.fetch_add(1, Ordering::AcqRel);
         BorderHold {

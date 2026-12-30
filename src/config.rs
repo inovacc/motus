@@ -448,8 +448,8 @@ impl Default for Activity {
 
 /// How long without keyboard or mouse input until the person counts as away, and the least a
 /// configuration may ask for (operator, 2026-12-26: Motus uses nothing while they use the machine;
-/// away is 15 minutes, BUG-369).
-pub const AWAY_AFTER_SECONDS: u64 = 15 * 60;
+/// away was 15 minutes that day and 30 seconds by his word of the same night, BUG-369).
+pub const AWAY_AFTER_SECONDS: u64 = 30;
 
 /// What went wrong reading or writing configuration.
 #[derive(Debug)]
@@ -885,7 +885,7 @@ impl Config {
         Ok(config)
     }
 
-    /// Raises a wait shorter than `least` to 15 minutes and says so in `warnings`: a file written
+    /// Raises a wait shorter than `least` to 30 seconds and says so in `warnings`: a file written
     /// before the rule still starts Motus, and never with the short wait (BUG-369).
     fn settle_away(&mut self, least: u64) {
         let asked = self.activity.resume_after_seconds;
@@ -1145,7 +1145,7 @@ mod tests {
     fn partial_files_take_defaults() {
         let c = Config::parse("[server]\nport = 5000\n").expect("parses");
         assert_eq!(c.server.port, 5000);
-        assert_eq!(c.activity.resume_after_seconds, 900);
+        assert_eq!(c.activity.resume_after_seconds, 30);
         assert_eq!(c.endpoint(), "http://127.0.0.1:5000/mcp");
         // Not set: agent with a stored key, hybrid without one.
         assert_eq!(c.server.mode, None);
@@ -1223,10 +1223,10 @@ mod tests {
         ));
     }
 
-    /// BUG-369: a wait under 15 minutes is not used, whatever the file says, and Motus still starts.
+    /// BUG-369: a wait under 30 seconds is not used, whatever the file says, and Motus still starts.
     #[test]
-    fn a_wait_under_fifteen_minutes_is_raised_and_named() {
-        for (asked, used, warned) in [(1, 900, 1), (899, 900, 1), (900, 900, 0), (901, 901, 0)] {
+    fn a_wait_under_thirty_seconds_is_raised_and_named() {
+        for (asked, used, warned) in [(1, 30, 1), (29, 30, 1), (30, 30, 0), (31, 31, 0)] {
             let mut c = Config::default();
             c.activity.resume_after_seconds = asked;
             c.settle_away(AWAY_AFTER_SECONDS);

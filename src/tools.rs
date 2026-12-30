@@ -2012,6 +2012,7 @@ impl LiveTools {
                 queue_ms: None,
                 job: None,
                 urgent: None,
+                operator_words: None,
                 clipboard_secret: Some(self.clipboard_secret),
                 acquisition: None,
                 objective: objective.to_owned(),
@@ -2429,6 +2430,8 @@ struct Prepared {
     store: Result<&'static crate::operations::Store, String>,
     mission_budget: Option<Arc<MissionAiBudget>>,
     allow_clarification: bool,
+    /// The operator's own words asking for it now, when its caller gave them (BUG-369).
+    operator_words: Option<String>,
 }
 
 /// What an operation that takes up an interrupted one starts from: the objective, and what the agent
@@ -2519,6 +2522,11 @@ fn prepare_with_budget(
     let mut objective = a.objective.trim().to_owned();
     let queue_ms = a.queue_ms;
     let urgent = a.urgent == Some(true);
+    let operator_words = a
+        .operator_words
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_owned);
     // An application's job (M-80): the objective runs inside the turn the job holds. A job that
     // ended (left, or five minutes with no objective) is refused here, before anything runs, so
     // the application learns it lost the desktop instead of taking a new turn unseen.
@@ -2549,6 +2557,20 @@ fn prepare_with_budget(
             code::INVALID,
             "urgent is only for a program on this machine".into(),
         ));
+    }
+    if let Some(words) = &operator_words {
+        if !matches!(caller, Caller::Local { .. }) {
+            return Err(refuse(
+                code::INVALID,
+                "operator_words is only for a program on this machine".into(),
+            ));
+        }
+        if words.is_empty() || words.chars().count() > 500 {
+            return Err(refuse(
+                code::INVALID,
+                "operator_words is 1 to 500 characters: the words the operator asked for this objective with".into(),
+            ));
+        }
     }
     if (objective.is_empty() && a.resume_of.is_none()) || objective.chars().count() > 4000 {
         return Err(refuse(
@@ -2808,6 +2830,7 @@ fn prepare_with_budget(
         allow_clarification: operation_contract
             .as_ref()
             .is_some_and(|contract| contract["version"] == "mission/1"),
+        operator_words,
     })
 }
 
@@ -2815,6 +2838,9 @@ fn mission_platform_route_allowed(contract: Option<&Value>, base_url: &str) -> b
     contract.is_none_or(|contract| contract["version"] != "mission/1")
         || crate::acquisition::on_platform(base_url)
 }
+
+/// How many quarter seconds an objective the operator asked for waits for their hands to be off.
+const ASKED_WAIT_POLLS: u32 = 120;
 
 /// Runs a prepared objective to its end, records it and returns its report.
 async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> Value {
@@ -2832,6 +2858,7 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         store,
         mission_budget,
         allow_clarification,
+        operator_words,
     } = p;
     world.cancellation = Some(Arc::clone(&cancel));
     world.pending_approval = Arc::new(Mutex::new(None));
@@ -2879,6 +2906,20 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
     let queued = world.depth == 0 && on_desktop;
     // The person comes first: while they are at the computer nothing starts, one that only reads
     // included, and nothing waits in line for them to leave (BUG-369).
+    // Their own words lift it for this one objective. It waits a little for their hands to be off,
+    // so that its first act is not refused by the key they sent the request with.
+    let asked_hold =
+        (world.depth == 0 && operator_words.is_some()).then(|| world.desktop.asked_hold());
+    if asked_hold.is_some() {
+        for _ in 0..ASKED_WAIT_POLLS {
+            if cancel.load(std::sync::atomic::Ordering::Acquire)
+                || world.desktop.pause_code() != Some(code::HUMAN_PAUSED)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
     let acquisition = limits.acquisition;
     let kept_out = |world: &LiveTools| {
         let why = (world.depth == 0)
@@ -2951,6 +2992,10 @@ async fn carry_out(p: Prepared, cancel: Arc<std::sync::atomic::AtomicBool>) -> V
         .ok()
         .and_then(|pending| pending.clone());
     report["operation_id"] = json!(id);
+    if let Some(words) = &operator_words {
+        report["asked_by_operator"] = json!(words);
+    }
+    drop(asked_hold);
     if let Some(approval_id) = pending_approval {
         report["status"] = json!("interrupted");
         report["code"] = json!("awaiting_approval");
@@ -3717,6 +3762,9 @@ fn compact_execute_report(report: &Value) -> Value {
     if !report["in_front_at_end"].is_null() {
         compact["in_front_at_end"] = report["in_front_at_end"].clone();
     }
+    if !report["asked_by_operator"].is_null() {
+        compact["asked_by_operator"] = report["asked_by_operator"].clone();
+    }
     // What a run cut at a limit had read (BUG-161) is its answer: never left out.
     if !report["partial"].is_null() {
         compact["partial"] = report["partial"].clone();
@@ -3818,6 +3866,7 @@ fn follow_of(a: &crate::mcp::ExecuteArgs) -> Option<crate::mcp::ExecuteArgs> {
         // Every hop of the chain runs inside the caller's job (M-80).
         job: a.job.clone(),
         urgent: a.urgent,
+        operator_words: a.operator_words.clone(),
         clipboard_secret: a.clipboard_secret,
         acquisition: None,
         objective: own.map_or_else(|| a.objective.clone(), str::to_owned),
@@ -4230,6 +4279,7 @@ pub(crate) async fn motus_mission_submit(
             queue_ms: None,
             job: None,
             urgent: None,
+            operator_words: None,
             clipboard_secret: None,
             objective: a.objective,
             allow_mutations: Some(a.allow_mutations),
@@ -4402,6 +4452,7 @@ fn acquisition_submit(
         ("queue_ms", a.queue_ms.is_some()),
         ("job", a.job.is_some()),
         ("urgent", a.urgent.is_some()),
+        ("operator_words", a.operator_words.is_some()),
     ];
     if let Some((name, _)) = others.iter().find(|(_, given)| *given) {
         return reject(
@@ -7776,6 +7827,7 @@ mod episode_tests {
             queue_ms: None,
             job: None,
             urgent: None,
+            operator_words: None,
             clipboard_secret: None,
             acquisition: None,
             objective: "fill the form".into(),
@@ -11330,6 +11382,18 @@ mod tests {
         desktop
             .nobody_here
             .store(true, std::sync::atomic::Ordering::Release);
+        // Their own words lift it while the objective they asked for runs, and no longer.
+        desktop
+            .nobody_here
+            .store(false, std::sync::atomic::Ordering::Release);
+        let hold = desktop.asked_hold();
+        let lifted = desktop.person_present().is_none();
+        drop(hold);
+        let back = desktop.person_present().is_some();
+        desktop
+            .nobody_here
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(lifted && back, "lifted {lifted}, back {back}");
         assert_eq!(codes, ["human_paused", "human_paused"]);
         assert!(desktop.turns().holder(coordination::Now::real()).is_none());
     }

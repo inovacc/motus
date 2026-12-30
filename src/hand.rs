@@ -545,6 +545,7 @@ mod tests {
             queue_ms: None,
             job: None,
             urgent: None,
+            operator_words: None,
             clipboard_secret: None,
             acquisition: None,
             objective: format!(
@@ -1364,6 +1365,7 @@ Write-Output "KEY sealed for this user, $($sealed.Length) bytes"
             queue_ms: None,
             job: None,
             urgent: None,
+            operator_words: None,
             clipboard_secret: None,
             acquisition: None,
             objective: format!(
@@ -1528,6 +1530,7 @@ n.oninput = say; c.oninput = say; g.onclick = () => { saved = 'saved'; say(); };
             queue_ms: None,
             job: None,
             urgent: None,
+            operator_words: None,
             clipboard_secret: None,
             acquisition: None,
             objective: "Microsoft Edge shows a page with a small form. Type Ana in the field named Nombre and Lisboa in the field named Ciudad, then press the button Guardar. Use the pointer and the keyboard.".to_owned(),
@@ -1753,6 +1756,7 @@ navigate: None,
             queue_ms: None,
             job: None,
             urgent: None,
+            operator_words: None,
             clipboard_secret: None,
             acquisition: None,
             objective:
