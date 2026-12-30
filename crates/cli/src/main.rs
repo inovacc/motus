@@ -175,6 +175,14 @@ fn main() -> ExitCode {
             most,
             follow,
         } => motus::calls(out, caller, most, follow),
+        Command::Measure { action } => motus::measure(
+            out,
+            match action {
+                commands::MeasureAction::List => motus::Measure::List,
+                commands::MeasureAction::Run { case, times } => motus::Measure::Run { case, times },
+                commands::MeasureAction::Report => motus::Measure::Report,
+            },
+        ),
         Command::Acquisitions {
             action: commands::AcquisitionsAction::Resume { id },
         } => motus::acquisition_resume(out, id),

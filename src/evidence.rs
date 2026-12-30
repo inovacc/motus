@@ -31,7 +31,7 @@ use crate::covered::Covers;
 pub const MAX_IMAGES: usize = 50;
 
 /// The longest side of a stored picture, in pixels; a larger monitor is shrunk to it.
-const MAX_SIDE: u32 = 1920;
+pub(crate) const MAX_SIDE: u32 = 1920;
 
 // The digit keeps the two pictures of one action in the order they were taken.
 const BEFORE: &str = "1-before";

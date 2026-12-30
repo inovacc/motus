@@ -37,7 +37,7 @@ fn cell(sorted: &[u64], p: usize) -> String {
 }
 
 /// An instant as the person reads it, in UTC: `2026-12-30 15:20Z`.
-fn when(unix_ms: u64) -> String {
+pub(crate) fn when(unix_ms: u64) -> String {
     let secs = unix_ms / 1000;
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let (year, month, day) = crate::acquisition::civil_from_days(days);

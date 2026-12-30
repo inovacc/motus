@@ -152,6 +152,11 @@ pub enum Command {
         #[arg(long)]
         follow: bool,
     },
+    /// Measure Motus's own stages on pictures made in memory: the cover, the text reading, the PNG encoding and the recorder's frame. Touches no window, reads nothing of the screen and needs no running Motus
+    Measure {
+        #[command(subcommand)]
+        action: MeasureAction,
+    },
     /// What callers asked to do above their autonomy level, bound to the exact argument payload, and your answer. Previews are encrypted locally and shown only on request. Without a word: the list.
     Approvals {
         #[command(subcommand)]
@@ -540,6 +545,22 @@ pub enum CallsAction {
         #[arg(long)]
         hours: Option<u64>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MeasureAction {
+    /// The cases, each with what it measures
+    List,
+    /// Run one case, or `all`: once, then so many times more; print the first run apart and the 50th, 95th and 99th percentile of the rest, and add the result to `measure.jsonl` of the data folder
+    Run {
+        /// The case, as `motus measure list` names it, or `all`
+        case: String,
+        /// How many runs after the first (1 to 1000)
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        times: u32,
+    },
+    /// The last result of each case measured on this machine
+    Report,
 }
 
 #[derive(Debug, Subcommand)]

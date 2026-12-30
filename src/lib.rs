@@ -104,6 +104,8 @@ mod mail_fixture;
 #[cfg(all(windows, feature = "server"))]
 mod mcp;
 #[cfg(all(windows, feature = "server"))]
+mod measure;
+#[cfg(all(windows, feature = "server"))]
 mod notices;
 #[cfg(all(windows, feature = "server"))]
 mod old_library;
@@ -2431,6 +2433,89 @@ pub fn calls_summary(lines: Lines, caller: Option<String>, hours: Option<u64>) -
         lines(&line);
     }
     Ok(0)
+}
+
+/// What `motus measure` is asked to do.
+#[cfg(all(windows, feature = "server"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Measure {
+    /// Name the cases.
+    List,
+    /// Run one case, or every one when `case` is `all`: once, then `times` more.
+    Run { case: String, times: u32 },
+    /// The last result of each case run on this machine.
+    Report,
+}
+
+/// Measures Motus's own stages on pictures made in memory (performance mission, W0.2): the cover,
+/// the text reading, the PNG encoding and the recorder's frame. It touches no window, reads
+/// nothing of the screen, asks the running Motus nothing and starts none. Each result is printed
+/// and added to `measure.jsonl` of the data folder. `Ok(1)` when a case or one of its runs
+/// failed, `Ok(2)` for a case that does not exist.
+#[cfg(all(windows, feature = "server"))]
+pub fn measure(lines: Lines, what: Measure) -> Outcome {
+    match what {
+        Measure::List => {
+            for (name, about) in measure::CASES {
+                lines(&format!("{name:<22}{about}"));
+            }
+            lines(&format!("{:<22}every case above", measure::ALL));
+            Ok(0)
+        }
+        Measure::Run { case, times } => {
+            let cases: Vec<&str> = if case == measure::ALL {
+                measure::CASES.iter().map(|(name, _)| *name).collect()
+            } else if measure::CASES.iter().any(|(name, _)| *name == case) {
+                vec![case.as_str()]
+            } else {
+                lines(&format!(
+                    "no case named {case}; `motus measure list` names them"
+                ));
+                return Ok(2);
+            };
+            let file = config::Paths::locate()?.dir.join(measure::FILE);
+            for line in measure::heading() {
+                lines(&line);
+            }
+            let mut failed = false;
+            for case in cases {
+                let row = measure::run(case, usize::try_from(times).unwrap_or(usize::MAX));
+                failed |= row.failure.is_some() || row.ok < row.runs;
+                for line in measure::shown(&row) {
+                    lines(&line);
+                }
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| {
+                        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                    });
+                measure::keep(&file, &row, now);
+            }
+            Ok(u8::from(failed))
+        }
+        Measure::Report => {
+            let file = config::Paths::locate()?.dir.join(measure::FILE);
+            let kept = measure::kept(&std::fs::read_to_string(&file).unwrap_or_default());
+            if kept.is_empty() {
+                lines("nothing measured here yet; `motus measure run all` measures every case");
+                return Ok(0);
+            }
+            for line in measure::heading().into_iter().skip(1) {
+                lines(&line);
+            }
+            for (at, version, debug, row) in kept {
+                for line in measure::shown(&row) {
+                    lines(&line);
+                }
+                lines(&format!(
+                    "  measured {} by motus {version}{}",
+                    summary::when(at),
+                    if debug { ", a debug build" } else { "" }
+                ));
+            }
+            Ok(0)
+        }
+    }
 }
 
 /// What the objectives cost (performance mission, W0.1): how many there are, how they ended, and
