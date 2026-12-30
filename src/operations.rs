@@ -774,8 +774,7 @@ impl Store {
                         .and_then(|text| serde_json::from_str::<Value>(&text).ok()),
                 }))
             })?
-            .filter_map(Result::ok)
-            .collect();
+            .collect::<Result<Vec<Value>, _>>()?;
         Ok(rows)
     }
 }

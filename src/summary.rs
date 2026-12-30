@@ -86,7 +86,8 @@ impl Calls {
             }
             self.read = self.read.saturating_add(1);
             span(&mut self.first_ms, &mut self.last_ms, at);
-            let tool = self.tools.entry(tool.to_owned()).or_default();
+            // The file may have been written by anything: the name is cut as a logged one is.
+            let tool = self.tools.entry(crate::calls::tool_name(tool)).or_default();
             tool.calls = tool.calls.saturating_add(1);
             if call["code"].as_str().is_some_and(succeeded)
                 && let Some(ms) = call["ms"].as_u64()
@@ -345,6 +346,21 @@ mod tests {
         ] {
             assert_eq!(succeeded(code), yes, "{code}");
         }
+    }
+
+    #[test]
+    fn a_tool_name_read_from_the_file_is_cut_and_kept_on_one_line() {
+        let long = format!("x{}\u{1b}[2Jnext", "y".repeat(200));
+        let mut calls = Calls::default();
+        calls.add(
+            &json!({ "at_ms": 1, "caller": "a", "tool": long, "code": "ok", "ms": 1 }).to_string(),
+            None,
+            0,
+        );
+        let lines = calls.lines(&[]);
+        let name = lines[3].split_whitespace().next().expect("a name");
+        assert_eq!(name.chars().count(), 64);
+        assert!(lines.iter().all(|line| !line.chars().any(char::is_control)));
     }
 
     #[test]
