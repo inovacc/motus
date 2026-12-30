@@ -1144,26 +1144,11 @@ pub trait Forward: Send + Sync + 'static {
 
 /// The MCP server that has no engine: it publishes and runs the tools of a [`Forward`]. It never
 /// falls back to an engine of its own in the middle of a session.
-/// M-83: a call the forwarding server refuses itself never reaches the running Motus, whose
-/// handler writes the calls log; it is written here, in the same file of the same data folder.
-fn log_refused_here(client: Option<&str>, tool: &str, code: &str) {
-    if let Ok(paths) = crate::config::Paths::locate() {
-        crate::calls::record(
-            &crate::calls::beside(&paths.audit),
-            &crate::calls::entry(
-                crate::coordination::Now::real().unix_ms,
-                &Caller::local("stdio", client).label(),
-                tool,
-                code,
-                0,
-                None,
-            ),
-        );
-    }
-}
-
 pub(crate) struct ForwardMcp {
     forward: Arc<dyn Forward>,
+    /// The calls log of the data folder the running Motus writes in; `None` writes none. It is
+    /// given by who builds the server, so a test never writes in the person's folder (BUG-380).
+    calls_log: Option<std::path::PathBuf>,
     /// The version of the running Motus, given to the client as the server's: the tools it
     /// answers are that Motus's. [`ENGINE_TOO_OLD_TO_TELL`] when it does not tell.
     engine_version: String,
@@ -1174,10 +1159,33 @@ pub(crate) struct ForwardMcp {
 pub const ENGINE_TOO_OLD_TO_TELL: &str = "0.0.0";
 
 impl ForwardMcp {
-    pub(crate) fn new(forward: Arc<dyn Forward>, engine_version: Option<String>) -> Self {
+    pub(crate) fn new(
+        forward: Arc<dyn Forward>,
+        engine_version: Option<String>,
+        calls_log: Option<std::path::PathBuf>,
+    ) -> Self {
         Self {
             forward,
+            calls_log,
             engine_version: engine_version.unwrap_or_else(|| ENGINE_TOO_OLD_TO_TELL.to_owned()),
+        }
+    }
+
+    /// M-83: a call the forwarding server refuses itself never reaches the running Motus, whose
+    /// handler writes the calls log; it is written here, in the same file of the same data folder.
+    fn log_refused(&self, client: Option<&str>, tool: &str, code: &str) {
+        if let Some(path) = &self.calls_log {
+            crate::calls::record(
+                path,
+                &crate::calls::entry(
+                    crate::coordination::Now::real().unix_ms,
+                    &Caller::local("stdio", client).label(),
+                    tool,
+                    code,
+                    0,
+                    None,
+                ),
+            );
         }
     }
 }
@@ -1256,7 +1264,7 @@ impl ServerHandler for ForwardMcp {
             Ok(arguments) => arguments,
             Err(error) => {
                 // M-83: refused here, so the running Motus never sees it; logged in the same file.
-                log_refused_here(
+                self.log_refused(
                     declared_client(&context).as_deref(),
                     "motus_operation",
                     crate::code::INVALID,
@@ -1273,7 +1281,7 @@ impl ServerHandler for ForwardMcp {
             Err(_) => {
                 // The text of the error comes from the other end of the pipe: not logged, not passed on.
                 tracing::warn!("forwarded resource read failed");
-                log_refused_here(
+                self.log_refused(
                     declared_client(&context).as_deref(),
                     "motus_operation",
                     crate::calls::WENT_AWAY,
@@ -1314,13 +1322,13 @@ impl ServerHandler for ForwardMcp {
         match self.forward.tools().await {
             Ok(infos) => {
                 if let Some(error) = unknown_tool(&infos, &tool) {
-                    log_refused_here(client.as_deref(), &tool, crate::code::INVALID);
+                    self.log_refused(client.as_deref(), &tool, crate::code::INVALID);
                     return Err(error);
                 }
             }
             Err(_) => {
                 tracing::warn!(tool = %tool, "forwarded call failed");
-                log_refused_here(client.as_deref(), &tool, crate::calls::WENT_AWAY);
+                self.log_refused(client.as_deref(), &tool, crate::calls::WENT_AWAY);
                 return Ok(went_away(&tool).into());
             }
         }
@@ -1330,7 +1338,7 @@ impl ServerHandler for ForwardMcp {
                 // The text of the error comes from the other end of the pipe: only the tool's
                 // name is logged, and the client reads a fixed message.
                 tracing::warn!(tool = %tool, "forwarded call failed");
-                log_refused_here(client.as_deref(), &tool, crate::calls::WENT_AWAY);
+                self.log_refused(client.as_deref(), &tool, crate::calls::WENT_AWAY);
                 went_away(&tool)
             }
         };
@@ -2583,10 +2591,16 @@ mod tests {
         let (server_read, server_write) = tokio::io::split(server);
         // `serve` returns once the client has initialized, so it runs beside the client.
         let fixed = Arc::new(Fixed::default());
+        // BUG-380: the server logs what it refuses itself in the file it is given, a scratch one
+        // here, never the calls log of the person's data folder.
+        let dir = std::env::temp_dir().join(format!("motus-forward-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let calls_log = dir.join("calls.jsonl");
         let waiting = tokio::spawn({
             let fixed = Arc::clone(&fixed);
+            let log = calls_log.clone();
             async move {
-                let service = ForwardMcp::new(fixed, Some("9.9.9".into()))
+                let service = ForwardMcp::new(fixed, Some("9.9.9".into()), Some(log))
                     .serve((server_read, server_write))
                     .await
                     .expect("the server starts");
@@ -2676,6 +2690,30 @@ mod tests {
             ],
             "screen_capture, mouse_move and gone; the unknown tool is refused before it is forwarded"
         );
+        // The two calls the server answered itself are in the file it was given, and only they.
+        let logged = std::fs::read_to_string(&calls_log).expect("the calls log was written");
+        let logged: Vec<serde_json::Value> = logged
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect();
+        let told: Vec<(&str, &str)> = logged
+            .iter()
+            .map(|line| {
+                (
+                    line["tool"].as_str().expect("tool"),
+                    line["code"].as_str().expect("code"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("gone", crate::calls::WENT_AWAY),
+                ("no_such_tool", crate::code::INVALID)
+            ],
+            "{logged:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
         drop(write);
         drop(lines);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), waiting).await;

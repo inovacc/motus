@@ -524,8 +524,13 @@ pub(crate) fn mcp_stdio_forward(
             Ok(version) => version,
             Err(_) => Some(env!("CARGO_PKG_VERSION").to_owned()),
         };
+        // What the forwarding server refuses itself is logged where the running Motus logs: the
+        // calls log of this data folder (M-83).
+        let calls_log = crate::config::Paths::locate()
+            .ok()
+            .map(|paths| crate::calls::beside(&paths.audit));
         serve_stdio(
-            crate::mcp::ForwardMcp::new(forward, engine_version),
+            crate::mcp::ForwardMcp::new(forward, engine_version, calls_log),
             &stop,
             port,
         )
