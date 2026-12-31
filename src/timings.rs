@@ -295,8 +295,8 @@ fn rolled(path: &Path) -> PathBuf {
 }
 
 /// Appends `line` to `path` in one write, rolling the file over first when it is at or past
-/// `roll_at`. Answers whether the line was written: a failure is not the producer's failure, and the
-/// writer counts the line as dropped.
+/// `roll_at`. Answers whether the line was written: a failure is not the producer's failure, and
+/// the writer counts the line as dropped.
 fn append(path: &Path, roll_at: u64, line: &Value) -> bool {
     if std::fs::metadata(path).is_ok_and(|m| m.len() >= roll_at) {
         let _ = std::fs::rename(path, rolled(path));
@@ -322,8 +322,8 @@ pub(crate) fn send(line: Value) {
 }
 
 /// The lines of `path` and of its rolled file (`<path>.1` first, then `path`) whose `at_ms` is at
-/// least `since_ms`, in the order written, and how many lines could not be read as JSON objects that
-/// hold an `at_ms`.
+/// least `since_ms`, in the order written, and how many lines could not be read as JSON objects
+/// that hold an `at_ms`.
 pub(crate) fn read(path: &Path, since_ms: u64) -> (Vec<Value>, usize) {
     let mut lines = Vec::new();
     let mut unreadable = 0_usize;
