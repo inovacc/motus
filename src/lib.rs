@@ -2181,9 +2181,21 @@ fn utc_text(ms: i64) -> String {
     )
 }
 
-/// One operation as lines for the person: what was asked, how it ended, what it cost, each step.
-#[cfg(all(windows, feature = "server"))]
+/// [`operation_lines_timed`] with no timings line.
+#[cfg(all(test, windows, feature = "server"))]
 fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
+    operation_lines_timed(operation, &[])
+}
+
+/// One operation as lines for the person: what was asked, how it ended, what it cost, each step
+/// and, under it, the times `timings` holds for it.
+#[cfg(all(windows, feature = "server"))]
+fn operation_lines_timed(
+    operation: &serde_json::Value,
+    timings: &[serde_json::Value],
+) -> Vec<String> {
+    let times = summary::step_times(operation, timings);
+    let mut under = times.under.iter();
     let text = |value: &serde_json::Value| {
         value
             .as_str()
@@ -2306,6 +2318,17 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
         if let Some(why) = body["recording_error"].as_str() {
             out.push(format!("      not recorded: {why}"));
         }
+        for line in under.next().into_iter().flatten() {
+            out.push(format!("    {line}"));
+        }
+    }
+    if !times.after.is_empty() {
+        out.push("after the last step:".to_owned());
+        out.extend(times.after.iter().map(|line| format!("    {line}")));
+    } else if !times.under.is_empty() && times.under.iter().all(Vec::is_empty) {
+        out.push(
+            "no times kept for this operation (timings are kept from version 0.4.10 on)".to_owned(),
+        );
     }
     out
 }
@@ -2316,7 +2339,8 @@ fn operation_lines(operation: &serde_json::Value) -> Vec<String> {
 pub fn operations(lines: Lines, id: Option<String>) -> Outcome {
     #[cfg(windows)]
     {
-        let path = config::Paths::locate()?.operations;
+        let paths = config::Paths::locate()?;
+        let path = paths.operations;
         if !path.exists() {
             lines("no operations: Motus has not kept any here yet");
             return Ok(0);
@@ -2341,7 +2365,13 @@ pub fn operations(lines: Lines, id: Option<String>) -> Outcome {
         };
         match store.get("local", &id) {
             Ok(operation) => {
-                for line in operation_lines(&operation) {
+                // Only the lines written since the operation was made.
+                let since = operation["created_ms"]
+                    .as_i64()
+                    .and_then(|ms| u64::try_from(ms).ok())
+                    .unwrap_or(0);
+                let (timed, _) = timings::read(&timings::beside(&paths.audit), since);
+                for line in operation_lines_timed(&operation, &timed) {
                     lines(&line);
                 }
                 Ok(0)
@@ -3208,6 +3238,189 @@ mod operation_tests {
                 "{state}"
             );
         }
+    }
+
+    /// An operation `op1` with one `windows_list` step per given time and `act` id.
+    fn timed_operation(steps: &[(u64, Option<&str>)]) -> serde_json::Value {
+        let steps: Vec<serde_json::Value> = (1_u64..)
+            .zip(steps)
+            .map(|(n, &(at, act))| {
+                let mut step = serde_json::json!({ "tool": "windows_list", "code": "ok" });
+                if let Some(act) = act {
+                    step["act"] = serde_json::json!(act);
+                }
+                serde_json::json!({ "n": n, "at_ms": at, "step": step })
+            })
+            .collect();
+        serde_json::json!({ "operation_id": "op1", "objective": "x", "state": "completed",
+            "code": "done", "steps": steps })
+    }
+
+    /// What `operations show` prints after the objective of a [`timed_operation`].
+    fn timed_lines(operation: &serde_json::Value, timings: &[serde_json::Value]) -> Vec<String> {
+        super::operation_lines_timed(operation, timings).split_off(2)
+    }
+
+    /// The line of step `n` of a [`timed_operation`].
+    fn step_line(n: u64) -> String {
+        format!("  {n:>2}  {:<22} ok", "windows_list")
+    }
+
+    /// A call line of `of` at `at` that took `total` ms, all of it in its body.
+    fn call_at(of: &str, at: u64, total: u64) -> serde_json::Value {
+        serde_json::json!({ "kind": "call", "at_ms": at, "operation": of, "tool": "screen_text",
+            "body": total, "total": total })
+    }
+
+    const NO_TIMES: &str =
+        "no times kept for this operation (timings are kept from version 0.4.10 on)";
+
+    #[test]
+    fn a_call_and_a_model_line_go_under_the_first_step_at_or_after_them() {
+        let operation = timed_operation(&[(1000, None), (2000, None)]);
+        // Not in the order of time: the lines under a step are.
+        let timings = [
+            serde_json::json!({ "kind": "call", "at_ms": 2000, "operation": "op1",
+                "tool": "screen_text", "body": 30, "total": 30 }),
+            serde_json::json!({ "kind": "call", "at_ms": 950, "operation": "op1",
+                "tool": "windows_list", "gate": 1, "intent": 2, "body": 3, "other": 0,
+                "total": 6 }),
+            serde_json::json!({ "kind": "capture", "at_ms": 1500, "operation": "op1",
+                "capture": 20, "mask": 5, "other": 1, "total": 26, "pixels": 100 }),
+            serde_json::json!({ "kind": "model", "at_ms": 900, "operation": "op1", "total": 800,
+                "headers": 100, "body": 700, "input_tokens": 12, "output_tokens": 2,
+                "bytes_out": 5000, "status": 200, "ended": "ok" }),
+        ];
+        assert_eq!(
+            timed_lines(&operation, &timings),
+            [
+                step_line(1),
+                "    model: 800 ms headers 100 body 700, 12 + 2 tokens".to_owned(),
+                "    call windows_list: 6 ms gate 1 intent 2 body 3 other 0".to_owned(),
+                step_line(2),
+                "    capture: 26 ms capture 20 mask 5 other 1 pixels 100".to_owned(),
+                "    call screen_text: 30 ms body 30".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_at_the_step_s_own_time_belongs_to_that_step_and_one_after_it_to_the_next() {
+        let operation = timed_operation(&[(1000, None), (2000, None)]);
+        let timings = [call_at("op1", 1000, 1), call_at("op1", 1001, 2)];
+        assert_eq!(
+            timed_lines(&operation, &timings),
+            [
+                step_line(1),
+                "    call screen_text: 1 ms body 1".to_owned(),
+                step_line(2),
+                "    call screen_text: 2 ms body 2".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_act_and_its_evidence_go_under_the_step_that_keeps_their_id() {
+        let operation = timed_operation(&[(1000, Some("act-a")), (2000, None)]);
+        let timings = [
+            serde_json::json!({ "kind": "act", "at_ms": 990, "operation": "act-a",
+                "tool": "control_click", "queue": 1, "act": 40, "other": 2, "total": 43,
+                "gesture": 15, "backlog": 0 }),
+            serde_json::json!({ "kind": "evidence", "at_ms": 2500, "operation": "act-a",
+                "waited": 7, "mask": 3, "encode": 4, "other": 0, "total": 7, "pictures": 2,
+                "busy": 1 }),
+        ];
+        assert_eq!(
+            timed_lines(&operation, &timings),
+            [
+                step_line(1),
+                "    act: 43 ms queue 1 act 40 other 2 gesture 15 backlog 0".to_owned(),
+                "    evidence: 7 ms after waiting 7 ms mask 3 encode 4 other 0 pictures 2"
+                    .to_owned(),
+                step_line(2),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_step_without_act_shows_no_act_and_nothing_is_guessed() {
+        let operation = timed_operation(&[(1000, None)]);
+        let timings = [
+            serde_json::json!({ "kind": "act", "at_ms": 990, "operation": "act-a", "total": 43 }),
+            serde_json::json!({ "kind": "evidence", "at_ms": 995, "operation": "act-a",
+                "total": 7 }),
+        ];
+        assert_eq!(
+            timed_lines(&operation, &timings),
+            [step_line(1), NO_TIMES.to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_line_after_the_last_step_is_listed_after_the_steps() {
+        let operation = timed_operation(&[(1000, None)]);
+        assert_eq!(
+            timed_lines(&operation, &[call_at("op1", 1001, 5)]),
+            [
+                step_line(1),
+                "after the last step:".to_owned(),
+                "    call screen_text: 5 ms body 5".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_operation_with_no_timings_says_so_once() {
+        let operation = timed_operation(&[(1000, None), (2000, None)]);
+        assert_eq!(
+            timed_lines(&operation, &[]),
+            [step_line(1), step_line(2), NO_TIMES.to_owned()]
+        );
+    }
+
+    #[test]
+    fn an_operation_without_steps_says_nothing_about_times() {
+        let operation = timed_operation(&[]);
+        assert!(timed_lines(&operation, &[]).is_empty());
+        assert!(timed_lines(&operation, &[call_at("op1", 1, 5)]).is_empty());
+    }
+
+    #[test]
+    fn a_line_of_another_operation_is_not_shown() {
+        let operation = timed_operation(&[(1000, Some("act-a"))]);
+        let timings = [
+            call_at("op2", 900, 1),
+            call_at("op2", 1100, 2),
+            serde_json::json!({ "kind": "act", "at_ms": 990, "operation": "act-b", "total": 43 }),
+            serde_json::json!({ "kind": "model", "at_ms": 990, "total": 4 }),
+        ];
+        assert_eq!(
+            timed_lines(&operation, &timings),
+            [step_line(1), NO_TIMES.to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_word_from_the_file_is_cut_and_an_unknown_key_is_not_printed() {
+        let operation = timed_operation(&[(1000, None)]);
+        let long = format!("a\n{}", "b".repeat(200));
+        let cut = crate::calls::tool_name(&long);
+        assert!(cut.len() < long.len() && !cut.contains('\n'));
+        let timings = [
+            serde_json::json!({ "kind": "call", "at_ms": 900, "operation": "op1", "tool": long,
+                "total": -1, "gate": 1.5, "secret": "typed text", "unheard": 9,
+                "version": "0.4.11", "dropped": 3 }),
+            serde_json::json!({ "kind": "model", "at_ms": 950, "operation": "op1", "total": 3,
+                "ended": long }),
+        ];
+        assert_eq!(
+            timed_lines(&operation, &timings),
+            [
+                step_line(1),
+                format!("    call {cut}: - ms"),
+                format!("    model: 3 ms, ended {cut}"),
+            ]
+        );
     }
 
     /// BUG-191 (c): a run cut at a limit that kept a partial answer says so in `motus do` and in

@@ -7195,6 +7195,16 @@ pub async fn run_as<M: Model, W: World>(
                 "status": report["status"].as_str().unwrap_or("completed"),
                 "code": code,
             });
+            // The id of the act the step made, so its times can be shown under it: the program's
+            // own, kept only in that shape.
+            if ACTING_TOOLS.contains(&call.name.as_str())
+                && let Some(act) = report["operation_id"].as_str()
+                && !act.is_empty()
+                && act.len() <= 64
+                && act.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                step["act"] = json!(act);
+            }
             // Why a step did not succeed, so the record says more than its code (BUG-038): the
             // tool's own reason, cut short. A reason is the tool's wording, not screen content.
             if step["status"] != "completed"
@@ -14099,6 +14109,51 @@ mod tests {
             "{report}"
         );
         assert!(report["steps"][1].get("evidence").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_acting_step_keeps_the_id_of_its_act_and_another_tool_s_step_does_not() {
+        struct Ids;
+        impl World for Ids {
+            async fn call(&self, _tool: &'static str, arguments: Value) -> Value {
+                // The second press answers an id that is not in the program's shape.
+                let id = if arguments["keys"] == "b" {
+                    "not an id"
+                } else {
+                    "0a1b-2c"
+                };
+                json!({ "status": "completed", "code": "ok", "operation_id": id })
+            }
+        }
+        let brief = Brief {
+            tools: Some(vec!["keyboard_press_keys".into(), "windows_list".into()]),
+            ..Brief::default()
+        };
+        let script = Script::of(vec![
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "a" }))]),
+            Ok(vec![("windows_list", json!({}))]),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "b" }))]),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        let report = run_as(
+            &brief,
+            "press",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &Ids,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        assert_eq!(report["steps"][0]["act"], "0a1b-2c", "{report}");
+        assert_eq!(report["steps"][1]["tool"], "windows_list", "{report}");
+        assert!(report["steps"][1].get("act").is_none(), "{report}");
+        assert_eq!(
+            report["steps"][2]["tool"], "keyboard_press_keys",
+            "{report}"
+        );
+        assert!(report["steps"][2].get("act").is_none(), "{report}");
     }
 
     /// BUG-144: a read-only objective may scroll a list of the map to read what is below it (the
