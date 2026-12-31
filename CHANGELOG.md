@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.18 - 2026-12-31
+
+- Every picture is read for personal data at its two sizes at the same time, not one after the other. The same places are covered; a picture is ready sooner.
+
 ## 0.4.17 - 2026-12-31
 
 - An objective no longer makes a full picture before and after each act only to learn whether the window changed. The pixels are compared in memory after the same safety checks, without the search for personal data and without the PNG, because no picture leaves that comparison. Every picture that is kept, answered or shown to a model is covered as before. A change inside a covered place now counts as a change.

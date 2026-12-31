@@ -321,12 +321,13 @@ const REPEATED: u32 = 600;
 ///
 /// It is read twice, as it is and twice as large: Windows reads small text wrong and skips lines of
 /// it, and not the same ones each time (measured 2026-12-18, `how_small_text_is_read`).
+/// The two readings are done at the same time.
 #[cfg_attr(
     not(feature = "capture"),
     allow(dead_code, reason = "used by the screen capture")
 )]
 pub(crate) fn cover(shot: &mut Bgra) -> Result<usize, String> {
-    cover_with(shot, Readings::InTurn, None)
+    cover_with(shot, Readings::Together, None)
 }
 
 /// How the two readings of a piece are done.
