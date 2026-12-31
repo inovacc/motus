@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.19 - 2026-12-31
+
+- Objectives are kept and can be read again (`motus operations list`, `show`) where a build that was never released had moved the operations store to a newer schema (16 to 19). The store is opened as it is and keeps its version (BUG-339).
+
 ## 0.4.18 - 2026-12-31
 
 - Every picture is read for personal data at its two sizes at the same time, not one after the other. The same places are covered; a picture is ready sooner.
