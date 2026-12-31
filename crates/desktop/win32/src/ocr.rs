@@ -196,7 +196,7 @@ fn mix(
         let (y0, y1, down) = row(y);
         let upper = &small[y0 * stride..][..stride];
         let lower = &small[y1 * stride..][..stride];
-        for (out, &(x0, x1, right)) in line.chunks_exact_mut(4).zip(columns) {
+        for (out, &(x0, x1, right)) in line.as_chunks_mut::<4>().0.iter_mut().zip(columns) {
             let (a, b) = (&upper[x0..x0 + 4], &upper[x1..x1 + 4]);
             let (c, d) = (&lower[x0..x0 + 4], &lower[x1..x1 + 4]);
             for (channel, byte) in out.iter_mut().enumerate() {
