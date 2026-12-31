@@ -21,6 +21,11 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.15 - 2026-12-31
+
+- The receipt printed after an objective has one more line that says where its time went: `time model … · acts … · pictures … · waits … · other …`. The five values add up to the time elapsed. They are sums of what Motus already times (the model requests, the acts, the pictures taken around them and by the picture tools, the waits the objective chose); `other` is what those do not name. An operation stored before this version prints as before.
+- Fixed: `motus operations show` never showed the model's time under a step of a real objective (BUG-386). The lines of the model are written under the id of each request, which is made from the operation's id and is never equal to it; they are now placed by the operation the request was made for.
+
 ## 0.4.14 - 2026-12-31
 
 - `motus status` has a new line, `input`, that says how long ago Windows last saw input in this session (`input     42 s ago`, with the minutes from one minute on). The command reads it itself, so the line is there with no Motus running too, and reading it starts none: a session can now know whether the person is at the machine before it asks Motus for anything. It is Windows' own count and includes input a program sent, Motus's too.

@@ -7792,6 +7792,7 @@ pub async fn run_as<M: Model, W: World>(
         (input_tokens, output_tokens),
         u64::from(calls),
         bounded.pictures.load(Ordering::Relaxed),
+        run_sums(operation, &state.steps),
     );
     let mut report = json!({
         "action": "motus_execute",
@@ -7958,6 +7959,20 @@ fn numbers(steps: &[Value], model_ms: u64, elapsed_ms: u64) -> Value {
 /// The picture tools whose picture goes to a model with a question.
 const PICTURE_QUESTION_TOOLS: [&str; 2] = ["screen_ask", "screen_find"];
 
+/// What the timings lines of a run add up to, taken from the tally: those under `operation` (its
+/// model requests), under the id its tools are given, which is `operation` without `motus-exec-`
+/// (the pictures and the questions about them), and under the id of each act a step keeps.
+fn run_sums(operation: &str, steps: &[Value]) -> crate::timings::Sums {
+    let mut sums = crate::timings::taken(operation);
+    if let Some(id) = operation.strip_prefix("motus-exec-") {
+        sums = sums.plus(crate::timings::taken(id));
+    }
+    steps
+        .iter()
+        .filter_map(|step| step["act"].as_str())
+        .fold(sums, |sums, act| sums.plus(crate::timings::taken(act)))
+}
+
 /// The receipt of an objective (M-107): when it started and ended, how many pictures it took and
 /// how many of them went to a model, the bytes and tokens that went out and came in, and the
 /// calls. Counts and sizes, from the steps and the run's sums, and the files the objective named that
@@ -7967,6 +7982,17 @@ const PICTURE_QUESTION_TOOLS: [&str; 2] = ["screen_ask", "screen_find"];
 /// ([`took_a_picture`]); a step can take several. `bytes` and `tokens` are
 /// (out, in) and (input, output). The end is the start plus the time elapsed, never past
 /// `u64::MAX`.
+///
+/// `shares` says where the time went, in ms, from `sums` and the steps: `model_ms` waiting for a
+/// model, `pictures_ms` the captures and the pictures around the acts, `acts_ms` the acts without
+/// those pictures, `waits_ms` what the `wait` steps waited, and `other_ms` the rest of the time
+/// elapsed. `other_ms` is what the lines do not name: Motus's own work between calls, a child
+/// objective's time, a tool that is neither an act nor a picture. When the four named shares add
+/// up to more than the time elapsed, `other_ms` is 0 and they are printed as they are.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the run's sums, each of its own kind"
+)]
 fn receipt(
     steps: &[Value],
     started_unix_ms: u64,
@@ -7975,7 +8001,17 @@ fn receipt(
     (input_tokens, output_tokens): (u64, u64),
     model_calls: u64,
     pictures_taken: u64,
+    sums: crate::timings::Sums,
 ) -> Value {
+    let waits_ms = steps
+        .iter()
+        .filter_map(|step| step["waited_ms"].as_u64())
+        .fold(0u64, u64::saturating_add);
+    let pictures_ms = sums.capture_ms.saturating_add(sums.act_pictures_ms);
+    let acts_ms = sums.act_ms.saturating_sub(sums.act_pictures_ms);
+    let other_ms = [sums.model_ms, pictures_ms, acts_ms, waits_ms]
+        .into_iter()
+        .fold(elapsed_ms, u64::saturating_sub);
     let tool = |step: &Value| step["tool"].as_str().unwrap_or_default().to_owned();
     let sent = |step: &Value| {
         PICTURE_QUESTION_TOOLS.contains(&tool(step).as_str()) && step["picture_to_model"] == true
@@ -8004,6 +8040,13 @@ fn receipt(
         "output_tokens": output_tokens,
         "model_calls": model_calls,
         "tool_calls": tool_calls,
+        "shares": {
+            "model_ms": sums.model_ms,
+            "pictures_ms": pictures_ms,
+            "acts_ms": acts_ms,
+            "waits_ms": waits_ms,
+            "other_ms": other_ms,
+        },
     });
     if !files_saved.is_empty() {
         receipt["files_saved"] = json!(files_saved);
@@ -8505,6 +8548,7 @@ mod tests {
             (133_764, 7_001),
             11,
             9,
+            crate::timings::Sums::default(),
         );
         assert_eq!(
             r,
@@ -8514,6 +8558,10 @@ mod tests {
                 "bytes_out": 412_000, "bytes_in": 9_000,
                 "input_tokens": 133_764, "output_tokens": 7_001,
                 "model_calls": 11, "tool_calls": 13,
+                "shares": {
+                    "model_ms": 0, "pictures_ms": 0, "acts_ms": 0, "waits_ms": 0,
+                    "other_ms": 33_500,
+                },
             })
         );
         let capture = |report: Value| took_a_picture("screen_capture", &report);
@@ -8535,19 +8583,139 @@ mod tests {
         assert_eq!(r["tool_calls"], numbers(&steps, 0, 0)["tool_calls"]);
         // A run with no step.
         assert_eq!(
-            receipt(&[], 5, 0, (0, 0), (0, 0), 0, 0),
+            receipt(&[], 5, 0, (0, 0), (0, 0), 0, 0, Default::default()),
             json!({
                 "started_unix_ms": 5, "ended_unix_ms": 5, "elapsed_ms": 0,
                 "pictures_taken": 0, "pictures_sent_to_model": 0,
                 "bytes_out": 0, "bytes_in": 0, "input_tokens": 0, "output_tokens": 0,
                 "model_calls": 0, "tool_calls": 0,
+                "shares": {
+                    "model_ms": 0, "pictures_ms": 0, "acts_ms": 0, "waits_ms": 0,
+                    "other_ms": 0,
+                },
             })
         );
         // The end never wraps past the largest time.
-        let late = receipt(&[], u64::MAX, 1, (u64::MAX, 0), (0, 0), 0, 0);
+        let late = receipt(
+            &[],
+            u64::MAX,
+            1,
+            (u64::MAX, 0),
+            (0, 0),
+            0,
+            0,
+            Default::default(),
+        );
         assert_eq!(late["ended_unix_ms"], u64::MAX);
         assert_eq!(late["started_unix_ms"], u64::MAX);
         assert_eq!(late["bytes_out"], u64::MAX);
+    }
+
+    fn shares_of(steps: &[Value], elapsed_ms: u64, sums: crate::timings::Sums) -> Value {
+        receipt(steps, 0, elapsed_ms, (0, 0), (0, 0), 0, 0, sums)["shares"].clone()
+    }
+
+    #[test]
+    fn the_receipt_s_shares_sum_to_the_time_elapsed() {
+        let sums = crate::timings::Sums {
+            model_ms: 6_000,
+            capture_ms: 900,
+            act_ms: 1_500,
+            act_pictures_ms: 400,
+        };
+        let steps = [json!({ "tool": "wait", "code": "ok", "waited_ms": 2_000 })];
+        // 6000 + 1300 + 1100 + 2000 + 1600 = 12000.
+        assert_eq!(
+            shares_of(&steps, 12_000, sums),
+            json!({
+                "model_ms": 6_000, "pictures_ms": 1_300, "acts_ms": 1_100,
+                "waits_ms": 2_000, "other_ms": 1_600,
+            })
+        );
+    }
+
+    #[test]
+    fn shares_larger_than_the_time_leave_other_at_zero() {
+        let sums = crate::timings::Sums {
+            model_ms: 600,
+            capture_ms: 600,
+            ..Default::default()
+        };
+        let shares = shares_of(&[], 1_000, sums);
+        assert_eq!(shares["model_ms"], 600);
+        assert_eq!(shares["pictures_ms"], 600);
+        assert_eq!(shares["other_ms"], 0);
+        let most = crate::timings::Sums {
+            model_ms: u64::MAX,
+            capture_ms: u64::MAX,
+            act_ms: u64::MAX,
+            act_pictures_ms: u64::MAX,
+        };
+        let step = json!({ "tool": "wait", "waited_ms": u64::MAX });
+        let shares = shares_of(&[step.clone(), step], 1_000, most);
+        assert_eq!(shares["pictures_ms"], u64::MAX);
+        assert_eq!(shares["waits_ms"], u64::MAX);
+        assert_eq!(shares["other_ms"], 0);
+    }
+
+    #[test]
+    fn an_act_s_pictures_larger_than_the_act_leave_acts_at_zero() {
+        let sums = crate::timings::Sums {
+            act_ms: 100,
+            act_pictures_ms: 250,
+            ..Default::default()
+        };
+        let shares = shares_of(&[], 1_000, sums);
+        assert_eq!(shares["acts_ms"], 0);
+        assert_eq!(shares["pictures_ms"], 250);
+        assert_eq!(shares["other_ms"], 750);
+    }
+
+    /// The lines of a run reach its receipt under the three ids they are written with.
+    #[tokio::test]
+    async fn a_run_s_receipt_holds_the_times_of_its_lines() {
+        struct Timed;
+        impl World for Timed {
+            async fn call(&self, tool: &'static str, _arguments: Value) -> Value {
+                if tool == "keyboard_press_keys" {
+                    for line in [
+                        json!({ "kind": "model", "operation": "motus-exec-sharesrun-1",
+                            "total": 700 }),
+                        json!({ "kind": "capture", "operation": "sharesrun", "total": 40 }),
+                        json!({ "kind": "model", "operation": "sharesrun-vision-ab", "total": 5 }),
+                        json!({ "kind": "act", "operation": "sharesact", "total": 90,
+                            "before": 10, "after": 20 }),
+                    ] {
+                        crate::timings::send(line);
+                    }
+                }
+                json!({ "status": "completed", "code": "ok", "operation_id": "sharesact" })
+            }
+        }
+        let brief = Brief {
+            tools: Some(vec!["keyboard_press_keys".into()]),
+            ..Brief::default()
+        };
+        let script = Script::of(vec![
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "a" }))]),
+            Ok(vec![("give_up", json!({ "reason": "enough" }))]),
+        ]);
+        let report = run_as(
+            &brief,
+            "press",
+            limits(),
+            "motus-exec-sharesrun",
+            &script,
+            &Timed,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let shares = &report["receipt"]["shares"];
+        assert_eq!(shares["model_ms"], 705, "{report}");
+        assert_eq!(shares["pictures_ms"], 70, "{report}");
+        assert_eq!(shares["acts_ms"], 60, "{report}");
+        assert_eq!(shares["waits_ms"], 0, "{report}");
     }
 
     /// What the scripted model answers to one call: tool calls, or a failure.

@@ -479,7 +479,8 @@ pub(crate) struct StepTimes {
 
 /// Places the timings lines of `operation` under its steps. A call, capture or model line of the
 /// operation goes under the first step at or after it; an act or evidence line goes under the step
-/// that keeps its id as `act`. With no step there is nothing to place.
+/// that keeps its id as `act`. With no step there is nothing to place. A model line carries its
+/// request's id, which is made from the operation's ([`of_operation`]).
 pub(crate) fn step_times(operation: &Value, lines: &[Value]) -> StepTimes {
     let steps = operation["steps"].as_array().map_or(&[][..], Vec::as_slice);
     let mut placed = StepTimes {
@@ -500,9 +501,11 @@ pub(crate) fn step_times(operation: &Value, lines: &[Value]) -> StepTimes {
             continue;
         };
         let step = match kind {
-            "call" | "capture" | "model" if Some(of) == id => steps
-                .iter()
-                .position(|step| step["at_ms"].as_u64().is_some_and(|end| end >= at)),
+            "call" | "capture" | "model" if id.is_some_and(|id| of_operation(kind, of, id)) => {
+                steps
+                    .iter()
+                    .position(|step| step["at_ms"].as_u64().is_some_and(|end| end >= at))
+            }
             "act" | "evidence" => {
                 let by_id = steps
                     .iter()
@@ -521,6 +524,17 @@ pub(crate) fn step_times(operation: &Value, lines: &[Value]) -> StepTimes {
         }
     }
     placed
+}
+
+/// Whether a line of `kind` written under `of` is the operation `id`'s. A call or capture line
+/// carries the id itself; a model line the id of a request made from it, or from
+/// `motus-exec-<id>`.
+fn of_operation(kind: &str, of: &str, id: &str) -> bool {
+    if kind != "model" {
+        return of == id;
+    }
+    let asked = crate::timings::asked_by(of);
+    asked == id || asked.strip_prefix("motus-exec-") == Some(id)
 }
 
 /// One timings line of a known `kind` as the person reads it: known stages and counts only.
@@ -572,6 +586,51 @@ fn time_line(kind: &str, line: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Ids of the shapes the program writes: 32 lower-case hex digits.
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210";
+    const OWN: &str = "00112233445566778899aabbccddeeff";
+
+    #[test]
+    fn a_model_line_of_the_loop_belongs_to_its_operation() {
+        for end in ["1", "12", "partial"] {
+            let of = format!("motus-exec-{ID}-{end}");
+            assert!(of_operation("model", &of, ID), "{of}");
+        }
+    }
+
+    #[test]
+    fn a_picture_question_belongs_to_its_operation() {
+        let whole = format!("{ID}-vision-{OWN}");
+        // As `Line::new` cuts it.
+        let cut: String = whole.chars().take(64).collect();
+        assert!(cut.len() < whole.len());
+        assert!(of_operation("model", &whole, ID));
+        assert!(of_operation("model", &cut, ID));
+    }
+
+    #[test]
+    fn a_model_line_of_another_operation_is_not_taken() {
+        for of in [
+            format!("motus-exec-{OTHER}-1"),
+            format!("{OTHER}-vision-{OWN}"),
+            format!("motus-exec-{ID}ab-1"),
+        ] {
+            assert!(!of_operation("model", &of, ID), "{of}");
+        }
+    }
+
+    #[test]
+    fn a_call_and_a_capture_line_keep_the_bare_id() {
+        for kind in ["call", "capture"] {
+            assert!(of_operation(kind, ID, ID), "{kind}");
+            assert!(
+                !of_operation(kind, &format!("motus-exec-{ID}"), ID),
+                "{kind}"
+            );
+        }
+    }
 
     #[test]
     fn a_percentile_is_the_nearest_rank_computed_by_hand() {
