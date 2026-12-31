@@ -1709,14 +1709,11 @@ pub fn offered() -> Vec<Value> {
         ),
         tool(
             "wait",
-            "Wait a number of seconds before the next step: a pause the objective asks for, a \
-             pointer held over something, or a page that needs time to change. For a window to load, \
-             answer or finish, give window: the wait then ends as soon as that window changed and stayed \
-             still for a second (ended_by still), and seconds is only the most it may take. Leave window \
-             out for a pause that must last the seconds asked. It changes nothing \
-             and counts in the objective's time: the answer says the seconds left, and a wait that does not fit is refused.",
-            json!({ "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS },
-                "window": { "type": "integer", "description": "The window whose change this waits for." } }),
+            "Wait before the next step: a pause the objective asks for, or a window that loads, \
+             answers or finishes. Name that window: the wait ends once it changed and stayed still a \
+             second, and seconds is the most it takes. The answer says the seconds left; a wait \
+             that does not fit is refused.",
+            json!({ "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS }, "window": { "type": "integer" } }),
             &["seconds"],
         ),
         tool(
