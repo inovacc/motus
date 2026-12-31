@@ -164,9 +164,13 @@ pub fn enlarged(image: &Bgra, times: u32) -> Bgra {
         let (large, small, stride) = (&mut pixels[..], &image.pixels[..], width * 4);
         if square.is_power_of_two() {
             let shift = square.trailing_zeros();
-            mix(large, small, stride, &columns, row, whole, |sum| sum >> shift);
+            mix(large, small, stride, &columns, row, whole, |sum| {
+                sum >> shift
+            });
         } else {
-            mix(large, small, stride, &columns, row, whole, |sum| sum / square);
+            mix(large, small, stride, &columns, row, whole, |sum| {
+                sum / square
+            });
         }
     }
     Bgra {
@@ -664,15 +668,7 @@ mod tests {
 
     #[test]
     fn the_fast_enlarging_gives_the_same_bytes_as_the_reference() {
-        let sizes = [
-            (1, 1),
-            (1, 5),
-            (5, 1),
-            (2, 2),
-            (3, 7),
-            (64, 48),
-            (257, 131),
-        ];
+        let sizes = [(1, 1), (1, 5), (5, 1), (2, 2), (3, 7), (64, 48), (257, 131)];
         for (width, height) in sizes {
             let picture = speckled(width, height);
             for times in 1..=5 {

@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.13 - 2026-12-31
+
+- The cover is faster with the same result: the picture it enlarges for its second reading is now written row by row into memory taken once, and the first reading no longer rebuilds the picture it already has. The enlarged picture has the same bytes as before, which a test checks against the earlier way for many sizes. Every capture, picture of evidence and recorded frame goes through the cover.
+
 ## 0.4.12 - 2026-12-31
 
 - `motus measure`: the cases of the cover show its parts under them (cutting the piece, enlarging, the reading at each size, finding the places, the lines nothing read, painting, and the wait for both readings); three new cases, `mask-window-text-both`, `mask-monitor-text-both` and `mask-window-plain-both`, time the same cover with its two readings done at the same time. The cover Motus uses is unchanged: these cases say what reading both at once would save on this machine.
