@@ -1585,9 +1585,31 @@ fn receipt_lines_in(receipt: &serde_json::Value, offset: Option<i32>) -> Vec<Str
             number("tool_calls")
         ),
     ];
+    let shares = &receipt["shares"];
+    if shares.is_object() {
+        let share = |key: &str| share_text(shares[key].as_u64().unwrap_or(0));
+        lines.push(format!(
+            "time model {} · acts {} · pictures {} · waits {} · other {}",
+            share("model_ms"),
+            share("acts_ms"),
+            share("pictures_ms"),
+            share("waits_ms"),
+            share("other_ms")
+        ));
+    }
     let files = receipt["files_saved"].as_array().into_iter().flatten();
     lines.extend(files.filter_map(|file| Some(format!("saved {}", file.as_str()?))));
     lines
+}
+
+#[cfg(feature = "server")]
+/// A share of the time: ms below one second, then seconds with one decimal, cut, not rounded.
+fn share_text(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        format!("{}.{} s", ms / 1000, ms % 1000 / 100)
+    }
 }
 
 #[cfg(feature = "server")]
@@ -3142,6 +3164,17 @@ mod operation_tests {
         let with = super::objective_lines(&answer);
         assert_eq!(with.len(), 9, "{with:?}");
         assert_eq!(with[8], r"saved C:\shots\a.png");
+        // With shares, one line more, after the calls and before the files.
+        let mut shared = answer.clone();
+        shared["receipt"]["shares"] = serde_json::json!({ "model_ms": 6_000 });
+        let lines = super::objective_lines(&shared);
+        assert_eq!(lines.len(), 10, "{lines:?}");
+        assert_eq!(lines[..8], with[..8]);
+        assert_eq!(
+            lines[8],
+            "time model 6.0 s · acts 0 ms · pictures 0 ms · waits 0 ms · other 0 ms"
+        );
+        assert_eq!(lines[9], with[8]);
         // Bytes: B below 1000, then kB to the nearest.
         for (bytes, text) in [
             (0, "0 B"),
@@ -3209,6 +3242,20 @@ mod operation_tests {
                 "model calls 0 · tool calls 0",
             ]
         );
+    }
+
+    #[test]
+    fn the_receipt_prints_where_the_time_went() {
+        let receipt = serde_json::json!({ "shares": {
+            "model_ms": 6_000, "acts_ms": 1_100, "pictures_ms": 1_300,
+            "waits_ms": 2_000, "other_ms": 1_600 } });
+        assert_eq!(
+            super::receipt_lines(&receipt).last().map(String::as_str),
+            Some("time model 6.0 s · acts 1.1 s · pictures 1.3 s · waits 2.0 s · other 1.6 s")
+        );
+        for (ms, text) in [(0, "0 ms"), (999, "999 ms"), (1000, "1.0 s"), (12_349, "12.3 s")] {
+            assert_eq!(super::share_text(ms), text);
+        }
     }
 
     /// BUG-223 (2): `motus operations show` says when the operation started and ended, in UTC

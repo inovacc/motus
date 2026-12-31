@@ -8,11 +8,12 @@
 )]
 
 use serde_json::{Map, Value};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The file's name.
@@ -314,11 +315,140 @@ pub(crate) fn start(path: PathBuf) {
     SINK.get_or_init(|| Sink::open(path));
 }
 
-/// Sends a line to the process's sink. With no sink started, nothing happens.
+/// Adds a line to the tally, then sends it to the process's sink. With no sink started, only
+/// the tally has it.
 pub(crate) fn send(line: Value) {
+    tally(&line);
     if let Some(sink) = SINK.get() {
         sink.send(line);
     }
+}
+
+/// The most operations the tally holds.
+const KEPT: usize = 1024;
+
+/// What the lines of one operation add up to, in whole milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sums {
+    pub(crate) model_ms: u64,
+    pub(crate) capture_ms: u64,
+    pub(crate) act_ms: u64,
+    /// The pictures taken around the acts, a part of `act_ms`.
+    pub(crate) act_pictures_ms: u64,
+}
+
+impl Sums {
+    /// Each sum of `self` and `more` together, never past `u64::MAX`.
+    pub(crate) fn plus(self, more: Self) -> Self {
+        Self {
+            model_ms: self.model_ms.saturating_add(more.model_ms),
+            capture_ms: self.capture_ms.saturating_add(more.capture_ms),
+            act_ms: self.act_ms.saturating_add(more.act_ms),
+            act_pictures_ms: self.act_pictures_ms.saturating_add(more.act_pictures_ms),
+        }
+    }
+}
+
+/// The sums by operation id, and the ids in the order they first arrived.
+struct Tally {
+    sums: BTreeMap<String, Sums>,
+    arrived: VecDeque<String>,
+}
+
+impl Tally {
+    const fn new() -> Self {
+        Self {
+            sums: BTreeMap::new(),
+            arrived: VecDeque::new(),
+        }
+    }
+
+    /// Adds `more` to `operation`; a new id drops the oldest one when [`KEPT`] are held.
+    fn add(&mut self, operation: &str, more: Sums) {
+        if let Some(sums) = self.sums.get_mut(operation) {
+            *sums = sums.plus(more);
+            return;
+        }
+        if self.arrived.len() >= KEPT
+            && let Some(oldest) = self.arrived.pop_front()
+        {
+            self.sums.remove(&oldest);
+        }
+        self.arrived.push_back(operation.to_owned());
+        self.sums.insert(operation.to_owned(), more);
+    }
+
+    fn take(&mut self, operation: &str) -> Sums {
+        let Some(sums) = self.sums.remove(operation) else {
+            return Sums::default();
+        };
+        self.arrived.retain(|id| id != operation);
+        sums
+    }
+}
+
+/// The process's one tally.
+static TALLY: Mutex<Tally> = Mutex::new(Tally::new());
+
+/// Adds to the tally what `line` adds.
+fn tally(line: &Value) {
+    if let Some((operation, sums)) = added(line) {
+        TALLY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .add(operation, sums);
+    }
+}
+
+/// The operation `line` adds to and what it adds: a `model`, `capture` or `act` line with an
+/// operation and a `total`.
+fn added(line: &Value) -> Option<(&str, Sums)> {
+    let operation = line["operation"].as_str().filter(|id| !id.is_empty())?;
+    let total = line["total"].as_u64()?;
+    let mut sums = Sums::default();
+    let operation = match line["kind"].as_str()? {
+        "model" => {
+            sums.model_ms = total;
+            asked_by(operation)
+        }
+        "capture" => {
+            sums.capture_ms = total;
+            operation
+        }
+        "act" => {
+            sums.act_ms = total;
+            let before = line["before"].as_u64().unwrap_or(0);
+            sums.act_pictures_ms = before.saturating_add(line["after"].as_u64().unwrap_or(0));
+            operation
+        }
+        _ => return None,
+    };
+    Some((operation, sums))
+}
+
+/// The id a model request's id was made from: `<id>-<n>`, `<id>-partial` or
+/// `<id>-vision-<own>`. Any other id is its own.
+fn asked_by(request: &str) -> &str {
+    if let Some((of, _)) = request.split_once("-vision-") {
+        return of;
+    }
+    match request.rsplit_once('-') {
+        Some((of, end))
+            if end == "partial"
+                || (!end.is_empty() && end.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            of
+        }
+        _ => request,
+    }
+}
+
+/// What the lines of `operation` added up to; the tally holds it no longer.
+pub(crate) fn taken(operation: &str) -> Sums {
+    TALLY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take(operation)
 }
 
 /// The lines of `path` and of its rolled file (`<path>.1` first, then `path`) whose `at_ms` is at
@@ -377,6 +507,91 @@ mod tests {
         fn now(&self) -> Duration {
             self.0.get()
         }
+    }
+
+    fn timed(kind: Kind, operation: &str, total: u64) -> Value {
+        Line::new(kind, 1, Some(operation), None)
+            .count("total", total)
+            .finish()
+    }
+
+    #[test]
+    fn a_model_a_capture_and_an_act_line_add_to_their_sums() {
+        let id = "tally-three";
+        // A model request's id is the operation's with its own end.
+        tally(&timed(Kind::Model, "tally-three-1", 600));
+        tally(&timed(Kind::Model, "tally-three-partial", 60));
+        tally(&timed(Kind::Model, "tally-three-vision-ab12", 6));
+        tally(&timed(Kind::Capture, id, 90));
+        let act = Line::new(Kind::Act, 1, Some(id), None)
+            .count("before", 40)
+            .count("after", 5)
+            .count("total", 150)
+            .finish();
+        tally(&act);
+        assert_eq!(
+            taken(id),
+            Sums {
+                model_ms: 666,
+                capture_ms: 90,
+                act_ms: 150,
+                act_pictures_ms: 45,
+            }
+        );
+        assert_eq!(taken(id), Sums::default());
+    }
+
+    #[test]
+    fn a_call_an_evidence_and_a_line_without_operation_add_nothing() {
+        let id = "tally-nothing";
+        for line in [
+            timed(Kind::Call, id, 10),
+            timed(Kind::Evidence, id, 10),
+            Line::new(Kind::Model, 1, None, None)
+                .count("total", 10)
+                .finish(),
+            json!({ "kind": "model", "operation": "", "total": 10 }),
+            json!({ "kind": "model", "operation": id, "total": "10" }),
+            json!({ "kind": "model", "operation": id }),
+        ] {
+            assert_eq!(added(&line), None, "{line}");
+            tally(&line);
+        }
+        assert_eq!(taken(id), Sums::default());
+    }
+
+    #[test]
+    fn the_tally_keeps_a_bounded_number_of_operations() {
+        // A tally of its own: filling the process's one would drop what other tests put there.
+        let mut held = Tally::new();
+        let one = Sums {
+            model_ms: 1,
+            ..Sums::default()
+        };
+        for n in 0..=KEPT {
+            held.add(&format!("bounded{n}"), one);
+        }
+        assert_eq!(held.sums.len(), KEPT);
+        assert_eq!(held.arrived.len(), KEPT);
+        assert_eq!(held.take("bounded0"), Sums::default());
+        assert_eq!(held.take(&format!("bounded{KEPT}")), one);
+        assert_eq!(held.arrived.len(), KEPT - 1);
+    }
+
+    #[test]
+    fn sums_saturate() {
+        let id = "tally-most";
+        tally(&timed(Kind::Model, id, u64::MAX));
+        tally(&timed(Kind::Model, id, u64::MAX));
+        assert_eq!(taken(id).model_ms, u64::MAX);
+    }
+
+    #[test]
+    fn the_tally_counts_with_no_sink_started() {
+        // This test starts no sink. Another test of the process may have: the tally counts
+        // either way.
+        send(timed(Kind::Model, "tally-unsunk", 12));
+        assert_eq!(taken("tally-unsunk").model_ms, 12);
     }
 
     #[test]
