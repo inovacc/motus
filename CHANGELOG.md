@@ -21,7 +21,9 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
-- The engine starts a writer for `timings.jsonl`, beside the trail: one line per measured event, numbers and fixed words only, never a text of the person or the screen. Nothing writes to it yet (performance mission, W0.3a).
+## 0.4.10 - 2026-12-31
+
+- `timings.jsonl`, beside the trail, holds one line per measured event: one line per measured event, numbers and fixed words only, never a text of the person or the screen. A tool call writes a `call` line (the gate, the intention band, the tool's body), a screen capture a `capture` line (the read, the cover, the pixels), an act's evidence an `evidence` line (the wait, the cover, the encoding, the write, the video's closing) and a request to the model a `model` line (time to the headers, the body, sizes, tokens, how it ended). One thread writes the file; a tool never waits for it. A direct tool call now has an operation id in `calls.jsonl`, as an objective's calls already had (performance mission, W0.3a and W0.3c to W0.3e).
 
 ## 0.4.9 - 2026-12-30
 
