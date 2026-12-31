@@ -3253,7 +3253,12 @@ mod operation_tests {
             super::receipt_lines(&receipt).last().map(String::as_str),
             Some("time model 6.0 s · acts 1.1 s · pictures 1.3 s · waits 2.0 s · other 1.6 s")
         );
-        for (ms, text) in [(0, "0 ms"), (999, "999 ms"), (1000, "1.0 s"), (12_349, "12.3 s")] {
+        for (ms, text) in [
+            (0, "0 ms"),
+            (999, "999 ms"),
+            (1000, "1.0 s"),
+            (12_349, "12.3 s"),
+        ] {
             assert_eq!(super::share_text(ms), text);
         }
     }

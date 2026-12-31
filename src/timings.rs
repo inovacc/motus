@@ -434,8 +434,7 @@ pub(crate) fn asked_by(request: &str) -> &str {
     }
     match request.rsplit_once('-') {
         Some((of, end))
-            if end == "partial"
-                || (!end.is_empty() && end.bytes().all(|b| b.is_ascii_digit())) =>
+            if end == "partial" || (!end.is_empty() && end.bytes().all(|b| b.is_ascii_digit())) =>
         {
             of
         }

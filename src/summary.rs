@@ -501,9 +501,11 @@ pub(crate) fn step_times(operation: &Value, lines: &[Value]) -> StepTimes {
             continue;
         };
         let step = match kind {
-            "call" | "capture" | "model" if id.is_some_and(|id| of_operation(kind, of, id)) => steps
-                .iter()
-                .position(|step| step["at_ms"].as_u64().is_some_and(|end| end >= at)),
+            "call" | "capture" | "model" if id.is_some_and(|id| of_operation(kind, of, id)) => {
+                steps
+                    .iter()
+                    .position(|step| step["at_ms"].as_u64().is_some_and(|end| end >= at))
+            }
             "act" | "evidence" => {
                 let by_id = steps
                     .iter()

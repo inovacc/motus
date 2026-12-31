@@ -8012,7 +8012,7 @@ fn receipt(
     let other_ms = [sums.model_ms, pictures_ms, acts_ms, waits_ms]
         .into_iter()
         .fold(elapsed_ms, u64::saturating_sub);
-    let tool =|step: &Value| step["tool"].as_str().unwrap_or_default().to_owned();
+    let tool = |step: &Value| step["tool"].as_str().unwrap_or_default().to_owned();
     let sent = |step: &Value| {
         PICTURE_QUESTION_TOOLS.contains(&tool(step).as_str()) && step["picture_to_model"] == true
     };
