@@ -428,7 +428,7 @@ fn added(line: &Value) -> Option<(&str, Sums)> {
 
 /// The id a model request's id was made from: `<id>-<n>`, `<id>-partial` or
 /// `<id>-vision-<own>`. Any other id is its own.
-fn asked_by(request: &str) -> &str {
+pub(crate) fn asked_by(request: &str) -> &str {
     if let Some((of, _)) = request.split_once("-vision-") {
         return of;
     }

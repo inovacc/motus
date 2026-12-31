@@ -3352,6 +3352,26 @@ mod operation_tests {
     }
 
     #[test]
+    fn a_real_objective_s_model_line_is_shown_under_its_step() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let mut operation = timed_operation(&[(1000, None)]);
+        operation["operation_id"] = serde_json::json!(id);
+        let timings = [
+            serde_json::json!({ "kind": "model", "at_ms": 900,
+                "operation": format!("motus-exec-{id}-1"), "total": 800 }),
+            serde_json::json!({ "kind": "capture", "at_ms": 950, "operation": id, "total": 26 }),
+        ];
+        assert_eq!(
+            timed_lines(&operation, &timings),
+            [
+                step_line(1),
+                "    model: 800 ms".to_owned(),
+                "    capture: 26 ms".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
     fn a_line_at_the_step_s_own_time_belongs_to_that_step_and_one_after_it_to_the_next() {
         let operation = timed_operation(&[(1000, None), (2000, None)]);
         let timings = [call_at("op1", 1000, 1), call_at("op1", 1001, 2)];
