@@ -16,9 +16,11 @@
 //! debug part is for a person diagnosing a run on their own machine.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use win32::Rect;
@@ -26,6 +28,7 @@ use win32::capture::Bgra;
 use win32::window::WindowId;
 
 use crate::covered::Covers;
+use crate::timings::{Clock, Laps, Line};
 
 /// The most pictures the folder holds.
 pub const MAX_IMAGES: usize = 50;
@@ -70,6 +73,17 @@ pub struct Evidence {
     debug: bool,
     covers: Arc<Covers>,
     worker: Mutex<Option<Worker>>,
+    /// The jobs handed over and not yet ended.
+    busy: Arc<AtomicUsize>,
+}
+
+/// One job counted in `busy` until this goes.
+struct Counted(Arc<AtomicUsize>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The ring of files.
@@ -87,7 +101,13 @@ impl Evidence {
             debug,
             covers: Arc::new(Covers::new()),
             worker: Mutex::new(None),
+            busy: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// How many jobs are waiting or being written.
+    pub fn busy(&self) -> usize {
+        self.busy.load(Ordering::SeqCst)
     }
 
     pub fn debug(&self) -> bool {
@@ -134,15 +154,37 @@ impl Evidence {
     /// `pending`, and again without it when its pictures are there or the reason they are not.
     /// Blocking: with two acts still being written it waits until there is room for this one.
     pub fn keep(&self, kept: Kept) -> Value {
+        let asked = Instant::now();
         let (folder, covers) = (Arc::clone(&self.folder), Arc::clone(&self.covers));
         let told = folder.promise(&kept);
+        // The jobs ahead of this one.
+        let busy = self.busy();
         self.hand_over(Box::new(move || {
-            folder.write(kept, |look| draw(look, &covers));
+            let waited = asked.elapsed();
+            let mut laps = Laps::start();
+            let operation = operation_of(&kept.stem).map(str::to_owned);
+            let pictures = folder.write_timed(kept, &mut laps, |look, laps| {
+                draw(look, |shot| covers.cover(shot), laps)
+            });
+            crate::timings::send(evidence_line(
+                operation.as_deref(),
+                crate::coordination::Now::real().unix_ms,
+                waited,
+                &laps,
+                pictures,
+                busy,
+            ));
         }));
         told
     }
 
     fn hand_over(&self, job: Job) {
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        let counted = Counted(Arc::clone(&self.busy));
+        let job: Job = Box::new(move || {
+            let _counted = counted;
+            job();
+        });
         let mut worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner);
         if worker.is_none() {
             // One is being written and one waits.
@@ -187,16 +229,51 @@ impl Drop for Evidence {
     }
 }
 
-/// The PNG of one picture: covered, its control outlined, and shrunk.
-fn draw(look: &Look, covers: &Covers) -> Result<Vec<u8>, String> {
-    let mut frame = covers.cover(&look.frame).map_err(|why| {
+/// The PNG of one picture: covered by `cover`, its control outlined, and shrunk. The covering is
+/// the lap `mask`, the shrinking and encoding the lap `encode`.
+fn draw<C: Clock>(
+    look: &Look,
+    cover: impl FnOnce(&Bgra) -> Result<Bgra, String>,
+    laps: &mut Laps<C>,
+) -> Result<Vec<u8>, String> {
+    laps.pass();
+    let covered = cover(&look.frame);
+    laps.lap("mask");
+    let mut frame = covered.map_err(|why| {
         format!("{why}: personal data could not be covered, so no evidence picture is kept")
     })?;
     if let Some(mark) = look.mark {
         outline(&mut frame.pixels, look.area, mark);
     }
+    laps.pass();
     let (image, _) = crate::image::fit(frame.width, frame.height, &frame.pixels, MAX_SIDE);
-    crate::image::png(&image).map_err(|e| format!("encode the picture: {e}"))
+    let png = crate::image::png(&image);
+    laps.lap("encode");
+    png.map_err(|e| format!("encode the picture: {e}"))
+}
+
+/// The operation id in a stem: what follows its first `-`.
+fn operation_of(stem: &str) -> Option<&str> {
+    stem.split_once('-')
+        .map(|(_, operation)| operation)
+        .filter(|operation| !operation.is_empty())
+}
+
+/// The `timings.jsonl` line of one act's evidence: numbers, fixed words and the operation id.
+fn evidence_line<C: Clock>(
+    operation: Option<&str>,
+    unix_ms: u64,
+    waited: Duration,
+    laps: &Laps<C>,
+    pictures: u64,
+    busy: usize,
+) -> Value {
+    Line::new(crate::timings::Kind::Evidence, unix_ms, operation, None)
+        .ms("waited", waited)
+        .count("pictures", pictures)
+        .count("busy", u64::try_from(busy).unwrap_or(u64::MAX))
+        .laps(laps)
+        .finish()
 }
 
 /// One picture as the report and the record tell it.
@@ -237,8 +314,21 @@ impl Folder {
         )
     }
 
-    /// Covers and writes the pictures of an act, closes its video, and writes its record anew.
+    /// [`Folder::write_timed`] with no one to read the times.
+    #[cfg(test)]
     fn write(&self, kept: Kept, draw: impl Fn(&Look) -> Result<Vec<u8>, String>) {
+        self.write_timed(kept, &mut Laps::start(), |look, _| draw(look));
+    }
+
+    /// Covers and writes the pictures of an act, closes its video, and writes its record anew.
+    /// Answers how many pictures were written. Saving is the lap `write`, the video's closing
+    /// `clip_close`; what `draw` does not name goes to `other`.
+    fn write_timed<C: Clock>(
+        &self,
+        kept: Kept,
+        laps: &mut Laps<C>,
+        draw: impl Fn(&Look, &mut Laps<C>) -> Result<Vec<u8>, String>,
+    ) -> u64 {
         let Kept {
             stem,
             before,
@@ -246,15 +336,25 @@ impl Folder {
             mut record,
             clip,
         } = kept;
-        let one = |look: Result<Look, String>, phase: &str| {
-            look.and_then(|look| draw(&look))
-                .and_then(|png| self.save(&stem, phase, &png))
+        let one = |look: Result<Look, String>, phase: &str, laps: &mut Laps<C>| {
+            look.and_then(|look| draw(&look, laps)).and_then(|png| {
+                laps.pass();
+                let saved = self.save(&stem, phase, &png);
+                laps.lap("write");
+                saved
+            })
         };
-        let (before, after) = (one(before, BEFORE), one(after, AFTER));
+        let before = one(before, BEFORE, laps);
+        let after = one(after, AFTER, laps);
         if let Some(clip) = clip {
-            record["recording"] = clip();
+            laps.pass();
+            let recording = clip();
+            laps.lap("clip_close");
+            record["recording"] = recording;
         }
         self.record(&stem, &before, &after, record);
+        laps.pass();
+        u64::from(before.is_ok()).saturating_add(u64::from(after.is_ok()))
     }
 
     /// Writes one picture and trims the ring to its limit.
@@ -639,6 +739,7 @@ mod tests {
     }
     use super::*;
     use std::path::Path;
+    use std::sync::atomic::AtomicU64;
 
     fn folder(name: &str) -> PathBuf {
         let dir =
@@ -779,6 +880,151 @@ mod tests {
         drop(evidence);
         assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 3);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A clock the test sets, in milliseconds.
+    struct Set(Arc<AtomicU64>);
+
+    impl Clock for Set {
+        fn now(&self) -> Duration {
+            Duration::from_millis(self.0.load(Ordering::SeqCst))
+        }
+    }
+
+    #[test]
+    fn an_evidence_line_has_its_operation_its_stages_and_a_total_they_sum_to() {
+        let dir = folder("line");
+        let evidence = Folder::new(dir.clone(), MAX_IMAGES);
+        let time = Arc::new(AtomicU64::new(0));
+        let mut laps = Laps::with(Set(Arc::clone(&time)));
+        let closing = Arc::clone(&time);
+        let stem = Evidence::stem(9, "op-7f");
+        let kept = Kept {
+            stem: stem.clone(),
+            before: Ok(look(1)),
+            after: Ok(look(2)),
+            record: json!({}),
+            clip: Some(Box::new(move || {
+                closing.fetch_add(40, Ordering::SeqCst);
+                json!({})
+            })),
+        };
+        let pictures = evidence.write_timed(kept, &mut laps, |_, laps| {
+            time.fetch_add(10, Ordering::SeqCst);
+            laps.lap("mask");
+            time.fetch_add(3, Ordering::SeqCst);
+            laps.lap("encode");
+            Ok(b"png".to_vec())
+        });
+        let waited = Duration::from_millis(5);
+        let line = evidence_line(operation_of(&stem), 77, waited, &laps, pictures, 1);
+        assert_eq!(line["kind"], "evidence");
+        assert_eq!(line["at_ms"], 77);
+        assert_eq!(line["operation"], "op-7f");
+        assert_eq!(line["waited"], 5);
+        assert_eq!(line["pictures"], 2);
+        assert_eq!(line["busy"], 1);
+        assert_eq!(line["mask"], 20);
+        assert_eq!(line["encode"], 6);
+        assert_eq!(line["write"], 0);
+        assert_eq!(line["clip_close"], 40);
+        assert_eq!(line["other"], 0);
+        assert_eq!(line["total"], 66);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_operation_is_what_follows_the_first_dash_of_the_stem() {
+        assert_eq!(operation_of("0001700000000-op-7f"), Some("op-7f"));
+        assert_eq!(operation_of("0001700000000-"), None);
+        assert_eq!(operation_of("nostem"), None);
+    }
+
+    #[test]
+    fn busy_counts_a_job_until_it_ends() {
+        let dir = folder("busy");
+        let evidence = Evidence::new(dir.clone(), false);
+        assert_eq!(evidence.busy(), 0);
+        let (started, has_started) = std::sync::mpsc::channel::<()>();
+        let (release, hold) = std::sync::mpsc::channel::<()>();
+        evidence.hand_over(Box::new(move || {
+            let _ = started.send(());
+            let _ = hold.recv();
+        }));
+        has_started.recv().expect("the job started");
+        assert_eq!(evidence.busy(), 1);
+        drop(release);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while evidence.busy() != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the job was not counted as ended"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // A worker that takes no job gives it back: it runs on the caller.
+        let gone = Evidence::new(dir.clone(), false);
+        let (jobs, waiting) = std::sync::mpsc::sync_channel::<Job>(1);
+        drop(waiting);
+        *gone.worker.lock().unwrap_or_else(PoisonError::into_inner) = Some(Worker {
+            jobs,
+            thread: std::thread::spawn(|| {}),
+        });
+        gone.keep(Kept {
+            stem: Evidence::stem(1, "op1"),
+            before: Err("not taken".into()),
+            after: Err("not taken".into()),
+            record: json!({}),
+            clip: None,
+        });
+        assert_eq!(gone.busy(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_field_of_an_evidence_line_is_free_text() {
+        let mut laps = Laps::start();
+        laps.lap("mask");
+        let operation = operation_of("0001700000000-op-7f");
+        let line = evidence_line(operation, 1, Duration::ZERO, &laps, 0, 0);
+        let fields = line.as_object().expect("an object");
+        for (name, value) in fields {
+            match name.as_str() {
+                "kind" => assert_eq!(value, "evidence"),
+                "version" => assert_eq!(value, env!("CARGO_PKG_VERSION")),
+                "operation" => assert_eq!(value, "op-7f"),
+                _ => assert!(value.is_u64(), "{name}: {value}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_pictures_written_are_the_same_bytes_with_and_without_the_laps() {
+        let mark = Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 2,
+        };
+        let mut shot = look(7);
+        shot.mark = Some(mark);
+        let timed = draw(
+            &shot,
+            |frame| {
+                Ok(Bgra {
+                    width: frame.width,
+                    height: frame.height,
+                    pixels: frame.pixels.clone(),
+                })
+            },
+            &mut Laps::start(),
+        )
+        .expect("drawn");
+        let mut pixels = shot.frame.pixels.clone();
+        outline(&mut pixels, shot.area, mark);
+        let (image, _) = crate::image::fit(2, 2, &pixels, MAX_SIDE);
+        assert_eq!(timed, crate::image::png(&image).expect("encoded"));
     }
 
     fn act(folder: &Folder, n: u128) -> Value {
