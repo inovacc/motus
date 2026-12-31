@@ -1767,6 +1767,12 @@ fn engine_call(
     arguments: &serde_json::Value,
 ) -> Result<serde_json::Value, Error> {
     use std::io::{BufRead as _, Write as _};
+    // Windows starts a program with every inheritable handle of this process. This command's own
+    // output may be a pipe someone reads to its end: the child gets its own pipes, and a Motus it
+    // starts would keep that pipe open long after this command ended. None of them is passed on.
+    let _ = win32::handle::not_inherited(&std::io::stdin());
+    let _ = win32::handle::not_inherited(&std::io::stdout());
+    let _ = win32::handle::not_inherited(&std::io::stderr());
     let mut child = std::process::Command::new(std::env::current_exe()?)
         .args(["mcp", "stdio"])
         .stdin(std::process::Stdio::piped())
