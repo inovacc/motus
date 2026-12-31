@@ -448,6 +448,8 @@ fn mcp_stdio(err: motus::Lines, own_engine: bool, port: Option<&str>) -> motus::
 }
 
 /// `motus status`: the library's lines, with the mode the Motus that is running says it is in.
+/// The `input` line says how long ago Windows last saw input; this process reads it itself, so it
+/// is printed with no Motus running too (BACKLOG M-116).
 fn status(out: motus::Lines) -> motus::Outcome {
     let report = running_report();
     let said = |key: &str| {
@@ -472,7 +474,24 @@ fn status(out: motus::Lines) -> motus::Outcome {
     {
         out(&format!("person    {line}"));
     }
+    if let Some(line) = input_line(win32::input_idle_ms()) {
+        out(&line);
+    }
     motus::status_running(out, mode, version)
+}
+
+/// How long ago Windows last saw input, a program's input included; `None` when Windows does not
+/// say.
+fn input_line(idle_ms: Option<u64>) -> Option<String> {
+    let s = idle_ms? / 1000;
+    let ago = if s < 60 {
+        format!("{s} s ago")
+    } else {
+        format!("{s} s ago ({} min)", s / 60)
+    };
+    Some(format!(
+        "input     {ago}, as Windows counts it (a program's input too)"
+    ))
 }
 
 /// Who is using the desktop and who waits for it, in order (BUG-203); `None` when the running
@@ -566,5 +585,41 @@ mod tests {
             Some("desktop   used by a; 1 waiting")
         );
         assert_eq!(line(serde_json::Value::Null), None);
+    }
+
+    /// M-116: the whole line, in seconds, and from a minute on in whole minutes too.
+    #[test]
+    fn the_input_line_says_the_seconds_and_from_a_minute_the_minutes() {
+        for (ms, ago) in [
+            (0, "0 s ago"),
+            (59_999, "59 s ago"),
+            (60_000, "60 s ago (1 min)"),
+            (899_999, "899 s ago (14 min)"),
+            (900_000, "900 s ago (15 min)"),
+        ] {
+            assert_eq!(
+                super::input_line(Some(ms)),
+                Some(format!(
+                    "input     {ago}, as Windows counts it (a program's input too)"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn the_input_line_starts_in_the_column_of_the_other_lines() {
+        let line = super::input_line(Some(5_000)).unwrap();
+        assert_eq!(&line[..10], "input     ");
+        assert_eq!(&line[10..11], "5");
+    }
+
+    #[test]
+    fn no_input_line_when_windows_does_not_say() {
+        assert_eq!(super::input_line(None), None);
+    }
+
+    #[test]
+    fn the_largest_time_does_not_overflow() {
+        assert!(super::input_line(Some(u64::MAX)).is_some());
     }
 }

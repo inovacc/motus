@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.14 - 2026-12-31
+
+- `motus status` has a new line, `input`, that says how long ago Windows last saw input in this session (`input     42 s ago`, with the minutes from one minute on). The command reads it itself, so the line is there with no Motus running too, and reading it starts none: a session can now know whether the person is at the machine before it asks Motus for anything. It is Windows' own count and includes input a program sent, Motus's too.
+
 ## 0.4.13 - 2026-12-31
 
 - The cover is faster with the same result: the picture it enlarges for its second reading is now written row by row into memory taken once, and the first reading no longer rebuilds the picture it already has. The enlarged picture has the same bytes as before, which a test checks against the earlier way for many sizes. Every capture, picture of evidence and recorded frame goes through the cover.
