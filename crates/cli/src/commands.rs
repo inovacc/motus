@@ -544,6 +544,9 @@ pub enum CallsAction {
         /// Only the calls of the last so many hours
         #[arg(long)]
         hours: Option<u64>,
+        /// Where the time of each kind of event went, stage by stage, read from the timings file
+        #[arg(long)]
+        phases: bool,
     },
 }
 

@@ -166,9 +166,14 @@ fn main() -> ExitCode {
         Command::Panel { open } => motus::panel(out, open),
         Command::Trail { tool, denied, most } => motus::trail(out, tool, denied, most),
         Command::Calls {
-            action: Some(commands::CallsAction::Summary { caller, hours }),
+            action:
+                Some(commands::CallsAction::Summary {
+                    caller,
+                    hours,
+                    phases,
+                }),
             ..
-        } => motus::calls_summary(out, caller, hours),
+        } => motus::calls_summary(out, caller, hours, phases),
         Command::Calls {
             action: None,
             caller,

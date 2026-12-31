@@ -204,6 +204,7 @@ What the calls cost, per tool: how many, the share that ended ok, and the 50th, 
 |---|---|
 | `--caller` | Only the calls of this caller (as the list names it) |
 | `--hours` | Only the calls of the last so many hours |
+| `--phases` | Where the time of each kind of event went, stage by stage, read from the timings file |
 
 ## `motus measure list`
 
