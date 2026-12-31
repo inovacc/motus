@@ -29,6 +29,7 @@ pub mod ocr;
 pub mod overlay;
 pub mod person;
 pub mod pipe;
+pub mod process;
 mod remote;
 pub mod serial;
 pub mod session;
