@@ -10,9 +10,9 @@
 use serde_json::{Map, Value};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The file's name.
@@ -219,8 +219,8 @@ impl<C: Clock> Laps<C> {
 pub(crate) struct Sink {
     lines: SyncSender<Value>,
     thread: Option<std::thread::JoinHandle<()>>,
-    /// Lines dropped for want of room and not yet told in a line.
-    dropped: AtomicU64,
+    /// Lines dropped for want of room, or that could not be written, and not yet told in a line.
+    dropped: Arc<AtomicU64>,
 }
 
 impl Sink {
@@ -233,6 +233,8 @@ impl Sink {
     /// closes (the tests fill the room this way).
     fn with_limits(path: PathBuf, room: usize, roll_at: u64, hold: Option<Receiver<()>>) -> Self {
         let (lines, waiting) = std::sync::mpsc::sync_channel::<Value>(room);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let lost = Arc::clone(&dropped);
         let spawned = std::thread::Builder::new()
             .name("motus-timings".into())
             .spawn(move || {
@@ -240,7 +242,9 @@ impl Sink {
                     let _ = hold.recv();
                 }
                 for line in waiting {
-                    append(&path, roll_at, &line);
+                    if !append(&path, roll_at, &line) {
+                        lost.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             });
         let thread = match spawned {
@@ -253,7 +257,7 @@ impl Sink {
         Self {
             lines,
             thread,
-            dropped: AtomicU64::new(0),
+            dropped,
         }
     }
 
@@ -291,18 +295,18 @@ fn rolled(path: &Path) -> PathBuf {
 }
 
 /// Appends `line` to `path` in one write, rolling the file over first when it is at or past
-/// `roll_at`. A failure to write is not the producer's failure: it is dropped.
-fn append(path: &Path, roll_at: u64, line: &Value) {
+/// `roll_at`. Answers whether the line was written: a failure is not the producer's failure, and the
+/// writer counts the line as dropped.
+fn append(path: &Path, roll_at: u64, line: &Value) -> bool {
     if std::fs::metadata(path).is_ok_and(|m| m.len() >= roll_at) {
         let _ = std::fs::rename(path, rolled(path));
     }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-    {
-        let _ = file.write_all(format!("{line}\n").as_bytes());
-    }
+        .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()))
+        .is_ok()
 }
 
 /// Starts the process's sink once; a second call does nothing.
@@ -318,7 +322,8 @@ pub(crate) fn send(line: Value) {
 }
 
 /// The lines of `path` and of its rolled file (`<path>.1` first, then `path`) whose `at_ms` is at
-/// least `since_ms`, in the order written, and how many lines could not be read as JSON objects.
+/// least `since_ms`, in the order written, and how many lines could not be read as JSON objects that
+/// hold an `at_ms`.
 pub(crate) fn read(path: &Path, since_ms: u64) -> (Vec<Value>, usize) {
     let mut lines = Vec::new();
     let mut unreadable = 0_usize;
@@ -332,11 +337,11 @@ pub(crate) fn read(path: &Path, since_ms: u64) -> (Vec<Value>, usize) {
                 continue;
             }
             match serde_json::from_slice::<Value>(line) {
-                Ok(value) if value.is_object() => {
-                    if value["at_ms"].as_u64().is_some_and(|at| at >= since_ms) {
-                        lines.push(value);
-                    }
-                }
+                Ok(value) if value.is_object() => match value["at_ms"].as_u64() {
+                    Some(at) if at >= since_ms => lines.push(value),
+                    Some(_) => {}
+                    None => unreadable = unreadable.saturating_add(1),
+                },
                 _ => unreadable = unreadable.saturating_add(1),
             }
         }
@@ -502,21 +507,47 @@ mod tests {
     }
 
     #[test]
-    fn sending_with_no_sink_started_does_nothing_and_read_skips_what_is_not_a_line() {
-        // Another test of this binary may have started the process's sink: only the return is
-        // checked here.
-        send(numbered(1));
+    fn a_line_that_cannot_be_written_is_counted_and_told_by_the_next_one() {
+        let dir = scratch();
+        let path = dir.join(FILE);
+        // A folder where the file should be: the writer cannot open it.
+        std::fs::create_dir(&path).expect("dir");
+        let sink = Sink::with_limits(path.clone(), ROOM, ROLL_AT, None);
+        for n in 1..=3 {
+            sink.send(numbered(n));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while sink.dropped.load(Ordering::Relaxed) < 3 {
+            assert!(
+                Instant::now() < deadline,
+                "the three failures were not counted"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::remove_dir(&path).expect("remove the folder");
+        sink.send(numbered(4));
+        sink.close();
+        let (lines, unreadable) = read(&path, 0);
+        assert_eq!(unreadable, 0);
+        assert_eq!(times(&lines), [4]);
+        assert_eq!(lines[0]["dropped"], 3);
+        std::fs::remove_dir_all(&dir).expect("remove");
+    }
+
+    #[test]
+    fn read_counts_what_is_not_a_line_and_leaves_out_what_is_older() {
         let dir = scratch();
         let path = dir.join(FILE);
         assert_eq!(read(&path, 0), (Vec::new(), 0));
-        std::fs::write(&path, "{\"at_ms\":10}\ngarbage\n{\"at_ms\":1}\n").expect("write");
+        std::fs::write(&path, "{\"at_ms\":10}\ngarbage\n{\"at_ms\":1}\n{\"x\":1}\n")
+            .expect("write");
         let (lines, unreadable) = read(&path, 5);
         assert_eq!(times(&lines), [10]);
-        assert_eq!(unreadable, 1);
+        assert_eq!(unreadable, 2);
         std::fs::write(rolled(&path), "{\"at_ms\":6}\n[1]\n").expect("write");
         let (lines, unreadable) = read(&path, 5);
         assert_eq!(times(&lines), [6, 10]);
-        assert_eq!(unreadable, 2);
+        assert_eq!(unreadable, 3);
         std::fs::remove_dir_all(&dir).expect("remove");
     }
 }
