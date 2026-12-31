@@ -457,7 +457,7 @@ fn status(out: motus::Lines) -> motus::Outcome {
             Running::Silent(why) => (None, Some(why)),
             Running::Absent => (None, None),
         },
-        Err(why) => (None, Some(why.to_string())),
+        Err(_) => (None, None),
     };
     if let Some(why) = &silent {
         out(&silent_line(why));
@@ -552,7 +552,7 @@ const STATUS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What the running Motus answers to its `status` tool (BUG-092). Only a control pipe that
 /// already exists and is this user's is asked, for at most `limit`: `motus status` starts no
-/// Motus and never waits longer on one.
+/// Motus. Finding a pipe that is busy adds at most one second to `limit`.
 fn running_report(name: &str, limit: std::time::Duration) -> Running {
     use motus::Forward as _;
     match control::probe(name) {
@@ -602,7 +602,10 @@ mod tests {
     #[test]
     fn a_running_motus_that_never_answers_is_said_to_be_silent() {
         let name = format!(r"\\.\pipe\motus-test-silent-{}", std::process::id());
-        let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
         let _entered = runtime.enter();
         // Two instances: the probe takes one, the question the other; nobody reads either.
         let _server: Vec<_> = (0..2)
