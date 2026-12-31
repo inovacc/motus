@@ -6566,7 +6566,7 @@ pub async fn run_as<M: Model, W: World>(
                                 let mut last = json!({ "status": "completed", "code": "ok" });
                                 // The window waited for, as it looked last: after the act before this
                                 // wait when there was one, so a change made since then counts.
-                                let mut watched = call.arguments["window"]
+                                let watched = call.arguments["window"]
                                     .as_i64()
                                     .filter(|_| !limits.acquisition);
                                 let mut looked =
@@ -6606,8 +6606,9 @@ pub async fn run_as<M: Model, W: World>(
                                         still = 0;
                                         looked = Some(hash.to_owned());
                                     } else {
-                                        // It cannot be looked at: the seconds asked are waited.
-                                        (watched, still) = (None, 0);
+                                        // Not seen this time (it may be loading): looked at again. A window that
+                                        // is gone takes the seconds asked.
+                                        still = 0;
                                     }
                                     // The looks take time too, and it is the objective's.
                                     let took = u64::try_from(from.elapsed().as_millis())
@@ -11142,6 +11143,12 @@ mod tests {
             (vec![Some("a")], json!(7), 5_000, "time"),
             (moving.collect(), json!(7), 5_000, "time"),
             (vec![Some("a"), Some("b"), None], json!(7), 5_000, "time"),
+            (
+                vec![Some("a"), Some("b"), None, Some("b")],
+                json!(7),
+                2_500,
+                "still",
+            ),
             (vec![Some("a"), Some("b")], Value::Null, 5_000, "time"),
         ] {
             let page = Page(Mutex::new((looks.clone(), 0)));
