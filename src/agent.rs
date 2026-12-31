@@ -14149,7 +14149,10 @@ mod tests {
         assert_eq!(report["steps"][0]["act"], "0a1b-2c", "{report}");
         assert_eq!(report["steps"][1]["tool"], "windows_list", "{report}");
         assert!(report["steps"][1].get("act").is_none(), "{report}");
-        assert_eq!(report["steps"][2]["tool"], "keyboard_press_keys", "{report}");
+        assert_eq!(
+            report["steps"][2]["tool"], "keyboard_press_keys",
+            "{report}"
+        );
         assert!(report["steps"][2].get("act").is_none(), "{report}");
     }
 

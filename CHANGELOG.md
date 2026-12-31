@@ -21,6 +21,11 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.12 - 2026-12-31
+
+- `motus measure`: the cases of the cover show its parts under them (cutting the piece, enlarging, the reading at each size, finding the places, the lines nothing read, painting, and the wait for both readings); three new cases, `mask-window-text-both`, `mask-monitor-text-both` and `mask-window-plain-both`, time the same cover with its two readings done at the same time. The cover Motus uses is unchanged: these cases say what reading both at once would save on this machine.
+- `motus operations show` prints, under each step, the times kept for it in `timings.jsonl`: the model request that chose it, its tool call, the captures it took, and for a step that acted, the act and its evidence. A step that acts now keeps the id of its act (`act`) so that they can be found; an operation older than this shows its steps as before.
+
 ## 0.4.11 - 2026-12-31
 
 - `timings.jsonl` gains the line of an act (`kind` `act`): the wait for the desktop, the checks, the border, the marks, the start of the recorder, the picture before, the act itself, the picture after and the handing over of the evidence, each in whole milliseconds, with `other` and a `total` they add up to; the opening gesture's time and the evidence jobs ahead are given beside them. An act answered from the journal writes no line.
