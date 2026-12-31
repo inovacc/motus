@@ -137,6 +137,7 @@ fn read_reply(reply: &Value) -> Result<Reply, String> {
         model: text("model"),
         route: text("route"),
         retry_after: text("retry_after"),
+        ..Reply::default()
     })
 }
 

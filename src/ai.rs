@@ -18,6 +18,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::config::Paths;
+use crate::timings::{Kind, Line};
 
 /// The key of Motus's application on the platform. Its `Debug` never shows the value.
 #[derive(Clone, PartialEq, Eq)]
@@ -180,6 +181,10 @@ pub struct Reply {
     /// `x-route-id`.
     pub route: Option<String>,
     pub retry_after: Option<String>,
+    /// From sending the request to the response's headers: connect and upload included.
+    pub sent_to_headers: Option<Duration>,
+    /// Reading the response's body.
+    pub body_read: Option<Duration>,
 }
 
 /// The one thing that touches the network, so the client is tested without it.
@@ -483,14 +488,15 @@ fn post_via(
     let class = |e: reqwest::Error| classify(e, clients.explicit_proxy && !is_loopback(url));
     // Any HTTP status is a reply, as it always was; only a failure before one is an `Err`. The message names
     // the host and the cause, never a header.
-    let response = client
+    let request = client
         .post(url)
         .header("Authorization", format!("Bearer {key}"))
         .header("X-Operation-Id", operation_id)
         .header("Content-Type", "application/json")
-        .body(body.to_owned())
-        .send()
-        .map_err(class)?;
+        .body(body.to_owned());
+    let sending = std::time::Instant::now();
+    let response = request.send().map_err(class)?;
+    let sent_to_headers = sending.elapsed();
     let header = |name: &str| {
         response
             .headers()
@@ -504,13 +510,17 @@ fn post_via(
         header("retry-after"),
     );
     let status = response.status().as_u16();
+    let reading = std::time::Instant::now();
     let body = response.text().map_err(class)?;
+    let body_read = reading.elapsed();
     Ok(Reply {
         status,
         body,
         model,
         route,
         retry_after,
+        sent_to_headers: Some(sent_to_headers),
+        body_read: Some(body_read),
     })
 }
 
@@ -610,6 +620,7 @@ pub(crate) fn knowledge_request(
         model,
         route: route_id,
         retry_after,
+        ..Reply::default()
     })
 }
 
@@ -684,6 +695,7 @@ pub(crate) fn knowledge_upload_part(
         model,
         route: route_id,
         retry_after,
+        ..Reply::default()
     })
 }
 
@@ -837,9 +849,11 @@ impl<T: Transport> Client<T> {
         let started = std::time::Instant::now();
         let request = body.to_string();
         let bytes_out = u64::try_from(request.len()).unwrap_or(u64::MAX);
+        let posting = std::time::Instant::now();
         let sent = self
             .transport
             .post(&url, &self.key.0, operation_id, &request);
+        let total = posting.elapsed();
         if let Some(dir) = &self.record {
             let at_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -859,10 +873,71 @@ impl<T: Transport> Client<T> {
                 tracing::warn!(%error, "debugger mode: a model call was not recorded");
             }
         }
-        let mut answer = read(&sent.map_err(AiError::Unavailable)?)?;
+        let (reply, answer) = match sent {
+            Ok(reply) => {
+                let answer = read(&reply);
+                (Some(reply), answer)
+            }
+            Err(why) => (None, Err(AiError::Unavailable(why))),
+        };
+        let ended_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+        crate::timings::send(model_line(
+            ended_ms,
+            operation_id,
+            total,
+            bytes_out,
+            reply.as_ref(),
+            answer.as_ref().ok(),
+        ));
+        let mut answer = answer?;
         answer.bytes_out = bytes_out;
         Ok(answer)
     }
+}
+
+/// The `model` line of `timings.jsonl`: times, sizes, tokens and how the call ended. `total` is
+/// the whole `post`; `reply` is absent when the platform was not reached, `answer` when the reply
+/// was not read as one.
+fn model_line(
+    unix_ms: u64,
+    operation_id: &str,
+    total: Duration,
+    bytes_out: u64,
+    reply: Option<&Reply>,
+    answer: Option<&Answer>,
+) -> Value {
+    let mut line = Line::new(Kind::Model, unix_ms, Some(operation_id), None)
+        .ms("total", total)
+        .count("bytes_out", bytes_out);
+    if let Some(reply) = reply {
+        if let Some(time) = reply.sent_to_headers {
+            line = line.ms("headers", time);
+        }
+        if let Some(time) = reply.body_read {
+            line = line.ms("body", time);
+        }
+        line = line
+            .count(
+                "bytes_in",
+                u64::try_from(reply.body.len()).unwrap_or(u64::MAX),
+            )
+            .count("status", u64::from(reply.status));
+    }
+    if let Some(answer) = answer {
+        line = line
+            .count("input_tokens", answer.input_tokens)
+            .count("output_tokens", answer.output_tokens);
+    }
+    let ended = match (reply, answer) {
+        (_, Some(_)) => "ok",
+        (Some(_), None) => "refused",
+        (None, None) => "unreachable",
+    };
+    line.word("ended", ended).finish()
 }
 
 /// Turns one reply into an answer or the error its status and code mean. `bytes_in` is the
@@ -1213,6 +1288,7 @@ mod tests {
                     model: Some("anthropic/fast".into()),
                     route: Some("chat-5".into()),
                     retry_after: (status == 429).then(|| "120".to_owned()),
+                    ..Reply::default()
                 }),
                 sent: Mutex::new(Vec::new()),
             }
@@ -1473,5 +1549,99 @@ mod tests {
             ] } }] }),
         );
         assert_eq!(ask(&broken, &[]).unwrap_err().code(), "ai_bad_answer");
+    }
+
+    /// The line of a call that got `reply`, read as `chat` reads it.
+    fn line_of(reply: Option<&Reply>) -> Value {
+        let answer = reply.and_then(|reply| read(reply).ok());
+        model_line(
+            1_000,
+            "motus-test-0001",
+            Duration::from_millis(12),
+            90,
+            reply,
+            answer.as_ref(),
+        )
+    }
+
+    /// A reply with a tool call and its token counts.
+    fn counted() -> Reply {
+        let fake = Fake::answering(
+            200,
+            json!({
+                "choices": [{ "finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "content": "press the button",
+                    "tool_calls": [{ "id": "call_1", "type": "function",
+                        "function": { "name": "press", "arguments": "{}" } }]
+                }}],
+                "usage": { "prompt_tokens": 385, "completion_tokens": 47 }
+            }),
+        );
+        fake.reply.expect("a reply")
+    }
+
+    #[test]
+    fn a_model_line_has_its_operation_its_sizes_its_tokens_and_ends_ok() {
+        let mut reply = counted();
+        reply.sent_to_headers = Some(Duration::from_millis(7));
+        reply.body_read = Some(Duration::from_millis(3));
+        let line = line_of(Some(&reply));
+        assert_eq!(line["kind"], "model");
+        assert_eq!(line["at_ms"], 1_000);
+        assert_eq!(line["operation"], "motus-test-0001");
+        assert_eq!(line["total"], 12);
+        assert_eq!(line["headers"], 7);
+        assert_eq!(line["body"], 3);
+        assert_eq!(line["bytes_out"], 90);
+        let received = u64::try_from(reply.body.len()).expect("a small body");
+        assert_eq!(line["bytes_in"], received);
+        assert_eq!(line["status"], 200);
+        assert_eq!(line["input_tokens"], 385);
+        assert_eq!(line["output_tokens"], 47);
+        assert_eq!(line["ended"], "ok");
+    }
+
+    #[test]
+    fn a_reply_with_no_times_leaves_headers_and_body_out() {
+        let line = line_of(Some(&counted()));
+        assert!(line.get("headers").is_none());
+        assert!(line.get("body").is_none());
+        assert_eq!(line["total"], 12);
+    }
+
+    #[test]
+    fn a_refused_call_and_an_unreachable_platform_still_write_a_line() {
+        let limited = Fake::answering(429, json!({ "error": { "code": "rate_limited" } }));
+        let refused = line_of(limited.reply.as_ref().ok());
+        assert_eq!(refused["ended"], "refused");
+        assert_eq!(refused["status"], 429);
+        assert!(refused.get("input_tokens").is_none());
+        assert!(refused.get("output_tokens").is_none());
+
+        let unreachable = line_of(None);
+        assert_eq!(unreachable["ended"], "unreachable");
+        assert_eq!(unreachable["bytes_out"], 90);
+        assert!(unreachable.get("status").is_none());
+        assert!(unreachable.get("bytes_in").is_none());
+    }
+
+    #[test]
+    fn no_field_of_a_model_line_is_free_text() {
+        let reply = counted();
+        assert!(reply.model.is_some() && reply.route.is_some());
+        let line = line_of(Some(&reply));
+        for (name, value) in line.as_object().expect("an object") {
+            match name.as_str() {
+                "kind" => assert_eq!(value, "model"),
+                "version" => assert_eq!(value, env!("CARGO_PKG_VERSION")),
+                "operation" => assert_eq!(value, "motus-test-0001"),
+                "ended" => assert_eq!(value, "ok"),
+                _ => assert!(value.is_u64(), "{name} is not a number"),
+            }
+        }
+        let text = line.to_string();
+        for held in ["anthropic", "chat-5", "press"] {
+            assert!(!text.contains(held), "{held} is in the line");
+        }
     }
 }
