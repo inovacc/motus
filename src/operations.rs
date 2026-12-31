@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 
 /// The version of the schema this build writes (`PRAGMA user_version`).
 const SCHEMA: i64 = 15;
+/// The newest schema this build opens as it is. Versions 16 to 19 came from a build that was never
+/// merged (BUG-339) and only added tables of its own (`vision_*`), so the tables used here are those
+/// of [`SCHEMA`]. Their version is left as it was. The next schema of this program is 20.
+const OPENS_UP_TO: i64 = 19;
 
 /// The kinds of a note about an application.
 pub const APP_KINDS: [&str; 5] = ["window", "control", "success", "error", "note"];
@@ -146,7 +150,7 @@ impl Store {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         let found: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if found != SCHEMA {
+        if !(SCHEMA..=OPENS_UP_TO).contains(&found) {
             return Err(StoreError::Newer { found });
         }
         Ok(Self { db: Mutex::new(db) })
@@ -164,7 +168,7 @@ impl Store {
     fn prepare(db: Connection) -> Result<(Self, usize), StoreError> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         let found: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if found > SCHEMA {
+        if found > OPENS_UP_TO {
             return Err(StoreError::Newer { found });
         }
         if found < 1 {
@@ -3483,10 +3487,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// BUG-339: a build that was never merged moved the real store to 19; no operation was kept or
+    /// read after that.
+    #[test]
+    fn a_store_of_schemas_16_to_19_keeps_and_reads_operations_and_stays_at_its_version() {
+        for version in 16..=19 {
+            let dir = std::env::temp_dir().join(format!("motus-ops-{}", crate::desktop::new_id()));
+            let path = dir.join("operations.sqlite");
+            {
+                let (store, _) = Store::open(&path).expect("open");
+                store.begin("old", "local", "x").expect("begin");
+                store
+                    .db()
+                    .execute_batch(&format!(
+                        "CREATE TABLE vision_evaluations (id TEXT PRIMARY KEY);
+                         PRAGMA user_version = {version};"
+                    ))
+                    .expect("as that build left it");
+            }
+            let (store, _) = Store::open(&path).expect("opened as it is");
+            store.begin("new", "local", "y").expect("kept again");
+            drop(store);
+            let beside = Store::open_beside(&path).expect("read beside");
+            assert_eq!(beside.recent("local", 5).expect("recent").len(), 2);
+            let found: i64 = beside
+                .db()
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+            assert_eq!(found, version);
+            drop(beside);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[test]
     fn a_database_of_a_newer_motus_is_refused_and_not_touched() {
         let db = Connection::open_in_memory().expect("sqlite");
-        db.execute_batch("PRAGMA user_version = 99")
+        db.execute_batch("PRAGMA user_version = 20")
             .expect("pragma");
         let refused = Store::prepare(db).err().expect("refused");
         assert_eq!(refused.code(), "operations_store_newer");
