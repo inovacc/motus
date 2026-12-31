@@ -1117,10 +1117,10 @@ fn version_line(ours: &str, program: &str, up: bool, running: Option<&str>) -> S
             format!("version   {ours} ({program}); running {running}: {what}")
         }
         Some(_) => format!("version   {ours} ({program}), the same as the running Motus"),
-        // A Motus that listens but did not say its version is older than this line (Codex on #279).
-        None if up => format!(
-            "version   {ours} ({program}); the running Motus did not say its version: run `motus restart` if it is older"
-        ),
+        // Not known: it did not answer in time, or is older than the question (BUG-387).
+        None if up => {
+            format!("version   {ours} ({program}); the running Motus did not say its version")
+        }
         None => format!("version   {ours} ({program})"),
     }
 }
@@ -1335,6 +1335,7 @@ mod tests {
         );
         assert!(line(Some("0.3.6-rc.24")).ends_with("they differ"));
         assert!(line(None).contains("did not say its version"));
+        assert!(!line(None).contains("restart"));
         assert_eq!(
             super::version_line("0.3.6", "m.exe", false, None),
             "version   0.3.6 (m.exe)"

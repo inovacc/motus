@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.16 - 2026-12-31
+
+- Fixed: `motus status` against a running Motus that did not answer in time (BUG-387). It printed that the running Motus "did not say its version" and advised `motus restart`, although it could be the same version in use by another program, and left out who has the desktop without saying so. It now prints a line `answer    none from the running Motus (no answer in 5 s): who has the desktop and whether the person is there are not known`, gives no advice to restart, and waits 5 s instead of 2 s.
+
 ## 0.4.15 - 2026-12-31
 
 - The receipt printed after an objective has one more line that says where its time went: `time model … · acts … · pictures … · waits … · other …`. The five values add up to the time elapsed. They are sums of what Motus already times (the model requests, the acts, the pictures taken around them and by the picture tools, the waits the objective chose); `other` is what those do not name. An operation stored before this version prints as before.

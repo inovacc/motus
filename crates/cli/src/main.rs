@@ -451,7 +451,17 @@ fn mcp_stdio(err: motus::Lines, own_engine: bool, port: Option<&str>) -> motus::
 /// The `input` line says how long ago Windows last saw input; this process reads it itself, so it
 /// is printed with no Motus running too (BACKLOG M-116).
 fn status(out: motus::Lines) -> motus::Outcome {
-    let report = running_report();
+    let (report, silent) = match motus::control_pipe_name() {
+        Ok(name) => match running_report(&name, STATUS_WAIT) {
+            Running::Said(report) => (Some(report), None),
+            Running::Silent(why) => (None, Some(why)),
+            Running::Absent => (None, None),
+        },
+        Err(_) => (None, None),
+    };
+    if let Some(why) = &silent {
+        out(&silent_line(why));
+    }
     let said = |key: &str| {
         report
             .as_ref()
@@ -527,41 +537,110 @@ fn desktop_line(turn: &serde_json::Value) -> Option<String> {
     Some(line)
 }
 
+/// What asking the running Motus for its `status` gave.
+enum Running {
+    /// No Motus of this user serves the control pipe.
+    Absent,
+    /// One does and no report came: why, in words.
+    Silent(String),
+    Said(serde_json::Value),
+}
+
+/// How long `motus status` waits for the running Motus (BUG-387: 2 s was short on a machine whose
+/// processor was full).
+const STATUS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// What the running Motus answers to its `status` tool (BUG-092). Only a control pipe that
-/// already exists and is this user's is asked, for at most two seconds: `motus status` starts no
-/// Motus and never waits on one. `None` when none is up or it did not
-/// answer.
-fn running_report() -> Option<serde_json::Value> {
+/// already exists and is this user's is asked, for at most `limit`: `motus status` starts no
+/// Motus. Finding a pipe that is busy adds at most one second to `limit`.
+fn running_report(name: &str, limit: std::time::Duration) -> Running {
     use motus::Forward as _;
-    let name = motus::control_pipe_name().ok()?;
-    if !matches!(control::probe(&name), control::Probe::Ours) {
-        return None;
+    match control::probe(name) {
+        control::Probe::Absent => return Running::Absent,
+        control::Probe::Foreign(why) => return Running::Silent(why),
+        control::Probe::Ours => {}
     }
-    let forward = control::PipeForward::new(name);
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let forward = control::PipeForward::new(name.to_owned());
+    let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .ok()?;
-    let answer = runtime
-        .block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                forward.call(
-                    "status",
-                    serde_json::json!({}),
-                    Some("motus status".to_owned()),
-                ),
-            )
-            .await
-        })
-        .ok()?
-        .ok()?;
-    Some(answer.report)
+    {
+        Ok(runtime) => runtime,
+        Err(why) => return Running::Silent(why.to_string()),
+    };
+    let answer = runtime.block_on(async {
+        tokio::time::timeout(
+            limit,
+            forward.call(
+                "status",
+                serde_json::json!({}),
+                Some("motus status".to_owned()),
+            ),
+        )
+        .await
+    });
+    match answer {
+        Ok(Ok(answer)) => Running::Said(answer.report),
+        Ok(Err(why)) => Running::Silent(why),
+        Err(_) => Running::Silent(format!("no answer in {} s", limit.as_secs())),
+    }
+}
+
+/// The line for a running Motus that gave no report: what is not known because of it.
+fn silent_line(why: &str) -> String {
+    format!(
+        "answer    none from the running Motus ({why}): who has the desktop and whether the person is there are not known"
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    /// BUG-387: a Motus that takes the question and never answers is said to be silent, with how
+    /// long it was waited for; it is not taken for one that is not there, nor for an older one.
+    #[test]
+    fn a_running_motus_that_never_answers_is_said_to_be_silent() {
+        let name = format!(r"\\.\pipe\motus-test-silent-{}", std::process::id());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let _entered = runtime.enter();
+        // Two instances: the probe takes one, the question the other; nobody reads either.
+        let _server: Vec<_> = (0..2)
+            .map(|n| {
+                tokio::net::windows::named_pipe::ServerOptions::new()
+                    .first_pipe_instance(n == 0)
+                    .create(&name)
+                    .expect("a pipe")
+            })
+            .collect();
+        let limit = std::time::Duration::from_secs(1);
+        let asked = std::thread::spawn({
+            let name = name.clone();
+            move || super::running_report(&name, limit)
+        });
+        let super::Running::Silent(why) = asked.join().expect("asked") else {
+            panic!("not silent");
+        };
+        assert_eq!(why, "no answer in 1 s");
+        let line = super::silent_line(&why);
+        assert!(line.contains("no answer in 1 s"), "{line}");
+        assert!(
+            !line.contains("restart") && !line.contains("older"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn no_control_pipe_is_no_motus() {
+        let name = format!(r"\\.\pipe\motus-test-absent-{}", std::process::id());
+        assert!(matches!(
+            super::running_report(&name, std::time::Duration::from_secs(1)),
+            super::Running::Absent
+        ));
+    }
 
     /// BUG-203: the person reads who uses the desktop and who waits, in order.
     #[test]
