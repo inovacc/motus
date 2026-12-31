@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use win32::capture::Bgra;
 
+use crate::desktop::{Frame, LOOK_SIDE};
 use crate::mask::{Parts, Readings};
 use crate::summary::{FEW, MANY, percentile};
 
@@ -48,6 +49,14 @@ pub(crate) const CASES: &[(&str, &str)] = &[
     (
         "mask-window-plain-both",
         "mask-window-plain with the two readings of each piece at the same time",
+    ),
+    (
+        "look-window-text",
+        "a look around an act: a 1280x720 picture fitted and compared with a kept frame of it",
+    ),
+    (
+        "look-monitor-text",
+        "a look around an act: a 1920x1080 picture fitted and compared with a kept frame of it",
     ),
     (
         "read-1x-made",
@@ -393,6 +402,28 @@ fn cover_case(
         .collect())
 }
 
+/// The look around an act on a page: the frame fitted, then compared with a kept frame of the same
+/// page, `runs` times.
+fn look_case(size: (u32, u32), runs: usize) -> Result<Vec<Run>, Failure> {
+    let shot = page(size, Page::Data)?;
+    let fit = || Frame::fit(shot.width, shot.height, &shot.pixels, LOOK_SIDE).0;
+    let kept = fit();
+    Ok((0..runs)
+        .map(|_| {
+            let start = Instant::now();
+            let frame = fit();
+            let fitted = start.elapsed();
+            let start = Instant::now();
+            match kept.changed_per_thousand(&frame) {
+                Some(0) => Ok(vec![("fit", fitted), ("compare", start.elapsed())]),
+                _ => Err(Failure::Stage(
+                    "the same page did not compare as unchanged".to_owned(),
+                )),
+            }
+        })
+        .collect())
+}
+
 /// The text reading of the window-sized page, `larger` times as large, `runs` times.
 fn read_case(larger: u32, keep: bool, runs: usize) -> Result<Vec<Run>, Failure> {
     let shot = page(WINDOW, Page::Data)?;
@@ -602,6 +633,8 @@ pub(crate) fn run(case: &str, times: usize) -> Row {
         "mask-window-text-both" => cover_case(WINDOW, Page::Data, Readings::Together, runs),
         "mask-monitor-text-both" => cover_case(MONITOR, Page::Data, Readings::Together, runs),
         "mask-window-plain-both" => cover_case(WINDOW, Page::Plain, Readings::Together, runs),
+        "look-window-text" => look_case(WINDOW, runs),
+        "look-monitor-text" => look_case(MONITOR, runs),
         "read-1x-made" => read_case(1, false, runs),
         "read-1x-kept" => read_case(1, true, runs),
         "read-2x-made" => read_case(2, false, runs),
@@ -979,6 +1012,17 @@ mod tests {
             assert!(CASES.iter().any(|(name, _)| *name == case), "{case}");
             let row = run(case, 0);
             assert_ne!(row.failure_code, Some("no_such_case"), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn the_two_look_cases_are_listed_and_give_fit_and_compare() {
+        for case in ["look-window-text", "look-monitor-text"] {
+            assert!(CASES.iter().any(|(name, _)| *name == case), "{case}");
+            let row = run(case, 1);
+            assert_eq!(row.failure, None, "{row:?}");
+            let parts: Vec<&str> = row.parts.iter().map(|(name, ..)| name.as_str()).collect();
+            assert_eq!(parts, ["fit", "compare"], "{case}");
         }
     }
 

@@ -25,6 +25,12 @@ mod clipboard;
 #[cfg(feature = "capture")]
 pub use capture::{CaptureOutcome, CaptureRequest};
 #[cfg(feature = "server")]
+mod look;
+#[cfg(feature = "server")]
+pub(crate) use look::{
+    Frame, Kept, LOOK_SIDE, LookOutcome, answer as look_answer, compare_and_keep, per_thousand,
+};
+#[cfg(feature = "server")]
 mod watch;
 
 use crate::Caller;
