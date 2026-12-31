@@ -170,6 +170,10 @@ impl<W: World> World for Bounded<'_, W> {
         self.inner.machine()
     }
 
+    fn lists_windows_first(&self) -> bool {
+        self.inner.lists_windows_first()
+    }
+
     fn messages(&self) -> Vec<String> {
         self.inner.messages()
     }
