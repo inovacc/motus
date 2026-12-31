@@ -21,6 +21,8 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+- The engine starts a writer for `timings.jsonl`, beside the trail: one line per measured event, numbers and fixed words only, never a text of the person or the screen. Nothing writes to it yet (performance mission, W0.3a).
+
 ## 0.4.9 - 2026-12-30
 
 - `motus measure` times Motus's own stages on pictures made in memory, with no desktop and no running Motus (performance mission, W0.2): the cover on a monitor-sized and a window-sized picture with and without text, one text reading as it is and twice as large with its engine made each time or one kept, the PNG encoding of an act's picture, and the recorder's frame. `motus measure list` names the cases; `motus measure run <case|all> --times <n>` prints the first run apart and the 50th, 95th and 99th percentile of the rest and adds the result to `measure.jsonl` of the data folder; `motus measure report` shows the last result of each case. A cover case fails when a datum drawn on its page can still be read after the cover.

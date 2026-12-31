@@ -68,5 +68,6 @@ pub(crate) fn engine(
         glow: crate::origin::Glow::of(&config.indicator),
         emergency_file: Some(paths.emergency_stop.clone()),
     }));
+    crate::timings::start(crate::timings::beside(&paths.steps));
     Ok((desktop, border_error))
 }
