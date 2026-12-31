@@ -9,9 +9,10 @@
 //! key). A name or an address inside a sentence has neither and stays visible.
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use win32::capture::Bgra;
-use win32::ocr::{Line, Word};
+use win32::ocr::{Line, OcrError, Word};
 
 /// The words that name a credential, in the languages Motus's people write.
 pub(crate) const SECRET_WORDS: [&str; 10] = [
@@ -325,50 +326,190 @@ const REPEATED: u32 = 600;
     allow(dead_code, reason = "used by the screen capture")
 )]
 pub(crate) fn cover(shot: &mut Bgra) -> Result<usize, String> {
+    cover_with(shot, Readings::InTurn, None)
+}
+
+/// How the two readings of a piece are done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Readings {
+    /// One after the other.
+    InTurn,
+    /// At the same time, each on a thread of its own.
+    Together,
+}
+
+/// The parts of a cover and the time each took.
+pub(crate) type Parts = Vec<(&'static str, Duration)>;
+
+/// The time of each part of a cover, summed over the pieces.
+#[derive(Default)]
+struct Spent {
+    cut: Duration,
+    enlarge: Duration,
+    read_1x: Duration,
+    read_2x: Duration,
+    places: Duration,
+    unread: Duration,
+    paint: Duration,
+    /// What the caller waited for the enlarging and both readings.
+    readings: Duration,
+}
+
+/// The time now, when times are wanted.
+fn clock(timed: bool) -> Option<Instant> {
+    timed.then(Instant::now)
+}
+
+/// The time since `start`; zero when no time was taken.
+fn since(start: Option<Instant>) -> Duration {
+    start.map_or(Duration::ZERO, |start| start.elapsed())
+}
+
+/// What one reading of a piece answered, and what its enlarging and reading took.
+struct Answer {
+    read: Result<(Vec<Line>, bool), OcrError>,
+    enlarge: Duration,
+    reading: Duration,
+}
+
+/// Reads `piece`, `times` as large.
+fn read_size(piece: &Bgra, times: u32, timed: bool) -> Answer {
+    let start = clock(timed);
+    let larger = win32::ocr::enlarged(piece, times);
+    let enlarge = since(start);
+    let start = clock(timed);
+    let read = win32::ocr::read(&larger);
+    Answer {
+        read,
+        enlarge,
+        reading: since(start),
+    }
+}
+
+/// Adds what the reading of a piece `left` pixels from the side, `times` as large, found: the
+/// words read and the places to cover.
+fn gather(
+    answer: Answer,
+    times: u32,
+    (left, width): (u32, u32),
+    read: &mut Vec<[i32; 4]>,
+    found: &mut Vec<[i32; 4]>,
+    spent: &mut Spent,
+    timed: bool,
+) -> Result<(), String> {
+    spent.enlarge = spent.enlarge.saturating_add(answer.enlarge);
+    let reading = if times == 1 {
+        &mut spent.read_1x
+    } else {
+        &mut spent.read_2x
+    };
+    *reading = reading.saturating_add(answer.reading);
+    let (lines, more) = answer
+        .read
+        .map_err(|e| format!("the text of the picture was not read ({e:?})"))?;
+    if more {
+        return Err("the picture has more lines of text than are read at once".to_owned());
+    }
+    let start = clock(timed);
+    let in_shot = |[l, t, r, b]: [i32; 4]| {
+        let (times, left) = (times.cast_signed(), left.cast_signed());
+        [
+            l / times + left,
+            t / times,
+            r / times + 1 + left,
+            b / times + 1,
+        ]
+    };
+    read.extend(
+        lines
+            .iter()
+            .flat_map(|line| &line.words)
+            .map(|w| in_shot(w.place)),
+    );
+    found.extend(
+        places(&lines, width.saturating_mul(times))
+            .into_iter()
+            .map(in_shot),
+    );
+    spent.places = spent.places.saturating_add(since(start));
+    Ok(())
+}
+
+/// [`cover`], with the two readings of each piece done as `readings` says. When `parts` is given,
+/// the time of each part of a cover that succeeded is added to it.
+#[cfg_attr(
+    not(feature = "capture"),
+    allow(dead_code, reason = "used by the screen capture")
+)]
+pub(crate) fn cover_with(
+    shot: &mut Bgra,
+    readings: Readings,
+    parts: Option<&mut Parts>,
+) -> Result<usize, String> {
+    let timed = parts.is_some();
+    let mut spent = Spent::default();
     let mut found: Vec<[i32; 4]> = Vec::new();
     let mut read: Vec<[i32; 4]> = Vec::new();
     let mut left = 0;
     loop {
+        let start = clock(timed);
         let piece = cut(shot, left, PIECE);
-        for times in [1, 2] {
-            let (lines, more) = win32::ocr::read(&win32::ocr::enlarged(&piece, times))
-                .map_err(|e| format!("the text of the picture was not read ({e:?})"))?;
-            if more {
-                return Err("the picture has more lines of text than are read at once".to_owned());
+        spent.cut = spent.cut.saturating_add(since(start));
+        let at = (left, piece.width);
+        match readings {
+            Readings::InTurn => {
+                for times in [1, 2] {
+                    let start = clock(timed);
+                    let answer = read_size(&piece, times, timed);
+                    spent.readings = spent.readings.saturating_add(since(start));
+                    gather(answer, times, at, &mut read, &mut found, &mut spent, timed)?;
+                }
             }
-            let in_shot = |[l, t, r, b]: [i32; 4]| {
-                let (times, left) = (times.cast_signed(), left.cast_signed());
-                [
-                    l / times + left,
-                    t / times,
-                    r / times + 1 + left,
-                    b / times + 1,
-                ]
-            };
-            read.extend(
-                lines
-                    .iter()
-                    .flat_map(|line| &line.words)
-                    .map(|w| in_shot(w.place)),
-            );
-            found.extend(
-                places(&lines, piece.width.saturating_mul(times))
-                    .into_iter()
-                    .map(in_shot),
-            );
+            Readings::Together => {
+                let start = clock(timed);
+                let answers = std::thread::scope(|scope| {
+                    let piece = &piece;
+                    [1, 2]
+                        .map(|times| (times, scope.spawn(move || read_size(piece, times, timed))))
+                        .map(|(times, thread)| (times, thread.join()))
+                });
+                spent.readings = spent.readings.saturating_add(since(start));
+                for (times, answer) in answers {
+                    let answer = answer.map_err(|_| {
+                        "the text of the picture was not read (the reading thread ended)".to_owned()
+                    })?;
+                    gather(answer, times, at, &mut read, &mut found, &mut spent, timed)?;
+                }
+            }
         }
         if left + piece.width >= shot.width {
             break;
         }
         left += PIECE - REPEATED;
     }
+    let start = clock(timed);
     found.extend(unread(shot, &read));
+    spent.unread = since(start);
+    let start = clock(timed);
     // Every datum is found in the text before the first is covered.
     let found = apart(found);
     // The colour beside each is taken before any is painted.
     let papers: Vec<[u8; 3]> = found.iter().map(|p| beside(shot, *p, &found)).collect();
     for (place, paper) in found.iter().zip(papers) {
         paint(shot, *place, paper);
+    }
+    spent.paint = since(start);
+    if let Some(parts) = parts {
+        parts.extend([
+            ("cut", spent.cut),
+            ("enlarge", spent.enlarge),
+            ("read_1x", spent.read_1x),
+            ("read_2x", spent.read_2x),
+            ("places", spent.places),
+            ("unread", spent.unread),
+            ("paint", spent.paint),
+            ("readings", spent.readings),
+        ]);
     }
     Ok(found.len())
 }

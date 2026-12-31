@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use win32::capture::Bgra;
 
+use crate::mask::{Parts, Readings};
 use crate::summary::{FEW, MANY, percentile};
 
 /// The cases, each with what it measures.
@@ -35,6 +36,18 @@ pub(crate) const CASES: &[(&str, &str)] = &[
     (
         "mask-window-plain",
         "the cover on a 1280x720 picture of ordinary text with nothing to cover",
+    ),
+    (
+        "mask-window-text-both",
+        "mask-window-text with the two readings of each piece at the same time",
+    ),
+    (
+        "mask-monitor-text-both",
+        "mask-monitor-text with the two readings of each piece at the same time",
+    ),
+    (
+        "mask-window-plain-both",
+        "mask-window-plain with the two readings of each piece at the same time",
     ),
     (
         "read-1x-made",
@@ -339,15 +352,24 @@ fn judge_plain(before: &str, places: usize, after: &str) -> Result<(), Failure> 
 }
 
 /// One run: the time of each of its parts, or why it failed. A run with one part names it ``.
-type Run = Result<Vec<(&'static str, Duration)>, Failure>;
+/// A run with a part named [`WHOLE`] took that long, and its other parts are inside it.
+type Run = Result<Parts, Failure>;
 
-/// The cover on a page, `runs` times. Before the first, checked once: the data of a page that
-/// holds them are covered and unreadable after; a page of ordinary text and a blank page have
-/// nothing covered.
-fn cover_case(size: (u32, u32), holds: Page, runs: usize) -> Result<Vec<Run>, Failure> {
+/// The part that is the time of the whole run, for parts that do not add up to it.
+const WHOLE: &str = "whole";
+
+/// The cover on a page, `runs` times, its two readings done as `readings` says. Before the first,
+/// checked once: the data of a page that holds them are covered and unreadable after; a page of
+/// ordinary text and a blank page have nothing covered.
+fn cover_case(
+    size: (u32, u32),
+    holds: Page,
+    readings: Readings,
+    runs: usize,
+) -> Result<Vec<Run>, Failure> {
     let shot = page(size, holds)?;
     let mut covered = copy(&shot);
-    let places = crate::mask::cover(&mut covered)?;
+    let places = crate::mask::cover_with(&mut covered, readings, None)?;
     match holds {
         Page::Data => judge(&letters(&shot)?, places, &letters(&covered)?)?,
         Page::Plain => judge_plain(&letters(&shot)?, places, &letters(&covered)?)?,
@@ -357,9 +379,15 @@ fn cover_case(size: (u32, u32), holds: Page, runs: usize) -> Result<Vec<Run>, Fa
     Ok((0..runs)
         .map(|_| {
             let mut again = copy(&shot);
+            let mut parts = Parts::new();
             let start = Instant::now();
-            crate::mask::cover(&mut again)
-                .map(|_| vec![("", start.elapsed())])
+            let outcome = crate::mask::cover_with(&mut again, readings, Some(&mut parts));
+            let whole = start.elapsed();
+            outcome
+                .map(|_| {
+                    parts.push((WHOLE, whole));
+                    parts
+                })
                 .map_err(Failure::Stage)
         })
         .collect())
@@ -487,9 +515,14 @@ fn enough(sorted: &[u64], p: usize) -> Option<u64> {
 fn row(case: &str, runs: &[Run]) -> Row {
     let total = |run: &Run| {
         run.as_ref().ok().map(|parts| {
-            parts
-                .iter()
-                .fold(0u64, |sum, (_, time)| sum.saturating_add(micros(*time)))
+            parts.iter().find(|(name, _)| *name == WHOLE).map_or_else(
+                || {
+                    parts
+                        .iter()
+                        .fold(0u64, |sum, (_, time)| sum.saturating_add(micros(*time)))
+                },
+                |(_, time)| micros(*time),
+            )
         })
     };
     let later = runs.get(1..).unwrap_or_default();
@@ -504,6 +537,8 @@ fn row(case: &str, runs: &[Run]) -> Row {
     let parts = names
         .iter()
         .enumerate()
+        // The whole is the row's own time, not a part under it.
+        .filter(|(_, name)| **name != WHOLE)
         .map(|(at, name)| {
             let mut of: Vec<u64> = later
                 .iter()
@@ -558,12 +593,15 @@ pub(crate) fn run(case: &str, times: usize) -> Row {
     let runs = times.saturating_add(1);
     let before = win32::process::cost();
     let measured = match case {
-        "mask-monitor-text" => cover_case(MONITOR, Page::Data, runs),
-        "mask-monitor-blank" => cover_case(MONITOR, Page::Blank, runs),
-        "mask-window-text" => cover_case(WINDOW, Page::Data, runs),
-        "mask-window-blank" => cover_case(WINDOW, Page::Blank, runs),
-        "mask-monitor-plain" => cover_case(MONITOR, Page::Plain, runs),
-        "mask-window-plain" => cover_case(WINDOW, Page::Plain, runs),
+        "mask-monitor-text" => cover_case(MONITOR, Page::Data, Readings::InTurn, runs),
+        "mask-monitor-blank" => cover_case(MONITOR, Page::Blank, Readings::InTurn, runs),
+        "mask-window-text" => cover_case(WINDOW, Page::Data, Readings::InTurn, runs),
+        "mask-window-blank" => cover_case(WINDOW, Page::Blank, Readings::InTurn, runs),
+        "mask-monitor-plain" => cover_case(MONITOR, Page::Plain, Readings::InTurn, runs),
+        "mask-window-plain" => cover_case(WINDOW, Page::Plain, Readings::InTurn, runs),
+        "mask-window-text-both" => cover_case(WINDOW, Page::Data, Readings::Together, runs),
+        "mask-monitor-text-both" => cover_case(MONITOR, Page::Data, Readings::Together, runs),
+        "mask-window-plain-both" => cover_case(WINDOW, Page::Plain, Readings::Together, runs),
         "read-1x-made" => read_case(1, false, runs),
         "read-1x-kept" => read_case(1, true, runs),
         "read-2x-made" => read_case(2, false, runs),
@@ -880,6 +918,68 @@ mod tests {
         // Whatever the text engine of this machine answers, the name is known.
         let row = run("mask-window-plain", 0);
         assert_ne!(row.failure_code, Some("no_such_case"), "{row:?}");
+    }
+
+    /// A page covered with `readings`: how many places, and the picture after.
+    fn covered_with(shot: &Bgra, readings: Readings) -> (usize, Vec<u8>) {
+        let mut covered = copy(shot);
+        let places = crate::mask::cover_with(&mut covered, readings, None).expect("a cover");
+        (places, covered.pixels)
+    }
+
+    #[test]
+    fn the_two_readings_together_cover_the_same_as_in_turn() {
+        let shot = page(WINDOW, Page::Data).expect("the page");
+        let (in_turn, one) = covered_with(&shot, Readings::InTurn);
+        let (together, other) = covered_with(&shot, Readings::Together);
+        assert_eq!(in_turn, together);
+        assert!(one == other, "the covered pixels differ");
+    }
+
+    #[test]
+    fn a_page_of_ordinary_text_is_left_alone_by_both() {
+        let shot = page(WINDOW, Page::Plain).expect("the page");
+        for readings in [Readings::InTurn, Readings::Together] {
+            let (places, pixels) = covered_with(&shot, readings);
+            assert_eq!(places, 0, "{readings:?}");
+            assert!(pixels == shot.pixels, "{readings:?}: pixels changed");
+        }
+    }
+
+    #[test]
+    fn a_cover_case_gives_its_parts_and_the_whole() {
+        let names = [
+            "cut", "enlarge", "read_1x", "read_2x", "places", "unread", "paint", "readings",
+        ];
+        let row = run("mask-window-blank", 1);
+        assert_eq!(row.failure, None, "{row:?}");
+        let parts: Vec<&str> = row.parts.iter().map(|(name, ..)| name.as_str()).collect();
+        assert_eq!(parts, names);
+        // The row keeps no percentile of so few runs, so the times are compared on the runs.
+        let runs = cover_case(WINDOW, Page::Blank, Readings::InTurn, 2).expect("the case");
+        let later = runs[1].as_ref().expect("a run");
+        let of = |wanted: &str| {
+            later
+                .iter()
+                .find(|(name, _)| *name == wanted)
+                .map(|(_, time)| *time)
+                .expect("the part")
+        };
+        assert!(of(WHOLE) >= of("readings"), "{later:?}");
+        assert_eq!(super::row("x", &runs).min, Some(micros(of(WHOLE))));
+    }
+
+    #[test]
+    fn the_together_cases_are_listed_and_run_by_name() {
+        for case in [
+            "mask-window-text-both",
+            "mask-monitor-text-both",
+            "mask-window-plain-both",
+        ] {
+            assert!(CASES.iter().any(|(name, _)| *name == case), "{case}");
+            let row = run(case, 0);
+            assert_ne!(row.failure_code, Some("no_such_case"), "{row:?}");
+        }
     }
 
     #[test]
