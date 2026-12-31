@@ -1473,6 +1473,8 @@ impl Desktop {
         if let Some(clip) = clip {
             // The act left no pictures to write it with.
             let _ = tokio::task::spawn_blocking(clip).await;
+            // The recording is closed here in place of the evidence worker: the same stage.
+            act_line.lap("hand_over");
         }
         let recording = clip_path.as_ref().map(|p| p.to_string_lossy().into_owned());
         report.recording.clone_from(&recording);
