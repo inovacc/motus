@@ -21,6 +21,12 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.11 - 2026-12-31
+
+- `timings.jsonl` gains the line of an act (`kind` `act`): the wait for the desktop, the checks, the border, the marks, the start of the recorder, the picture before, the act itself, the picture after and the handing over of the evidence, each in whole milliseconds, with `other` and a `total` they add up to; the opening gesture's time and the evidence jobs ahead are given beside them. An act answered from the journal writes no line.
+- `motus calls summary --phases` reads `timings.jsonl` and shows, per kind of event and tool, how many lines there are and each stage's 50th and 95th percentile and share of the whole. Counts (pixels, bytes, tokens) are shown as counts.
+- `motus measure`: a failure is kept in `measure.jsonl` as one of seven fixed codes and no longer as a sentence (BUG-382); two new cases, `mask-window-plain` and `mask-monitor-plain`, run the cover on a page of ordinary text with nothing to cover; each case's row shows what the process itself cost: processor time, peak memory, bytes read and written.
+
 ## 0.4.10 - 2026-12-31
 
 - A command that reaches Motus through its own pipe (`motus do`, `motus status` and the others) no longer passes its output on to the Motus it starts when none was running: a pipeline that reads that output to its end (`motus do … | Select-Object -Last 40`) used to wait for as long as that Motus lived, with nothing shown (BUG-383).

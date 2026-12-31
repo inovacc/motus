@@ -82,8 +82,7 @@ fn ticks(time: FILETIME) -> u64 {
 /// A count of 100-nanosecond units as a `Duration`.
 fn duration(ticks: u64) -> Duration {
     let nanos = (ticks % TICKS_PER_SECOND).saturating_mul(100);
-    Duration::from_secs(ticks / TICKS_PER_SECOND)
-        .saturating_add(Duration::from_nanos(nanos))
+    Duration::from_secs(ticks / TICKS_PER_SECOND).saturating_add(Duration::from_nanos(nanos))
 }
 
 #[cfg(test)]
@@ -96,6 +95,9 @@ mod tests {
         let second = cost().expect("again");
         assert!(second.cpu >= first.cpu, "{second:?} after {first:?}");
         assert!(second.read >= first.read, "{second:?} after {first:?}");
-        assert!(second.written >= first.written, "{second:?} after {first:?}");
+        assert!(
+            second.written >= first.written,
+            "{second:?} after {first:?}"
+        );
     }
 }

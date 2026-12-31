@@ -105,7 +105,9 @@ const PLAIN: [&str; 6] = [
 ];
 
 /// A word of each ordinary line, to tell whether the lines were read.
-const PLAIN_MARKS: [&str; 6] = ["meeting", "sorted", "lunch", "printer", "kitchen", "colours"];
+const PLAIN_MARKS: [&str; 6] = [
+    "meeting", "sorted", "lunch", "printer", "kitchen", "colours",
+];
 
 /// The lines of a page `height` pixels high, each made by `line` from its number.
 fn lines_of(height: u32, line: impl Fn(usize) -> String) -> String {
@@ -177,11 +179,23 @@ fn letters(shot: &Bgra) -> Result<String, String> {
 enum Failure {
     NoSuchCase(String),
     /// Datum `datum`, counted from 1, was not read before the cover.
-    DataNotReadBefore { datum: usize },
-    DatumStillReadable { datum: usize, places: usize },
-    TooFewPlacesCovered { places: usize, data: usize },
-    CoveredOnBlankPage { places: usize },
-    CoveredOnPlainPage { places: usize },
+    DataNotReadBefore {
+        datum: usize,
+    },
+    DatumStillReadable {
+        datum: usize,
+        places: usize,
+    },
+    TooFewPlacesCovered {
+        places: usize,
+        data: usize,
+    },
+    CoveredOnBlankPage {
+        places: usize,
+    },
+    CoveredOnPlainPage {
+        places: usize,
+    },
     /// No place was counted, and words of an ordinary page are gone all the same.
     PlainWordsLost,
     NoLineRead,

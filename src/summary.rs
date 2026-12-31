@@ -698,11 +698,7 @@ mod tests {
             json!({ "kind": "call", "at_ms": at, "version": "0.4.10", "tool": "screen_text",
                 "gate": gate, "body": body, "other": other, "total": gate + body + other })
         };
-        let lines = phases(&[
-            call(1, 10, 30, 5),
-            call(2, 20, 40, 5),
-            call(3, 30, 50, 10),
-        ]);
+        let lines = phases(&[call(1, 10, 30, 5), call(2, 20, 40, 5), call(3, 30, 50, 10)]);
         assert_eq!(
             lines[0],
             "3 lines from 1970-01-01 00:00Z to 1970-01-01 00:00Z \
@@ -741,8 +737,10 @@ mod tests {
 
     #[test]
     fn counts_are_shown_as_counts_and_never_added_to_a_time() {
-        let lines = phases(&[json!({ "kind": "capture", "at_ms": 1, "tool": "screen_capture",
-            "capture": 30, "mask": 10, "other": 0, "total": 40, "pixels": 2_073_600 })]);
+        let lines = phases(&[
+            json!({ "kind": "capture", "at_ms": 1, "tool": "screen_capture",
+            "capture": 30, "mask": 10, "other": 0, "total": 40, "pixels": 2_073_600 }),
+        ]);
         assert!(lines[3].starts_with("capture screen_capture "), "{lines:?}");
         assert_eq!(counted(stage(&lines, "capture")).1, "75");
         assert_eq!(counted(stage(&lines, "mask")).1, "25");
@@ -802,9 +800,6 @@ mod tests {
 
     #[test]
     fn no_line_in_the_period_says_so() {
-        assert_eq!(
-            Phases::default().lines(3),
-            ["no timing line in the period"]
-        );
+        assert_eq!(Phases::default().lines(3), ["no timing line in the period"]);
     }
 }
