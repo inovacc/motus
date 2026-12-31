@@ -21,6 +21,11 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.17 - 2026-12-31
+
+- An objective no longer makes a full picture before and after each act only to learn whether the window changed. The pixels are compared in memory after the same safety checks, without the search for personal data and without the PNG, because no picture leaves that comparison. Every picture that is kept, answered or shown to a model is covered as before. A change inside a covered place now counts as a change.
+- `motus measure` has two more cases, `look-window-text` and `look-monitor-text`: that comparison on a picture made in memory.
+
 ## 0.4.16 - 2026-12-31
 
 - Fixed: `motus status` against a running Motus that did not answer in time (BUG-387). It printed that the running Motus "did not say its version" and advised `motus restart`, although it could be the same version in use by another program, and left out who has the desktop without saying so. It now prints a line `answer    none from the running Motus (no answer in 5 s): who has the desktop and whether the person is there are not known`, gives no advice to restart, and waits 5 s instead of 2 s.

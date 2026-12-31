@@ -123,10 +123,11 @@ pub(crate) async fn compare_and_keep(
         .await
         .map_err(|e| e.to_string())?,
     };
-    Ok(kept
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .settle(window, unchanged_from.as_deref(), frame))
+    Ok(kept.lock().unwrap_or_else(PoisonError::into_inner).settle(
+        window,
+        unchanged_from.as_deref(),
+        frame,
+    ))
 }
 
 /// What a look that was taken answers: no image, size, title, target or count of changed pixels.
