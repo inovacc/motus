@@ -125,37 +125,89 @@ pub fn read_timed(image: &Bgra, times: usize, keep: bool) -> Result<Vec<Reading>
 }
 
 /// The picture `times` larger on each side, smoothly. Windows reads small text wrong, and larger it
-/// reads it better.
+/// reads it better. For `times` of 1 the picture is given as it is.
 pub fn enlarged(image: &Bgra, times: u32) -> Bgra {
-    let (width, height) = (image.width as usize, image.height as usize);
-    let times = times.max(1) as usize;
-    let mut pixels = Vec::with_capacity(image.pixels.len() * times * times);
-    // Where a point of the large side falls on the small one: the two pixels around it and how much
-    // of the second, in parts of 2 * times.
-    let between = |at: usize, side: usize| {
-        let twice = (2 * at + 1).saturating_sub(times);
-        let (first, part) = (twice / (2 * times), twice % (2 * times));
-        (first.min(side - 1), (first + 1).min(side - 1), part)
-    };
-    let columns: Vec<_> = (0..width * times).map(|x| between(x, width)).collect();
-    let whole = 2 * times;
-    for y in 0..height * times {
-        let (y0, y1, down) = between(y, height);
-        for (x0, x1, right) in &columns {
-            for channel in 0..4 {
-                let of =
-                    |x: usize, y: usize| usize::from(image.pixels[(y * width + x) * 4 + channel]);
-                let top = of(*x0, y0) * (whole - right) + of(*x1, y0) * right;
-                let low = of(*x0, y1) * (whole - right) + of(*x1, y1) * right;
-                let mixed = (top * (whole - down) + low * down) / (whole * whole);
-                pixels.push(u8::try_from(mixed).unwrap_or(u8::MAX));
-            }
+    let times = times.max(1);
+    let length = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
+    let (width, height, scale) = (length(image.width), length(image.height), length(times));
+    if scale == 1 {
+        let bytes = width.saturating_mul(height).saturating_mul(4);
+        return Bgra {
+            width: image.width,
+            height: image.height,
+            pixels: image.pixels.get(..bytes).unwrap_or(&image.pixels).to_vec(),
+        };
+    }
+    let large_width = width.saturating_mul(scale);
+    let large_height = height.saturating_mul(scale);
+    // A length that does not fit saturates, and the allocation then panics (capacity overflow).
+    let mut pixels = vec![0; large_width.saturating_mul(large_height).saturating_mul(4)];
+    // No bytes when a side is zero: there is nothing to mix, and no last pixel to clamp to.
+    if !pixels.is_empty() {
+        // Where a point of the large side falls on the small one: the two pixels around it and how
+        // much of the second, in parts of 2 * times.
+        let between = |at: usize, side: usize| {
+            let twice = (2 * at + 1).saturating_sub(scale);
+            let (first, part) = (twice / (2 * scale), twice % (2 * scale));
+            (first.min(side - 1), (first + 1).min(side - 1), part)
+        };
+        // For each column of the large picture, where its two source pixels start in a row.
+        let columns: Vec<_> = (0..large_width)
+            .map(|x| {
+                let (x0, x1, right) = between(x, width);
+                (x0 * 4, x1 * 4, right)
+            })
+            .collect();
+        let row = |y: usize| between(y, height);
+        let whole = 2 * scale;
+        let square = whole * whole;
+        let (large, small, stride) = (&mut pixels[..], &image.pixels[..], width * 4);
+        if square.is_power_of_two() {
+            let shift = square.trailing_zeros();
+            mix(large, small, stride, &columns, row, whole, |sum| {
+                sum >> shift
+            });
+        } else {
+            mix(large, small, stride, &columns, row, whole, |sum| {
+                sum / square
+            });
         }
     }
     Bgra {
-        width: image.width * times as u32,
-        height: image.height * times as u32,
+        width: image.width.saturating_mul(times),
+        height: image.height.saturating_mul(times),
         pixels,
+    }
+}
+
+/// Writes the bytes of [`enlarged`] into `large`. A row of `small` is `stride` bytes; `columns` and
+/// `row` say which two source pixels and what part of the second, in parts of `whole`; `share`
+/// divides a weighted sum by `whole * whole`.
+fn mix(
+    large: &mut [u8],
+    small: &[u8],
+    stride: usize,
+    columns: &[(usize, usize, usize)],
+    row: impl Fn(usize) -> (usize, usize, usize),
+    whole: usize,
+    share: impl Fn(usize) -> usize,
+) {
+    for (y, line) in large.chunks_exact_mut(columns.len() * 4).enumerate() {
+        let (y0, y1, down) = row(y);
+        let upper = &small[y0 * stride..][..stride];
+        let lower = &small[y1 * stride..][..stride];
+        for (out, &(x0, x1, right)) in line.as_chunks_mut::<4>().0.iter_mut().zip(columns) {
+            let (a, b) = (&upper[x0..x0 + 4], &upper[x1..x1 + 4]);
+            let (c, d) = (&lower[x0..x0 + 4], &lower[x1..x1 + 4]);
+            for (channel, byte) in out.iter_mut().enumerate() {
+                let top =
+                    usize::from(a[channel]) * (whole - right) + usize::from(b[channel]) * right;
+                let low =
+                    usize::from(c[channel]) * (whole - right) + usize::from(d[channel]) * right;
+                let mixed = share(top * (whole - down) + low * down);
+                *byte = u8::try_from(mixed).unwrap_or(u8::MAX);
+            }
+        }
     }
 }
 
@@ -548,6 +600,131 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The first form of [`enlarged`], the reference its bytes are compared with.
+    fn enlarged_one_byte_at_a_time(image: &Bgra, times: u32) -> Bgra {
+        let (width, height) = (image.width as usize, image.height as usize);
+        let times = times.max(1) as usize;
+        let mut pixels = Vec::with_capacity(image.pixels.len() * times * times);
+        // Where a point of the large side falls on the small one: the two pixels around it and how
+        // much of the second, in parts of 2 * times.
+        let between = |at: usize, side: usize| {
+            let twice = (2 * at + 1).saturating_sub(times);
+            let (first, part) = (twice / (2 * times), twice % (2 * times));
+            (first.min(side - 1), (first + 1).min(side - 1), part)
+        };
+        let columns: Vec<_> = (0..width * times).map(|x| between(x, width)).collect();
+        let whole = 2 * times;
+        for y in 0..height * times {
+            let (y0, y1, down) = between(y, height);
+            for (x0, x1, right) in &columns {
+                for channel in 0..4 {
+                    let of = |x: usize, y: usize| {
+                        usize::from(image.pixels[(y * width + x) * 4 + channel])
+                    };
+                    let top = of(*x0, y0) * (whole - right) + of(*x1, y0) * right;
+                    let low = of(*x0, y1) * (whole - right) + of(*x1, y1) * right;
+                    let mixed = (top * (whole - down) + low * down) / (whole * whole);
+                    pixels.push(u8::try_from(mixed).unwrap_or(u8::MAX));
+                }
+            }
+        }
+        Bgra {
+            width: image.width * times as u32,
+            height: image.height * times as u32,
+            pixels,
+        }
+    }
+
+    /// A picture of bytes that look random and are the same on every run.
+    fn speckled(width: u32, height: u32) -> Bgra {
+        let mut state = width.wrapping_mul(31).wrapping_add(height);
+        let pixels = (0..width * height * 4)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                state.to_be_bytes()[0]
+            })
+            .collect();
+        Bgra {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// Both forms give the same size and the same bytes.
+    fn same_as_the_reference(image: &Bgra, times: u32) {
+        let fast = enlarged(image, times);
+        let reference = enlarged_one_byte_at_a_time(image, times);
+        let case = format!("{}x{} x{times}", image.width, image.height);
+        assert_eq!(
+            (fast.width, fast.height),
+            (reference.width, reference.height),
+            "{case}"
+        );
+        assert_eq!(fast.pixels, reference.pixels, "{case}");
+    }
+
+    #[test]
+    fn the_fast_enlarging_gives_the_same_bytes_as_the_reference() {
+        let sizes = [(1, 1), (1, 5), (5, 1), (2, 2), (3, 7), (64, 48), (257, 131)];
+        for (width, height) in sizes {
+            let picture = speckled(width, height);
+            for times in 1..=5 {
+                same_as_the_reference(&picture, times);
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_of_one_colour_stays_that_colour() {
+        let colour: [u8; 4] = [12, 130, 255, 7];
+        let picture = Bgra {
+            width: 9,
+            height: 6,
+            pixels: colour.repeat(9 * 6),
+        };
+        for times in [2, 3] {
+            let large = enlarged(&picture, times);
+            let count = usize::try_from(9 * times * 6 * times).unwrap();
+            assert_eq!(large.pixels, colour.repeat(count), "x{times}");
+        }
+    }
+
+    #[test]
+    fn times_of_one_and_of_zero_give_the_picture_itself() {
+        let picture = speckled(17, 11);
+        for times in [0, 1] {
+            let same = enlarged(&picture, times);
+            assert_eq!((same.width, same.height), (17, 11), "x{times}");
+            assert_eq!(same.pixels, picture.pixels, "x{times}");
+        }
+    }
+
+    #[test]
+    fn a_picture_with_no_width_or_no_height_gives_no_pixels_and_does_not_panic() {
+        for (width, height) in [(0, 0), (0, 4), (4, 0)] {
+            let picture = speckled(width, height);
+            for times in [1, 2] {
+                assert!(enlarged(&picture, times).pixels.is_empty());
+                same_as_the_reference(&picture, times);
+            }
+        }
+    }
+
+    #[test]
+    fn the_edges_repeat_the_outermost_pixels() {
+        let (first, last): ([u8; 4], [u8; 4]) = ([10, 20, 30, 40], [200, 150, 100, 50]);
+        let picture = Bgra {
+            width: 2,
+            height: 1,
+            pixels: [first, last].concat(),
+        };
+        let large = enlarged(&picture, 2);
+        assert_eq!(large.pixels.first_chunk::<4>(), Some(&first));
+        assert_eq!(large.pixels.last_chunk::<4>(), Some(&last));
+        same_as_the_reference(&picture, 2);
     }
 
     #[test]
