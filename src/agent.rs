@@ -436,6 +436,11 @@ fn presses_enter(keys: &str) -> bool {
         )
     })
 }
+/// How often a wait for a window looks at it, and how many looks in a row must find it as it was
+/// after a change before the wait ends: still for about a second.
+const STILL_EVERY_MS: u64 = 500;
+const STILL_LOOKS: u32 = 2;
+
 /// How long the window is given to repaint before it is compared after an act.
 const AFTER_ACT_MS: u64 = 250;
 
@@ -1705,9 +1710,13 @@ pub fn offered() -> Vec<Value> {
         tool(
             "wait",
             "Wait a number of seconds before the next step: a pause the objective asks for, a \
-             pointer held over something, or a page that needs time to change. It changes nothing \
+             pointer held over something, or a page that needs time to change. For a window to load, \
+             answer or finish, give window: the wait then ends as soon as that window changed and stayed \
+             still for a second (ended_by still), and seconds is only the most it may take. Leave window \
+             out for a pause that must last the seconds asked. It changes nothing \
              and counts in the objective's time: the answer says the seconds left, and a wait that does not fit is refused.",
-            json!({ "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS } }),
+            json!({ "seconds": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS },
+                "window": { "type": "integer", "description": "The window whose change this waits for." } }),
             &["seconds"],
         ),
         tool(
@@ -6555,18 +6564,69 @@ pub async fn run_as<M: Model, W: World>(
                             } else {
                                 let mut waited = 0;
                                 let mut last = json!({ "status": "completed", "code": "ok" });
-                                while ms > 0 && !cancel.load(Ordering::Relaxed) {
-                                    let chunk = ms.min(1000);
+                                // The window waited for, as it looked last: after the act before this
+                                // wait when there was one, so a change made since then counts.
+                                let mut watched = call.arguments["window"]
+                                    .as_i64()
+                                    .filter(|_| !limits.acquisition);
+                                let mut looked =
+                                    watched.and_then(|w| state.before_acts.get(&w).cloned());
+                                let (mut changed, mut still) = (false, 0);
+                                while ms > 0
+                                    && still < STILL_LOOKS
+                                    && !cancel.load(Ordering::Relaxed)
+                                {
+                                    let every = if watched.is_some() {
+                                        STILL_EVERY_MS
+                                    } else {
+                                        1000
+                                    };
+                                    let chunk = ms.min(every);
                                     last = world.call("wait", json!({ "ms": chunk })).await;
                                     if !answered_ok(&last) {
                                         break;
                                     }
                                     waited += chunk;
                                     ms -= chunk;
+                                    let Some(window) = watched else { continue };
+                                    let from = Instant::now();
+                                    let mut look =
+                                        json!({ "window": window, "compare_only": true });
+                                    if let Some(hash) = &looked {
+                                        look["unless_same_as"] = json!(hash);
+                                        look["unchanged_up_to_per_thousand"] =
+                                            json!(SAME_SCREEN_PER_THOUSAND);
+                                    }
+                                    let now = world.call("screen_capture", look).await;
+                                    if now["unchanged"] == true {
+                                        still += u32::from(changed);
+                                    } else if let Some(hash) = now["hash"].as_str() {
+                                        // The first look of a window has nothing to compare with.
+                                        changed |= looked.is_some();
+                                        still = 0;
+                                        looked = Some(hash.to_owned());
+                                    } else {
+                                        // It cannot be looked at: the seconds asked are waited.
+                                        (watched, still) = (None, 0);
+                                    }
+                                    // The looks take time too, and it is the objective's.
+                                    let took = u64::try_from(from.elapsed().as_millis())
+                                        .unwrap_or(u64::MAX)
+                                        .min(ms);
+                                    waited += took;
+                                    ms -= took;
+                                }
+                                if changed {
+                                    // An act that changed nothing before may change something now.
+                                    unchanged_acts.clear();
+                                    if let (Some(window), Some(hash)) = (watched, looked) {
+                                        state.before_acts.insert(window, hash);
+                                    }
                                 }
                                 if answered_ok(&last) {
                                     json!({ "action": "wait", "status": "completed",
                                         "code": "ok", "waited_ms": waited,
+                                        "ended_by": if still >= STILL_LOOKS { "still" } else { "time" },
                                         "seconds_left": limits.max_time.saturating_sub(started.elapsed()).as_secs() })
                                 } else {
                                     last
@@ -7327,6 +7387,7 @@ pub async fn run_as<M: Model, W: World>(
             // How long a wait waited, cut to the time left or by a cancel (BUG-136).
             if !report["waited_ms"].is_null() {
                 step["waited_ms"] = report["waited_ms"].clone();
+                step["ended_by"] = report["ended_by"].clone();
             }
             // A screen_ask answered becomes the one fresh alone asks again; a step that asked it
             // again says which window, and the length of the question (BUG-135, Codex).
@@ -11030,6 +11091,89 @@ mod tests {
             !crate::agents::DESKTOP_TOOLS.contains(&"agent_run")
                 && !crate::agents::DEFAULT_TOOLS.contains(&"agent_run")
         );
+    }
+
+    /// A wait that names a window ends once the window changed and stayed still; one that never
+    /// changes, one that keeps changing, one that cannot be seen and a plain pause take their seconds.
+    #[tokio::test]
+    async fn a_wait_for_a_window_ends_when_it_changed_and_is_still() {
+        /// The hash each look finds, the last one again when they run out; and the ms waited.
+        struct Page(Mutex<(Vec<Option<&'static str>>, u64)>);
+        impl World for Page {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                let mut page = self.0.lock().unwrap();
+                match tool {
+                    "wait" => {
+                        page.1 += arguments["ms"].as_u64().unwrap();
+                        json!({ "status": "completed", "code": "ok" })
+                    }
+                    "screen_capture" => {
+                        assert_eq!(arguments["compare_only"], true);
+                        let now = if page.0.len() > 1 {
+                            page.0.remove(0)
+                        } else {
+                            page.0[0]
+                        };
+                        match now {
+                            None => json!({ "status": "failed", "code": "window_not_found" }),
+                            Some(now) => json!({ "status": "completed", "code": "ok", "hash": now,
+                                "unchanged": arguments["unless_same_as"] == now }),
+                        }
+                    }
+                    _ => json!({ "status": "completed", "code": "ok" }),
+                }
+            }
+        }
+        let moving = (0..20).map(|n| Some(if n % 2 == 0 { "x" } else { "y" }));
+        for (looks, window, waited, by) in [
+            (
+                vec![Some("a"), Some("b"), Some("b"), Some("b")],
+                json!(7),
+                2_000,
+                "still",
+            ),
+            // The text comes in two parts: still only after the second.
+            (
+                vec![Some("a"), Some("b"), Some("b"), Some("c")],
+                json!(7),
+                3_000,
+                "still",
+            ),
+            (vec![Some("a")], json!(7), 5_000, "time"),
+            (moving.collect(), json!(7), 5_000, "time"),
+            (vec![Some("a"), Some("b"), None], json!(7), 5_000, "time"),
+            (vec![Some("a"), Some("b")], Value::Null, 5_000, "time"),
+        ] {
+            let page = Page(Mutex::new((looks.clone(), 0)));
+            let script = Script::of(vec![
+                Ok(vec![("wait", json!({ "seconds": 5, "window": window }))]),
+                Ok(vec![finish(json!([]))]),
+            ]);
+            let brief = Brief {
+                tools: Some(vec!["wait".into()]),
+                ..Brief::default()
+            };
+            let off = AtomicBool::new(false);
+            run_as(
+                &brief,
+                "wait for it",
+                limits(),
+                "motus-exec-test",
+                &script,
+                &page,
+                &|_, _| {},
+                &off,
+            )
+            .await;
+            let told = script.seen.lock().unwrap()[1].last().unwrap()["content"].to_string();
+            assert!(told.contains(by), "{looks:?}: {told}");
+            // The looks answer at once here; a slow machine may still count a few ms of them.
+            let slept = page.0.lock().unwrap().1;
+            assert!(
+                slept <= waited && slept + 500 > waited,
+                "{looks:?}: {slept} ms"
+            );
+        }
     }
 
     /// BUG-136: the agent waits the seconds it asks for, from 1 to 30; other values are refused.
