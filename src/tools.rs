@@ -2200,7 +2200,7 @@ impl crate::agent::World for LiveTools {
         Some(crate::machine::line())
     }
 
-    fn lists_windows_first(&self) -> bool {
+    fn reads_ahead(&self) -> bool {
         true
     }
 

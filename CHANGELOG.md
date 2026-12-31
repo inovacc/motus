@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.21 - 2026-12-31
+
+- The first map of a window brings the window's text with it when the map shows nothing of the page, or when the objective only reads: the model asked for that text later in about two of three such cases, each time with a call of its own. The step says `before_the_model`.
+
 ## 0.4.20 - 2026-12-31
 
 - An objective starts with the list of open windows already read: Motus reads it with the same tool, hides the same data and sends it with the objective, so the model does not spend its first call asking for it. The step says `before_the_model`. An acquisition starts as before.
