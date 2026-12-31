@@ -468,6 +468,106 @@ fn row(name: &str, values: &[u64], share: &str) -> String {
     )
 }
 
+/// The timings lines of one operation as text, placed by the step they belong to.
+#[derive(Debug, Default)]
+pub(crate) struct StepTimes {
+    /// For each step, in the steps' order, its lines in the order of their time.
+    pub(crate) under: Vec<Vec<String>>,
+    /// The lines of the operation later than its last step.
+    pub(crate) after: Vec<String>,
+}
+
+/// Places the timings lines of `operation` under its steps. A call, capture or model line of the
+/// operation goes under the first step at or after it; an act or evidence line goes under the step
+/// that keeps its id as `act`. With no step there is nothing to place.
+pub(crate) fn step_times(operation: &Value, lines: &[Value]) -> StepTimes {
+    let steps = operation["steps"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut placed = StepTimes {
+        under: vec![Vec::new(); steps.len()],
+        after: Vec::new(),
+    };
+    if steps.is_empty() {
+        return placed;
+    }
+    let id = operation["operation_id"].as_str();
+    let mut timed: Vec<(u64, &Value)> = lines
+        .iter()
+        .filter_map(|line| Some((line["at_ms"].as_u64()?, line)))
+        .collect();
+    timed.sort_by_key(|&(at, _)| at);
+    for (at, line) in timed {
+        let (Some(kind), Some(of)) = (line["kind"].as_str(), line["operation"].as_str()) else {
+            continue;
+        };
+        let step = match kind {
+            "call" | "capture" | "model" if Some(of) == id => steps
+                .iter()
+                .position(|step| step["at_ms"].as_u64().is_some_and(|end| end >= at)),
+            "act" | "evidence" => {
+                let by_id = steps
+                    .iter()
+                    .position(|step| step["step"]["act"].as_str() == Some(of));
+                if by_id.is_none() {
+                    continue;
+                }
+                by_id
+            }
+            _ => continue,
+        };
+        let text = time_line(kind, line);
+        match step.and_then(|step| placed.under.get_mut(step)) {
+            Some(under) => under.push(text),
+            None => placed.after.push(text),
+        }
+    }
+    placed
+}
+
+/// One timings line of a known `kind` as the person reads it: known stages and counts only.
+fn time_line(kind: &str, line: &Value) -> String {
+    let number = |key: &str| line[key].as_u64();
+    let named = |key: &str| number(key).map_or_else(String::new, |n| format!(" {key} {n}"));
+    let total = number("total").map_or_else(|| "-".to_owned(), |ms| ms.to_string());
+    let tool = line["tool"]
+        .as_str()
+        .filter(|_| kind == "call")
+        .map_or_else(String::new, |tool| {
+            format!(" {}", crate::calls::tool_name(tool))
+        });
+    let mut out = format!("{kind}{tool}: {total} ms");
+    if kind == "model" {
+        out.push_str(&named("headers"));
+        out.push_str(&named("body"));
+        if let (Some(input), Some(output)) = (number("input_tokens"), number("output_tokens")) {
+            out.push_str(&format!(", {input} + {output} tokens"));
+        }
+        if let Some(word) = line["ended"].as_str().filter(|word| *word != "ok") {
+            out.push_str(&format!(", ended {}", crate::calls::tool_name(word)));
+        }
+        return out;
+    }
+    if kind == "evidence"
+        && let Some(waited) = number("waited")
+    {
+        out.push_str(&format!(" after waiting {waited} ms"));
+    }
+    for stage in ORDER.into_iter().chain(["other"]) {
+        if !outside_sum(kind, stage) {
+            out.push_str(&named(stage));
+        }
+    }
+    let beside: &[&str] = match kind {
+        "capture" => &["pixels"],
+        "act" => &["gesture", "backlog"],
+        "evidence" => &["pictures"],
+        _ => &[],
+    };
+    for key in beside {
+        out.push_str(&named(key));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
