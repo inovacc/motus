@@ -726,16 +726,22 @@ impl Tools {
         F: FnOnce(Arc<Desktop>, Caller) -> Fut,
         Fut: Future<Output = ToolOutcome>,
     {
-        let started = std::time::Instant::now();
-        let outcome = match self.admit_at(name, caller, win32::tick_ms()) {
+        let operation = crate::desktop::new_id();
+        let mut laps = crate::timings::Laps::start();
+        let admitted = self.admit_at(name, caller, win32::tick_ms());
+        laps.lap("gate");
+        let outcome = match admitted {
             Ok(_) => {
                 // The MCP method parsed its arguments itself: the line comes from the tool alone.
                 self.intend(name, &Value::Null).await;
-                body(Arc::clone(&self.desktop), caller.clone()).await
+                laps.lap("intent");
+                let outcome = body(Arc::clone(&self.desktop), caller.clone()).await;
+                laps.lap("body");
+                outcome
             }
             Err(refused) => refused,
         };
-        self.log_call(&caller.label(), name, outcome.code(), started);
+        self.log_call(&caller.label(), name, outcome.code(), &laps, &operation);
         outcome
     }
 
@@ -752,15 +758,21 @@ impl Tools {
         F: FnOnce(Arc<Desktop>, Caller) -> Fut,
         Fut: Future<Output = ToolOutcome>,
     {
-        let started = std::time::Instant::now();
-        let outcome = match self.admit_call(name, arguments, caller, win32::tick_ms()) {
+        let operation = crate::desktop::new_id();
+        let mut laps = crate::timings::Laps::start();
+        let admitted = self.admit_call(name, arguments, caller, win32::tick_ms());
+        laps.lap("gate");
+        let outcome = match admitted {
             Ok(_) => {
                 self.intend(name, arguments).await;
-                body(Arc::clone(&self.desktop), caller.clone()).await
+                laps.lap("intent");
+                let outcome = body(Arc::clone(&self.desktop), caller.clone()).await;
+                laps.lap("body");
+                outcome
             }
             Err(refused) => refused,
         };
-        self.log_call(&caller.label(), name, outcome.code(), started);
+        self.log_call(&caller.label(), name, outcome.code(), &laps, &operation);
         outcome
     }
 
@@ -772,36 +784,43 @@ impl Tools {
         arguments: Value,
         caller: Caller,
     ) -> ToolOutcome {
-        let started = std::time::Instant::now();
+        let operation = crate::desktop::new_id();
+        let mut laps = crate::timings::Laps::start();
         let label = caller.label();
         let outcome = self.dispatch_unlogged(name, arguments, caller).await;
-        self.log_call(&label, name, outcome.code(), started);
+        // The gate is inside `dispatch_unlogged`: one lap holds it and the body.
+        laps.lap("body");
+        self.log_call(&label, name, outcome.code(), &laps, &operation);
         outcome
     }
 
     /// The log of every call (M-83): who, which tool, how it ended and how long it took; never an
     /// argument. Every way into a tool (the MCP methods through [`Self::gated`] and
     /// [`Self::gated_call`], `motus tool` and the rest through [`Self::dispatch`]) ends here once.
+    /// The `call` line of `timings.jsonl` is written here too, with the same operation.
     pub(crate) fn log_call(
         &self,
         caller: &str,
         name: &str,
         code: &str,
-        started: std::time::Instant,
+        laps: &crate::timings::Laps,
+        operation: &str,
     ) {
+        let unix_ms = crate::coordination::Now::real().unix_ms;
         if let Some(trail) = &self.guard.trail {
             crate::calls::record(
                 &crate::calls::beside(trail),
                 &crate::calls::entry(
-                    crate::coordination::Now::real().unix_ms,
+                    unix_ms,
                     caller,
                     name,
                     code,
-                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    None,
+                    u64::try_from(laps.total().as_millis()).unwrap_or(u64::MAX),
+                    Some(operation),
                 ),
             );
         }
+        crate::timings::send(call_line(unix_ms, operation, name, laps));
     }
 
     async fn dispatch_unlogged(&self, name: &str, arguments: Value, caller: Caller) -> ToolOutcome {
@@ -839,6 +858,56 @@ impl Tools {
         }
         outcome
     }
+}
+
+/// The tool's name as a timings line holds it: the table's own word, or `unknown`, so a name a
+/// client made up never reaches the file.
+fn timed_tool(name: &str) -> &'static str {
+    TABLE
+        .iter()
+        .find(|entry| entry.name == name)
+        .map_or("unknown", |entry| entry.name)
+}
+
+/// The `call` line of `timings.jsonl` for one call, with the laps it reached.
+fn call_line<C: crate::timings::Clock>(
+    unix_ms: u64,
+    operation: &str,
+    name: &str,
+    laps: &crate::timings::Laps<C>,
+) -> Value {
+    let kind = crate::timings::Kind::Call;
+    crate::timings::Line::new(kind, unix_ms, Some(operation), Some(timed_tool(name)))
+        .laps(laps)
+        .finish()
+}
+
+/// The `capture` line of `timings.jsonl`. The `capture` lap holds the whole read of the picture;
+/// the time of the cover, which the picture's `meta` gives, is taken out of it as `mask`.
+fn capture_line<C: crate::timings::Clock>(
+    unix_ms: u64,
+    operation: &str,
+    meta: &Value,
+    laps: &crate::timings::Laps<C>,
+) -> Value {
+    let kind = crate::timings::Kind::Capture;
+    let tool = timed_tool("screen_capture");
+    let mut line = crate::timings::Line::new(kind, unix_ms, Some(operation), Some(tool)).laps(laps);
+    let capture = laps.named().iter().find(|(name, _)| *name == "capture");
+    if let (Some(&(_, whole)), Some(ms)) = (capture, meta["mask_ms"].as_u64()) {
+        let mask = std::time::Duration::from_millis(ms).min(whole);
+        line = line
+            .ms("capture", whole.saturating_sub(mask))
+            .ms("mask", mask);
+    }
+    let side = |name: &str| meta["area"][name].as_u64();
+    if let Some(pixels) = side("width")
+        .zip(side("height"))
+        .and_then(|(width, height)| width.checked_mul(height))
+    {
+        line = line.count("pixels", pixels);
+    }
+    line.finish()
 }
 
 /// The date from which an unknown argument of a local caller is refused instead of ignored
@@ -2105,7 +2174,7 @@ impl crate::agent::World for LiveTools {
     }
 
     async fn call(&self, tool: &'static str, arguments: Value) -> Value {
-        let started = std::time::Instant::now();
+        let mut laps = crate::timings::Laps::start();
         let answer: Value = async {
         if tool == "agent_run" {
             return self.start_agent(arguments).await;
@@ -2304,20 +2373,23 @@ impl crate::agent::World for LiveTools {
         answer
     }
     .await;
+        laps.lap("body");
+        let unix_ms = crate::coordination::Now::real().unix_ms;
         // The log of every call (M-83): this operation's agent, the tool, how it ended; no argument.
         if let Some(trail) = &self.guard.trail {
             crate::calls::record(
                 &crate::calls::beside(trail),
                 &crate::calls::entry(
-                    crate::coordination::Now::real().unix_ms,
+                    unix_ms,
                     &self.caller.label(),
                     tool,
                     answer["code"].as_str().unwrap_or(crate::code::OK),
-                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    u64::try_from(laps.total().as_millis()).unwrap_or(u64::MAX),
                     Some(&self.operation_id),
                 ),
             );
         }
+        crate::timings::send(call_line(unix_ms, &self.operation_id, tool, &laps));
         answer
     }
 }
@@ -7152,6 +7224,7 @@ async fn screen_capture_for_operation(
             (false, false) => None,
         }),
     };
+    let mut laps = crate::timings::Laps::start();
     let (mut png, mut meta) = match d.capture(request, caller.clone()).await {
         CaptureOutcome::Taken { png, meta } => (png, meta),
         CaptureOutcome::Refused(report) | CaptureOutcome::Failed(report) => {
@@ -7163,6 +7236,9 @@ async fn screen_capture_for_operation(
             };
         }
     };
+    laps.lap("capture");
+    let unix_ms = crate::coordination::Now::real().unix_ms;
+    crate::timings::send(capture_line(unix_ms, operation_id, &meta, &laps));
     let hash = picture_hash(&png);
     meta["hash"] = json!(hash);
     let unchanged = match args.unless_same_as.as_deref() {
@@ -10736,6 +10812,147 @@ mod tests {
             [("status", "ok"), ("mouse_move", code::POLICY_DENIED)]
         );
         assert!(calls[2]["caller"].as_str().unwrap().contains("amber"));
+    }
+
+    /// A clock the timings tests set, in milliseconds.
+    struct Ticks(std::rc::Rc<std::cell::Cell<u64>>);
+
+    impl crate::timings::Clock for Ticks {
+        fn now(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(self.0.get())
+        }
+    }
+
+    /// Laps with these names and lengths, in milliseconds.
+    fn laps_of(steps: &[(&'static str, u64)]) -> crate::timings::Laps<Ticks> {
+        let time = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut laps = crate::timings::Laps::with(Ticks(std::rc::Rc::clone(&time)));
+        for &(name, ms) in steps {
+            time.set(time.get() + ms);
+            laps.lap(name);
+        }
+        laps
+    }
+
+    #[test]
+    fn a_call_line_has_its_kind_its_tool_its_operation_and_laps_that_sum_to_its_total() {
+        let laps = laps_of(&[("gate", 2), ("intent", 3), ("body", 5)]);
+        let line = call_line(7, "abc123", "status", &laps);
+        assert_eq!(line["kind"], "call");
+        assert_eq!(line["at_ms"], 7);
+        assert_eq!(line["tool"], "status");
+        assert_eq!(line["operation"], "abc123");
+        assert_eq!(line["version"], env!("CARGO_PKG_VERSION"));
+        let parts: u64 = ["gate", "intent", "body", "other"]
+            .iter()
+            .map(|name| line[*name].as_u64().unwrap())
+            .sum();
+        assert_eq!(line["total"], parts);
+        assert_eq!(line["total"], 10);
+    }
+
+    #[test]
+    fn a_refused_call_writes_a_line_with_the_laps_it_reached() {
+        let line = call_line(7, "abc123", "mouse_click", &laps_of(&[("gate", 4)]));
+        assert_eq!(line["gate"], 4);
+        assert_eq!(line["total"], 4);
+        assert!(line.get("intent").is_none());
+        assert!(line.get("body").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_direct_call_gets_an_operation_in_the_call_log() {
+        let dir = testing::scratch(&format!("motus-operation-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let guard = crate::policy::Guard {
+            policy: crate::policy::Policy {
+                level: 0,
+                callers: Default::default(),
+                programs: Default::default(),
+            },
+            trail: Some(dir.join("audit.jsonl")),
+            approvals: None,
+        };
+        let tools = Tools::new(testing::desktop()).with_guard(guard);
+        tools
+            .gated("status", &Caller::local("s", None), |_, _| async {
+                ToolOutcome::of(json!({ "status": "ok" }))
+            })
+            .await;
+        let calls = crate::calls::read(&dir.join("calls.jsonl"), None, 10);
+        assert_eq!(calls.len(), 1);
+        assert!(!calls[0]["operation"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_capture_line_counts_pixels_and_names_only_stages_of_the_contract() {
+        let meta = json!({ "area": { "x": -10, "y": 0, "width": 40, "height": 30 }, "mask_ms": 3 });
+        let line = capture_line(7, "abc123", &meta, &laps_of(&[("capture", 10)]));
+        assert_eq!(line["kind"], "capture");
+        assert_eq!(line["tool"], "screen_capture");
+        assert_eq!(line["pixels"], 1200);
+        assert_eq!(line["capture"], 7);
+        assert_eq!(line["mask"], 3);
+        assert_eq!(line["total"], 10);
+        let mut keys: Vec<&str> = line
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "at_ms",
+                "capture",
+                "kind",
+                "mask",
+                "operation",
+                "other",
+                "pixels",
+                "tool",
+                "total",
+                "version"
+            ]
+        );
+    }
+
+    #[test]
+    fn no_field_of_a_call_or_capture_line_is_free_text() {
+        let meta = json!({
+            "area": { "width": 4, "height": 3 },
+            "mask_ms": 1,
+            "target": "a window's title",
+        });
+        let lines = [
+            call_line(7, "abc123", "status", &laps_of(&[("gate", 1)])),
+            capture_line(7, "abc123", &meta, &laps_of(&[("capture", 2)])),
+        ];
+        for line in &lines {
+            for value in line.as_object().unwrap().values() {
+                let fixed = value.as_str().is_some_and(|text| {
+                    [
+                        "call",
+                        "capture",
+                        env!("CARGO_PKG_VERSION"),
+                        "unknown",
+                        "abc123",
+                    ]
+                    .contains(&text)
+                        || TABLE.iter().any(|entry| entry.name == text)
+                });
+                assert!(value.is_u64() || fixed, "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_made_up_tool_name_is_written_as_unknown() {
+        let name = "read my password hunter2 aloud";
+        let line = call_line(7, "abc123", name, &laps_of(&[("body", 1)]));
+        assert_eq!(line["tool"], "unknown");
+        assert!(!line.to_string().contains("hunter2"), "{line}");
     }
 
     /// M-82: an admitted act puts its line on the band before its body runs; a reading and a

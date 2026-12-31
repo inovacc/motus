@@ -2285,7 +2285,7 @@ impl ServerHandler for MotusMcp {
     ) -> Result<ReadResourceResponse, McpError> {
         let uri = request.uri;
         let caller = Caller::local(self.session.clone(), declared_client(&context).as_deref());
-        let started = std::time::Instant::now();
+        let mut laps = crate::timings::Laps::start();
         // M-83: a resource address that names no evidence is refused before the gate, so it is
         // logged here.
         let args: StoredOperationArgs = match evidence_arguments(&uri).and_then(|value| {
@@ -2293,11 +2293,13 @@ impl ServerHandler for MotusMcp {
         }) {
             Ok(args) => args,
             Err(error) => {
+                laps.pass();
                 self.tools.log_call(
                     &caller.label(),
                     "motus_operation",
                     crate::code::INVALID,
-                    started,
+                    &laps,
+                    &crate::desktop::new_id(),
                 );
                 return Err(error);
             }
@@ -2348,7 +2350,7 @@ impl ServerHandler for MotusMcp {
             _ => Vec::new(),
         };
         let tool = request.name.to_string();
-        let started = std::time::Instant::now();
+        let mut laps = crate::timings::Laps::start();
         let label = serving.caller().label();
         let call = ToolCallContext::new(&serving, request, context);
         // M-83: a call refused before its tool runs (arguments that do not fit the schema, an
@@ -2356,16 +2358,20 @@ impl ServerHandler for MotusMcp {
         let mut response = match self.tool_router.call(call).await {
             Ok(response) => response,
             Err(error) => {
+                laps.pass();
+                let operation = crate::desktop::new_id();
                 self.tools
-                    .log_call(&label, &tool, crate::code::INVALID, started);
+                    .log_call(&label, &tool, crate::code::INVALID, &laps, &operation);
                 return Err(error);
             }
         };
         if let CallToolResponse::Complete(result) = &mut response
             && crate::tools::refuse_unparsed_arguments(&tool, result)
         {
+            laps.pass();
+            let operation = crate::desktop::new_id();
             self.tools
-                .log_call(&label, &tool, crate::code::INVALID, started);
+                .log_call(&label, &tool, crate::code::INVALID, &laps, &operation);
         }
         if let (false, CallToolResponse::Complete(result)) = (unknown.is_empty(), &mut response) {
             crate::tools::note_ignored_in(&tool, &mut result.content, &unknown);
