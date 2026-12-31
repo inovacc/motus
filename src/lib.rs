@@ -61,6 +61,8 @@ mod steps;
 #[cfg(windows)]
 mod stopfile;
 mod text_file;
+#[cfg(windows)]
+mod timings;
 mod typing;
 mod verify;
 mod wait;
