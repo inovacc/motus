@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::Caller;
 use crate::code;
 use crate::coordination;
-use crate::desktop::{Action, CaptureOutcome, CaptureRequest, Desktop};
+use crate::desktop::{Action, CaptureOutcome, CaptureRequest, Desktop, LookOutcome};
 use crate::extension::BoxFuture;
 use crate::limit::{self, PerCaller};
 pub(crate) use crate::mask::{SECRET_WORDS, holds_a_secret};
@@ -1790,6 +1790,7 @@ pub(crate) fn live_tools_for_test(
         cancellation: None,
         pending_approval: Arc::new(Mutex::new(None)),
         approval_scope: None,
+        looks: Mutex::default(),
     }
 }
 
@@ -2031,9 +2032,60 @@ struct LiveTools {
     /// Stable identity across a mission's explicit resumes; prevents another mission from using
     /// the same caller/tool/argument approval.
     approval_scope: Option<String>,
+    /// The frames this run's looks around its acts are compared with; they end with the run.
+    looks: Mutex<crate::desktop::Kept>,
 }
 
 impl LiveTools {
+    /// The look around an act (`screen_capture` with `compare_only`, which only the agent's loop
+    /// asks for): whether the window looks as in an earlier look, with no picture made.
+    async fn compare_only_look(&self, args: CaptureArgs) -> ToolOutcome {
+        if let Some(refused) = refused_limit(args.unchanged_up_to_per_thousand) {
+            return refused;
+        }
+        let Some(window) = args.window else {
+            return ToolOutcome::of(code::refusal(
+                "screen_capture",
+                code::INVALID,
+                "a look that only compares names its window".into(),
+            ));
+        };
+        let request = CaptureRequest {
+            window: Some(window),
+            region: None,
+            max_side: args.max_side,
+        };
+        let mut laps = crate::timings::Laps::start();
+        let (frame, operation_id, area) =
+            match self.desktop.look(request, self.caller.clone()).await {
+                LookOutcome::Seen {
+                    frame,
+                    operation_id,
+                    area,
+                } => (frame, operation_id, area),
+                LookOutcome::Refused(report) | LookOutcome::Failed(report) => {
+                    return ToolOutcome::of(report);
+                }
+            };
+        let kept = crate::desktop::compare_and_keep(
+            &self.looks,
+            window,
+            args.unless_same_as,
+            args.unchanged_up_to_per_thousand,
+            frame,
+        )
+        .await;
+        laps.lap("capture");
+        let (hash, unchanged) = match kept {
+            Ok(kept) => kept,
+            Err(why) => return ToolOutcome::of(code::failure("screen_capture", why)),
+        };
+        let unix_ms = crate::coordination::Now::real().unix_ms;
+        let read = json!({ "area": { "width": area.width, "height": area.height } });
+        crate::timings::send(capture_line(unix_ms, &self.operation_id, &read, &laps));
+        ToolOutcome::of(crate::desktop::look_answer(&operation_id, &hash, unchanged))
+    }
+
     /// The run of another agent an objective's agent asked for (`agent_run`): an objective of its
     /// own for the same caller, prepared and carried out as any other, and waited for. Boxed: it
     /// is the loop inside the loop.
@@ -2308,6 +2360,13 @@ impl crate::agent::World for LiveTools {
             },
             // Where the desktop is and how large: pointer_move turns thousandths into pixels with it.
             "status" => status(&self.desktop, &self.caller).await,
+            // Not a field of `CaptureArgs`: no client, peer or command can ask for it.
+            "screen_capture" if arguments["compare_only"] == true => {
+                match parse::<CaptureArgs>(tool, arguments) {
+                    Ok(a) => self.compare_only_look(a).await,
+                    Err(refused) => refused,
+                }
+            }
             "screen_capture" => match parse::<CaptureArgs>(tool, arguments) {
                 Ok(a) => {
                     screen_capture_for_operation(
@@ -2886,6 +2945,7 @@ fn prepare_with_budget(
             approval_scope: mission_budget
                 .as_ref()
                 .map(|_| resumed.0.clone().unwrap_or_else(|| id.clone())),
+            looks: Mutex::default(),
         },
         limits,
         agent: crate::agents::Definition {
@@ -4951,6 +5011,7 @@ fn start_acquirer(
         cancellation: None,
         pending_approval: Arc::new(Mutex::new(None)),
         approval_scope: None,
+        looks: Mutex::default(),
     };
     let limits = crate::agent::Limits {
         clipboard_secret: false,
@@ -6406,6 +6467,7 @@ pub(crate) fn tick_jobs(d: &Arc<Desktop>) {
             cancellation: None,
             pending_approval: Arc::new(Mutex::new(None)),
             approval_scope: None,
+            looks: Mutex::default(),
         };
         tokio::spawn(async move {
             let report = crate::agent::World::call(&world, tool, arguments).await;
@@ -7142,12 +7204,19 @@ fn recent_picture(subject: &str, hash: &str) -> Option<Arc<Vec<u8>>> {
 fn changed_per_thousand(before: &[u8], after: &[u8]) -> Option<u64> {
     let before = crate::image::decode(before).ok()?;
     let after = crate::image::decode(after).ok()?;
-    let change = crate::image::compare(&before, &after)?;
-    let total = u64::from(before.width).checked_mul(u64::from(before.height))?;
-    if total == 0 {
-        return Some(0);
-    }
-    Some(change.pixels.checked_mul(1000)?.div_ceil(total))
+    crate::desktop::per_thousand(&before, &after)
+}
+
+/// The refusal of a limit of changed pixels that is not one Motus takes.
+fn refused_limit(most: Option<u32>) -> Option<ToolOutcome> {
+    most.is_some_and(|most| !(1..=MOST_UNCHANGED_PER_THOUSAND).contains(&most))
+        .then(|| {
+            ToolOutcome::of(code::refusal(
+                "screen_capture",
+                code::INVALID,
+                format!("unchanged_up_to_per_thousand is 1 to {MOST_UNCHANGED_PER_THOUSAND}"),
+            ))
+        })
 }
 
 /// A name for the bytes of a picture: their SHA-256, 64 hex digits. An agent answers a reading again
@@ -7182,13 +7251,8 @@ async fn screen_capture_for_operation(
         Some(Ok(path)) => Some(path),
         Some(Err(why)) => return invalid(why),
     };
-    if args
-        .unchanged_up_to_per_thousand
-        .is_some_and(|most| !(1..=MOST_UNCHANGED_PER_THOUSAND).contains(&most))
-    {
-        return invalid(format!(
-            "unchanged_up_to_per_thousand is 1 to {MOST_UNCHANGED_PER_THOUSAND}"
-        ));
+    if let Some(refused) = refused_limit(args.unchanged_up_to_per_thousand) {
+        return refused;
     }
     let ask = match args.ask.as_deref().map(str::trim) {
         None => None,
@@ -11193,6 +11257,11 @@ mod tests {
         assert!(unknown_keys(&capture, &json!({ "region": null })).is_empty());
         let nested = json!({ "region": { "x": 0, "y": 0, "width": 1, "height": 1, "zz": 1 } });
         assert_eq!(unknown_keys(&capture, &nested), ["region.zz"]);
+        // `compare_only` is for the agent's own looks: not a field of the public arguments.
+        assert_eq!(
+            unknown_keys(&capture, &json!({ "window": 3, "compare_only": true })),
+            ["compare_only"]
+        );
         assert_eq!(
             unknown_keys(
                 &capture,

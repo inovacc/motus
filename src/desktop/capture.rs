@@ -8,13 +8,15 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[cfg(feature = "server")]
+use super::look::{Frame, LookOutcome};
 use super::{Desktop, new_id, unix_ms};
 use crate::{Caller, code, image};
 
 /// The shortest time between two captures for one peer, unless the node sets another.
 pub(super) const DEFAULT_PEER_INTERVAL_MS: u64 = 2000;
 /// The longest side asked for when none is, and the longest a peer is ever given.
-const DEFAULT_SIDE: u32 = 1568;
+pub(super) const DEFAULT_SIDE: u32 = 1568;
 const PEER_MAX_SIDE: u32 = DEFAULT_SIDE;
 const MIN_SIDE: u32 = 256;
 const LOCAL_MAX_SIDE: u32 = 4096;
@@ -336,14 +338,24 @@ fn pixels_of(
     }
 }
 
-/// Reads the pixels and encodes them. A peer's image is held to the budget: when the PNG is
-/// larger than the limit it is encoded again at three quarters of the side, down to 256.
-fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTaken> {
+/// The pixels of a picture that passed every check, before anything is done to them.
+struct Pixels {
+    bgra: win32::capture::Bgra,
+    /// The window's own picture, taken while another window was over it.
+    own: bool,
+    area: win32::Rect,
+    /// `"desktop"`, `"region"` or `{ window, title }`: goes to the caller, never to a log.
+    target: Value,
+    screen: win32::Rect,
+}
+
+/// Reads the pixels of what was asked, with the checks before and after they are read.
+fn read(request: CaptureRequest) -> Result<Pixels, NotTaken> {
     let screen = win32::virtual_screen();
     let (area, target) = locate(request, screen)?;
     secret_over(area)?;
     let screen_pixels = || win32::capture::capture(area).map_err(|e| e.to_string());
-    let (mut shot, own) = match request.window {
+    let (bgra, own) = match request.window {
         Some(id) => pixels_of(
             id,
             || covered(id, area),
@@ -356,6 +368,25 @@ fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTake
         None => (screen_pixels()?, false),
     };
     secret_over(area)?;
+    Ok(Pixels {
+        bgra,
+        own,
+        area,
+        target,
+        screen,
+    })
+}
+
+/// Reads the pixels, covers them and encodes them. A peer's image is held to the budget: when the
+/// PNG is larger than the limit it is encoded again at three quarters of the side, down to 256.
+fn take(request: CaptureRequest, side: u32, local: bool) -> Result<Shot, NotTaken> {
+    let Pixels {
+        bgra: mut shot,
+        own,
+        area,
+        target,
+        screen,
+    } = read(request)?;
     // In the pixels as they were taken: made smaller first, a text too small for Windows to read could
     // still be read by a model.
     let begun = Instant::now();
@@ -425,7 +456,153 @@ pub(super) fn locate(
     Ok((area, target))
 }
 
+/// Why an attempt at a picture gave none, as its report.
+enum Stopped {
+    Refused(Value),
+    Failed(Value),
+}
+
+/// One attempt at a picture: what its step and its reports share.
+struct Attempt<'a> {
+    desktop: &'a Desktop,
+    operation_id: String,
+    at_unix_ms: u128,
+    started: Instant,
+    caller: &'a Caller,
+    request: CaptureRequest,
+}
+
+impl<'a> Attempt<'a> {
+    fn new(desktop: &'a Desktop, caller: &'a Caller, request: CaptureRequest) -> Self {
+        Self {
+            desktop,
+            operation_id: new_id(),
+            at_unix_ms: unix_ms(),
+            started: Instant::now(),
+            caller,
+            request,
+        }
+    }
+
+    fn step(
+        &self,
+        status: &str,
+        outcome: &str,
+        area: Option<win32::Rect>,
+        image: Option<(u32, u32)>,
+        bytes: Option<usize>,
+        detail: Option<&str>,
+    ) {
+        self.desktop.steps.append(&step_record(&StepFacts {
+            operation_id: &self.operation_id,
+            at_unix_ms: self.at_unix_ms,
+            caller: self.caller,
+            status,
+            code: outcome,
+            elapsed_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            target: target_kind(&self.request),
+            window: self.request.window,
+            area,
+            image,
+            bytes,
+            detail,
+        }));
+    }
+
+    fn refused(&self, code: &'static str, detail: &str) -> Value {
+        self.step("refused", code, None, None, None, Some(detail));
+        let mut value = code::refusal("screen_capture", code, detail.to_owned());
+        value["operation_id"] = json!(self.operation_id);
+        value
+    }
+
+    fn failed(&self, detail: String) -> Value {
+        self.step("failed", code::FAILED, None, None, None, None);
+        let mut value = code::failure("screen_capture", detail);
+        value["operation_id"] = json!(self.operation_id);
+        value
+    }
+
+    /// The refusal of the emergency stop: asked first, before any pixel is read.
+    fn emergency(&self) -> Option<Value> {
+        self.desktop.emergency.load(Ordering::Acquire).then(|| {
+            self.refused(
+                code::EMERGENCY_STOP,
+                "emergency stop is on; no pixel was read",
+            )
+        })
+    }
+
+    /// What the blocking read gave, after the checks that need the engine.
+    fn settle<T>(
+        &self,
+        done: Result<Result<T, NotTaken>, tokio::task::JoinError>,
+        own: impl Fn(&T) -> bool,
+    ) -> Result<T, Stopped> {
+        let held = || super::read_held_by(&self.desktop.state());
+        let refuse = |code, detail: &str| Err(Stopped::Refused(self.refused(code, detail)));
+        match done {
+            // A window draws itself behind the lock screen or a prompt too, where the screen gives
+            // nothing: it is not read there either.
+            Ok(Ok(shot)) if own(&shot) => match held() {
+                Some((code, detail)) => refuse(code, &detail),
+                None => Ok(shot),
+            },
+            Ok(Ok(shot)) => Ok(shot),
+            Ok(Err(NotTaken::Refused(code, why))) => refuse(code, &why),
+            Ok(Err(NotTaken::Covered(over))) => refuse(
+                code::WINDOW_COVERED,
+                &covered_detail(self.request.window.unwrap_or_default(), over),
+            ),
+            Ok(Err(NotTaken::Failed(why))) => {
+                // BUG-150: the read is refused by Windows while a prompt or a lock holds the input.
+                if let Some((code, detail)) = held() {
+                    return refuse(code, &detail);
+                }
+                Err(Stopped::Failed(self.failed(why)))
+            }
+            Err(e) => Err(Stopped::Failed(self.failed(e.to_string()))),
+        }
+    }
+}
+
 impl Desktop {
+    /// The look an objective takes around an act, for `caller`: the gates and the checks of
+    /// [`Desktop::capture`], then the frame, not covered and not encoded. It writes a step and
+    /// lights the border as a capture does. No peer reaches it, so it keeps no peer interval.
+    #[cfg(feature = "server")]
+    pub(crate) async fn look(
+        self: &Arc<Self>,
+        request: CaptureRequest,
+        caller: Caller,
+    ) -> LookOutcome {
+        let attempt = Attempt::new(self, &caller, request);
+        if let Some(refusal) = attempt.emergency() {
+            return LookOutcome::Refused(refusal);
+        }
+        let side = budget(caller.is_local(), request.max_side);
+        let done = tokio::task::spawn_blocking(move || {
+            read(request).map(|pixels| {
+                let shot = pixels.bgra;
+                let (frame, size) = Frame::fit(shot.width, shot.height, &shot.pixels, side);
+                (frame, size, pixels.own, pixels.area)
+            })
+        })
+        .await;
+        let (frame, size, _, area) = match attempt.settle(done, |shot| shot.2) {
+            Ok(shot) => shot,
+            Err(Stopped::Refused(value)) => return LookOutcome::Refused(value),
+            Err(Stopped::Failed(value)) => return LookOutcome::Failed(value),
+        };
+        attempt.step("completed", code::OK, Some(area), Some(size), None, None);
+        self.flash(area);
+        LookOutcome::Seen {
+            frame,
+            operation_id: attempt.operation_id,
+            area,
+        }
+    }
+
     /// How long a peer must wait between two captures. The node sets it from its configuration.
     #[cfg_attr(
         not(feature = "server"),
@@ -468,85 +645,27 @@ impl Desktop {
         request: CaptureRequest,
         caller: Caller,
     ) -> CaptureOutcome {
-        let operation_id = new_id();
-        let at_unix_ms = unix_ms();
-        let started = Instant::now();
-        let target = target_kind(&request);
-        let step = |status: &str,
-                    outcome: &str,
-                    area: Option<win32::Rect>,
-                    image: Option<(u32, u32)>,
-                    bytes: Option<usize>,
-                    detail: Option<&str>| {
-            self.steps.append(&step_record(&StepFacts {
-                operation_id: &operation_id,
-                at_unix_ms,
-                caller: &caller,
-                status,
-                code: outcome,
-                elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                target,
-                window: request.window,
-                area,
-                image,
-                bytes,
-                detail,
-            }));
-        };
-        let refuse = |code: &'static str, detail: &str| {
-            step("refused", code, None, None, None, Some(detail));
-            let mut value = code::refusal("screen_capture", code, detail.to_owned());
-            value["operation_id"] = json!(operation_id);
-            CaptureOutcome::Refused(value)
-        };
-        if self.emergency.load(Ordering::Acquire) {
-            return refuse(
-                code::EMERGENCY_STOP,
-                "emergency stop is on; no pixel was read",
-            );
+        let attempt = Attempt::new(self, &caller, request);
+        if let Some(refusal) = attempt.emergency() {
+            return CaptureOutcome::Refused(refusal);
         }
         if let Some(peer) = caller.peer()
             && !self.admit_peer_capture(peer)
         {
-            return refuse(
+            return CaptureOutcome::Refused(attempt.refused(
                 code::BUSY,
                 "this caller captured too recently; wait before capturing again",
-            );
+            ));
         }
         let side = budget(caller.is_local(), request.max_side);
         let local = caller.is_local();
         let done = tokio::task::spawn_blocking(move || take(request, side, local)).await;
-        let failed = |detail: String| {
-            step("failed", code::FAILED, None, None, None, None);
-            let mut value = code::failure("screen_capture", detail);
-            value["operation_id"] = json!(operation_id);
-            CaptureOutcome::Failed(value)
+        let shot = match attempt.settle(done, |shot| shot.own) {
+            Ok(shot) => shot,
+            Err(Stopped::Refused(value)) => return CaptureOutcome::Refused(value),
+            Err(Stopped::Failed(value)) => return CaptureOutcome::Failed(value),
         };
-        let shot = match done {
-            // A window draws itself behind the lock screen or a prompt too, where the screen gives
-            // nothing: it is not read there either.
-            Ok(Ok(shot)) if shot.own => match super::read_held_by(&self.state()) {
-                Some((code, detail)) => return refuse(code, &detail),
-                None => shot,
-            },
-            Ok(Ok(shot)) => shot,
-            Ok(Err(NotTaken::Refused(code, why))) => return refuse(code, &why),
-            Ok(Err(NotTaken::Covered(over))) => {
-                return refuse(
-                    code::WINDOW_COVERED,
-                    &covered_detail(request.window.unwrap_or_default(), over),
-                );
-            }
-            Ok(Err(NotTaken::Failed(why))) => {
-                // BUG-150: the read is refused by Windows while a prompt or a lock holds the input.
-                if let Some((code, detail)) = super::read_held_by(&self.state()) {
-                    return refuse(code, &detail);
-                }
-                return failed(why);
-            }
-            Err(e) => return failed(e.to_string()),
-        };
-        step(
+        attempt.step(
             "completed",
             code::OK,
             Some(shot.area),
@@ -555,7 +674,7 @@ impl Desktop {
             None,
         );
         self.flash(shot.area);
-        let meta = taken_meta(&operation_id, at_unix_ms, &shot);
+        let meta = taken_meta(&attempt.operation_id, attempt.at_unix_ms, &shot);
         CaptureOutcome::Taken {
             png: shot.png,
             meta,

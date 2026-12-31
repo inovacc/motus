@@ -6062,7 +6062,10 @@ pub async fn run_as<M: Model, W: World>(
             }
             if let Some(window) = acted_on.filter(|w| !state.before_acts.contains_key(w)) {
                 let before = world
-                    .call("screen_capture", json!({ "window": window }))
+                    .call(
+                        "screen_capture",
+                        json!({ "window": window, "compare_only": true }),
+                    )
                     .await;
                 if let Some(hash) = before["hash"].as_str() {
                     state.before_acts.insert(window, hash.to_owned());
@@ -6099,7 +6102,7 @@ pub async fn run_as<M: Model, W: World>(
                 let now = world
                     .call(
                         "screen_capture",
-                        json!({ "window": window, "unless_same_as": last,
+                        json!({ "window": window, "unless_same_as": last, "compare_only": true,
                         "unchanged_up_to_per_thousand": SAME_SCREEN_PER_THOUSAND }),
                     )
                     .await;
@@ -7048,7 +7051,10 @@ pub async fn run_as<M: Model, W: World>(
                 && !state.before_acts.contains_key(&window)
             {
                 let look = world
-                    .call("screen_capture", json!({ "window": window }))
+                    .call(
+                        "screen_capture",
+                        json!({ "window": window, "compare_only": true }),
+                    )
                     .await;
                 if let Some(hash) = look["hash"].as_str() {
                     state.before_acts.insert(window, hash.to_owned());
@@ -7060,7 +7066,7 @@ pub async fn run_as<M: Model, W: World>(
                 let after = world
                     .call(
                         "screen_capture",
-                        json!({ "window": window, "unless_same_as": last,
+                        json!({ "window": window, "unless_same_as": last, "compare_only": true,
                         "unchanged_up_to_per_thousand": SAME_SCREEN_PER_THOUSAND }),
                     )
                     .await;
@@ -13612,6 +13618,98 @@ mod tests {
         assert!(seen.1[0]["unless_same_as"].is_null());
         assert_eq!(seen.1.len(), 7, "{:?}", seen.1);
         assert_eq!(seen.1[4]["unless_same_as"], "h2");
+    }
+
+    /// The looks around acts only compare (`compare_only`); a reading the agent asked for does not.
+    #[tokio::test]
+    async fn the_four_looks_around_acts_only_compare_and_other_captures_do_not() {
+        struct Screen(Mutex<Vec<Value>>);
+        impl World for Screen {
+            async fn call(&self, tool: &'static str, arguments: Value) -> Value {
+                match tool {
+                    "screen_capture" => {
+                        let unchanged = arguments["unless_same_as"].is_string();
+                        self.0.lock().unwrap().push(arguments);
+                        json!({ "status": "completed", "code": "ok", "hash": "h1", "unchanged": unchanged })
+                    }
+                    "keyboard_press_keys" => {
+                        json!({ "status": "completed", "code": "ok", "window_id": 9 })
+                    }
+                    "mouse_click" => json!({ "status": "completed", "code": "ok" }),
+                    _ => {
+                        json!({ "status": "completed", "code": "ok", "window": { "client_origin": { "x": 0, "y": 0 } },
+                        "controls": [
+                            { "selector": "A", "position": { "left": 0, "top": 0, "right": 10, "bottom": 10 } },
+                        ] })
+                    }
+                }
+            }
+        }
+        let click = || {
+            Ok(vec![(
+                "control_click",
+                json!({ "window_id": 7, "selector": "A" }),
+            )])
+        };
+        let brief = Brief {
+            tools: Some(vec![
+                "control_click".into(),
+                "keyboard_press_keys".into(),
+                "screen_changed".into(),
+                "screen_text".into(),
+            ]),
+            ..Brief::default()
+        };
+        let script = Script::of(vec![
+            click(),
+            click(),
+            Ok(vec![("keyboard_press_keys", json!({ "keys": "enter" }))]),
+            Ok(vec![("screen_changed", json!({ "window": 7 }))]),
+            Ok(vec![("screen_text", json!({ "window": 7 }))]),
+            Ok(vec![finish(json!([]))]),
+        ]);
+        let screen = Screen(Mutex::new(Vec::new()));
+        let report = run_as(
+            &brief,
+            "look",
+            limits(),
+            "motus-exec-test",
+            &script,
+            &screen,
+            &|_, _| {},
+            &AtomicBool::new(false),
+        )
+        .await;
+        let seen = screen.0.lock().unwrap();
+        let (looks, others): (Vec<&Value>, Vec<&Value>) =
+            seen.iter().partition(|a| a["compare_only"] == true);
+        let again = json!({ "window": 7, "unless_same_as": "h1", "compare_only": true,
+            "unchanged_up_to_per_thousand": SAME_SCREEN_PER_THOUSAND });
+        // Before the first act, after it, before refusing its repeat, and the first look at the
+        // window the keys went to.
+        assert_eq!(
+            looks,
+            [
+                &json!({ "window": 7, "compare_only": true }),
+                &again,
+                &again,
+                &json!({ "window": 9, "compare_only": true }),
+            ],
+            "{report}"
+        );
+        assert_eq!(
+            others,
+            [
+                &json!({ "window": 7 }),
+                &json!({ "window": 7, "read_text": true }),
+            ],
+            "{report}"
+        );
+        // A look that only compares still counts as a picture taken.
+        assert!(took_a_picture(
+            "screen_capture",
+            &crate::desktop::look_answer("op", "h1", false)
+        ));
     }
 
     /// BUG-070: an act that changed nothing is asked again after the window changed on its own
