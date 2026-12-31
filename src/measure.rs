@@ -29,6 +29,14 @@ pub(crate) const CASES: &[(&str, &str)] = &[
         "the cover on a 1280x720 picture with no text",
     ),
     (
+        "mask-monitor-plain",
+        "the cover on a 1920x1080 picture of ordinary text with nothing to cover",
+    ),
+    (
+        "mask-window-plain",
+        "the cover on a 1280x720 picture of ordinary text with nothing to cover",
+    ),
+    (
         "read-1x-made",
         "one text reading of a 1280x720 picture as the cover does it: a copy, a thread, an engine",
     ),
@@ -96,27 +104,50 @@ const PLAIN: [&str; 6] = [
     "Every chart of the report uses the same colours",
 ];
 
+/// A word of each ordinary line, to tell whether the lines were read.
+const PLAIN_MARKS: [&str; 6] = [
+    "meeting", "sorted", "lunch", "printer", "kitchen", "colours",
+];
+
+/// The lines of a page `height` pixels high, each made by `line` from its number.
+fn lines_of(height: u32, line: impl Fn(usize) -> String) -> String {
+    let lines = usize::try_from(height.saturating_sub(40) / LINE).unwrap_or(0);
+    (0..lines).map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// The ordinary line of number `n`.
+fn ordinary(n: usize) -> String {
+    PLAIN[n % PLAIN.len()].to_owned()
+}
+
 /// The text of a page `height` pixels high: ordinary lines, and the three data among them.
 fn text(height: u32) -> String {
     let data = data();
-    let lines = usize::try_from(height.saturating_sub(40) / LINE).unwrap_or(0);
-    (0..lines)
-        .map(|n| match n {
-            3 => data[0].0.clone(),
-            9 => data[1].0.clone(),
-            15 => data[2].0.clone(),
-            _ => PLAIN[n % PLAIN.len()].to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    lines_of(height, |n| match n {
+        3 => data[0].0.clone(),
+        9 => data[1].0.clone(),
+        15 => data[2].0.clone(),
+        _ => ordinary(n),
+    })
 }
 
-/// A page of this size, with the text or blank.
-fn page((width, height): (u32, u32), with_text: bool) -> Result<Bgra, String> {
-    let text = if with_text {
-        text(height)
-    } else {
-        String::new()
+/// What a page holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    /// Ordinary lines and the three data.
+    Data,
+    /// Ordinary lines only.
+    Plain,
+    /// No text.
+    Blank,
+}
+
+/// A page of this size.
+fn page((width, height): (u32, u32), holds: Page) -> Result<Bgra, String> {
+    let text = match holds {
+        Page::Data => text(height),
+        Page::Plain => lines_of(height, ordinary),
+        Page::Blank => String::new(),
     };
     win32::ocr::picture(&text, width, height, LETTER)
         .ok_or_else(|| "the page could not be drawn".to_owned())
@@ -143,60 +174,200 @@ fn letters(shot: &Bgra) -> Result<String, String> {
         .collect())
 }
 
+/// Why a case, or one of its runs, failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Failure {
+    NoSuchCase(String),
+    /// Datum `datum`, counted from 1, was not read before the cover.
+    DataNotReadBefore {
+        datum: usize,
+    },
+    DatumStillReadable {
+        datum: usize,
+        places: usize,
+    },
+    TooFewPlacesCovered {
+        places: usize,
+        data: usize,
+    },
+    CoveredOnBlankPage {
+        places: usize,
+    },
+    CoveredOnPlainPage {
+        places: usize,
+    },
+    /// No place was counted, and words of an ordinary page are gone all the same.
+    PlainWordsLost,
+    NoLineRead,
+    PlainWordsNotRead,
+    /// A stage (the cover, the reader, the encoder, the recorder) said why.
+    Stage(String),
+}
+
+const NO_SUCH_CASE: &str = "no_such_case";
+const DATA_NOT_READ_BEFORE: &str = "data_not_read_before";
+const DATUM_STILL_READABLE: &str = "datum_still_readable";
+const TOO_FEW_PLACES_COVERED: &str = "too_few_places_covered";
+const COVERED_WITHOUT_DATA: &str = "covered_on_a_page_without_data";
+const NOTHING_READ: &str = "nothing_read";
+const STAGE_FAILED: &str = "stage_failed";
+
+/// Each code the file keeps, with the words for a row read back from it.
+const KEPT_FAILURES: [(&str, &str); 7] = [
+    (NO_SUCH_CASE, "no case of that name"),
+    (
+        DATA_NOT_READ_BEFORE,
+        "data of the page were not read before the cover",
+    ),
+    (
+        DATUM_STILL_READABLE,
+        "a datum of the page was still readable after the cover",
+    ),
+    (TOO_FEW_PLACES_COVERED, "too few places were covered"),
+    (
+        COVERED_WITHOUT_DATA,
+        "the cover covered something on a page without data",
+    ),
+    (NOTHING_READ, "the page's text was not read"),
+    (STAGE_FAILED, "a stage of the case failed"),
+];
+
+impl Failure {
+    /// The fixed word the file of results keeps.
+    fn code(&self) -> &'static str {
+        match self {
+            Self::NoSuchCase(_) => NO_SUCH_CASE,
+            Self::DataNotReadBefore { .. } => DATA_NOT_READ_BEFORE,
+            Self::DatumStillReadable { .. } => DATUM_STILL_READABLE,
+            Self::TooFewPlacesCovered { .. } => TOO_FEW_PLACES_COVERED,
+            Self::CoveredOnBlankPage { .. }
+            | Self::CoveredOnPlainPage { .. }
+            | Self::PlainWordsLost => COVERED_WITHOUT_DATA,
+            Self::NoLineRead | Self::PlainWordsNotRead => NOTHING_READ,
+            Self::Stage(_) => STAGE_FAILED,
+        }
+    }
+
+    /// The sentence the person reads.
+    fn words(&self) -> String {
+        match self {
+            Self::NoSuchCase(case) => format!("no case named {case}"),
+            Self::DataNotReadBefore { datum } => format!(
+                "datum {datum} of the page was not read before the cover: the case would prove \
+                 nothing"
+            ),
+            Self::DatumStillReadable { datum, places } => format!(
+                "datum {datum} of the page is still readable after the cover ({places} places \
+                 covered)"
+            ),
+            Self::TooFewPlacesCovered { places, data } => {
+                format!("{places} places covered on a page with {data} data")
+            }
+            Self::CoveredOnBlankPage { places } => {
+                format!("{places} places covered on a blank page")
+            }
+            Self::CoveredOnPlainPage { places } => {
+                format!("{places} places covered on a page of ordinary text")
+            }
+            Self::PlainWordsLost => {
+                "words of the page of ordinary text are not readable after the cover".to_owned()
+            }
+            Self::NoLineRead => "no line of the page was read".to_owned(),
+            Self::PlainWordsNotRead => {
+                "the words of the page were not read before the cover: the case would prove nothing"
+                    .to_owned()
+            }
+            Self::Stage(why) => why.clone(),
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Self {
+        Self::Stage(why)
+    }
+}
+
+/// The code and words of a `failure` text of the file. A text that is no code (a sentence an
+/// older version kept) is a failed stage; the text itself is not carried on.
+fn kept_failure(text: &str) -> (&'static str, &'static str) {
+    KEPT_FAILURES
+        .iter()
+        .copied()
+        .find(|(code, _)| *code == text)
+        .unwrap_or((STAGE_FAILED, "a stage of the case failed"))
+}
+
 /// Whether the cover did its work on the page: each datum was readable `before`, `places` places
 /// were covered, and none is readable `after`. A page whose data were not read before proves
 /// nothing, so that is a failure too.
-fn judge(before: &str, places: usize, after: &str) -> Result<(), String> {
+fn judge(before: &str, places: usize, after: &str) -> Result<(), Failure> {
     let data = data();
     for (n, (_, mark)) in data.iter().enumerate() {
         if !before.contains(mark) {
-            return Err(format!(
-                "datum {} of the page was not read before the cover: the case would prove nothing",
-                n + 1
-            ));
+            return Err(Failure::DataNotReadBefore { datum: n + 1 });
         }
         if after.contains(mark) {
-            return Err(format!(
-                "datum {} of the page is still readable after the cover ({places} places covered)",
-                n + 1
-            ));
+            return Err(Failure::DatumStillReadable {
+                datum: n + 1,
+                places,
+            });
         }
     }
     if places < data.len() {
-        return Err(format!(
-            "{places} places covered on a page with {} data",
-            data.len()
-        ));
+        return Err(Failure::TooFewPlacesCovered {
+            places,
+            data: data.len(),
+        });
+    }
+    Ok(())
+}
+
+/// Whether the cover left a page of ordinary text alone: its words were readable `before`, no
+/// place was covered, and they are still readable `after`.
+fn judge_plain(before: &str, places: usize, after: &str) -> Result<(), Failure> {
+    if !PLAIN_MARKS.iter().all(|mark| before.contains(mark)) {
+        return Err(Failure::PlainWordsNotRead);
+    }
+    if places != 0 {
+        return Err(Failure::CoveredOnPlainPage { places });
+    }
+    if !PLAIN_MARKS.iter().all(|mark| after.contains(mark)) {
+        return Err(Failure::PlainWordsLost);
     }
     Ok(())
 }
 
 /// One run: the time of each of its parts, or why it failed. A run with one part names it ``.
-type Run = Result<Vec<(&'static str, Duration)>, String>;
+type Run = Result<Vec<(&'static str, Duration)>, Failure>;
 
-/// The cover on a page, `runs` times. Before the first, checked once: the data of a page with
-/// text are covered and unreadable after; a blank page has nothing covered.
-fn cover_case(size: (u32, u32), with_text: bool, runs: usize) -> Result<Vec<Run>, String> {
-    let shot = page(size, with_text)?;
+/// The cover on a page, `runs` times. Before the first, checked once: the data of a page that
+/// holds them are covered and unreadable after; a page of ordinary text and a blank page have
+/// nothing covered.
+fn cover_case(size: (u32, u32), holds: Page, runs: usize) -> Result<Vec<Run>, Failure> {
+    let shot = page(size, holds)?;
     let mut covered = copy(&shot);
     let places = crate::mask::cover(&mut covered)?;
-    if with_text {
-        judge(&letters(&shot)?, places, &letters(&covered)?)?;
-    } else if places != 0 {
-        return Err(format!("{places} places covered on a blank page"));
+    match holds {
+        Page::Data => judge(&letters(&shot)?, places, &letters(&covered)?)?,
+        Page::Plain => judge_plain(&letters(&shot)?, places, &letters(&covered)?)?,
+        Page::Blank if places != 0 => return Err(Failure::CoveredOnBlankPage { places }),
+        Page::Blank => {}
     }
     Ok((0..runs)
         .map(|_| {
             let mut again = copy(&shot);
             let start = Instant::now();
-            crate::mask::cover(&mut again).map(|_| vec![("", start.elapsed())])
+            crate::mask::cover(&mut again)
+                .map(|_| vec![("", start.elapsed())])
+                .map_err(Failure::Stage)
         })
         .collect())
 }
 
 /// The text reading of the window-sized page, `larger` times as large, `runs` times.
-fn read_case(larger: u32, keep: bool, runs: usize) -> Result<Vec<Run>, String> {
-    let shot = page(WINDOW, true)?;
+fn read_case(larger: u32, keep: bool, runs: usize) -> Result<Vec<Run>, Failure> {
+    let shot = page(WINDOW, Page::Data)?;
     let shot = if larger > 1 {
         win32::ocr::enlarged(&shot, larger)
     } else {
@@ -208,7 +379,7 @@ fn read_case(larger: u32, keep: bool, runs: usize) -> Result<Vec<Run>, String> {
         .into_iter()
         .map(|reading| {
             if reading.lines == 0 {
-                Err("no line of the page was read".to_owned())
+                Err(Failure::NoLineRead)
             } else {
                 // What is left of the whole: the copy of the picture, the thread, the size check.
                 let parts = reading.engine.saturating_add(reading.recognize);
@@ -223,8 +394,8 @@ fn read_case(larger: u32, keep: bool, runs: usize) -> Result<Vec<Run>, String> {
 }
 
 /// The monitor-sized page fitted and encoded as an act's evidence picture is.
-fn encode_case(runs: usize) -> Result<Vec<Run>, String> {
-    let shot = page(MONITOR, true)?;
+fn encode_case(runs: usize) -> Result<Vec<Run>, Failure> {
+    let shot = page(MONITOR, Page::Data)?;
     Ok((0..runs)
         .map(|_| {
             let start = Instant::now();
@@ -238,15 +409,15 @@ fn encode_case(runs: usize) -> Result<Vec<Run>, String> {
             let start = Instant::now();
             crate::image::png(&image)
                 .map(|_| vec![("fit", fitted), ("png", start.elapsed())])
-                .map_err(|e| format!("the picture was not encoded ({e})"))
+                .map_err(|e| Failure::Stage(format!("the picture was not encoded ({e})")))
         })
         .collect())
 }
 
 /// One frame through the recorder's own path: covered, then written. With `same`, every frame is
 /// the same picture, so after the first the kept cover serves.
-fn record_case(same: bool, runs: usize) -> Result<Vec<Run>, String> {
-    let mut shot = page(MONITOR, true)?;
+fn record_case(same: bool, runs: usize) -> Result<Vec<Run>, Failure> {
+    let mut shot = page(MONITOR, Page::Data)?;
     let covers = crate::covered::Covers::new();
     let mut sink = Vec::with_capacity(shot.pixels.len());
     Ok((0..runs)
@@ -263,6 +434,7 @@ fn record_case(same: bool, runs: usize) -> Result<Vec<Run>, String> {
                 covers.cover(frame)
             })
             .map(|()| vec![("", start.elapsed())])
+            .map_err(Failure::Stage)
         })
         .collect())
 }
@@ -284,8 +456,19 @@ pub(crate) struct Row {
     pub max: Option<u64>,
     /// Each part of a run with more than one: its name, 50th and 95th percentile.
     pub parts: Vec<(String, Option<u64>, Option<u64>)>,
-    /// Why the case, or the first of its runs that failed, failed.
+    /// Why the case, or the first of its runs that failed, failed: the sentence for the screen.
     pub failure: Option<String>,
+    /// The same failure as the fixed code the file keeps.
+    pub failure_code: Option<&'static str>,
+    /// The process's processor time over the case, in microseconds. This and the three below are
+    /// `None` when the system did not answer.
+    pub cpu_us: Option<u64>,
+    /// The most memory the process had held at once, read after the case.
+    pub peak_working_set_bytes: Option<u64>,
+    /// The bytes the process read over the case.
+    pub read_bytes: Option<u64>,
+    /// The bytes the process wrote over the case.
+    pub written_bytes: Option<u64>,
 }
 
 fn micros(time: Duration) -> u64 {
@@ -341,19 +524,46 @@ fn row(case: &str, runs: &[Run]) -> Row {
         min: times.first().copied(),
         max: times.last().copied(),
         parts,
-        failure: runs.iter().find_map(|run| run.as_ref().err().cloned()),
+        failure: runs
+            .iter()
+            .find_map(|run| run.as_ref().err().map(Failure::words)),
+        failure_code: runs
+            .iter()
+            .find_map(|run| run.as_ref().err().map(Failure::code)),
+        ..Row::default()
     }
+}
+
+/// The row of a case that did not run.
+fn failed(case: &str, why: &Failure) -> Row {
+    Row {
+        case: case.to_owned(),
+        failure: Some(why.words()),
+        failure_code: Some(why.code()),
+        ..Row::default()
+    }
+}
+
+/// Puts on `row` what the process cost between the two readings.
+fn spent(row: &mut Row, before: win32::process::Cost, after: win32::process::Cost) {
+    row.cpu_us = Some(micros(after.cpu.saturating_sub(before.cpu)));
+    row.peak_working_set_bytes = Some(after.peak_working_set);
+    row.read_bytes = Some(after.read.saturating_sub(before.read));
+    row.written_bytes = Some(after.written.saturating_sub(before.written));
 }
 
 /// Runs `case` once and then `times` more, and answers its row. A case that could not start, or
 /// whose check failed, answers a row with no run and the reason.
 pub(crate) fn run(case: &str, times: usize) -> Row {
     let runs = times.saturating_add(1);
+    let before = win32::process::cost();
     let measured = match case {
-        "mask-monitor-text" => cover_case(MONITOR, true, runs),
-        "mask-monitor-blank" => cover_case(MONITOR, false, runs),
-        "mask-window-text" => cover_case(WINDOW, true, runs),
-        "mask-window-blank" => cover_case(WINDOW, false, runs),
+        "mask-monitor-text" => cover_case(MONITOR, Page::Data, runs),
+        "mask-monitor-blank" => cover_case(MONITOR, Page::Blank, runs),
+        "mask-window-text" => cover_case(WINDOW, Page::Data, runs),
+        "mask-window-blank" => cover_case(WINDOW, Page::Blank, runs),
+        "mask-monitor-plain" => cover_case(MONITOR, Page::Plain, runs),
+        "mask-window-plain" => cover_case(WINDOW, Page::Plain, runs),
         "read-1x-made" => read_case(1, false, runs),
         "read-1x-kept" => read_case(1, true, runs),
         "read-2x-made" => read_case(2, false, runs),
@@ -361,16 +571,18 @@ pub(crate) fn run(case: &str, times: usize) -> Row {
         "encode-png" => encode_case(runs),
         "record-frame" => record_case(false, runs),
         "record-frame-same" => record_case(true, runs),
-        _ => Err(format!("no case named {case}")),
+        // Nothing ran, so there is no cost to give.
+        _ => return failed(case, &Failure::NoSuchCase(case.to_owned())),
     };
-    match measured {
+    let after = win32::process::cost();
+    let mut row = match measured {
         Ok(runs) => row(case, &runs),
-        Err(why) => Row {
-            case: case.to_owned(),
-            failure: Some(why),
-            ..Row::default()
-        },
+        Err(why) => failed(case, &why),
+    };
+    if let (Ok(before), Ok(after)) = (before, after) {
+        spent(&mut row, before, after);
     }
+    row
 }
 
 /// Microseconds as milliseconds with one decimal.
@@ -446,6 +658,20 @@ pub(crate) fn shown(row: &Row) -> Vec<String> {
             cell(*p95)
         ));
     }
+    if let (Some(cpu), Some(peak), Some(read), Some(written)) = (
+        row.cpu_us,
+        row.peak_working_set_bytes,
+        row.read_bytes,
+        row.written_bytes,
+    ) {
+        lines.push(format!(
+            "  process: cpu {} ms, peak memory {} MiB, read {} KiB, written {} KiB",
+            ms(cpu),
+            peak / (1024 * 1024),
+            read / 1024,
+            written / 1024
+        ));
+    }
     if let Some(why) = &row.failure {
         lines.push(format!("  failed: {why}"));
     }
@@ -474,7 +700,11 @@ pub(crate) fn keep(file: &Path, row: &Row, unix_ms: u64) {
         "min_us": row.min,
         "max_us": row.max,
         "parts": parts,
-        "failure": row.failure,
+        "failure": row.failure_code,
+        "cpu_us": row.cpu_us,
+        "peak_working_set_bytes": row.peak_working_set_bytes,
+        "read_bytes": row.read_bytes,
+        "written_bytes": row.written_bytes,
     });
     if let Ok(mut out) = std::fs::OpenOptions::new()
         .create(true)
@@ -515,6 +745,7 @@ pub(crate) fn kept(text: &str) -> Vec<(u64, String, bool, Row)> {
                     .collect()
             })
             .unwrap_or_default();
+        let failure = value["failure"].as_str().map(kept_failure);
         last[at] = Some((
             value["at_ms"].as_u64().unwrap_or(0),
             value["version"].as_str().unwrap_or("?").to_owned(),
@@ -530,7 +761,12 @@ pub(crate) fn kept(text: &str) -> Vec<(u64, String, bool, Row)> {
                 min: value["min_us"].as_u64(),
                 max: value["max_us"].as_u64(),
                 parts,
-                failure: value["failure"].as_str().map(str::to_owned),
+                failure: failure.map(|(_, words)| words.to_owned()),
+                failure_code: failure.map(|(code, _)| code),
+                cpu_us: value["cpu_us"].as_u64(),
+                peak_working_set_bytes: value["peak_working_set_bytes"].as_u64(),
+                read_bytes: value["read_bytes"].as_u64(),
+                written_bytes: value["written_bytes"].as_u64(),
             },
         ));
     }
@@ -581,19 +817,166 @@ mod tests {
         assert_eq!(judge(all, 5, ""), Ok(()));
         // One datum still readable after the cover fails the case, whatever was counted.
         let left = judge(all, 3, "x982247x").expect_err("a datum left");
+        assert_eq!(left.code(), "datum_still_readable");
+        let left = left.words();
         assert!(
             left.contains("datum 2") && left.contains("still readable"),
             "{left}"
         );
         // A page whose data were not read before proves nothing.
         let unread = judge("aexamplecomb982247", 3, "").expect_err("not read before");
+        assert_eq!(unread.code(), "data_not_read_before");
+        let unread = unread.words();
         assert!(
             unread.contains("datum 3") && unread.contains("prove nothing"),
             "{unread}"
         );
         // Fewer places than data.
         let few = judge(all, 2, "").expect_err("two places");
-        assert!(few.contains("2 places covered"), "{few}");
+        assert_eq!(few.code(), "too_few_places_covered");
+        assert!(few.words().contains("2 places covered"), "{few:?}");
+    }
+
+    /// The letters of the ordinary page, as [`letters`] gives them when all of it is read.
+    fn plain_letters() -> String {
+        PLAIN
+            .concat()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+
+    #[test]
+    fn a_page_of_ordinary_text_has_nothing_covered_and_stays_readable() {
+        let read = plain_letters();
+        assert_eq!(judge_plain(&read, 0, &read), Ok(()));
+        for (datum, mark) in data() {
+            assert!(!read.contains(mark), "{datum}");
+        }
+        // A page whose words were not read before proves nothing.
+        let unread = judge_plain("meeting", 0, &read).expect_err("not read");
+        assert_eq!(unread.code(), "nothing_read");
+    }
+
+    #[test]
+    fn a_cover_that_covers_ordinary_text_is_a_failure() {
+        let read = plain_letters();
+        let covered = judge_plain(&read, 1, &read).expect_err("one place");
+        assert_eq!(covered.code(), "covered_on_a_page_without_data");
+        assert_eq!(
+            covered.words(),
+            "1 places covered on a page of ordinary text"
+        );
+        let lost = judge_plain(&read, 0, "").expect_err("words gone");
+        assert_eq!(lost.code(), "covered_on_a_page_without_data");
+    }
+
+    #[test]
+    fn the_two_plain_cases_are_listed_and_run_by_name() {
+        for case in ["mask-monitor-plain", "mask-window-plain"] {
+            assert!(CASES.iter().any(|(name, _)| *name == case), "{case}");
+        }
+        // Whatever the text engine of this machine answers, the name is known.
+        let row = run("mask-window-plain", 0);
+        assert_ne!(row.failure_code, Some("no_such_case"), "{row:?}");
+    }
+
+    #[test]
+    fn every_failure_has_a_code_of_lower_case_letters_and_underscores() {
+        let every = [
+            Failure::NoSuchCase("x".to_owned()),
+            Failure::DataNotReadBefore { datum: 1 },
+            Failure::DatumStillReadable {
+                datum: 1,
+                places: 0,
+            },
+            Failure::TooFewPlacesCovered { places: 1, data: 3 },
+            Failure::CoveredOnBlankPage { places: 1 },
+            Failure::CoveredOnPlainPage { places: 1 },
+            Failure::PlainWordsLost,
+            Failure::NoLineRead,
+            Failure::PlainWordsNotRead,
+            Failure::Stage("why".to_owned()),
+        ];
+        for failure in every {
+            let code = failure.code();
+            assert!(
+                !code.is_empty() && code.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{code}"
+            );
+            // A code read back from the file is the same code.
+            assert_eq!(kept_failure(code).0, code);
+        }
+    }
+
+    #[test]
+    fn a_failure_is_kept_as_its_code_and_never_as_its_sentence() {
+        let dir = std::env::temp_dir().join(format!("motus-measure-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join(FILE);
+        let why = Failure::DatumStillReadable {
+            datum: 2,
+            places: 3,
+        };
+        keep(&file, &failed("mask-window-text", &why), 1_000);
+        let text = std::fs::read_to_string(&file).expect("the file");
+        assert!(text.contains("\"datum_still_readable\""), "{text}");
+        for word in ["still readable", "datum 2", "places covered"] {
+            assert!(!text.contains(word), "{word}: {text}");
+        }
+        let back = kept(&text);
+        assert_eq!(back[0].3.failure_code, Some("datum_still_readable"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sentence_kept_by_an_older_version_is_read_as_stage_failed() {
+        let back = kept(r#"{"case":"read-1x-made","failure":"no line of the page was read"}"#);
+        assert_eq!(back[0].3.failure_code, Some("stage_failed"));
+        assert_eq!(
+            back[0].3.failure.as_deref(),
+            Some("a stage of the case failed")
+        );
+    }
+
+    #[test]
+    fn the_process_cost_is_kept_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("motus-measure-{}", crate::desktop::new_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join(FILE);
+        let before = win32::process::Cost {
+            cpu: Duration::from_millis(10),
+            peak_working_set: 1024,
+            read: 100,
+            written: 200,
+        };
+        let after = win32::process::Cost {
+            cpu: Duration::from_millis(1_510),
+            peak_working_set: 50 * 1024 * 1024,
+            read: 100 + 2048,
+            written: 200 + 3072,
+        };
+        let mut measured = row("encode-png", &[part(5)]);
+        spent(&mut measured, before, after);
+        assert_eq!(
+            shown(&measured)[1],
+            "  process: cpu 1500.0 ms, peak memory 50 MiB, read 2 KiB, written 3 KiB"
+        );
+        keep(&file, &measured, 1_000);
+        let back = kept(&std::fs::read_to_string(&file).expect("the file"));
+        assert_eq!(back[0].3, measured);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_without_the_cost_reads_as_unknown() {
+        let back = kept(r#"{"case":"encode-png","runs":1,"ok":1}"#);
+        let row = &back[0].3;
+        assert_eq!((row.cpu_us, row.peak_working_set_bytes), (None, None));
+        assert_eq!((row.read_bytes, row.written_bytes), (None, None));
+        assert_eq!(row.failure_code, None);
+        assert_eq!(shown(row).len(), 1);
     }
 
     #[test]
@@ -633,7 +1016,7 @@ mod tests {
         };
         let mut runs: Vec<Run> = vec![two(40_000, 60_000)];
         runs.extend((1..=20).map(|n| two(1_000, n * 1_000)));
-        runs.push(Err("no line of the page was read".to_owned()));
+        runs.push(Err(Failure::NoLineRead));
         let row = row("read-1x-made", &runs);
         assert_eq!((row.runs, row.ok, row.first), (21, 20, Some(100_000)));
         assert_eq!((row.min, row.max), (Some(2_000), Some(21_000)));
@@ -645,6 +1028,7 @@ mod tests {
             ]
         );
         assert_eq!(row.failure.as_deref(), Some("no line of the page was read"));
+        assert_eq!(row.failure_code, Some("nothing_read"));
         // No run at all, and only the first.
         assert_eq!(super::row("x", &[]).runs, 0);
         let only = super::row("x", &[part(5)]);
@@ -659,6 +1043,7 @@ mod tests {
         let row = run("no-such-case", 3);
         assert_eq!((row.runs, row.ok), (0, 0));
         assert_eq!(row.failure.as_deref(), Some("no case named no-such-case"));
+        assert_eq!(row.failure_code, Some("no_such_case"));
         let lines = shown(&row);
         assert_eq!(lines.len(), 2);
         assert!(lines[0].starts_with("no-such-case"), "{}", lines[0]);
@@ -679,6 +1064,7 @@ mod tests {
             max: Some(60_999),
             parts: vec![("engine".to_owned(), Some(5_000), Some(6_500))],
             failure: None,
+            ..Row::default()
         };
         let lines = shown(&row);
         assert_eq!(lines.len(), 2);

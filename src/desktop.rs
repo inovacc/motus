@@ -36,6 +36,7 @@ use crate::motion::{self, Bounds};
 use crate::rng::Rng;
 use crate::steps::StepLog;
 use crate::stopfile::StopFile;
+use crate::timings::{Clock, Laps, Line};
 use crate::typing::{self, Profile};
 use crate::verify;
 use crate::window_act::{self, WindowOutcome};
@@ -1141,10 +1142,14 @@ impl Desktop {
         key: Option<String>,
         caller: Caller,
     ) -> Value {
+        // The stopwatch of the `act` line: it runs from here to the end of the act.
+        let laps = Laps::start();
         let operation_id = new_id();
         let kind = action.kind();
         let parameters = action.audit_parameters();
         let requested_at_ms = unix_ms();
+        // Writes the line however this function ends.
+        let mut act_line = ActLine::new(laps, &operation_id, kind, requested_at_ms);
         let scope = caller.scope();
         let caller_json = serde_json::to_value(&caller).unwrap_or(Value::Null);
         // Noted when the request arrives, before it waits for the scheduler.
@@ -1164,6 +1169,8 @@ impl Desktop {
                 )),
             );
             r.idempotency_key = None;
+            // The line is built before the history is written.
+            drop(act_line);
             self.steps.append(&serde_json::json!({
                 "operation_id": operation_id,
                 "at_unix_ms": requested_at_ms,
@@ -1178,7 +1185,10 @@ impl Desktop {
             return serde_json::to_value(&r).unwrap_or(Value::Null);
         }
         let _turn = self.scheduler.lock().await;
+        act_line.lap("queue");
         if let Some(replayed) = key.as_deref().and_then(|k| self.replay(&scope, k)) {
+            // Nothing was done: no line.
+            act_line.disarm();
             return replayed;
         }
         let started = Instant::now();
@@ -1198,26 +1208,33 @@ impl Desktop {
         let report = match self.state() {
             // An elevated window is in front: Windows would drop the input and report nothing,
             // so nothing is sent and the caller is told why.
-            State::Available if self.elevated_in_front(&action) => Report {
-                code: crate::code::ELEVATED_WINDOW,
-                ..blank(
-                    &operation_id,
-                    kind,
-                    Status::Refused,
-                    Some(window_act::ELEVATED_DETAIL.into()),
-                )
-            },
+            State::Available if self.elevated_in_front(&action) => {
+                act_line.lap("checks");
+                Report {
+                    code: crate::code::ELEVATED_WINDOW,
+                    ..blank(
+                        &operation_id,
+                        kind,
+                        Status::Refused,
+                        Some(window_act::ELEVATED_DETAIL.into()),
+                    )
+                }
+            }
             // The peer was stopped while this operation waited for its turn: nothing is sent.
-            State::Available if !self.admit(&caller, stops_seen, next_generation) => Report {
-                code: crate::code::STOPPED_BY_PERSON,
-                ..blank(
-                    &operation_id,
-                    kind,
-                    Status::Refused,
-                    Some("stopped for this caller by the person at this machine".into()),
-                )
-            },
+            State::Available if !self.admit(&caller, stops_seen, next_generation) => {
+                act_line.lap("checks");
+                Report {
+                    code: crate::code::STOPPED_BY_PERSON,
+                    ..blank(
+                        &operation_id,
+                        kind,
+                        Status::Refused,
+                        Some("stopped for this caller by the person at this machine".into()),
+                    )
+                }
+            }
             State::Available => {
+                act_line.lap("checks");
                 let generation = next_generation;
                 self.generation.store(generation, Ordering::Release);
                 self.executing.store(true, Ordering::Release);
@@ -1231,6 +1248,7 @@ impl Desktop {
                 // border never stays up and the desktop never stays `executing`.
                 let running = Running { desktop: self };
                 let monitor = action.monitor();
+                act_line.pass();
                 // The border marks the monitor where the action lands, for as long as it runs.
                 if let Some(border) = self.border()
                     && let Some(area) = monitor
@@ -1242,14 +1260,20 @@ impl Desktop {
                         // The border is seen before the act, not at the same instant.
                         tokio::time::sleep(border.lead).await;
                     }
+                    act_line.lap("border");
                 }
                 #[cfg(feature = "server")]
-                self.marks.before(action.place()).await;
+                {
+                    act_line.pass();
+                    self.marks.before(action.place()).await;
+                    act_line.lap("marks");
+                }
                 let mut recorder = if self.recording_enabled {
                     match monitor {
                         Some(area) => {
+                            act_line.pass();
                             let path = self.recordings_dir.join(format!("{operation_id}.mp4"));
-                            match crate::recording::Recording::start(
+                            let begun = match crate::recording::Recording::start(
                                 area,
                                 &path,
                                 self.recording_fps,
@@ -1261,7 +1285,9 @@ impl Desktop {
                                     recording_error = Some(e);
                                     None
                                 }
-                            }
+                            };
+                            act_line.lap("recorder_start");
+                            begun
                         }
                         None => {
                             recording_error = Some("could not identify the target monitor".into());
@@ -1293,6 +1319,7 @@ impl Desktop {
                     } => Some((*window, selector.clone())),
                     _ => None,
                 };
+                let laps = Arc::clone(&act_line.laps);
                 let joined = tokio::task::spawn_blocking(move || {
                     // Read before the act: a press may close the control's window.
                     let mark = marked.and_then(|(window, selector)| {
@@ -1304,15 +1331,19 @@ impl Desktop {
                         .evidence
                         .debug()
                         .then(|| crate::evidence::window_debug(target));
+                    stopwatch(&laps).pass();
                     let before = crate::evidence::Evidence::look(area, mark);
-                    let report = me.execute(id, action, generation, epoch);
+                    stopwatch(&laps).lap("before");
+                    let (report, gesture) = me.execute(id, action, generation, epoch);
+                    stopwatch(&laps).lap("act");
                     let after = crate::evidence::Evidence::look(area, mark);
+                    stopwatch(&laps).lap("after");
                     let shots = Shots {
                         stem,
                         before,
                         after,
                     };
-                    (report, shots, window, debug)
+                    (report, shots, window, debug, gesture)
                 })
                 .await;
                 if let Some(active) = recorder.take() {
@@ -1361,7 +1392,8 @@ impl Desktop {
                 #[cfg(feature = "server")]
                 self.marks.after();
                 match joined {
-                    Ok((mut report, shots, window, debug)) => {
+                    Ok((mut report, shots, window, debug, gesture)) => {
+                        act_line.gesture = gesture;
                         if report.window.is_none() {
                             report.input_window = went_to(
                                 input_window,
@@ -1381,18 +1413,21 @@ impl Desktop {
                     ),
                 }
             }
-            other => Report {
-                code: crate::code::for_state(&other),
-                ..blank(
-                    &operation_id,
-                    kind,
-                    Status::Refused,
-                    Some(format!(
-                        "not available: {}",
-                        describe_with(&other, self.pause_cause())
-                    )),
-                )
-            },
+            other => {
+                act_line.lap("checks");
+                Report {
+                    code: crate::code::for_state(&other),
+                    ..blank(
+                        &operation_id,
+                        kind,
+                        Status::Refused,
+                        Some(format!(
+                            "not available: {}",
+                            describe_with(&other, self.pause_cause())
+                        )),
+                    )
+                }
+            }
         };
         let mut report = report;
         report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -1428,18 +1463,25 @@ impl Desktop {
                 record,
                 clip: clip.take(),
             };
+            act_line.pass();
+            act_line.backlog = Some(self.evidence.busy());
             report.evidence = tokio::task::spawn_blocking(move || me.evidence.keep(kept))
                 .await
                 .ok();
+            act_line.lap("hand_over");
         }
         if let Some(clip) = clip {
             // The act left no pictures to write it with.
             let _ = tokio::task::spawn_blocking(clip).await;
+            // The recording is closed here in place of the evidence worker: the same stage.
+            act_line.lap("hand_over");
         }
         let recording = clip_path.as_ref().map(|p| p.to_string_lossy().into_owned());
         report.recording.clone_from(&recording);
         report.recording_error.clone_from(&recording_error);
         report.person_before.clone_from(&person_before);
+        // The line is built before the history and the journal are written.
+        drop(act_line);
         self.steps.append(&serde_json::json!({
             "operation_id": report.operation_id,
             "at_unix_ms": requested_at_ms,
@@ -1476,14 +1518,25 @@ impl Desktop {
     /// the person during the gesture stops the action too.
     /// `epoch` is the input mark read when the desktop was found free: input since then stops
     /// the act.
-    fn execute(&self, operation_id: String, action: Action, generation: u64, epoch: u64) -> Report {
+    /// Answers the report and, when the opening gesture was made, the time it took.
+    fn execute(
+        &self,
+        operation_id: String,
+        action: Action,
+        generation: u64,
+        epoch: u64,
+    ) -> (Report, Option<Duration>) {
         let rested = self.at_rest();
+        let mut gesture_time = None;
         let gesture = if rested && action.sends_input() {
-            self.start_gesture(&Guard {
+            let began = Instant::now();
+            let made = self.start_gesture(&Guard {
                 desktop: self,
                 generation,
                 epoch,
-            })
+            });
+            gesture_time = Some(began.elapsed());
+            made
         } else {
             None
         };
@@ -1498,7 +1551,7 @@ impl Desktop {
         );
         report.start_gesture = gesture.map(crate::gesture::Kind::name);
         self.last_act_ms.store(win32::tick_ms(), Ordering::Release);
-        report
+        (report, gesture_time)
     }
 
     /// Whether the desktop has been at rest, and the clock of rest restarted from now.
@@ -2960,6 +3013,103 @@ struct Shots {
     after: Result<crate::evidence::Look, String>,
 }
 
+/// The `act` line of `timings.jsonl`, written when it is dropped: however `run_owned` ends.
+struct ActLine {
+    /// Shared with the thread that carries the act out, which ends three of the laps.
+    laps: Arc<Mutex<Laps>>,
+    operation_id: String,
+    kind: &'static str,
+    requested_at_ms: u64,
+    /// The time of the opening gesture: a part of the `act` lap, not a lap of its own.
+    gesture: Option<Duration>,
+    /// The evidence jobs ahead when this act's was handed over.
+    backlog: Option<usize>,
+    armed: bool,
+}
+
+impl ActLine {
+    fn new(laps: Laps, operation_id: &str, kind: &'static str, requested_at_ms: u128) -> Self {
+        Self {
+            laps: Arc::new(Mutex::new(laps)),
+            operation_id: operation_id.to_owned(),
+            kind,
+            requested_at_ms: u64::try_from(requested_at_ms).unwrap_or(u64::MAX),
+            gesture: None,
+            backlog: None,
+            armed: true,
+        }
+    }
+
+    /// Ends the lap of the stage `name`.
+    fn lap(&self, name: &'static str) {
+        stopwatch(&self.laps).lap(name);
+    }
+
+    /// Ends the time that belongs to no stage.
+    fn pass(&self) {
+        stopwatch(&self.laps).pass();
+    }
+
+    /// No line is written.
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ActLine {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut laps = stopwatch(&self.laps);
+        laps.pass();
+        crate::timings::send(act_line(
+            &self.operation_id,
+            self.kind,
+            self.requested_at_ms,
+            &laps,
+            self.gesture,
+            self.backlog,
+        ));
+    }
+}
+
+/// The stopwatch, held for one reading. A panic elsewhere does not lose the line.
+fn stopwatch(laps: &Mutex<Laps>) -> std::sync::MutexGuard<'_, Laps> {
+    laps.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The line of one act: numbers, fixed words and the operation id. `gesture` is a part of the
+/// `act` lap, so the sum that makes `total` is of the laps and `other`, without it.
+fn act_line<C: Clock>(
+    operation_id: &str,
+    kind: &'static str,
+    at_ms: u64,
+    laps: &Laps<C>,
+    gesture: Option<Duration>,
+    backlog: Option<usize>,
+) -> Value {
+    let act = crate::timings::Kind::Act;
+    let mut line = Line::new(act, at_ms, Some(operation_id), Some(kind)).laps(laps);
+    if let Some(gesture) = gesture {
+        line = line.ms("gesture", gesture);
+    }
+    if let Some(backlog) = backlog {
+        line = line.count("backlog", u64::try_from(backlog).unwrap_or(u64::MAX));
+    }
+    let line = line.finish();
+    #[cfg(test)]
+    BUILT.with_borrow_mut(|built| built.push(line.clone()));
+    line
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The `act` lines built on this thread, for the tests of the guard.
+    static BUILT: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Marks the desktop as executing for as long as it lives.
 struct Running<'a> {
     desktop: &'a Desktop,
@@ -3604,6 +3754,187 @@ mod tests {
                 "{said}"
             );
         }
+    }
+
+    /// A clock the test sets.
+    struct Set(std::rc::Rc<std::cell::Cell<Duration>>);
+
+    impl Clock for Set {
+        fn now(&self) -> Duration {
+            self.0.get()
+        }
+    }
+
+    /// Laps of a clock that reads each of `stages` one after another; a stage with no name is a
+    /// pass.
+    fn laps_of(stages: &[(Option<&'static str>, u64)]) -> Laps<Set> {
+        let time = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let mut laps = Laps::with(Set(std::rc::Rc::clone(&time)));
+        for &(name, ms) in stages {
+            time.set(time.get() + Duration::from_millis(ms));
+            match name {
+                Some(name) => laps.lap(name),
+                None => laps.pass(),
+            }
+        }
+        laps
+    }
+
+    /// The keys of `line`, sorted.
+    fn keys_of(line: &Value) -> Vec<String> {
+        let mut keys: Vec<String> = line
+            .as_object()
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn an_act_line_has_its_laps_and_they_sum_to_the_total() {
+        let named = [
+            "queue",
+            "checks",
+            "border",
+            "marks",
+            "recorder_start",
+            "before",
+            "act",
+            "after",
+            "hand_over",
+        ];
+        let mut stages = Vec::new();
+        for (name, ms) in named.iter().zip(1_u64..) {
+            stages.push((None, 10));
+            stages.push((Some(*name), ms));
+        }
+        let line = act_line("op-1", "click", 5, &laps_of(&stages), None, Some(2));
+        let mut sum = line["other"].as_u64().expect("other");
+        for (name, ms) in named.iter().zip(1_u64..) {
+            assert_eq!(line[*name], ms, "{name}");
+            sum += ms;
+        }
+        assert_eq!(line["other"], 90);
+        assert_eq!(line["total"], sum);
+        assert_eq!(line["backlog"], 2);
+        let mut expected: Vec<String> = named
+            .iter()
+            .chain(&[
+                "kind",
+                "at_ms",
+                "version",
+                "operation",
+                "tool",
+                "other",
+                "total",
+                "backlog",
+            ])
+            .map(|key| (*key).to_owned())
+            .collect();
+        expected.sort();
+        assert_eq!(keys_of(&line), expected);
+    }
+
+    #[test]
+    fn a_stage_that_did_not_run_is_absent() {
+        // Recording off and no gesture: neither has a key.
+        let laps = laps_of(&[(Some("queue"), 1), (Some("act"), 4), (None, 1)]);
+        let line = act_line("op-1", "click", 5, &laps, None, None);
+        for key in ["recorder_start", "gesture", "backlog", "border", "marks"] {
+            assert!(line.get(key).is_none(), "{key}");
+        }
+        // A gesture is a part of `act`, outside the sum.
+        let made = Some(Duration::from_millis(3));
+        let line = act_line("op-1", "click", 5, &laps, made, None);
+        assert_eq!(line["gesture"], 3);
+        assert_eq!(line["total"], 6);
+    }
+
+    #[test]
+    fn no_field_of_an_act_line_is_free_text() {
+        let laps = laps_of(&[(Some("queue"), 1), (Some("act"), 4)]);
+        let made = Some(Duration::from_millis(3));
+        let line = act_line("op-1 \"Secret\"", "type", 5, &laps, made, Some(1));
+        for (key, value) in line.as_object().expect("an object") {
+            match key.as_str() {
+                "kind" => assert_eq!(value, "act"),
+                "version" => assert_eq!(value, env!("CARGO_PKG_VERSION")),
+                "operation" => assert_eq!(value, "op-1Secret"),
+                "tool" => assert_eq!(value, "type"),
+                _ => assert!(value.is_u64(), "{key}: {value}"),
+            }
+        }
+    }
+
+    /// Runs `action` on the shared engine under its emergency stop, so that it is refused and
+    /// nothing reaches the desktop, and returns its report with the `act` lines it built.
+    #[cfg(feature = "server")]
+    async fn refused_run(action: Action, key: Option<String>) -> (Value, Vec<Value>) {
+        let _lock = crate::testing::state_lock().await;
+        let desktop = crate::testing::desktop();
+        BUILT.with_borrow_mut(Vec::clear);
+        desktop.set_emergency(true);
+        let report = desktop
+            .run(action, key, Caller::local("act-line", None))
+            .await;
+        desktop.set_emergency(false);
+        (report, BUILT.with_borrow_mut(std::mem::take))
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_refused_act_writes_queue_checks_other_and_total_only() {
+        let (report, lines) = refused_run(Action::Close { window: 0 }, None).await;
+        assert_eq!(report["status"], "refused");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            keys_of(&lines[0]),
+            [
+                "at_ms",
+                "checks",
+                "kind",
+                "operation",
+                "other",
+                "queue",
+                "tool",
+                "total",
+                "version"
+            ]
+        );
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_guard_writes_one_line_on_every_way_out_but_a_replay() {
+        // An invalid idempotency key: refused before the turn.
+        let (report, lines) = refused_run(Action::Close { window: 0 }, Some(String::new())).await;
+        assert_eq!(report["status"], "refused");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["operation"], report["operation_id"]);
+        assert!(lines[0].get("queue").is_none());
+
+        // An ordinary act, refused by the state.
+        let (report, lines) = refused_run(Action::Close { window: 0 }, None).await;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["operation"], report["operation_id"]);
+        assert_eq!(lines[0]["tool"], "windows_close");
+
+        // A key the journal holds: replayed. A refusal keeps no key, so the entry is put there.
+        let key = new_id();
+        crate::testing::desktop()
+            .journal
+            .lock()
+            .expect("the journal")
+            .push(Entry {
+                scope: "local".into(),
+                key: Some(key.clone()),
+                report: serde_json::json!({ "operation_id": new_id(), "status": "completed" }),
+            });
+        let (report, lines) = refused_run(Action::Close { window: 0 }, Some(key)).await;
+        assert_eq!(report["replayed"], true);
+        assert!(lines.is_empty(), "{lines:?}");
     }
 }
 

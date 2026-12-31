@@ -2407,11 +2407,22 @@ fn summary_since(hours: Option<u64>) -> u64 {
 /// What the logged calls cost (performance mission, W0.1): per tool, the calls, the share that
 /// ended `ok` and the 50th, 95th and 99th percentile of the time of those, read from the call log
 /// and its rolled-over file on disk. Of `caller` only when one is named, and of the last `hours`
-/// when given. It asks the running Motus nothing and starts none.
+/// when given. With `phases`, the table of the timings file's stages is given instead.
+/// It asks the running Motus nothing and starts none.
 #[cfg(all(windows, feature = "server"))]
-pub fn calls_summary(lines: Lines, caller: Option<String>, hours: Option<u64>) -> Outcome {
-    let file = calls::beside(&config::Paths::locate()?.audit);
+pub fn calls_summary(
+    lines: Lines,
+    caller: Option<String>,
+    hours: Option<u64>,
+    phases: bool,
+) -> Outcome {
+    let audit = config::Paths::locate()?.audit;
     let since = summary_since(hours);
+    if phases {
+        phases_summary(&lines, &audit, caller.is_some(), since);
+        return Ok(0);
+    }
+    let file = calls::beside(&audit);
     let mut summary = summary::Calls::default();
     let mut read = Vec::new();
     // The rolled-over file first: it holds the older calls.
@@ -2441,6 +2452,23 @@ pub fn calls_summary(lines: Lines, caller: Option<String>, hours: Option<u64>) -
         lines(&line);
     }
     Ok(0)
+}
+
+/// Prints where the time went, stage by stage, from the timings file beside `audit`. The file
+/// holds no caller, so one that was named is said to be ignored.
+#[cfg(all(windows, feature = "server"))]
+fn phases_summary(lines: &Lines, audit: &std::path::Path, caller_named: bool, since: u64) {
+    if caller_named {
+        lines("--caller is ignored with --phases: the timings file holds no caller");
+    }
+    let (timed, unreadable) = timings::read(&timings::beside(audit), since);
+    let mut phases = summary::Phases::default();
+    for line in &timed {
+        phases.add(line);
+    }
+    for line in phases.lines(unreadable) {
+        lines(&line);
+    }
 }
 
 /// What `motus measure` is asked to do.

@@ -241,6 +241,233 @@ impl Operations {
     }
 }
 
+/// The keys of a timings line that are not measures.
+const WORDS: [&str; 7] = [
+    "at_ms",
+    "kind",
+    "tool",
+    "version",
+    "operation",
+    "ended",
+    "total",
+];
+
+/// The keys of a timings line that are counts, never added to a time.
+const COUNTS: [&str; 10] = [
+    "pixels",
+    "pictures",
+    "busy",
+    "backlog",
+    "bytes_out",
+    "bytes_in",
+    "status",
+    "input_tokens",
+    "output_tokens",
+    "dropped",
+];
+
+/// The order the stages are shown in; other times follow by name, and `other` is last.
+const ORDER: [&str; 20] = [
+    "queue",
+    "gate",
+    "checks",
+    "intent",
+    "border",
+    "marks",
+    "recorder_start",
+    "before",
+    "act",
+    "after",
+    "hand_over",
+    "capture",
+    "mask",
+    "encode",
+    "write",
+    "clip_close",
+    "body",
+    "headers",
+    "waited",
+    "gesture",
+];
+
+/// Whether the time `key` of a line of `kind` lies outside, or inside another time, and so is no
+/// part of the sum to `total`.
+fn outside_sum(kind: &str, key: &str) -> bool {
+    matches!(key, "waited" | "gesture") || (kind == "model" && matches!(key, "headers" | "body"))
+}
+
+/// Where a time key stands among the stage rows.
+fn rank(key: &str) -> usize {
+    if key == "other" {
+        return ORDER.len() + 1;
+    }
+    ORDER
+        .iter()
+        .position(|known| *known == key)
+        .unwrap_or(ORDER.len())
+}
+
+/// What the timings file holds, per kind and, for calls, captures and acts, per tool.
+#[derive(Debug, Default)]
+pub(crate) struct Phases {
+    read: usize,
+    unreadable: usize,
+    dropped: u64,
+    first_ms: Option<u64>,
+    last_ms: Option<u64>,
+    groups: BTreeMap<String, Group>,
+}
+
+/// The lines of one kind, or of one tool of a kind.
+#[derive(Debug, Default)]
+struct Group {
+    kind: String,
+    lines: usize,
+    total: Vec<u64>,
+    times: BTreeMap<String, Vec<u64>>,
+    counts: BTreeMap<String, Vec<u64>>,
+    /// Lines whose stages do not add up to their `total`.
+    unsummed: usize,
+}
+
+impl Phases {
+    /// Counts one line of the timings file. One without a `kind` or an `at_ms` is counted as not
+    /// readable; a value that is not a whole number is left out.
+    pub(crate) fn add(&mut self, line: &Value) {
+        let (Some(fields), Some(kind), Some(at)) = (
+            line.as_object(),
+            line["kind"].as_str(),
+            line["at_ms"].as_u64(),
+        ) else {
+            self.unreadable = self.unreadable.saturating_add(1);
+            return;
+        };
+        self.read = self.read.saturating_add(1);
+        span(&mut self.first_ms, &mut self.last_ms, at);
+        self.dropped = self
+            .dropped
+            .saturating_add(line["dropped"].as_u64().unwrap_or(0));
+        // The file may have been written by anything: the words are cut as a logged tool is.
+        let mut name = crate::calls::tool_name(kind);
+        if matches!(kind, "act" | "call" | "capture")
+            && let Some(tool) = line["tool"].as_str()
+        {
+            name = format!("{name} {}", crate::calls::tool_name(tool));
+        }
+        let group = self.groups.entry(name).or_default();
+        group.kind = kind.to_owned();
+        group.lines = group.lines.saturating_add(1);
+        let total = line["total"].as_u64();
+        if let Some(total) = total {
+            group.total.push(total);
+        }
+        let mut sum = Some(0_u64);
+        for (key, value) in fields {
+            let Some(value) = value.as_u64() else {
+                continue;
+            };
+            let key = key.as_str();
+            if WORDS.contains(&key) {
+                continue;
+            }
+            if COUNTS.contains(&key) {
+                group.counts.entry(key.to_owned()).or_default().push(value);
+                continue;
+            }
+            group.times.entry(key.to_owned()).or_default().push(value);
+            if !outside_sum(kind, key) {
+                sum = sum.and_then(|sum| sum.checked_add(value));
+            }
+        }
+        if kind != "model" && line["other"].is_u64() && total.is_some() && sum != total {
+            group.unsummed = group.unsummed.saturating_add(1);
+        }
+    }
+
+    /// The table as the person reads it; `unreadable` counts the lines of the file that were not
+    /// JSON lines. The groups with the most lines come first.
+    pub(crate) fn lines(self, unreadable: usize) -> Vec<String> {
+        let (Some(first), Some(last)) = (self.first_ms, self.last_ms) else {
+            return vec!["no timing line in the period".to_owned()];
+        };
+        let mut out = vec![
+            format!(
+                "{} lines from {} to {} ({} lines not readable; {} lines dropped)",
+                self.read,
+                when(first),
+                when(last),
+                self.unreadable.saturating_add(unreadable),
+                self.dropped
+            ),
+            format!(
+                "times in ms; under {FEW} lines: too few; share is the stage's part of the group's \
+                 summed total"
+            ),
+            format!(
+                "{:<30} {:>7} {:>9} {:>9} {:>5}",
+                "kind and stage", "lines", "p50", "p95", "share"
+            ),
+        ];
+        let mut groups: Vec<(String, Group)> = self.groups.into_iter().collect();
+        groups.sort_by(|a, b| (b.1.lines, &a.0).cmp(&(a.1.lines, &b.0)));
+        for (name, group) in groups {
+            group.rows(&name, &mut out);
+        }
+        out
+    }
+}
+
+impl Group {
+    /// The group's row, one row per time key, one per count key, and the lines that do not add up.
+    fn rows(mut self, name: &str, out: &mut Vec<String>) {
+        self.total.sort_unstable();
+        let whole = self.total.iter().fold(0_u64, |a, &b| a.saturating_add(b));
+        out.push(format!(
+            "{name:<30} {:>7} {:>9} {:>9}",
+            self.lines,
+            cell(&self.total, 50),
+            cell(&self.total, 95)
+        ));
+        let mut times: Vec<(String, Vec<u64>)> = self.times.into_iter().collect();
+        times.sort_by(|a, b| (rank(&a.0), &a.0).cmp(&(rank(&b.0), &b.0)));
+        for (key, mut values) in times {
+            values.sort_unstable();
+            let share = if outside_sum(&self.kind, &key) {
+                "-".to_owned()
+            } else {
+                values
+                    .iter()
+                    .fold(0_u64, |a, &b| a.saturating_add(b))
+                    .saturating_mul(100)
+                    .checked_div(whole)
+                    .unwrap_or(0)
+                    .to_string()
+            };
+            out.push(row(&crate::calls::tool_name(&key), &values, &share));
+        }
+        for (key, mut values) in self.counts {
+            values.sort_unstable();
+            out.push(row(&format!("{key} (count)"), &values, "-"));
+        }
+        if self.unsummed > 0 {
+            out.push(format!(
+                "  lines whose stages do not add up: {}",
+                self.unsummed
+            ));
+        }
+    }
+}
+
+/// One stage or count row, under its group's row. `values` is ascending.
+fn row(name: &str, values: &[u64], share: &str) -> String {
+    format!(
+        "  {name:<28} {:>7} {:>9} {:>9} {share:>5}",
+        values.len(),
+        cell(values, 50),
+        cell(values, 95)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,5 +665,141 @@ mod tests {
             Operations::default().lines(),
             ["no operation in the period"]
         );
+    }
+
+    /// The table of `lines`.
+    fn phases(lines: &[Value]) -> Vec<String> {
+        let mut phases = Phases::default();
+        for line in lines {
+            phases.add(line);
+        }
+        phases.lines(0)
+    }
+
+    /// The row of a stage or a count, by its name.
+    fn stage<'a>(lines: &'a [String], name: &str) -> &'a str {
+        let start = format!("  {name} ");
+        lines
+            .iter()
+            .find(|line| line.starts_with(&start))
+            .unwrap_or_else(|| panic!("no row {name}: {lines:?}"))
+    }
+
+    /// How many lines a row counts and its share: the first and last words after its name.
+    fn counted(row: &str) -> (&str, &str) {
+        let mut words = row.get(30..).expect("columns").split_whitespace();
+        let lines = words.next().expect("lines");
+        (lines, words.next_back().expect("share"))
+    }
+
+    #[test]
+    fn phases_group_by_kind_and_tool_and_give_each_stage_its_share() {
+        let call = |at: u64, gate: u64, body: u64, other: u64| {
+            json!({ "kind": "call", "at_ms": at, "version": "0.4.10", "tool": "screen_text",
+                "gate": gate, "body": body, "other": other, "total": gate + body + other })
+        };
+        let lines = phases(&[call(1, 10, 30, 5), call(2, 20, 40, 5), call(3, 30, 50, 10)]);
+        assert_eq!(
+            lines[0],
+            "3 lines from 1970-01-01 00:00Z to 1970-01-01 00:00Z \
+             (0 lines not readable; 0 lines dropped)"
+        );
+        assert_eq!(
+            lines[3],
+            format!(
+                "{:<30} {:>7} {:>9} {:>9}",
+                "call screen_text", 3, "too few", "too few"
+            )
+        );
+        // 200 ms in all: gate 60, body 120, other 20.
+        for (at, name, share) in [(4, "gate", "30"), (5, "body", "60"), (6, "other", "10")] {
+            assert_eq!(
+                lines[at],
+                format!(
+                    "  {name:<28} {:>7} {:>9} {:>9} {share:>5}",
+                    3, "too few", "too few"
+                )
+            );
+        }
+        assert_eq!(lines.len(), 7);
+    }
+
+    #[test]
+    fn a_stage_absent_from_a_line_is_not_counted_as_zero() {
+        let lines = phases(&[
+            json!({ "kind": "call", "at_ms": 1, "gate": 1, "other": 0, "total": 1 }),
+            json!({ "kind": "call", "at_ms": 2, "gate": 1, "intent": 4, "other": 0, "total": 5 }),
+            json!({ "kind": "call", "at_ms": 3, "gate": 1, "other": 0, "total": 1 }),
+        ]);
+        assert_eq!(counted(stage(&lines, "gate")).0, "3");
+        assert_eq!(counted(stage(&lines, "intent")).0, "1");
+    }
+
+    #[test]
+    fn counts_are_shown_as_counts_and_never_added_to_a_time() {
+        let lines = phases(&[
+            json!({ "kind": "capture", "at_ms": 1, "tool": "screen_capture",
+            "capture": 30, "mask": 10, "other": 0, "total": 40, "pixels": 2_073_600 }),
+        ]);
+        assert!(lines[3].starts_with("capture screen_capture "), "{lines:?}");
+        assert_eq!(counted(stage(&lines, "capture")).1, "75");
+        assert_eq!(counted(stage(&lines, "mask")).1, "25");
+        assert_eq!(counted(stage(&lines, "pixels (count)")), ("1", "-"));
+        assert!(
+            !lines.iter().any(|line| line.contains("do not add up")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn keys_outside_the_sum_have_no_share() {
+        let lines = phases(&[
+            json!({ "kind": "evidence", "at_ms": 1, "waited": 500, "write": 8, "other": 2,
+                "total": 10 }),
+            json!({ "kind": "model", "at_ms": 2, "headers": 70, "body": 20, "total": 100 }),
+        ]);
+        assert_eq!(counted(stage(&lines, "waited")).1, "-");
+        assert_eq!(counted(stage(&lines, "write")).1, "80");
+        assert_eq!(counted(stage(&lines, "headers")).1, "-");
+        assert_eq!(counted(stage(&lines, "body")).1, "-");
+        assert!(
+            !lines.iter().any(|line| line.contains("do not add up")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_line_whose_stages_do_not_add_up_is_counted() {
+        let lines = phases(&[
+            json!({ "kind": "call", "at_ms": 1, "gate": 5, "other": 0, "total": 9 }),
+            json!({ "kind": "call", "at_ms": 2, "gate": 5, "other": 4, "total": 9 }),
+        ]);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("  lines whose stages do not add up: 1")
+        );
+    }
+
+    #[test]
+    fn a_tool_name_from_the_file_is_cut_and_a_made_up_key_is_shown_as_a_time_only_if_numeric() {
+        let long = format!("x{}\u{1b}[2Jnext", "y".repeat(200));
+        let lines = phases(&[json!({ "kind": "call", "at_ms": 1, "tool": long,
+            "zebra": 3, "secret": "typed words", "dropped": 2 })]);
+        assert!(lines[0].ends_with("2 lines dropped)"), "{lines:?}");
+        let name = lines[3].split_whitespace().nth(1).expect("a name");
+        assert_eq!(name, crate::calls::tool_name(&long));
+        assert_eq!(counted(stage(&lines, "zebra")).0, "1");
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("secret") && !line.contains("typed words")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().all(|line| !line.chars().any(char::is_control)));
+    }
+
+    #[test]
+    fn no_line_in_the_period_says_so() {
+        assert_eq!(Phases::default().lines(3), ["no timing line in the period"]);
     }
 }
