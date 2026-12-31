@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.9 - 2026-12-30
+
+- `motus measure` times Motus's own stages on pictures made in memory, with no desktop and no running Motus (performance mission, W0.2): the cover on a monitor-sized and a window-sized picture with and without text, one text reading as it is and twice as large with its engine made each time or one kept, the PNG encoding of an act's picture, and the recorder's frame. `motus measure list` names the cases; `motus measure run <case|all> --times <n>` prints the first run apart and the 50th, 95th and 99th percentile of the rest and adds the result to `measure.jsonl` of the data folder; `motus measure report` shows the last result of each case. A cover case fails when a datum drawn on its page can still be read after the cover.
+
 ## 0.4.8 - 2026-12-30
 
 - `motus calls summary` says what the logged calls cost: per tool, how many there were, the share that ended `ok`, and the 50th, 95th and 99th percentile of the time of those, read from `calls.jsonl` and its rolled-over file (performance mission, W0.1). `--caller` and `--hours` narrow it. Fewer than 20 successful calls give no percentile, and the 99th needs 100. It prints tool names and numbers only, asks the running Motus nothing and starts none.

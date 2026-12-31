@@ -49,6 +49,81 @@ pub fn read(image: &Bgra) -> Result<(Vec<Line>, bool), OcrError> {
         )))
 }
 
+/// What one reading of [`read_timed`] cost: making the engine (zero when one was kept from an
+/// earlier reading), the recognition, the whole reading as its caller waits for it, and how many
+/// lines were read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    pub engine: std::time::Duration,
+    pub recognize: std::time::Duration,
+    pub whole: std::time::Duration,
+    pub lines: usize,
+}
+
+/// Reads `image` `times` times and answers what each reading cost, for measuring (performance
+/// mission, W0.2). Without `keep`, each reading is done as [`read`] does it: a copy of the
+/// picture, a thread, an engine of its own. With `keep`, one thread reads them all with the
+/// engine made for the first.
+pub fn read_timed(image: &Bgra, times: usize, keep: bool) -> Result<Vec<Reading>, OcrError> {
+    use std::time::{Duration, Instant};
+    let ended = || OcrError::Os("thread", "the reading thread ended".to_owned());
+    if !keep {
+        return (0..times)
+            .map(|_| {
+                let whole = Instant::now();
+                let (width, height, pixels) = (image.width, image.height, image.pixels.clone());
+                let (made, read, lines) =
+                    std::thread::spawn(move || -> Result<(Duration, Duration, usize), OcrError> {
+                        fits(width, height, &pixels)?;
+                        let start = Instant::now();
+                        let engine = new_engine()?;
+                        let made = start.elapsed();
+                        let start = Instant::now();
+                        let (lines, _) = recognize(&engine, width, height, &pixels)?;
+                        Ok((made, start.elapsed(), lines.len()))
+                    })
+                    .join()
+                    .unwrap_or_else(|_| Err(ended()))?;
+                Ok(Reading {
+                    engine: made,
+                    recognize: read,
+                    whole: whole.elapsed(),
+                    lines,
+                })
+            })
+            .collect();
+    }
+    let (width, height, pixels) = (image.width, image.height, image.pixels.clone());
+    std::thread::spawn(move || -> Result<Vec<Reading>, OcrError> {
+        let mut kept: Option<OcrEngine> = None;
+        let mut readings = Vec::new();
+        for _ in 0..times {
+            let whole = Instant::now();
+            let (engine, made) = match kept.take() {
+                Some(engine) => (engine, Duration::ZERO),
+                None => {
+                    fits(width, height, &pixels)?;
+                    let start = Instant::now();
+                    let engine = new_engine()?;
+                    (engine, start.elapsed())
+                }
+            };
+            let start = Instant::now();
+            let (lines, _) = recognize(&engine, width, height, &pixels)?;
+            readings.push(Reading {
+                engine: made,
+                recognize: start.elapsed(),
+                whole: whole.elapsed(),
+                lines: lines.len(),
+            });
+            kept = Some(engine);
+        }
+        Ok(readings)
+    })
+    .join()
+    .unwrap_or_else(|_| Err(ended()))
+}
+
 /// The picture `times` larger on each side, smoothly. Windows reads small text wrong, and larger it
 /// reads it better.
 pub fn enlarged(image: &Bgra, times: u32) -> Bgra {
@@ -101,8 +176,18 @@ pub fn languages() -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// A Windows error as this module tells it, with the call that gave it.
+fn os(call: &'static str) -> impl Fn(windows::core::Error) -> OcrError {
+    move |e| OcrError::Os(call, e.message())
+}
+
 fn read_here(width: u32, height: u32, pixels: &[u8]) -> Result<(Vec<Line>, bool), OcrError> {
-    let os = |call: &'static str| move |e: windows::core::Error| OcrError::Os(call, e.message());
+    fits(width, height, pixels)?;
+    recognize(&new_engine()?, width, height, pixels)
+}
+
+/// Whether a picture of this size and these bytes can be read at all.
+fn fits(width: u32, height: u32, pixels: &[u8]) -> Result<(), OcrError> {
     let limit = OcrEngine::MaxImageDimension().map_err(os("MaxImageDimension"))?;
     if width == 0
         || height == 0
@@ -112,18 +197,32 @@ fn read_here(width: u32, height: u32, pixels: &[u8]) -> Result<(Vec<Line>, bool)
     {
         return Err(OcrError::Size(limit));
     }
+    Ok(())
+}
+
+/// The engine that reads: made once per reading by [`read`].
+fn new_engine() -> Result<OcrEngine, OcrError> {
     // The person's languages first; then any OCR language Windows has. None is an answer, not a
     // failure of the call.
-    let engine = match OcrEngine::TryCreateFromUserProfileLanguages() {
-        Ok(engine) => engine,
+    match OcrEngine::TryCreateFromUserProfileLanguages() {
+        Ok(engine) => Ok(engine),
         Err(_) => {
             let first = OcrEngine::AvailableRecognizerLanguages()
                 .ok()
                 .and_then(|all| all.into_iter().next())
                 .ok_or(OcrError::NoLanguage)?;
-            OcrEngine::TryCreateFromLanguage(&first).map_err(|_| OcrError::NoLanguage)?
+            OcrEngine::TryCreateFromLanguage(&first).map_err(|_| OcrError::NoLanguage)
         }
-    };
+    }
+}
+
+/// One reading of the picture with `engine`.
+fn recognize(
+    engine: &OcrEngine,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<(Vec<Line>, bool), OcrError> {
     let writer = DataWriter::new().map_err(os("DataWriter"))?;
     writer.WriteBytes(pixels).map_err(os("WriteBytes"))?;
     let buffer = writer.DetachBuffer().map_err(os("DetachBuffer"))?;
@@ -187,6 +286,128 @@ fn read_here(width: u32, height: u32, pixels: &[u8]) -> Result<(Vec<Line>, bool)
     Ok((lines, more))
 }
 
+/// The longest side [`picture`] draws.
+pub const PICTURE_SIDE: u32 = 8_192;
+
+/// A white `width` by `height` picture with `text` drawn in black, Segoe UI `size` pixels high, its
+/// lines one under the other. Drawn in memory: no window and nothing of the screen, so it serves
+/// to measure the reading and the cover without a desktop (performance mission, W0.2). `None`
+/// when a side is zero or over [`PICTURE_SIDE`].
+pub fn picture(text: &str, width: u32, height: u32, size: u32) -> Option<Bgra> {
+    let side = |value: u32| {
+        (1..=PICTURE_SIDE)
+            .contains(&value)
+            .then(|| i32::try_from(value).ok())
+            .flatten()
+    };
+    Some(drawn_as(
+        text,
+        side(width)?,
+        side(height)?,
+        side(size)?,
+        windows::core::w!("Segoe UI"),
+        false,
+    ))
+}
+
+/// A white picture with `text` drawn in black in a font `size` pixels high, its lines one under the
+/// other, in memory: no window and nothing of the screen. `dark`, light on dark.
+fn drawn_as(
+    text: &str,
+    width: i32,
+    height: i32,
+    size: i32,
+    face: windows::core::PCWSTR,
+    dark: bool,
+) -> Bgra {
+    use windows::Win32::Foundation::{COLORREF, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, CreateFontW,
+        DIB_RGB_COLORS, DT_LEFT, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, FONT_CHARSET,
+        FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, SelectObject, SetBkColor,
+        SetTextColor,
+    };
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).unwrap(),
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let count = usize::try_from(width * height * 4).unwrap();
+    // SAFETY: a memory DC and a DIB section of this thread, released before returning; the
+    // bits are read while the section lives.
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let section = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            .expect("a DIB section");
+        std::slice::from_raw_parts_mut(bits.cast::<u8>(), count).fill(if dark { 39 } else { 255 });
+        let font = CreateFontW(
+            size,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            FONT_CHARSET(1),
+            FONT_OUTPUT_PRECISION(0),
+            FONT_CLIP_PRECISION(0),
+            FONT_QUALITY(4),
+            0,
+            face,
+        );
+        let old_bitmap = SelectObject(dc, section.into());
+        let old_font = SelectObject(dc, font.into());
+        let (ink, paper) = if dark {
+            (0x00FF_FFFF, 0x0027_2727)
+        } else {
+            (0, 0x00FF_FFFF)
+        };
+        SetBkColor(dc, COLORREF(paper));
+        SetTextColor(dc, COLORREF(ink));
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let mut rect = RECT {
+            left: 20,
+            top: 20,
+            right: width - 20,
+            bottom: height - 20,
+        };
+        // No text, no call: with an empty text the program ended with an access violation inside
+        // the call (seen 2026-12-30 with the blank page of `motus measure`).
+        if !wide.is_empty() {
+            DrawTextW(
+                dc,
+                &mut wide,
+                &mut rect,
+                if text.contains('\n') {
+                    DT_LEFT
+                } else {
+                    DT_LEFT | DT_SINGLELINE
+                },
+            );
+        }
+        let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), count).to_vec();
+        SelectObject(dc, old_font);
+        SelectObject(dc, old_bitmap);
+        let _ = DeleteObject(font.into());
+        let _ = DeleteObject(section.into());
+        let _ = DeleteDC(dc);
+        Bgra {
+            width: u32::try_from(width).unwrap(),
+            height: u32::try_from(height).unwrap(),
+            pixels,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,103 +422,6 @@ mod tests {
             windows::core::w!("Segoe UI"),
             false,
         )
-    }
-
-    /// [`drawn`], in a font `size` pixels high, its lines one under the other; `dark`, light on dark.
-    fn drawn_as(
-        text: &str,
-        width: i32,
-        height: i32,
-        size: i32,
-        face: windows::core::PCWSTR,
-        dark: bool,
-    ) -> Bgra {
-        use windows::Win32::Foundation::{COLORREF, RECT};
-        use windows::Win32::Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
-            CreateFontW, DIB_RGB_COLORS, DT_LEFT, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW,
-            FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, SelectObject,
-            SetBkColor, SetTextColor,
-        };
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>()).unwrap(),
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let count = usize::try_from(width * height * 4).unwrap();
-        // SAFETY: a memory DC and a DIB section of this thread, released before returning; the
-        // bits are read while the section lives.
-        unsafe {
-            let dc = CreateCompatibleDC(None);
-            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let section = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
-                .expect("a DIB section");
-            std::slice::from_raw_parts_mut(bits.cast::<u8>(), count).fill(if dark {
-                39
-            } else {
-                255
-            });
-            let font = CreateFontW(
-                size,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                FONT_CHARSET(1),
-                FONT_OUTPUT_PRECISION(0),
-                FONT_CLIP_PRECISION(0),
-                FONT_QUALITY(4),
-                0,
-                face,
-            );
-            let old_bitmap = SelectObject(dc, section.into());
-            let old_font = SelectObject(dc, font.into());
-            let (ink, paper) = if dark {
-                (0x00FF_FFFF, 0x0027_2727)
-            } else {
-                (0, 0x00FF_FFFF)
-            };
-            SetBkColor(dc, COLORREF(paper));
-            SetTextColor(dc, COLORREF(ink));
-            let mut wide: Vec<u16> = text.encode_utf16().collect();
-            let mut rect = RECT {
-                left: 20,
-                top: 20,
-                right: width - 20,
-                bottom: height - 20,
-            };
-            DrawTextW(
-                dc,
-                &mut wide,
-                &mut rect,
-                if text.contains('\n') {
-                    DT_LEFT
-                } else {
-                    DT_LEFT | DT_SINGLELINE
-                },
-            );
-            let pixels = std::slice::from_raw_parts(bits.cast::<u8>(), count).to_vec();
-            SelectObject(dc, old_font);
-            SelectObject(dc, old_bitmap);
-            let _ = DeleteObject(font.into());
-            let _ = DeleteObject(section.into());
-            let _ = DeleteDC(dc);
-            Bgra {
-                width: u32::try_from(width).unwrap(),
-                height: u32::try_from(height).unwrap(),
-                pixels,
-            }
-        }
     }
 
     #[test]
@@ -326,6 +450,69 @@ mod tests {
             pixels: vec![255; 200 * 100 * 4],
         };
         assert_eq!(read(&blank).expect("a reading"), (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_kept_engine_is_made_once_and_each_reading_reads_the_same() {
+        let picture = drawn("Invoice 4217 ready", 640, 120);
+        let kept = match read_timed(&picture, 3, true) {
+            Err(OcrError::NoLanguage) => {
+                eprintln!("NOT RUN: Windows has no OCR language here");
+                return;
+            }
+            other => other.expect("three readings"),
+        };
+        assert_eq!(kept.len(), 3);
+        assert!(kept.iter().all(|reading| reading.lines == 1), "{kept:?}");
+        // Only the first reading made an engine.
+        assert!(kept[0].engine > std::time::Duration::ZERO, "{kept:?}");
+        assert_eq!(kept[1].engine, std::time::Duration::ZERO);
+        assert_eq!(kept[2].engine, std::time::Duration::ZERO);
+        // The whole of a reading is never less than its two parts.
+        assert!(
+            kept.iter()
+                .all(|reading| reading.whole >= reading.engine + reading.recognize),
+            "{kept:?}"
+        );
+        // Without keeping, each reading makes its own.
+        let made = read_timed(&picture, 2, false).expect("two readings");
+        assert!(
+            made.iter()
+                .all(|reading| reading.engine > std::time::Duration::ZERO && reading.lines == 1),
+            "{made:?}"
+        );
+        // No reading asked, none given; a picture that cannot be read is refused before any.
+        assert!(read_timed(&picture, 0, true).expect("none").is_empty());
+        let bad = Bgra {
+            width: 10,
+            height: 10,
+            pixels: vec![0; 7],
+        };
+        assert!(matches!(read_timed(&bad, 1, true), Err(OcrError::Size(_))));
+    }
+
+    #[test]
+    fn a_picture_is_drawn_up_to_its_longest_side_and_not_past_it() {
+        assert!(picture("a", 0, 10, 20).is_none());
+        assert!(picture("a", 10, 0, 20).is_none());
+        assert!(picture("a", 10, 10, 0).is_none());
+        assert!(picture("a", PICTURE_SIDE + 1, 1, 20).is_none());
+        assert!(picture("a", 1, PICTURE_SIDE + 1, 20).is_none());
+        let widest = picture("a", PICTURE_SIDE, 1, 20).expect("the longest side");
+        assert_eq!(widest.pixels.len(), PICTURE_SIDE as usize * 4);
+        let small = picture("Invoice", 320, 64, 28).expect("a picture");
+        assert_eq!(
+            (small.width, small.height, small.pixels.len()),
+            (320, 64, 320 * 64 * 4)
+        );
+        assert!(
+            small.pixels.iter().any(|byte| *byte != 255),
+            "the text was drawn"
+        );
+        // No text gives a white picture.
+        let blank = picture("", 64, 32, 20).expect("a blank picture");
+        assert_eq!(blank.pixels.len(), 64 * 32 * 4);
+        assert!(blank.pixels.iter().all(|byte| *byte == 255));
     }
 
     #[test]

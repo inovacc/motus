@@ -485,7 +485,7 @@ fn record_frames(job: RecordingJob, mut input: impl Write, child: &mut Child) {
 /// Sanitizes one raw frame before handing its bytes to a persistence sink.
 ///
 /// The injected `cover` function keeps the write boundary testable without a live desktop or OCR.
-fn write_sanitized_frame(
+pub(crate) fn write_sanitized_frame(
     input: &mut impl Write,
     frame: &Bgra,
     secret_window: bool,
