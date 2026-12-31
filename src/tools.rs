@@ -2200,6 +2200,10 @@ impl crate::agent::World for LiveTools {
         Some(crate::machine::line())
     }
 
+    fn lists_windows_first(&self) -> bool {
+        true
+    }
+
     fn messages(&self) -> Vec<String> {
         if self.operation_id.is_empty() {
             return Vec::new();
