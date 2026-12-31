@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.20 - 2026-12-31
+
+- An objective starts with the list of open windows already read: Motus reads it with the same tool, hides the same data and sends it with the objective, so the model does not spend its first call asking for it. The step says `before_the_model`. An acquisition starts as before.
+
 ## 0.4.19 - 2026-12-31
 
 - Objectives are kept and can be read again (`motus operations list`, `show`) where a build that was never released had moved the operations store to a newer schema (16 to 19). The store is opened as it is and keeps its version (BUG-339).
