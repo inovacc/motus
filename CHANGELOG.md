@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.22 - 2026-12-31
+
+- An objective's wait can name the window it waits for: it ends as soon as that window changed and stayed still for a second, and the seconds asked are only the most it may take. Before, every wait slept all its seconds, 4 on average. A wait without a window is a pause of the seconds asked, as before.
+
 ## 0.4.21 - 2026-12-31
 
 - The first map of a window brings the window's text with it when the map shows nothing of the page, or when the objective only reads: the model asked for that text later in about two of three such cases, each time with a call of its own. The step says `before_the_model`.
