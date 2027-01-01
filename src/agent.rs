@@ -6033,11 +6033,10 @@ pub async fn run_as<M: Model, W: World>(
         };
         let answered_at = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         first_answer_ms.get_or_insert(answered_at);
-        call_list.push(json!({
-            "ms": u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "input_tokens": answer.input_tokens,
-            "output_tokens": answer.output_tokens,
-        }));
+        call_list.push(call_told(
+            u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            &answer,
+        ));
         input_tokens += answer.input_tokens;
         output_tokens += answer.output_tokens;
         bytes_out = bytes_out.saturating_add(answer.bytes_out);
@@ -7912,11 +7911,10 @@ pub async fn run_as<M: Model, W: World>(
             {
                 calls += 1;
                 // Listed like every other call, so the list and the count agree (BUG-228, warden).
-                call_list.push(json!({
-                    "ms": u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    "input_tokens": answer.input_tokens,
-                    "output_tokens": answer.output_tokens,
-                }));
+                call_list.push(call_told(
+                    u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    &answer,
+                ));
                 input_tokens += answer.input_tokens;
                 output_tokens += answer.output_tokens;
                 bytes_out = bytes_out.saturating_add(answer.bytes_out);
@@ -7961,7 +7959,7 @@ pub async fn run_as<M: Model, W: World>(
     let (summary, withheld) = crate::tools::withhold_secrets_given(&summary, objective);
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let model_ms = u64::try_from(model_ms).unwrap_or(u64::MAX);
-    let run_receipt = receipt(
+    let mut run_receipt = receipt(
         &state.steps,
         started_unix_ms,
         elapsed_ms,
@@ -7971,6 +7969,9 @@ pub async fn run_as<M: Model, W: World>(
         bounded.pictures.load(Ordering::Relaxed),
         run_sums(operation, &state.steps),
     );
+    if let Some(cached) = cached_of(&call_list) {
+        run_receipt["cached"] = cached;
+    }
     let mut report = json!({
         "action": "motus_execute",
         "status": status,
@@ -8231,8 +8232,56 @@ fn receipt(
     receipt
 }
 
+/// One request to the model as `usage.calls` lists it. `cached_tokens` is there only when the
+/// provider gave it.
+fn call_told(ms: u64, answer: &Answer) -> Value {
+    let mut call = json!({
+        "ms": ms,
+        "input_tokens": answer.input_tokens,
+        "output_tokens": answer.output_tokens,
+    });
+    if let Some(cached) = answer.cached_tokens {
+        call["cached_tokens"] = json!(cached);
+    }
+    call
+}
+
+/// Of the agent's own requests that say it, the tokens that came from the provider's cache and the
+/// tokens they were out of. `None` when no request says it. The questions about a picture are not in it.
+fn cached_of(calls: &[Value]) -> Option<Value> {
+    let said = calls.iter().filter_map(|call| {
+        Some((
+            call["cached_tokens"].as_u64()?,
+            call["input_tokens"].as_u64()?,
+        ))
+    });
+    said.reduce(|(cached, of), (more, more_of)| {
+        (cached.saturating_add(more), of.saturating_add(more_of))
+    })
+    .map(|(cached, of)| json!({ "tokens": cached, "of": of }))
+}
+
 #[cfg(test)]
 mod tests {
+    /// The cache is counted only over the requests that say it, and not told when none does.
+    #[test]
+    fn the_cached_tokens_of_a_run_are_summed_only_over_the_requests_that_give_them() {
+        use serde_json::json;
+        let silent = json!({ "ms": 1, "input_tokens": 900, "output_tokens": 1 });
+        assert_eq!(super::cached_of(&[]), None);
+        assert_eq!(super::cached_of(std::slice::from_ref(&silent)), None);
+        let none = json!({ "input_tokens": 8_000, "cached_tokens": 0 });
+        let some = json!({ "input_tokens": 9_000, "cached_tokens": 7_500 });
+        assert_eq!(
+            super::cached_of(std::slice::from_ref(&none)),
+            Some(json!({ "tokens": 0, "of": 8_000 }))
+        );
+        assert_eq!(
+            super::cached_of(&[silent, none, some]),
+            Some(json!({ "tokens": 7_500, "of": 17_000 }))
+        );
+    }
+
     /// BUG-077: the model is told a window's map without what only Motus uses, and nothing it
     /// acts by or reads is lost.
     #[test]
@@ -8948,6 +8997,7 @@ mod tests {
                 finish_reason: if cut { "length" } else { "tool_calls" }.into(),
                 input_tokens: 100,
                 output_tokens: 10,
+                cached_tokens: None,
                 bytes_out: 1000,
                 bytes_in: 200,
                 model: Some("anthropic/fast".into()),
@@ -9583,6 +9633,8 @@ mod tests {
         assert_eq!(receipt["model_calls"], 3);
         assert_eq!(receipt["input_tokens"], 300);
         assert_eq!(receipt["output_tokens"], 30);
+        // The provider said nothing of a cache, so the receipt does not either.
+        assert!(receipt.get("cached").is_none(), "{receipt}");
         assert_eq!(receipt["tool_calls"], report["numbers"]["tool_calls"]);
         assert_eq!(
             receipt["started_unix_ms"],

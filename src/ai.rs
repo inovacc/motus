@@ -788,6 +788,8 @@ pub struct Answer {
     pub finish_reason: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// How many of `input_tokens` came from the provider's cache; `None` when the reply does not say.
+    pub cached_tokens: Option<u64>,
     /// The bytes of the request body sent for this call; 0 when no request was made (M-107).
     pub bytes_out: u64,
     /// The bytes of the reply body received for this call (M-107).
@@ -931,6 +933,9 @@ fn model_line(
         line = line
             .count("input_tokens", answer.input_tokens)
             .count("output_tokens", answer.output_tokens);
+        if let Some(cached) = answer.cached_tokens {
+            line = line.count("cached_tokens", cached);
+        }
     }
     let ended = match (reply, answer) {
         (_, Some(_)) => "ok",
@@ -1020,6 +1025,7 @@ pub fn read(reply: &Reply) -> Result<Answer, AiError> {
         finish_reason,
         input_tokens: body["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         output_tokens: body["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        cached_tokens: body["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64(),
         bytes_out: 0,
         bytes_in: u64::try_from(reply.body.len()).unwrap_or(u64::MAX),
         model: reply.model.clone(),
@@ -1580,6 +1586,21 @@ mod tests {
         fake.reply.expect("a reply")
     }
 
+    /// What came from the cache is told as the reply gives it; a reply that says nothing of it is
+    /// not a reply of zero.
+    #[test]
+    fn the_cached_tokens_are_the_ones_the_reply_gives_and_none_when_it_gives_none() {
+        let mut reply = counted();
+        assert_eq!(read(&reply).expect("an answer").cached_tokens, None);
+        for cached in [0, 256] {
+            let mut body: Value = serde_json::from_str(&reply.body).expect("json");
+            body["usage"]["prompt_tokens_details"] = json!({ "cached_tokens": cached });
+            reply.body = body.to_string();
+            assert_eq!(read(&reply).expect("an answer").cached_tokens, Some(cached));
+            assert_eq!(line_of(Some(&reply))["cached_tokens"], cached);
+        }
+    }
+
     #[test]
     fn a_model_line_has_its_operation_its_sizes_its_tokens_and_ends_ok() {
         let mut reply = counted();
@@ -1598,6 +1619,7 @@ mod tests {
         assert_eq!(line["status"], 200);
         assert_eq!(line["input_tokens"], 385);
         assert_eq!(line["output_tokens"], 47);
+        assert!(line.get("cached_tokens").is_none(), "{line}");
         assert_eq!(line["ended"], "ok");
     }
 

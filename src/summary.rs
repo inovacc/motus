@@ -253,7 +253,7 @@ const WORDS: [&str; 7] = [
 ];
 
 /// The keys of a timings line that are counts, never added to a time.
-const COUNTS: [&str; 10] = [
+const COUNTS: [&str; 11] = [
     "pixels",
     "pictures",
     "busy",
@@ -263,6 +263,7 @@ const COUNTS: [&str; 10] = [
     "status",
     "input_tokens",
     "output_tokens",
+    "cached_tokens",
     "dropped",
 ];
 
