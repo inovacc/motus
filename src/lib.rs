@@ -3077,7 +3077,6 @@ mod operation_tests {
                 assistant: 40,
                 input_tokens: 900,
                 output_tokens: 20,
-                cached_tokens: None,
                 ..Default::default()
             };
             sizes.results.insert("windows_inspect".into(), (map, 1));
