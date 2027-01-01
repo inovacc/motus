@@ -1585,6 +1585,14 @@ fn receipt_lines_in(receipt: &serde_json::Value, offset: Option<i32>) -> Vec<Str
             number("tool_calls")
         ),
     ];
+    if let (Some(cached), Some(of)) = (
+        receipt["cached"]["tokens"].as_u64(),
+        receipt["cached"]["of"].as_u64(),
+    ) {
+        lines.push(format!(
+            "from the provider's cache {cached} of {of} tokens in the agent's requests"
+        ));
+    }
     let shares = &receipt["shares"];
     if shares.is_object() {
         let share = |key: &str| share_text(shares[key].as_u64().unwrap_or(0));
@@ -3159,6 +3167,12 @@ mod operation_tests {
                 "out 412 kB (133764 tokens) · in 9 kB (7001 tokens)",
                 "model calls 11 · tool calls 11",
             ]
+        );
+        let mut from_cache = answer.clone();
+        from_cache["receipt"]["cached"] = serde_json::json!({ "tokens": 7_500, "of": 17_000 });
+        assert_eq!(
+            super::objective_lines(&from_cache)[8],
+            "from the provider's cache 7500 of 17000 tokens in the agent's requests"
         );
         answer["receipt"]["files_saved"] = serde_json::json!([r"C:\shots\a.png"]);
         let with = super::objective_lines(&answer);

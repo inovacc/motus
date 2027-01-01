@@ -21,6 +21,10 @@ uploaded. `motus --version` prints the number.
 
 ## Unreleased
 
+## 0.4.23 - 2026-12-31
+
+- The receipt of an objective says how many of the tokens its agent sent came from the provider's cache, when the provider tells it (`from the provider's cache 7500 of 17000 tokens in the agent's requests`). Nothing is said when it does not. Questions about a picture are not counted in it.
+
 ## 0.4.22 - 2026-12-31
 
 - An objective's wait can name the window it waits for: it ends as soon as that window changed and stayed still for a second, and the seconds asked are only the most it may take. Before, every wait slept all its seconds, 4 on average. A wait without a window is a pause of the seconds asked, as before.
